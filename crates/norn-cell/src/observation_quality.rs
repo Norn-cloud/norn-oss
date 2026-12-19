@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 struct CachedFields {
     identity: (u64, String),
-    fields: Arc<EvidenceFields>,
+    subjects: Arc<[String]>,
 }
 
 #[derive(Default, Debug)]
@@ -43,7 +43,7 @@ pub(crate) fn effective_fields(model: &crate::Model, fields: &EvidenceFields) ->
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    pub(crate) fn observation_fields(&self) -> Result<Arc<EvidenceFields>, CellError> {
+    pub(crate) fn review_subjects(&self) -> Result<Arc<[String]>, CellError> {
         let Some(identity) = self.active_definitions_identity()? else {
             return Ok(Arc::default());
         };
@@ -55,28 +55,39 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .map_err(|_error| CellError::Engine("observation cache poisoned".into()))
         };
         if let Some(entry) = lock()?.as_ref().filter(|entry| entry.identity == identity) {
-            return Ok(Arc::clone(&entry.fields));
+            return Ok(Arc::clone(&entry.subjects));
         }
         let installed = self
             .installed_definitions(Some(identity.0))?
             .filter(|d| d.receipt_sha256 == identity.1)
             .ok_or(CellError::ComputeRefused("object.snapshot_moved"))?;
-        let fields = Arc::new(fields(&installed.canonical_set)?);
+        let subjects = fields(&installed.canonical_set)?
+            .into_keys()
+            .map(|ty| ty.as_str().to_owned())
+            .collect::<Arc<[String]>>();
         *lock()? = Some(CachedFields {
             identity,
-            fields: Arc::clone(&fields),
+            subjects: Arc::clone(&subjects),
         });
-        Ok(fields)
+        Ok(subjects)
     }
 
-    pub(crate) fn observation_is_quarantined_with_fields(
+    pub(crate) fn observation_is_quarantined_for(
         &self,
-        fields: &EvidenceFields,
+        subjects: &[String],
         row: &ObjectRecord,
     ) -> bool {
-        fields.keys().any(|ty| {
-            ty.as_str() == row.object_type || self.model.is_a(&row.object_type, ty.as_str())
-        })
+        if subjects.is_empty() {
+            return false;
+        }
+        let name = row.object_type.as_str();
+        let chain = self.model.chain(name).unwrap_or_default();
+        crate::review_subjects::quarantined_for_subjects(
+            name,
+            chain,
+            &self.model.interface_aliases(name),
+            subjects,
+        )
     }
 
     pub fn observation_is_quarantined(
@@ -99,10 +110,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let fields = self.observation_fields()?;
+        let subjects = self.review_subjects()?;
         Ok(rows
             .iter()
-            .map(|row| self.observation_is_quarantined_with_fields(&fields, row))
+            .map(|row| self.observation_is_quarantined_for(&subjects, row))
             .collect())
     }
 }

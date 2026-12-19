@@ -39,17 +39,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if records.is_empty() {
                 return Ok(Vec::new());
             }
-            let fields = self.observation_fields()?;
+            let subjects = self.review_subjects()?;
             if world != crate::MAIN_WORLD {
                 return records
                     .iter()
-                    .map(|row| self.classify_record(world, row, &fields))
+                    .map(|row| self.classify_record(world, row, &subjects))
                     .collect();
             }
             read_batched(
                 records,
-                &mut |chunk| self.current_marking_chunk(chunk, &fields),
-                &mut |row| self.classify_record(world, row, &fields),
+                &mut |chunk| self.current_marking_chunk(chunk, &subjects),
+                &mut |row| self.classify_record(world, row, &subjects),
             )
         })
     }
@@ -58,13 +58,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         world: &str,
         record: &'r ObjectRecord,
-        fields: &crate::observation_quality::EvidenceFields,
+        subjects: &[String],
     ) -> Result<ClassifiedRecord<'r>, CellError> {
-        Ok(ClassifiedRecord {
+        Ok(classified_record(
             record,
-            held: self.observation_is_quarantined_with_fields(fields, record),
-            markings: self.effective_markings_for_record(world, record)?,
-        })
+            self.observation_is_quarantined_for(subjects, record),
+            self.effective_markings_for_record(world, record)?,
+        ))
     }
 
     fn point_commitment_matches(
@@ -105,7 +105,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         world: &str,
         record: &ObjectRecord,
-    ) -> Result<Option<EffectiveMarkings>, CellError> {
+    ) -> Result<Option<(EffectiveMarkings, std::collections::BTreeSet<String>)>, CellError> {
         let Some((concrete, scope, version)) =
             self.root_row(world, &record.object_type, &record.id)?
         else {
@@ -123,13 +123,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Ok(None);
         }
-        self.effective_markings(world, &record.object_type, &record.id, None)
+        self.effective_and_occurrence_markings(world, &record.object_type, &record.id, None)
     }
 
     fn current_marking_chunk<'r>(
         &self,
         records: &[&'r ObjectRecord],
-        fields: &crate::observation_quality::EvidenceFields,
+        subjects: &[String],
     ) -> Result<Option<Vec<ClassifiedRecord<'r>>>, CellError> {
         let keys = records
             .iter()
@@ -160,11 +160,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .into_iter()
             .zip(records)
             .map(|(rows, record)| {
-                Ok(ClassifiedRecord {
+                Ok(classified_record(
                     record,
-                    held: self.observation_is_quarantined_with_fields(fields, record),
-                    markings: self.decode_current_marking_group(record, rows)?,
-                })
+                    self.observation_is_quarantined_for(subjects, record),
+                    self.decode_current_marking_group(record, rows)?,
+                ))
             })
             .collect::<Result<Vec<_>, CellError>>()
             .map(Some)
@@ -174,7 +174,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         record: &ObjectRecord,
         rows: Vec<SqlRow>,
-    ) -> Result<Option<EffectiveMarkings>, CellError> {
+    ) -> Result<Option<(EffectiveMarkings, std::collections::BTreeSet<String>)>, CellError> {
         let row = rows.first().ok_or(CellError::OutOfRange("marking group"))?;
         let requested = record_key(crate::MAIN_WORLD, record)?;
         let Some(metadata) = row.0.get(SLOT_COLUMNS.len()..) else {
@@ -220,14 +220,29 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if !has_slots && rows.len() != 1 {
             return Ok(None);
         }
-        Ok(self
-            .decode_marking_slots_with_occurrence(
-                requested,
-                snapshot,
-                rows.into_iter()
-                    .take(if has_slots { usize::MAX } else { 0 }),
-            )?
-            .map(|(properties, _)| properties))
+        self.decode_marking_slots_with_occurrence(
+            requested,
+            snapshot,
+            rows.into_iter()
+                .take(if has_slots { usize::MAX } else { 0 }),
+        )
+    }
+}
+
+fn classified_record(
+    record: &ObjectRecord,
+    held: bool,
+    evidence: Option<(EffectiveMarkings, std::collections::BTreeSet<String>)>,
+) -> ClassifiedRecord<'_> {
+    let (markings, occurrence) = evidence.map_or_else(
+        || (None, std::collections::BTreeSet::new()),
+        |(markings, occurrence)| (Some(markings), occurrence),
+    );
+    ClassifiedRecord {
+        record,
+        held,
+        markings,
+        occurrence,
     }
 }
 

@@ -6,6 +6,7 @@ use norn_cell::{HostStore, engine::SqlEngine};
 
 use super::MarkingCatalog;
 use crate::host::DevHost;
+use crate::refusal::Refusal;
 
 fn actor_clearance<E: SqlEngine>(
     host: &DevHost<E>,
@@ -39,36 +40,34 @@ fn issue_authority<E: SqlEngine>(
     })
 }
 
+type Evidence = super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>;
+
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    checks: Vec<norn_cell::read::ClassifiedRecord<'_>>,
-) -> Vec<super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>> {
+    records: &[&norn_cell::ObjectRecord],
+) -> Result<Vec<Evidence>, Refusal> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
     let scope_key = host.scope().key();
-    let authority = (!catalog.is_empty() && !checks.is_empty()).then(|| {
-        issue_authority(
-            store,
-            &scope_key,
-            actor,
-            DisclosureRole::Read,
-            actor_clearance(host, actor, catalog),
-        )
-    });
-    let governed = authority
-        .as_ref()
-        .map(|grants| store.caller_store().read(grants));
-    checks
+    let authority = issue_authority(
+        store,
+        &scope_key,
+        actor,
+        DisclosureRole::Read,
+        actor_clearance(host, actor, catalog),
+    );
+    let checks = store
+        .classified_for_read(&authority, records)
+        .map_err(Refusal::host)?;
+    Ok(checks
         .into_iter()
         .map(|check| {
             let record = check.record;
-            let occurrence = record.scope == scope_key
-                && check.markings.is_some()
-                && governed.as_ref().is_none_or(|view| {
-                    view.may_count(&record.object_type, &record.id, record.version)
-                        .unwrap_or(false)
-                });
+            let occurrence = record.scope == scope_key && check.markings.is_some();
             super::row_visibility::RowEvidence {
                 object_type: record.object_type.clone(),
                 id: record.id.clone(),
@@ -79,5 +78,5 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
                 markings: check.markings,
             }
         })
-        .collect()
+        .collect())
 }

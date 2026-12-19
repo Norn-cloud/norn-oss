@@ -405,11 +405,8 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
         let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
-        let classified = reader
-            .classified_records(MAIN_WORLD, &records)
-            .map_err(Refusal::host)?;
         let catalog = host.marking_catalog(reader)?;
-        let evidence = disclosed_batch(host, store, actor, &catalog, classified);
+        let evidence = disclosed_batch(host, store, actor, &catalog, &records)?;
         let pending = seen
             .into_iter()
             .map(|(values, row)| {

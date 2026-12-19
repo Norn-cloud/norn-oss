@@ -73,9 +73,48 @@ fn fallback_checks_scope(block: &syn::Block) -> bool {
             || !self.point_commitment_matches(world, record)? {
             return Ok(None);
         }
-        self.effective_markings(world, &record.object_type, &record.id, None)
+        self.effective_and_occurrence_markings(world, &record.object_type, &record.id, None)
     }",
     )
+}
+
+fn binds_occurrence_from_evidence(block: &syn::Block) -> bool {
+    let contract = "{
+        let (markings, occurrence) = evidence.map_or_else(
+            || (None, std::collections::BTreeSet::new()),
+            |(markings, occurrence)| (Some(markings), occurrence),
+        );
+        ClassifiedRecord { record, held, markings, occurrence, }
+    }";
+    syn::parse_str::<syn::Block>(contract).is_ok_and(|expected| *block == expected)
+}
+
+fn classified_from_same_record(block: &syn::Block, method: &str) -> bool {
+    let contract = match method {
+        "effective_markings_for_record" => {
+            "{
+            Ok(classified_record(
+                record,
+                self.observation_is_quarantined_for(subjects, record),
+                self.effective_markings_for_record(world, record)?,
+            ))
+        }"
+        }
+        "decode_current_marking_group" => {
+            "{
+            answered_prefix(grouped, records.len())?
+                .into_iter().zip(records).map(|(rows, record)| {
+                    Ok(classified_record(
+                        record,
+                        self.observation_is_quarantined_for(subjects, record),
+                        self.decode_current_marking_group(record, rows)?,
+                    ))
+                }).collect::<Result<Vec<_>, CellError>>().map(Some)
+        }"
+        }
+        _ => return false,
+    };
+    syn::parse_str::<syn::Block>(contract).is_ok_and(|steps| block.stmts.ends_with(&steps.stmts))
 }
 
 fn point_checks_commitment(block: &syn::Block) -> bool {
@@ -120,16 +159,7 @@ fn direct_read_returns_snapshot_decoder(block: &syn::Block) -> bool {
 }
 
 fn batch_returns_snapshot_decoder(block: &syn::Block) -> bool {
-    let Some(syn::Stmt::Expr(syn::Expr::Call(ok), None)) = block.stmts.last() else {
-        return false;
-    };
-    if call_name(ok).as_deref() != Some("Ok") || ok.args.len() != 1 {
-        return false;
-    }
-    let Some(syn::Expr::MethodCall(map)) = ok.args.first() else {
-        return false;
-    };
-    contains_steps(block, "{
+    let expected = "{
         let Some(live) = evidence_key(live_columns) else { return Ok(None); };
         if !same_live_record(requested, live, &record.scope, scope) { return Ok(None); }
         let Some((fact, marked, expected_slots)) = marking_header(header) else {
@@ -137,10 +167,13 @@ fn batch_returns_snapshot_decoder(block: &syn::Block) -> bool {
         };
         let Some(snapshot) = Snapshot::bind_snapshot(requested, fact, marked, expected_slots) else { return Ok(None); };
         if !self.current_record_matches(crate::MAIN_WORLD, record, commitment)? { return Ok(None); }
-    }") && map.method == "map"
-        && map.args.len() == 1
-        && matches!(map.receiver.as_ref(), syn::Expr::Try(try_expr)
-            if decoder_uses_snapshot(try_expr.expr.as_ref()))
+        let has_slots = row.get::<Option<String>>(0)?.is_some();
+        if !has_slots && rows.len() != 1 { return Ok(None); }
+        self.decode_marking_slots_with_occurrence(
+            requested, snapshot, rows.into_iter().take(if has_slots { usize::MAX } else { 0 }),
+        )
+    }";
+    syn::parse_str::<syn::Block>(expected).is_ok_and(|steps| block.stmts.ends_with(&steps.stmts))
 }
 
 fn returns_none(block: &syn::Block) -> bool {
@@ -322,6 +355,12 @@ fn check_snapshot_flow(
     if !body(&batch, "decode_current_marking_group").is_some_and(batch_returns_snapshot_decoder)
         || !body(&batch, "effective_markings_for_record").is_some_and(fallback_checks_scope)
         || !body(&batch, "point_commitment_matches").is_some_and(point_checks_commitment)
+        || !body(&batch, "classified_record").is_some_and(binds_occurrence_from_evidence)
+        || !body(&batch, "classify_record").is_some_and(|block| {
+            classified_from_same_record(block, "effective_markings_for_record")
+        })
+        || !body(&batch, "current_marking_chunk")
+            .is_some_and(|block| classified_from_same_record(block, "decode_current_marking_group"))
     {
         fail(
             findings,
@@ -485,6 +524,52 @@ mod tests {
             !body(&failure, "effective_markings_for_record")
                 .is_some_and(super::fallback_checks_scope)
         );
+    }
+
+    #[test]
+    fn classified_rows_keep_occurrence_evidence_from_the_same_record() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/read/markings_batch.rs");
+        let accepts = |text: &str| {
+            let file = parsed(text);
+            body(&file, "classified_record").is_some_and(super::binds_occurrence_from_evidence)
+                && body(&file, "classify_record").is_some_and(|block| {
+                    super::classified_from_same_record(block, "effective_markings_for_record")
+                })
+                && body(&file, "effective_markings_for_record")
+                    .is_some_and(super::fallback_checks_scope)
+                && body(&file, "current_marking_chunk").is_some_and(|block| {
+                    super::classified_from_same_record(block, "decode_current_marking_group")
+                })
+        };
+        assert!(accepts(source));
+        for (from, to) in [
+            (
+                "|(markings, occurrence)| (Some(markings), occurrence)",
+                "|(markings, occurrence)| (Some(markings), BTreeSet::new())",
+            ),
+            (
+                "        occurrence,
+    }",
+                "        occurrence: BTreeSet::new(),
+    }",
+            ),
+            (
+                "self.decode_current_marking_group(record, rows)?",
+                "self.decode_current_marking_group(other, rows)?",
+            ),
+            (
+                "self.observation_is_quarantined_for(subjects, record)",
+                "self.observation_is_quarantined_for(subjects, other)",
+            ),
+            (
+                "self.effective_and_occurrence_markings(world, &record.object_type, &record.id, None)",
+                "self.effective_markings(world, &record.object_type, &record.id, None)",
+            ),
+        ] {
+            let changed = source.replace(from, to);
+            assert_ne!(changed, source, "{from}");
+            assert!(!accepts(&changed), "{from}");
+        }
     }
 
     #[test]

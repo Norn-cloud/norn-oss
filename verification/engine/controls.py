@@ -17,18 +17,21 @@ FLAGS = ["--crate-type=lib", "--edition=2024", "--no-cheating", "--num-threads",
 CHECKER = "crates/norn-cert/src/cert_core.rs"
 FRONTIER = "crates/norn-checker/src/decision/frontier_core.rs"
 RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
+FLOW = "crates/norn-checker/src/ifc/flow_core.rs"
+BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
 CALLER = "crates/norn-api/src/privacy/read_binding.rs"
 VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
+SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
 SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
 SEARCH_FAULTS = {
     "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
-    "search-quarantined-row": ("row.occurrence, row.held,", "row.occurrence, false,"),
+    "search-quarantined-row": ("_ => Access::Denied,", "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"),
     "search-stale-index": ("visibility_core::projected_fields_valid(&row.field_evidence)", "true"),
     "search-hidden-predicate": ("include_document(access, row.predicate_visible,", "include_document(access, true,"),
     "search-restricted-document": ("if row.restricted { Access::Limited }", "if false { Access::Limited }"),
@@ -43,6 +46,9 @@ REQUEST_FAULTS = {
     "substitute-capability-name": ("evidence.policy_capability,", "read_binding::read_capability_name(capability),"),
 }
 HANDOFF_FAULTS = {
+    "use-other-review-type": ("binding.requested.object_type, &binding.chain,", "binding.requested.id, &binding.chain,"),
+    "replace-review-subjects": ("&binding.aliases, &binding.review_subjects,", "&binding.aliases, &binding.chain,"),
+    "replace-ancestor-chain": ("binding.requested.object_type, &binding.chain,", "binding.requested.object_type, &binding.review_subjects,"),
     "reuse-population-for-values": ("&binding.values_binding, ReadCapability::Values", "&binding.population_binding, ReadCapability::Values"),
     "ignore-bound-population": ("row_population && request_binding_matches(binding, &binding.population_binding, ReadCapability::Population)", "row_population"),
     "ignore-bound-values": ("row_values\n            && request_binding_matches(binding, &binding.values_binding, ReadCapability::Values)", "row_values"),
@@ -85,6 +91,37 @@ CONTROLS = [
      "let expired = now >= deadline;", "let expired = now > deadline;"),
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
+    ("skip-required-compiled-labels", "information-flow", BITS, "covers_bits",
+     "required & !covered == 0", "true"),
+    ("substitute-grants-for-required-bits", "information-flow", BITS, "covers_bits",
+     "required & !covered == 0", "grants & !covered == 0"),
+    ("reject-all-compiled-labels", "feature-completeness", BITS, "covers_bits",
+     "required & !covered == 0", "false"),
+    ("drop-review-supertype", "information-flow", SUBJECTS, "model_is_a",
+     "chain_contains(chain, ancestor)", "false"),
+    ("ignore-review-interface", "information-flow", SUBJECTS, "model_is_a",
+     "alias_contains(aliases, ancestor)", "false"),
+    ("release-reviewed-record", "information-flow", SUBJECTS, "quarantined_for_subjects",
+     "return true;", "return false;"),
+    ("quarantine-every-record", "feature-completeness", SUBJECTS, "quarantined_for_subjects",
+     "\n    false", "\n    true"),
+    ("prefix-without-compartment-boundary", "information-flow", FLOW, "covers",
+     "Some(byte) => *byte == b'.',", "Some(_) => true,"),
+    ("reject-exact-compartment", "feature-completeness", FLOW, "covers",
+     "return true;", "return false;"),
+    ("discard-matching-grant", "feature-completeness", FLOW, "has_grant",
+     "return true;", "return false;"),
+    ("accept-unsatisfied-compartment", "information-flow", FLOW, "paths_flow",
+     "assert(!all_covered(required@, grants@));\n            }\n            return false;",
+     "assert(!all_covered(required@, grants@));\n            }\n            return true;"),
+    ("ignore-local-classification", "information-flow", FLOW, "flows",
+     "(!source_local || destination_local)", "true"),
+    ("ignore-classification-level", "information-flow", FLOW, "flows",
+     "source_level <= destination_level", "true"),
+    ("bypass-compartments", "information-flow", FLOW, "flows",
+     "paths_flow(required, grants)", "true"),
+    ("reject-all-flow", "feature-completeness", FLOW, "flows",
+     "paths_flow(required, grants)", "false"),
     ("alias-population-and-values", "information-flow", CALLER, "read_capability_name",
      'ReadCapability::Values => "norn.read.values"', 'ReadCapability::Values => "norn.read.population"'),
     ("accept-unspecified-scope", "information-flow", CALLER, "same_optional_text",
@@ -280,8 +317,8 @@ class Bridge(NamedTuple):
 
 BRIDGES = {
     "grid": Bridge(
-        BRIDGE, "durable->authority", (STORE, CALLER, VISIBILITY, BRIDGE),
-        "same-caller population and value requests with scoped authority and versioned snapshots to typed disclosure for arbitrary slot sequences",
+        BRIDGE, "durable->authority", (STORE, SUBJECTS, CALLER, VISIBILITY, BRIDGE),
+        "same-caller population and value requests with scoped authority, inherited review holds and versioned snapshots to typed disclosure for arbitrary slot and review subject sequences",
         {"request_binding_matches": ("exec", REQUEST_FAULTS),
          "consume_slots": ("exec", {"ignore-unfilled-slots": ("snapshot.is_complete()", "true")}),
          "read_all": ("exec", {
@@ -290,11 +327,11 @@ BRIDGES = {
             "echo-request-as-live-row": ("binding.live, binding.scope, binding.stored_scope", "binding.requested, binding.scope, binding.scope"),
         }),
          "exact_grid_observations": ("exec", HANDOFF_FAULTS)},
-        ("the slots and count describe this object and revision", "the supplied permissions and hold are current"),
+        ("the slots and count describe this object and revision", "the supplied permissions, review subjects and type hierarchy are current"),
         ("read the right object and scope from storage", "preserve classifications through recovery and migration",
-         "derive permission and quarantine facts for the actual caller", "bind the production caller to this composition")),
+         "derive permission, active review subjects and the model hierarchy for this revision", "bind the production caller to this composition")),
     "search": Bridge(
-        SEARCH_BRIDGE, "authority->derived", (STORE, CALLER, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
+        SEARCH_BRIDGE, "authority->derived", (STORE, SUBJECTS, CALLER, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
         "grid disclosure, current field evidence and authorized search eligibility for arbitrary row sequences",
         {"include_row": ("exec", SEARCH_FAULTS),
          "excluded_row_is_inert_at_every_position": ("proof", {}),

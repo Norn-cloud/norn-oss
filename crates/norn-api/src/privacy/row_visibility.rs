@@ -303,61 +303,66 @@ pub(crate) fn bind_row<V, M>(
     result matches Some(output) ==> output@ == public_rows(joined(rows@, evidence@)),
 ))]
 pub(crate) fn disclose_matching_rows<V, M>(
-    mut rows: Vec<PendingRow<V>>,
-    mut evidence: Vec<RowEvidence<M>>,
+    rows: Vec<PendingRow<V>>,
+    evidence: Vec<RowEvidence<M>>,
 ) -> Option<Vec<PublicRow<V, M>>> {
     if rows.len() != evidence.len() {
         return None;
     }
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost originals = rows@;
-        let ghost facts = evidence@;
-    }
-    let mut prepared: Vec<BoundRow<V, M>> = Vec::with_capacity(rows.len());
+    let mut remaining = rows;
+    let mut remaining_facts = evidence;
+    let mut prepared: Vec<BoundRow<V, M>> = Vec::with_capacity(remaining.len());
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            rows@.len() == evidence@.len(),
-            aligned(originals, facts) == aligned(rows@, evidence@),
-            joined(originals, facts) == joined(rows@, evidence@) + prepared@.reverse(),
-        decreases rows.len(),
+            remaining@.len() == remaining_facts@.len(),
+            aligned(rows@, evidence@) == aligned(remaining@, remaining_facts@),
+            joined(rows@, evidence@) == joined(remaining@, remaining_facts@) + prepared@.reverse(),
+        decreases remaining.len(),
     ))]
-    while !rows.is_empty() {
+    while !remaining.is_empty() {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost previous = rows@;
-            let ghost prior_evidence = evidence@;
+            let ghost previous = remaining@;
+            let ghost prior_evidence = remaining_facts@;
             let ghost suffix = prepared@;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             split_last_pair(previous, prior_evidence);
         }
-        let (values, identity, payload) = rows.pop()?;
-        let item = evidence.pop()?;
+        let (values, identity, payload) = remaining.pop()?;
+        let item = remaining_facts.pop()?;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(rows@ =~= previous.drop_last());
-            assert(evidence@ =~= prior_evidence.drop_last());
+            assert(remaining@ =~= previous.drop_last());
+            assert(remaining_facts@ =~= prior_evidence.drop_last());
             assert(previous.last() == (values, identity, payload));
             assert(prior_evidence.last() == item);
         }
-        let row = bind_row(values, identity, payload, item)?;
+        let Some(row) = bind_row(values, identity, payload, item) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(!matching_row(previous.last(), prior_evidence.last()));
+                assert(!aligned(previous, prior_evidence));
+                assert(!aligned(rows@, evidence@));
+            }
+            return None;
+        };
         prepared.push(row);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(row == bound_row(previous.last(), prior_evidence.last()));
             assert(prepared@.reverse() =~= seq![row] + suffix.reverse());
-            assert(joined(previous, prior_evidence) == joined(rows@, evidence@) + seq![row]);
+            assert(joined(previous, prior_evidence) == joined(remaining@, remaining_facts@) + seq![row]);
             assert(joined(previous, prior_evidence) + suffix.reverse()
-                =~= joined(rows@, evidence@) + prepared@.reverse());
+                =~= joined(remaining@, remaining_facts@) + prepared@.reverse());
         }
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(aligned(rows@, evidence@));
-        assert(joined(rows@, evidence@).len() == 0);
-        assert(prepared@.reverse() =~= joined(originals, facts));
+        assert(aligned(remaining@, remaining_facts@));
+        assert(joined(remaining@, remaining_facts@).len() == 0);
+        assert(prepared@.reverse() =~= joined(rows@, evidence@));
     }
     Some(disclose_reversed_rows(prepared))
 }

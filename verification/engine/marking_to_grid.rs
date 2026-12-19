@@ -4,6 +4,8 @@
 pub(crate) mod marking_evidence;
 #[path = "../../crates/norn-api/src/privacy/read_binding.rs"]
 pub(crate) mod read_binding;
+#[path = "../../crates/norn-cell/src/review_subjects.rs"]
+pub(crate) mod review_subjects;
 #[path = "../../crates/norn-api/src/privacy/row_visibility.rs"]
 pub(crate) mod row_visibility;
 
@@ -45,10 +47,19 @@ pub(crate) struct RowBinding<'a> {
     pub(crate) authz_scope: ScopeFields<'a>,
     pub(crate) population_binding: ReadGrantBinding<'a>,
     pub(crate) values_binding: ReadGrantBinding<'a>,
+    pub(crate) chain: Vec<String>,
+    pub(crate) aliases: Vec<&'a str>,
+    pub(crate) review_subjects: Vec<String>,
 }
 
 verus! {
     pub(crate) type PublicIdentity<'a> = (&'a str, &'a str, &'a str);
+
+    pub(crate) closed spec fn held_by_review(binding: RowBinding) -> bool {
+        review_subjects::any_subject_applies(
+            binding.requested.object_type@, binding.chain@, binding.aliases@, binding.review_subjects@,
+        )
+    }
 
     pub(crate) closed spec fn request_bound_spec(
         binding: RowBinding, evidence: ReadGrantBinding, capability: ReadCapability,
@@ -172,16 +183,16 @@ verus! {
     pub(crate) fn exact_grid_observations<'a, V, M>(
         binding: &RowBinding<'a>, count: usize, slots: &[(i64, bool)],
         row_population: bool, row_values: bool, source_population: bool, source_values: bool,
-        occurrence: bool, held: bool, value: V, markings: M,
+        occurrence: bool, value: V, markings: M,
     ) -> (result: Option<Disclosure<PublicIdentity<'a>, V, M>>)
         ensures result ==
             if !current(*binding, count, slots@) || !occurrence
                 || !(row_population && request_bound_spec(*binding, binding.population_binding, ReadCapability::Population))
                 || !source_population
                 || (!(row_values && request_bound_spec(*binding, binding.values_binding, ReadCapability::Values)
-                    && source_values) && held) {
+                    && source_values) && held_by_review(*binding)) {
                 None
-            } else if held {
+            } else if held_by_review(*binding) {
                 Some(Disclosure::Quarantined)
             } else if !(row_values && request_bound_spec(*binding, binding.values_binding, ReadCapability::Values)
                         && source_values) {
@@ -205,6 +216,9 @@ verus! {
             Grant::Values => true,
         };
         let identity = (binding.requested.object_type, binding.requested.id, binding.scope);
+        let held = review_subjects::quarantined_for_subjects(
+            binding.requested.object_type, &binding.chain, &binding.aliases, &binding.review_subjects,
+        );
         let evidence = read_all(binding, count, slots);
         proof {
             complete_read_iff_exact_revision_and_count(binding.requested.version, count as int, slots@);

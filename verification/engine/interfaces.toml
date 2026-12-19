@@ -94,6 +94,7 @@ commit = [
 "crates/norn-cell-wasm/src" = "ui"
 "crates/norn-cert/src" = "checker"
 "crates/norn-checker/src" = "checker"
+"crates/norn-checker/src/ifc" = "authority"
 "crates/norn-checker/src/decision" = "simulation"
 "crates/norn-checker/src/decision.rs" = "simulation"
 "crates/norn-checker/src/engine_release.rs" = "evolution"

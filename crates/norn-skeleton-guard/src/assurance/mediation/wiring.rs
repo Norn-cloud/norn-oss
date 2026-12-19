@@ -9,6 +9,7 @@ mod actor;
 mod capacity;
 mod catalog;
 mod disclosure;
+mod flow;
 mod frontier;
 mod quantity;
 mod ranks;
@@ -58,6 +59,13 @@ fn body<'ast>(file: &'ast syn::File, name: &'static str) -> Option<&'ast syn::Bl
     } else {
         None
     }
+}
+
+fn same_body(file: &syn::File, name: &'static str, expected: &str) -> bool {
+    let Some(actual) = body(file, name) else {
+        return false;
+    };
+    syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| wanted == *actual)
 }
 
 fn call_name(expr: &syn::ExprCall) -> Option<String> {
@@ -134,6 +142,7 @@ fn fail(findings: &mut Vec<Violation>, component: &str, message: &str) {
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     storage::check(root, findings)?;
     disclosure::check(root, findings)?;
+    flow::check(root, findings)?;
     search::check(root, findings)?;
     actor::check(root, findings)?;
     catalog::check(root, findings)?;

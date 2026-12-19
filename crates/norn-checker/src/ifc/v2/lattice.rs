@@ -4,7 +4,7 @@ use norn_ir::v2::integrity::{integrity_flows_to, integrity_join};
 use norn_ir::v2::label::{IntegrityLevel, LabelSet, UNTRUSTED_MARKING};
 use norn_ir::{MarkingId, MarkingIr, MarkingSeverity};
 
-use crate::ifc::ClassificationLabel;
+use crate::ifc::{ClassificationLabel, flow_core};
 
 const BIT_WIDTH: u32 = 64;
 
@@ -44,13 +44,6 @@ fn set_bits(mask: u64) -> impl Iterator<Item = u32> {
     (0..BIT_WIDTH).filter(move |bit| mask & bit_mask(*bit) != 0)
 }
 
-fn covers(parent: &str, child: &str) -> bool {
-    parent == child
-        || child
-            .strip_prefix(parent)
-            .is_some_and(|suffix| suffix.starts_with('.'))
-}
-
 impl LabelCatalog {
     #[must_use]
     pub fn new<'a>(markings: impl IntoIterator<Item = &'a MarkingIr>) -> Self {
@@ -60,8 +53,8 @@ impl LabelCatalog {
                 let entry = Entry {
                     level: severity_level(marking.severity),
                     local_only: ClassificationLabel::from_marking(marking).local_only(),
-                    integrity: if covers(UNTRUSTED_MARKING, marking.id.as_str())
-                        || covers(UNTRUSTED_MARKING, &marking.category)
+                    integrity: if flow_core::covers(UNTRUSTED_MARKING, marking.id.as_str())
+                        || flow_core::covers(UNTRUSTED_MARKING, &marking.category)
                     {
                         IntegrityLevel::Untrusted
                     } else {
@@ -89,7 +82,7 @@ impl LabelCatalog {
             .map(|parent| {
                 (0..BIT_WIDTH)
                     .zip(&by_bit)
-                    .filter(|(_, child)| covers(parent.as_str(), child.as_str()))
+                    .filter(|(_, child)| flow_core::covers(parent.as_str(), child.as_str()))
                     .fold(0, |mask, (bit, _)| mask | bit_mask(bit))
             })
             .collect();
@@ -139,10 +132,10 @@ impl LabelCatalog {
         from.level <= to.level
             && (!from.local_only || to.local_only)
             && integrity_flows_to(from.integrity, to.integrity)
-            && (from.bits & !self.cover_mask(to.bits)) == 0
+            && super::coverage_core::covers_bits(from.bits, to.bits, &self.closure)
             && from.overflow.iter().all(|child| {
                 self.ids(to)
-                    .any(|grant| covers(grant.as_str(), child.as_str()))
+                    .any(|grant| flow_core::covers(grant.as_str(), child.as_str()))
             })
     }
 
@@ -164,21 +157,13 @@ impl LabelCatalog {
         self.entries.keys()
     }
 
-    fn cover_mask(&self, bits: u64) -> u64 {
-        set_bits(bits).fold(0, |mask, bit| {
-            let closure = usize::try_from(bit)
-                .ok()
-                .and_then(|index| self.closure.get(index));
-            mask | closure.copied().unwrap_or(0)
-        })
-    }
-
     #[must_use]
     pub fn normalize(&self, label: &LabelSet) -> LabelSet {
         let ids: BTreeSet<&MarkingId> = self.ids(label).collect();
         let strictly_covered = |child: &MarkingId| {
-            ids.iter()
-                .any(|parent| *parent != child && covers(parent.as_str(), child.as_str()))
+            ids.iter().any(|parent| {
+                *parent != child && flow_core::covers(parent.as_str(), child.as_str())
+            })
         };
         let bits = set_bits(label.bits).fold(0, |mask, bit| {
             let covered = usize::try_from(bit)
@@ -254,5 +239,121 @@ mod tests {
             let back = compiled.flows_to(&joined, &left);
             assert_eq!(back, v1_left.join(&v1_right).flows_to(&v1_left));
         });
+    }
+
+    fn marking(id: &str, severity: MarkingSeverity) -> MarkingIr {
+        MarkingIr {
+            category: id.split('.').next().unwrap_or_default().to_owned(),
+            id: MarkingId(id.to_owned()),
+            label: id.to_owned(),
+            severity,
+            mask: MaskPolicy::Null {},
+        }
+    }
+
+    #[test]
+    fn dotted_hierarchy_requires_a_segment_boundary_for_unicode_ids() {
+        let parent = "資料.顧客";
+        let child = "資料.顧客.住所";
+        let sibling = "資料.顧客情報";
+        let marks = [
+            marking(parent, MarkingSeverity::Low),
+            marking(child, MarkingSeverity::Low),
+            marking(sibling, MarkingSeverity::Low),
+        ];
+        let catalog = LabelCatalog::new(&marks);
+        let label = |id: &str| catalog.label([&MarkingId(id.to_owned())]);
+
+        assert!(catalog.flows_to(&label(child).unwrap(), &label(parent).unwrap()));
+        assert!(!catalog.flows_to(&label(sibling).unwrap(), &label(parent).unwrap()));
+
+        let v1_parent = ClassificationLabel::new(
+            crate::ifc::ClassificationLevel::Low,
+            [parent.to_owned()],
+            false,
+        );
+        let v1_child = ClassificationLabel::new(
+            crate::ifc::ClassificationLevel::Low,
+            [child.to_owned()],
+            false,
+        );
+        let v1_sibling = ClassificationLabel::new(
+            crate::ifc::ClassificationLevel::Low,
+            [sibling.to_owned()],
+            false,
+        );
+        assert!(v1_child.flows_to(&v1_parent));
+        assert!(!v1_sibling.flows_to(&v1_parent));
+    }
+
+    #[test]
+    fn every_child_compartment_must_have_a_grant() {
+        let marks = [
+            marking("α.個人", MarkingSeverity::Low),
+            marking("β.医療", MarkingSeverity::Low),
+            marking("α", MarkingSeverity::Low),
+            marking("β", MarkingSeverity::Low),
+        ];
+        let catalog = LabelCatalog::new(&marks);
+        let label = |ids: &[&str]| {
+            let ids: Vec<_> = ids.iter().map(|id| MarkingId((*id).to_owned())).collect();
+            catalog.label(ids.iter())
+        };
+
+        assert!(catalog.flows_to(
+            &label(&["α.個人", "β.医療"]).unwrap(),
+            &label(&["α", "β"]).unwrap(),
+        ));
+        assert!(!catalog.flows_to(
+            &label(&["α.個人", "β.医療"]).unwrap(),
+            &label(&["α"]).unwrap(),
+        ));
+    }
+
+    #[test]
+    fn duplicate_markings_normalize_and_level_locality_and_exact_grants_are_enforced() {
+        let marks = [
+            marking("local_only.secret", MarkingSeverity::Low),
+            marking("local_only.secrets", MarkingSeverity::Low),
+        ];
+        let catalog = LabelCatalog::new(&marks);
+        let id = MarkingId("local_only.secret".to_owned());
+        let once = catalog.label([&id]).unwrap();
+        let repeated = catalog.label([&id, &id]).unwrap();
+        assert_eq!(once, repeated);
+
+        let mut high_local_grant = once.clone();
+        high_local_grant.level = 4;
+        assert!(catalog.flows_to(&once, &high_local_grant));
+        assert!(!catalog.flows_to(&high_local_grant, &once));
+
+        let mut non_local_grant = high_local_grant;
+        non_local_grant.local_only = false;
+        assert!(!catalog.flows_to(&once, &non_local_grant));
+
+        let sibling = catalog
+            .label([&MarkingId("local_only.secrets".to_owned())])
+            .unwrap();
+        assert!(!catalog.flows_to(&once, &sibling));
+    }
+
+    #[test]
+    fn hierarchy_is_preserved_across_the_compiled_mask_boundary() {
+        let marks: Vec<_> = (0..61)
+            .map(|index| marking(&format!("a{index:02}"), MarkingSeverity::Low))
+            .chain([
+                marking("m", MarkingSeverity::Low),
+                marking("m.子", MarkingSeverity::Low),
+                marking("x", MarkingSeverity::Low),
+                marking("族.親", MarkingSeverity::Low),
+                marking("族.親.子", MarkingSeverity::Low),
+            ])
+            .collect();
+        let catalog = LabelCatalog::new(&marks);
+        let label = |id: &str| catalog.label([&MarkingId(id.to_owned())]).unwrap();
+
+        assert!(catalog.flows_to(&label("m.子"), &label("m")));
+        assert!(catalog.flows_to(&label("族.親.子"), &label("族.親")));
+        assert!(!catalog.flows_to(&label("族.親.子"), &label("族.親X")));
     }
 }

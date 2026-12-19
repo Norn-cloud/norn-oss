@@ -45,6 +45,13 @@
     "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
+  "crates/norn-cell/src/review_subjects.rs": {
+    "alias_contains": "result => ensures\n    result == alias_has(aliases@, ancestor@),",
+    "chain_contains": "result => ensures\n    result == chain_has(chain@, ancestor@),",
+    "model_is_a": "result => ensures\n    result == type_is_a(chain@, aliases@, ancestor@),",
+    "proof:quarantine_is_monotone_when_adding_subject": "proof fn quarantine_is_monotone_when_adding_subject(\n        object_type: Seq<char>,\n        chain: Seq<String>,\n        aliases: Seq<&str>,\n        subjects: Seq<String>,\n        added: String,\n    )\n        ensures\n            any_subject_applies(object_type, chain, aliases, subjects)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),\n            subject_applies(object_type, chain, aliases, added@)\n                ==> any_subject_applies(object_type, chain, aliases, subjects.push(added)),",
+    "quarantined_for_subjects": "result => ensures\n    result == any_subject_applies(object_type@, chain@, aliases@, subjects@),"
+  },
   "crates/norn-cell/src/search/visibility_core.rs": {
     "decide_field": "result => ensures\n    result == field_decision(restricted, matches_current),\n    restricted ==> result == FieldDecision::Exclude,\n    !restricted && matches_current ==> result == FieldDecision::Accept,\n    !restricted && !matches_current ==> result == FieldDecision::RejectDocument,",
     "include_document": "r => ensures\n    r == permitted(access, predicate_visible, fieldwise),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    predicate_visible && access == Access::Full ==> r,\n    predicate_visible && fieldwise && access == Access::Limited ==> r,",
@@ -71,6 +78,19 @@
     "validate_rank_targets": "result => ensures\n        result.is_some() <==> valid_indexed_edges(nodes.len() as int, edges@),\n        result.is_some() ==> edge_index_matches(nodes@, result.unwrap().0@, edges@),\n        result.is_some() ==> result.unwrap().1 == valid_targets(result.unwrap().0@),\n        result.is_some() && result.unwrap().1 ==> exact_distances(result.unwrap().0@),",
     "validate_target": "result => ensures result == valid_target(targets@, target_index as int),",
     "validate_targets": "result => ensures result == valid_targets(targets@),\n    result ==> exact_distances(targets@),"
+  },
+  "crates/norn-checker/src/ifc/flow_core.rs": {
+    "covers": "result => ensures\n    result == covers_path(parent@, child@),",
+    "flows": "result => ensures\n    result == (source_level <= destination_level\n        && (!source_local || destination_local)\n        && all_covered(required@, grants@)),",
+    "has_grant": "result => ensures\n    result == granted(required@, grants@),",
+    "paths_flow": "result => ensures\n    result == all_covered(required@, grants@),",
+    "proof:combined_sources_are_both_required": "proof fn combined_sources_are_both_required(\n        left: Seq<String>, right: Seq<String>, grants: Seq<String>,\n    )\n        ensures all_covered(left.add(right), grants)\n            == (all_covered(left, grants) && all_covered(right, grants)),",
+    "proof:coverage_is_transitive": "proof fn coverage_is_transitive(\n        source: Seq<String>, intermediate: Seq<String>, destination: Seq<String>,\n    )\n        requires all_covered(source, intermediate), all_covered(intermediate, destination),\n        ensures all_covered(source, destination),",
+    "proof:covers_path_transitive": "proof fn covers_path_transitive(\n        a: Seq<char>, b: Seq<char>, c: Seq<char>,\n    )\n        requires covers_path(a, b), covers_path(b, c),\n        ensures covers_path(a, c),"
+  },
+  "crates/norn-checker/src/ifc/v2/coverage_core.rs": {
+    "covers_bits": "result => ensures\n    result == every_required_bit_covered(required, grants, closure@),",
+    "proof:cover_mask_is_exact": "proof fn cover_mask_is_exact(\n        required: u64, covered: u64, grants: u64, closure: Seq<u64>,\n    )\n        requires represents(covered, grants, closure, 64),\n        ensures (required & !covered == 0) <==> every_required_bit_covered(required, grants, closure),"
   },
   "crates/norn-checker/src/obligations/frame_core.rs": {
     "frame_preservation_holds": "r => ensures\n    #![verifier::proof_note(\"frame_preservation\")]\n    r == frame_preservation_spec(\n        law_reads_mask,\n        writer_writes_mask,\n        coverage_has_open(coverage),\n        coverage_has_matching(coverage),\n    ),",

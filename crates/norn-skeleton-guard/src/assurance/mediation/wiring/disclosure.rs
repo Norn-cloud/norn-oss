@@ -1,14 +1,7 @@
-use super::{body, fail, parse};
+use super::{body, fail, parse, same_body};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
-
-fn same_body(file: &syn::File, name: &'static str, expected: &str) -> bool {
-    let Some(actual) = body(file, name) else {
-        return false;
-    };
-    syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| wanted == *actual)
-}
 
 fn same_item(file: &syn::File, expected: &str, name: &str) -> bool {
     let Ok(expected) = syn::parse_file(expected) else {
@@ -85,11 +78,8 @@ fn held_rows(file: &syn::File) -> bool {
         r#"{
         locked_store(host, access, start, |store, reader| {
             let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
-            let classified = reader
-                .classified_records(MAIN_WORLD, &records)
-                .map_err(Refusal::host)?;
             let catalog = host.marking_catalog(reader)?;
-            let evidence = disclosed_batch(host, store, actor, &catalog, classified);
+            let evidence = disclosed_batch(host, store, actor, &catalog, &records)?;
             let pending = seen
                 .into_iter()
                 .map(|(values, row)| {
@@ -114,45 +104,85 @@ fn held_rows(file: &syn::File) -> bool {
     )
 }
 
-fn keyed_occurrences(file: &syn::File) -> bool {
+pub(super) fn keyed_occurrences(file: &syn::File) -> bool {
     same_body(
         file,
         "disclosed_batch",
         r"{
+        if records.is_empty() { return Ok(Vec::new()); }
         let scope_key = host.scope().key();
-        let authority = (!catalog.is_empty() && !checks.is_empty()).then(|| {
-            issue_authority(
-                store,
-                &scope_key,
-                actor,
-                DisclosureRole::Read,
-                actor_clearance(host, actor, catalog),
-            )
-        });
-        let governed = authority
-            .as_ref()
-            .map(|grants| store.caller_store().read(grants));
-        checks
-            .into_iter()
-            .map(|check| {
-                let record = check.record;
-                let occurrence = record.scope == scope_key
-                    && check.markings.is_some()
-                    && governed.as_ref().is_none_or(|view| {
-                        view.may_count(&record.object_type, &record.id, record.version)
-                            .unwrap_or(false)
-                    });
-                super::row_visibility::RowEvidence {
-                    object_type: record.object_type.clone(),
-                    id: record.id.clone(),
-                    scope: record.scope.clone(),
-                    version: record.version,
-                    held: check.held,
-                    occurrence,
-                    markings: check.markings,
+        let authority = issue_authority(
+            store, &scope_key, actor, DisclosureRole::Read,
+            actor_clearance(host, actor, catalog),
+        );
+        let checks = store.classified_for_read(&authority, records).map_err(Refusal::host)?;
+        Ok(checks.into_iter().map(|check| {
+            let record = check.record;
+            let occurrence = record.scope == scope_key && check.markings.is_some();
+            super::row_visibility::RowEvidence {
+                object_type: record.object_type.clone(),
+                id: record.id.clone(),
+                scope: record.scope.clone(),
+                version: record.version,
+                held: check.held,
+                occurrence,
+                markings: check.markings,
+            }
+        }).collect())
+    }",
+    )
+}
+
+fn classified_projection(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "classified_for_read",
+        r"{
+        authority.check(self, DisclosureRole::Read)?;
+        Ok(self.conn.read_snapshot(|| {
+            let reader = self.read();
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader, catalog, authority, role: DisclosureRole::Read,
+            };
+            let mut checks = projection.reader.classified_records(MAIN_WORLD, records)?;
+            for check in &mut checks {
+                if !projection.permits_identity(check)? {
+                    check.markings = None;
+                    check.held = false;
+                    check.occurrence.clear();
                 }
-            })
-            .collect()
+            }
+            Ok(checks)
+        })?)
+    }",
+    ) && same_body(
+        file,
+        "permits_identity",
+        r"{
+        let rec = check.record;
+        let Some(markings) = check.markings.as_ref() else { return Ok(false); };
+        if !self.authority.permits_scope(self.role, &rec.scope)
+            || !self.permits(check.occurrence.iter().map(String::as_str))
+            || (rec.object_type == norn_kernel::ACTION_CALL_TYPE
+                && !self.permits(markings.values().flatten().map(String::as_str)))
+        { return Ok(false); }
+        Ok(self.reader.identity_properties(&rec.object_type)?.iter()
+            .all(|f| self.permits(markings.get(f).into_iter().flatten().map(String::as_str))))
+    }",
+    ) && same_body(
+        file,
+        "project_classified",
+        r"{
+        if check.held || !self.permits_identity(check)? { return Ok(None); }
+        let rec = check.record;
+        let Some(markings) = check.markings.as_ref() else { return Ok(None); };
+        let fields = rec.values.iter().filter(|(f, _)| {
+            self.permits(markings.get(*f).into_iter().flatten().map(String::as_str))
+        }).map(|(f, v)| (f.clone(), DisclosedField(v.clone()))).collect();
+        Ok(Some(DisclosedRow {
+            object_type: rec.object_type.clone(), id: rec.id.clone(), fields,
+        }))
     }",
     )
 }
@@ -302,6 +332,13 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "withheld results must carry only identity while projected results bind identity, values and markings",
         );
     }
+    if !classified_projection(&parse(root, "crates/norn-cell/src/disclosure/mod.rs")?) {
+        fail(
+            findings,
+            "classified cell projection",
+            "scope, occurrence, identity, quarantine and field checks must use the classified record from the same snapshot",
+        );
+    }
     let project = parse(root, "crates/norn-api/src/privacy/disclosure.rs")?;
     if !queried_withheld(&project) {
         fail(
@@ -404,11 +441,8 @@ mod tests {
         assert!(row_values(&collector));
         assert!(disclosure_collector(&collector));
         for (old, new) in [
-            (
-                "classified_records(MAIN_WORLD, &records)",
-                "classified_records(MAIN_WORLD, &other)",
-            ),
-            ("actor, &catalog, classified", "other, &catalog, classified"),
+            ("actor, &catalog, &records", "actor, &catalog, &other"),
+            ("actor, &catalog, &records", "other, &catalog, &records"),
             ("id: row.id,", "id: alternate.id,"),
             ("scope: row.scope,", "scope: alternate.scope,"),
             ("version: row.version,", "version: alternate.version,"),
@@ -432,9 +466,16 @@ mod tests {
         assert!(super::keyed_occurrences(&parsed(occurrence)));
         for (old, new) in [
             ("record.scope == scope_key", "true"),
-            ("!catalog.is_empty()", "false"),
-            ("&record.id, record.version", "&other.id, other.version"),
-            ("unwrap_or(false)", "unwrap_or(true)"),
+            ("check.markings.is_some()", "true"),
+            (
+                "actor_clearance(host, actor, catalog)",
+                "actor_clearance(host, other, catalog)",
+            ),
+            (
+                "classified_for_read(&authority, records)",
+                "classified_for_read(&prior, records)",
+            ),
+            ("version: record.version", "version: prior.version"),
             ("held: check.held", "held: false"),
             ("markings: check.markings", "markings: other.markings"),
         ] {
@@ -452,6 +493,35 @@ mod tests {
         assert!(!observed_alias(&parsed(
             &source.replace("Disclosure<RowIdentity", "Disclosure<RowValues")
         )));
+    }
+
+    #[test]
+    fn projection_keeps_occurrence_and_field_checks_on_the_classified_record() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/mod.rs");
+        let matches = |s: &str| super::classified_projection(&parsed(s));
+        assert!(matches(source));
+        for (old, new) in [
+            ("authority.check(self, DisclosureRole::Read)?;", ""),
+            (
+                "classified_records(MAIN_WORLD, records)",
+                "classified_records(MAIN_WORLD, old)",
+            ),
+            ("!projection.permits_identity(check)?", "false"),
+            ("check.markings = None;", ""),
+            ("&rec.scope", "&other.scope"),
+            ("check.occurrence.iter()", "prior.occurrence.iter()"),
+            ("markings.values().flatten()", "prior.values().flatten()"),
+            (
+                "identity_properties(&rec.object_type)",
+                "identity_properties(&other.object_type)",
+            ),
+            ("check.held ||", "false ||"),
+            ("markings.get(*f)", "markings.get(another)"),
+        ] {
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "{old}");
+            assert!(!matches(&mutant), "{old}");
+        }
     }
 
     #[test]
