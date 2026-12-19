@@ -125,6 +125,7 @@ shape ReportResult
   receipt: string
   focus: string
   title: string
+  checks: ViewMetric[]
 
 style ViewDivider
   height=1 flex-shrink=0 background-color="line.hairline"
@@ -744,6 +745,8 @@ component ReviewEditor
     value: string
     editDraft: action
   state stamp = ""
+  state fileName = ""
+  state fileRef = ""
   mutation prepared as shape ReportResult
   mutation result as shape ReportResult then finish
   derive context = pin + ":" + rowKey + ":" + mode
@@ -753,6 +756,7 @@ component ReviewEditor
   derive busy = pending(prepared) or pending(result)
   derive proof = match prepared { case some(plan) => plan.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared) and !pending(prepared)
+  derive badFile = adding and match prepared { case some(plan) => plan.status == "invalid", case none => false }
   derive repeat = match prepared { case some(plan) => plan.status == "replay", case none => false }
   derive uncertain = failed(result) or match result { case some(r) => r.status == "unknown", case none => false }
   action initialize
@@ -775,6 +779,8 @@ component ReviewEditor
       case none
         edit("")
       case some(file)
+        fileRef = file.path
+        fileName = file.name
         editDraft(file.path)
         result = none
         send prepared = checkReport(pin, identity, rowKey, mode, file.path)
@@ -800,22 +806,25 @@ component ReviewEditor
           text t("Cancel")
       if adding
         column class=Well gap=12 padding=18 min-width=0
-          row align-items="center" gap=8
+          row align-items="center" gap=8 min-width=0 flex-wrap="wrap"
             image glyph("document") class=IconControl color="ink.muted" aria-hidden=true
-            text t("Upload a JSON summary") font="type.strong"
-          if recovering
-            text t("Choose the original correction file with the same revision link ID.") font="type.row"
-          else
-            text t("Include the report reference, currency, totals, receipt and a fingerprint for every page.") font="type.row" color="ink.muted"
-          if mode == "correct"
-            text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.row"
-          input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
+            text (value == "" ? t("Upload a JSON summary") : fileRef == value and fileName != "" ? fileName : t("Summary selected")) font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere" testId="summary-file-name"
+            if value != ""
+              button class=ViewLink press=edit("") disabled=busy testId="replace-summary"
+                text t("Change file")
+          if value == ""
+            if recovering
+              text t("Choose the original correction file with the same revision link ID.") font="type.row"
+            else
+              text t("Include the report reference, currency, totals, receipt and a fingerprint for every page.") font="type.row" color="ink.muted"
+            if mode == "correct"
+              text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.row"
+            input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
+            text t("JSON up to 64 KB. You’ll see a preview before anything is saved.") font="type.meta" color="ink.muted"
         if !recovering
-          text t("No rows are imported. A different person must review the summary.") font="type.row"
-        if value != "" and !busy and !ready and !failed(prepared)
+          text t("Only the summary is saved. No transactions are posted.") font="type.row"
+        if value != "" and !busy and !ready and !badFile and !failed(prepared)
           text t("Check the selected summary again before saving.") font="type.meta" color="ink.muted"
-        else if !ready and !recovering
-          text t("Check change validates the file and your permission to submit it. You can review the result before saving.") font="type.meta" color="ink.muted"
       else if recovering
         text t("Check the decision you recorded on this revision to retrieve its original receipt.") font="type.row"
       else
@@ -829,6 +838,13 @@ component ReviewEditor
             column class=Well padding=14 gap=6 testId="review-check-result"
               if plan.title != ""
                 text plan.title font="type.strong" overflow-wrap="anywhere"
+              if plan.checks.length > 0
+                column gap=10 padding="8px 0" min-width=0
+                  for check in plan.checks key=check.id
+                    row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
+                      text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
+                      text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}`
+                view class=ViewDivider
               text plan.message role="status" font="type.row" color=(ready ? "ink.primary" : "ink.rose") overflow-wrap="anywhere"
           case none
             if busy
@@ -846,6 +862,6 @@ component ReviewEditor
       if ready
         button class=PrimaryAction press=confirm disabled=busy min-height=34 testId="review-save"
           text (uncertain or repeat or recovering ? t("Recover receipt") : adding ? t("Save for review") : ask ? t("Send request") : t("Record confirmation"))
-      else
-        button class=PrimaryAction press=check disabled=(busy or ((ask or adding) and value.trim() == "")) min-height=34 testId="review-check"
+      else if !adding or (value != "" and !badFile)
+        button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) min-height=34 testId="review-check"
           text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))

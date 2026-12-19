@@ -3,15 +3,16 @@ import { installedAction, preflightAction, scopedPath } from "./installed.ts"
 import { installedViews, installedReport } from "./installed-views.ts"
 import { caseView, openCase, decideCase, correctCase, sameValue, reportDuties, reviewPermissions } from "./review-binding.ts"
 import { parseReport, reportInputMessage, storedEvidence, storedPageTotals, type ParsedReport } from "./review-input.ts"
-import { presentViews, reportMoney, type reportRecord } from "./view-present.ts"
+import { presentViews, reportMetrics, reportMoney, type reportRecord } from "./view-present.ts"
 import { digest } from "./work-items.ts"
 
 type Send = Parameters<typeof workspace>[0]
 type Report = ReturnType<typeof reportRecord>
-type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string }
+type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string;
+  checks?:ReturnType<typeof reportMetrics> }
 
-function outcome(status:string, message:string, proof="", receipt="", focus="", title="") {
-  return { status,message,proof,receipt,focus,title }
+function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[]) {
+  return { status,message,proof,receipt,focus,title,checks }
 }
 
 function refusal(code:string) {
@@ -32,13 +33,15 @@ function intake(text:string, previous?:Report):Command {
     currency:previous.currency, report_digest:previous.report_digest,
   } : undefined)
   const currency = String(input.currency)
-  const printed = reportMoney(String(input.printed_total_minor),currency)
-  const lines = reportMoney(String(input.line_total_minor),currency)
+  const checks = reportMetrics(currency,String(input.printed_total_minor),String(input.line_total_minor))
   const other = input.repeated_printed_total_minor
-  const difference = typeof other === "number" ? " · Conflicting page total " + reportMoney(String(other),currency) : ""
-  const explanation = "Printed total " + printed + difference + " · Sum of lines " + lines + " · Repeated rows " + input.repeated_rows +
-    ". Save the summary for independent review. No transaction will be posted."
-  return { ids,input,action:previous ? correctCase : openCase,target:String(input.id),source:String(input.report_digest),
+  if (typeof other === "number") checks.push({id:"conflict",label:"Conflicting page total",
+    value:reportMoney(String(other),currency),tone:"rose"})
+  checks.push({id:"repeated",label:"Repeated rows",value:String(input.repeated_rows),tone:input.repeated_rows ? "amber" : "neutral"})
+  const explanation = input.repeated_rows || input.outstanding_signal_count
+    ? "A reviewer can request a correction. Confirmation is blocked until the evidence agrees."
+    : "The totals agree. A different person must review this summary."
+  return { ids,input,checks,action:previous ? correctCase : openCase,target:String(input.id),source:String(input.report_digest),
     version:(previous?.revision ?? 0) + 1,status:"pending",title:String(input.case_ref),explanation }
 }
 
@@ -197,8 +200,8 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
       if (result.kind === "refused") return outcome("refused",refusal(result.code))
       if (result.kind !== "ready") return outcome("unavailable","The check couldn’t finish. Try again.")
       if (retry || result.replay) return outcome("replay","This revision is already on file. Retrieve the original receipt.",
-        expected,"","",command.title)
-      return outcome("ready",command.explanation,expected,"","",command.title)
+        expected,"","",command.title,command.checks)
+      return outcome("ready",command.explanation,expected,"","",command.title,command.checks)
     }
     const result = await installedAction(scoped,action,ids,input,token)
     await confirm()

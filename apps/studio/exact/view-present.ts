@@ -128,13 +128,17 @@ export function reportRecord(row: ViewRow) {
     source:values.redacted_source_key!, receipt:values.source_receipt_ref!, evidence:values.source_evidence_key! }
 }
 
-function reportSummary(item: ReturnType<typeof reportRecord>) {
-  const money = (value:string) => reportMoney(value,item.currency)
-  const metrics = [
-    {id:"printed",label:"Printed total",value:money(item.printed),tone:"neutral"},
-    {id:"lines",label:"Sum of lines",value:money(item.lines),tone:"neutral"},
-    {id:"difference",label:"Difference",value:money(item.delta),tone:item.mismatch ? "rose" : "neutral"},
+export function reportMetrics(currency:string, printed:string, lines:string) {
+  const difference = BigInt(lines) - BigInt(printed)
+  return [
+    {id:"printed",label:"Printed total",value:reportMoney(printed,currency),tone:"neutral"},
+    {id:"lines",label:"Sum of lines",value:reportMoney(lines,currency),tone:"neutral"},
+    {id:"difference",label:"Difference",value:reportMoney(String(difference),currency),tone:difference !== 0n ? "rose" : "neutral"},
   ]
+}
+
+function reportSummary(item: ReturnType<typeof reportRecord>) {
+  const metrics = reportMetrics(item.currency,item.printed,item.lines)
   const location = (page:string,line:string) => "Page " + page + " · Line " + line
   const evidence = reviewSummary({
     title:"Submitted references",

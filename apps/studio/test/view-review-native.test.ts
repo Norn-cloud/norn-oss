@@ -169,6 +169,12 @@ test("signed V2 report review survives retry and restart, while stale actors and
     expect(attemptedWrites).toBe(0)
     const opened = await submit("synthetic-opener", "", "open", evidence("case-1", "b"))
     expect(opened.status).toBe("ready")
+    expect(opened.checks.map(entry => [entry.id,entry.value,entry.tone])).toEqual([
+      ["printed","1,440.00 USD","neutral"],["lines","2,160.00 USD","neutral"],["difference","720.00 USD","rose"],
+      ["conflict","1,410.00 USD","rose"],["repeated","1","amber"],
+    ])
+    expect(opened.message).toContain("Confirmation is blocked")
+    expect(partial.checks).toEqual([])
     expect(attemptedWrites).toBe(0)
     expect(opened.proof).toMatch(/^[a-f0-9]{64}$/)
     const proof = opened.proof!
