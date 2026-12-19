@@ -193,7 +193,24 @@ pub(super) fn compile(
     let output = match v2::compile_project(program, roots, &current_v2_options()).map_err(io)? {
         v2::Outcome::Ok(output) => output,
         v2::Outcome::Err { diagnostics } => {
-            return Ok(vec![failure(roots, &display, &json!(diagnostics))]);
+            let mut by_file: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for diagnostic in &diagnostics {
+                by_file
+                    .entry(diagnostic.source_file.as_deref())
+                    .or_default()
+                    .push(diagnostic);
+            }
+            return Ok(by_file
+                .into_iter()
+                .map(|(source, findings)| {
+                    let paths = source.as_slice();
+                    failure(
+                        if paths.is_empty() { roots } else { paths },
+                        &display,
+                        &json!(findings),
+                    )
+                })
+                .collect());
         }
     };
     let options = EnvelopeOptions {

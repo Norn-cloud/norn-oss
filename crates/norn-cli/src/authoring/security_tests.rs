@@ -105,6 +105,27 @@ fn project_layout_is_checked_before_source_and_artifact_admission() {
     });
 }
 
+fn assert_source_finding(
+    output: &super::CommandOutput,
+    code: &str,
+    suffix: &str,
+) -> serde_json::Result<()> {
+    assert_eq!(output.exit_code, 1, "{output:?}");
+    let doc: serde_json::Value = serde_json::from_str(&output.stdout)?;
+    let found = doc["failures"].as_array().is_some_and(|failures| {
+        failures.iter().any(|failure| {
+            failure["file"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(suffix))
+                && failure["diagnostics"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["code"] == code))
+        })
+    });
+    assert!(found, "expected {code} at {suffix}: {doc}");
+    Ok(())
+}
+
 #[test]
 fn project_qualified_pins_use_declared_fields_without_importing_locals() {
     crate::test_support::assert_hegel(1, |_tc| {
@@ -182,9 +203,7 @@ export const access = Norn.access(app,{id:"read",roles:["viewer"]})"#;
             (orders.replace(r#""roster.Shift""#, "Shift"), "NORN-V2-NAME"),
         ] {
             ws.write("orders/check.ts", &source)?;
-            let refused = run();
-            assert_eq!(refused.exit_code, 1, "{refused:?}");
-            assert!(refused.stdout.contains(code), "{refused:?}");
+            assert_source_finding(&run(), code, "orders/check.ts")?;
         }
         ws.write("orders/check.ts", orders)?;
         for (source, code) in [
@@ -198,9 +217,12 @@ export const access = Norn.access(app,{id:"read",roles:["viewer"]})"#;
             ),
         ] {
             ws.write("roster/shift.ts", &source)?;
-            let refused = run();
-            assert_eq!(refused.exit_code, 1, "{refused:?}");
-            assert!(refused.stdout.contains(code), "{refused:?}");
+            let expected = if code == "NORN-V2-TYPE" {
+                "orders/check.ts"
+            } else {
+                "roster/shift.ts"
+            };
+            assert_source_finding(&run(), code, expected)?;
         }
         Ok(())
     });
