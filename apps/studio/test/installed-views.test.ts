@@ -27,7 +27,8 @@ function session(...replies: unknown[]) {
   const paths: string[] = []
   const send = async (url: string, init: RequestInit) => {
     paths.push(url)
-    expect(init).toEqual({ credentials: "same-origin", cache: "no-store", redirect: "error" })
+    expect(init).toEqual({ credentials: "same-origin", cache: "no-store", redirect: "error",
+      ...(url === "/api/me" ? {headers:{"x-norn-session-projection":"1"}} : {}) })
     const reply = replies.shift()
     if (reply === undefined) throw Error("Unexpected request")
     return reply instanceof Response ? reply : Response.json(reply)
@@ -43,6 +44,23 @@ async function discover() {
   expect(page?.rows).toEqual([])
   return page!.pin
 }
+
+test("discard installed rows when the current grant revision changes or disappears", async () => {
+  const projection = (revision:string) => ({...me,sessionBinding:{revision,authMethod:"password"}})
+  const one=projection("1".repeat(64)), two=projection("2".repeat(64))
+  const [index] = await session(one,catalog(),one).read()
+  const pin = index!.pin
+  await expect(session(one,catalog(),two).read()).rejects.toThrow("Workspace changed")
+  for (const changed of [two,me]) {
+    const before = session(changed)
+    await expect(before.read(view.viewId,pin)).rejects.toThrow("Workspace changed")
+    expect(before.paths).toEqual(["/api/me"])
+    await expect(session(one,catalog(),answer,catalog(),changed).read(view.viewId,pin)).rejects.toThrow("Workspace changed")
+  }
+  for (const sessionBinding of [null,{},two.sessionBinding.revision,{...two.sessionBinding,authMethod:"invalid"},
+      {...one.sessionBinding,revision:"short"},{...one.sessionBinding,roles:["buyer"]}])
+    await expect(session({...me,sessionBinding}).read()).rejects.toThrow("Invalid account session revision")
+})
 
 test("discover without querying rows, then read one bounded, ordered and labelled snapshot", async () => {
   const pin = await discover()

@@ -4,6 +4,16 @@ import { isRecordDate, recordIntLimit, recordKeyPattern, recordTextFits } from "
 export type Mutable<T> = T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
 
 const Strict = { onExcessProperty: "error" as const }
+const SessionBinding = Schema.Struct({
+  revision:Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  authMethod:Schema.Literals(["password","magic_link","oauth"]),
+})
+export function sessionBinding(profile:Record<string,unknown>) {
+  if (!Object.hasOwn(profile,"sessionBinding")) return undefined
+  try { return decodeStrict(SessionBinding,profile.sessionBinding) }
+  catch { throw Error("Invalid account session revision") }
+}
+
 const Text = Schema.String
 const Bool = Schema.Boolean
 const Identifier = Schema.String

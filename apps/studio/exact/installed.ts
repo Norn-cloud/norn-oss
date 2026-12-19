@@ -86,7 +86,8 @@ function actionBody(action: string, ids: Record<string, string>, input: Record<s
 
 function unknownCode(code: string) {
   return code === "action.receipt_unavailable" || code === "norn.submit.unknown" ||
-    code === "transport.unreachable" || code === "transport.malformed_refusal"
+    code === "transport.unreachable" || code === "transport.malformed_refusal" ||
+    code === "host.timeout" || code === "host.unreachable"
 }
 
 function actionSnapshotRequest(action: string, body: ReturnType<typeof actionBody>) {

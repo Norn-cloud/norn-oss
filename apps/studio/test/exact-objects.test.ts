@@ -416,6 +416,12 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
   const malformed = await installedAction(async () => new Response("Interrupted",{status:502}),
     "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
   expect(malformed).toEqual({kind:"unknown",code:"transport.malformed_refusal"})
+  for (const [status,code] of [[504,"host.timeout"],[502,"host.unreachable"]] as const) {
+    const late = await installedAction(async path => path.endsWith("/preflight") ? Response.json({ok:true}) :
+      Response.json({format:"norn/refusal@2",code,retryable:false},{status}),
+      "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+    expect(late).toEqual({kind:"unknown",code})
+  }
   const unknown = await openDrawer(async () => Response.json({ code: "internal.detail" }, { status: 409 }), "X", "USD")
   expect(unknown).toEqual({ status: "refused" })
   const unavailable = await openDrawer(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }), "X", "USD")

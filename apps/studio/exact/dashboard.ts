@@ -1,7 +1,8 @@
 import { readDocument, member } from "../src/lib/exact.ts"
+import { sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string }
+type Scope = { org: string; env: string; user: string; role: string; revision?: string }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -113,9 +114,11 @@ export async function workspace(send: Transport, expected: string) {
     return response.text()
   }
   async function scope(): Promise<Scope> {
-    const me: unknown = JSON.parse(await request("/api/me"))
+    const me: unknown = JSON.parse(await request("/api/me",{headers:{"x-norn-session-projection":"1"}}))
     if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
-    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role) }
+    const binding = sessionBinding(me)
+    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+      ...(binding ? {revision:binding.revision} : {}) }
   }
   const active = await scope()
   const pin = JSON.stringify(active)

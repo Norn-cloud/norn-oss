@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto"
+import { sessionBinding } from "../exact/studio-schema.ts"
 
 export type StudioSession = {
   user: { id: string; name: string; email: string }
@@ -63,12 +64,10 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     const environmentId = me.environmentId === null ? null : text(me.environmentId)
     if (!organization && environmentId) throw Error("Studio workspace changed")
     const scope = mac([user.id, organization?.id, organization?.role, environmentId])
-    if (Object.hasOwn(me,"sessionBinding")) {
-      readPins.delete(key)
-      const binding = me.sessionBinding
-      if (!record(binding) || typeof binding.revision !== "string" || !/^[a-f0-9]{64}$/.test(binding.revision))
-        throw Error("Invalid account session revision")
-      const amr = authentication(binding.authMethod)
+    if (Object.hasOwn(me,"sessionBinding")) readPins.delete(key)
+    const binding = sessionBinding(me)
+    if (binding) {
+      const amr = binding.authMethod
       return { user, organization, environmentId, amr, pin: mac(["membership",binding.revision,amr,scope]) }
     }
     const known = readPins.get(key)
