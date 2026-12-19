@@ -1,4 +1,5 @@
 mod classify;
+mod count;
 mod cycle_binding;
 mod emergency_stop;
 mod prior_approval;
@@ -184,7 +185,10 @@ struct SodCollection {
     policy_sod_subjects: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
+fn collect_sod_facts(
+    set: &ExtractedSet,
+    invalid_counts: &mut Vec<(String, String)>,
+) -> SodCollection {
     let ambiguous = ambiguous_actions(set);
     let v2_creators = v2_creators::analyze_v2_creators(set, &ambiguous);
     let emergency_stops = analyze_emergency_stops(set, &ambiguous, &v2_creators);
@@ -196,6 +200,7 @@ fn collect_sod_facts(set: &ExtractedSet) -> SodCollection {
         &emergency_stops.verified_terminal_stops,
         &mut facts,
     );
+    count::emit(set, &ambiguous, &v2_creators, &mut facts, invalid_counts);
     let mut acc = SodActionAccumulators {
         subjects: BTreeMap::new(),
         create_actions: BTreeMap::new(),
@@ -539,6 +544,23 @@ fn collect_sod_policy_facts(
     policy_sod_subjects
 }
 
+fn decision_grant(set: &ExtractedSet, id: &str) -> bool {
+    prior_approval::has_explicit_execution_grant(set, id)
+        && !set
+            .policies
+            .iter()
+            .flat_map(|p| &p.separation_of_duties)
+            .any(|rule| match rule {
+                SeparationOfDutiesDecl::IndependentActor { action: other, .. }
+                | SeparationOfDutiesDecl::EmergencyStop { action: other, .. } => other == id,
+                SeparationOfDutiesDecl::PriorApproval {
+                    action: other,
+                    approval_actions,
+                    ..
+                } => other == id || approval_actions.iter().any(|a| a == id),
+            })
+}
+
 fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, tr: &str) -> bool {
     use norn_ir::v2::decision::DecisionBasis;
     let Some(decl) = v2_creators::is_pure_v2_action(action) else {
@@ -555,22 +577,7 @@ fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, 
     };
     if !crate::v2_ext::valid_decision_capability(&raw)
         || lc != "status"
-        || !prior_approval::has_explicit_execution_grant(set, &action.action_id)
-        || set
-            .policies
-            .iter()
-            .flat_map(|p| &p.separation_of_duties)
-            .any(|rule| match rule {
-                SeparationOfDutiesDecl::IndependentActor { action: id, .. }
-                | SeparationOfDutiesDecl::EmergencyStop { action: id, .. } => {
-                    id == &action.action_id
-                }
-                SeparationOfDutiesDecl::PriorApproval {
-                    action: id,
-                    approval_actions,
-                    ..
-                } => id == &action.action_id || approval_actions.contains(&action.action_id),
-            })
+        || !decision_grant(set, &action.action_id)
         || [ext, decl].into_iter().any(|part| {
             norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS
                 .iter()
@@ -607,6 +614,7 @@ fn decision_credit(set: &ExtractedSet, action: &ActionRoot, ty: &str, lc: &str, 
         return false;
     }
     match basis {
+        DecisionBasis::BeginCount | DecisionBasis::RecordCount => false,
         DecisionBasis::CompanyMandate | DecisionBasis::BranchMandate => true,
         DecisionBasis::RecordObservation => {
             state == "recorded"
@@ -761,9 +769,10 @@ fn ambiguous_actions(set: &ExtractedSet) -> BTreeSet<&str> {
 pub(super) fn run_sod_reachability(
     set: &ExtractedSet,
     eval_errors: &mut Vec<String>,
+    invalid_counts: &mut Vec<(String, String)>,
 ) -> Vec<SelfRatifiableFinding> {
     let program = sod_reachability_program();
-    let collected = collect_sod_facts(set);
+    let collected = collect_sod_facts(set, invalid_counts);
     let eval = match evaluate(
         &program,
         &collected.facts,

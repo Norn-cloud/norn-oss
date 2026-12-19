@@ -36,6 +36,52 @@ fn decision_actions_load_but_cannot_run_locally() -> Res {
 }
 
 #[test]
+fn saved_counts_defer_only_the_bound_action_to_the_server() -> Res {
+    let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let payload = &mut bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def["binding"] == "beginCount")
+        .ok_or("action")?["payload"];
+    payload["decisionBasis"] = json!("beginCount");
+    payload["countBinding"] = json!({
+        "subject":"shift","actorField":"counted_by","authority":"auth",
+        "issuerField":"issued_by","principalField":"principal","activeField":"status",
+        "scopeField":"site","authorityScopeField":"site"
+    });
+    let defs = Definitions::from_json(&bundle.to_string())?;
+    assert_eq!(
+        defs.actions
+            .get("treasury.begin_count")
+            .ok_or("begin")?
+            .def
+            .unsupported_wasm_clause(),
+        Some("countBinding")
+    );
+    let cell = seeded()?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let count = wasm::decide(&ctx, &msg("begin_count", "one"));
+    assert!(count.commit.is_none() && count.preflight.optimistic_preview.is_none());
+    assert_eq!(
+        count.preflight.refusal.ok_or("local refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+    let other = wasm::decide(&ctx, &msg("reconcile_count", "two"));
+    assert!(other.preflight.can_run && other.commit.is_some());
+    Ok(())
+}
+
+#[test]
 fn named_writes_need_the_server_catalog_before_preview_or_commit() -> Res {
     let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
     let mut bundle: Value = from_str(&definitions)?;

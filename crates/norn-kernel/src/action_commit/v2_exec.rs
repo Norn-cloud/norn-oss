@@ -292,6 +292,9 @@ where
         &written_props,
         &ids,
     )?;
+    if has_series && decl.decision_basis.is_some() {
+        return Err(invalid("decisionBasis"));
+    }
     let gate = Gate::new(call, authorizer, decl);
     let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
@@ -466,22 +469,35 @@ where
         .any(|alloc| alloc.binding == trigger_row.name);
     let fixed_trigger = (!trigger_generated).then(|| trigger_row.key.clone());
     if let Some(basis) = decl.decision_basis {
-        if clauses.has_confidential_disallowed_effects() || has_series {
+        if clauses.has_confidential_disallowed_effects() && !basis.is_count() {
             return Err(invalid("decisionBasis"));
         }
-        record.principal_inputs = Some(
-            mandate::evidence(basis, decl, call, &bound, today)
-                .ok_or_else(|| denied(String::new()))?,
-        );
+        if basis.is_count() {
+            if !clauses.count_effects_are_bounded(basis, decl) {
+                return Err(denied(String::new()));
+            }
+            record.principal_inputs = Some(
+                mandate::count(basis, decl, call, &bound).ok_or_else(|| denied(String::new()))?,
+            );
+        } else {
+            if decl.count_binding.is_some() {
+                return Err(invalid("countBinding"));
+            }
+            record.principal_inputs = Some(
+                mandate::evidence(basis, decl, call, &bound, today)
+                    .ok_or_else(|| denied(String::new()))?,
+            );
+        }
+    } else if decl.count_binding.is_some() {
+        return Err(invalid("countBinding"));
     }
     let authorize = |record: &ActionCallRecord| {
-        if decl
-            .decision_basis
-            .is_some_and(|basis| basis != norn_ir::v2::decision::DecisionBasis::RecordObservation)
-            && !record
-                .principal_inputs
-                .as_ref()
-                .is_some_and(|inputs| authorizer.verifies_mandate(&call.actor, &inputs.values))
+        if decl.decision_basis.is_some_and(|basis| {
+            !basis.is_count() && basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
+        }) && !record
+            .principal_inputs
+            .as_ref()
+            .is_some_and(|inputs| authorizer.verifies_mandate(&call.actor, &inputs.values))
         {
             return Err(String::new());
         }
@@ -517,6 +533,11 @@ where
         }
         recorded
     };
+    if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
+        && mandate::count_status(basis, decl, &bound).is_none()
+    {
+        return Err(denied(String::new()));
+    }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
     let writers: BTreeMap<&str, usize> = decl
         .writes
@@ -625,6 +646,13 @@ where
             && crate::naming_series::type_series(catalog, &row.key.object_type).is_some()
     }) {
         return Err(invalid("$owned_rows"));
+    }
+    if decl
+        .decision_basis
+        .is_some_and(norn_ir::v2::decision::DecisionBasis::is_count)
+        && !owned.rows.is_empty()
+    {
+        return Err(denied(String::new()));
     }
     if let Some(l_out) = outcome_label {
         confidential::check_runtime_effects(
@@ -754,6 +782,10 @@ where
                 .or_default()
                 .insert(write.property.as_str().to_owned(), value);
         }
+        if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count()) {
+            mandate::count_writes(basis, decl, &changed, &call.actor)
+                .ok_or_else(|| denied(String::new()))?;
+        }
         if let Some(receipt) = &accepted {
             let row = changed.entry(receipt.binding.clone()).or_default();
             if receipt
@@ -829,6 +861,11 @@ where
             !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str()))
         });
         link_writes.extend(std::mem::take(&mut staged.links));
+        if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
+            && mandate::count_links(basis, decl, &bound, &link_writes).is_none()
+        {
+            return Err(denied(String::new()));
+        }
         owned.stage(
             catalog,
             (policy, call, gate),

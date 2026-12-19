@@ -59,6 +59,45 @@ fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
 }
 
 #[test]
+fn live_count_pins_scopes_and_records_once() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v2/count_recording.scenario.json");
+    let run = execute_test(&args_for(vec![path]));
+    assert_eq!(run.exit_code, 0, "{run:?}");
+}
+
+#[test]
+fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<(), Box<dyn Error>>
+{
+    let ws = TempWorkspace::new("count-grant")?;
+    let source = include_str!("../../tests/fixtures/v2/count_recording.ts").replace(
+        "Norn.refuseIf(ctx.input.principal === ctx.actor.id, invalid)",
+        "Norn.refuseIf(E.len(ctx.input.principal) === 0, invalid)",
+    );
+    ws.write("survey.ts", &source)?;
+    let owner = json!({"userId":"owner","roles":["owner","registrar","lead"]});
+    let action = |id: &str, ids: Value, input: Value, expect: Value| {
+        json!({"op":"action","actionId":format!("survey.{id}"),"idempotencyKey":id,
+            "actor":owner,"input":{"ids":ids,"input":input},"expect":expect})
+    };
+    let doc = json!({
+        "name":"self-issued authority","org":"org_demo","env":"dev",
+        "pack":{"source":"survey.ts"},"basePacks":["foundation"],
+        "steps":[
+            action("register_site", json!({"site":"north"}), json!({"code":"north","label":"North","company":"one"}), json!({"assertReceipt":true})),
+            action("grant_authority", json!({"auth":"one"}), json!({"principal":"owner","site":"north","company":"one"}), json!({"assertReceipt":true})),
+            action("open_visit", json!({"site":"north","visit":"v"}), json!({"visit_ref":"ref"}), json!({"assertReceipt":true})),
+            action("begin_count", json!({"visit":"v","auth":"one"}), json!({}), json!({"refusalCode":"action.target_not_found"})),
+            {"op":"get_object","type":"survey.Visit","id":"v","actor":owner,"expect":{"version":1,"fields":{"status":"open","counted_by":""}}}
+        ]
+    });
+    let path = ws.write("self-issued.json", &doc.to_string())?;
+    let run = execute_test(&args_for(vec![path]));
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn oracle_batched_scenarios_match_isolated_cells() {
     crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

@@ -9,6 +9,7 @@ use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
+use norn_ir::v2::decision::DecisionBasis;
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet, WriteSite};
 use norn_ir::v2::ty::CoreType;
@@ -199,6 +200,58 @@ pub(super) struct Staged {
 }
 
 impl Clauses {
+    pub(super) fn count_effects_are_bounded(
+        &self,
+        basis: DecisionBasis,
+        decl: &super::rules::ActionDecl,
+    ) -> bool {
+        let Some(binding) = decl.count_binding.as_ref() else {
+            return false;
+        };
+        let producer = decl
+            .contract
+            .bindings
+            .iter()
+            .find(|row| row.mode == norn_ir::v2::claims::BindingMode::Produce);
+        let links_are_bounded = match basis {
+            DecisionBasis::BeginCount => {
+                binding.source.is_none() && self.action.link_writes.is_empty()
+            }
+            DecisionBasis::RecordCount => {
+                let Some(producer) = producer else {
+                    return false;
+                };
+                binding.source.is_some()
+                    && self.action.link_writes.len() == 1
+                    && self.action.link_writes.first().is_some_and(|link| {
+                        link.from == producer.name
+                            && link.to.as_deref() == Some(binding.subject.as_str())
+                            && link.target.is_none()
+                    })
+            }
+            DecisionBasis::CompanyMandate
+            | DecisionBasis::BranchMandate
+            | DecisionBasis::RecordObservation => return false,
+        };
+        links_are_bounded
+            && decl.review.is_none()
+            && decl.confidential_outcome.is_none()
+            && self.action.transfers.is_empty()
+            && self.action.commands.is_empty()
+            && self.action.timers.is_empty()
+            && self.action.accept_receipt.is_none()
+            && self.quantity_effects.is_empty()
+            && self.commands.is_empty()
+            && self.timers.is_empty()
+            && self.maker_checker.is_empty()
+            && self.action.system_params.keys().all(|name| {
+                matches!(
+                    name.as_str(),
+                    ACTOR_ID | NOW | TODAY | norn_ir::v2::decision::DECISION_CAPABILITY
+                )
+            })
+    }
+
     pub(super) fn has_confidential_disallowed_effects(&self) -> bool {
         !self.commands.is_empty()
             || !self.timers.is_empty()
