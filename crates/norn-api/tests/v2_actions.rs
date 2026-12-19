@@ -265,7 +265,7 @@ mod confidential_outcome {
     use norn_kernel::{
         ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
         ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, DecisionTurn, FactEvent,
-        LogicalTime, TypeCatalog, World, commit_action,
+        LogicalTime, Refusable, TypeCatalog, World, commit_action,
     };
     use serde_json::{Value, json};
 
@@ -581,6 +581,18 @@ mod confidential_outcome {
     }
 
     fn count_action(f: &mut CountFixture, amount: Option<&str>) -> Result<ActionOutcome, String> {
+        let model = f.cell.owner().model().clone();
+        let catalog = model
+            .type_catalog()
+            .with_governing_laws(model.law_artifacts());
+        count_with_catalog(f, amount, &catalog)
+    }
+
+    fn count_with_catalog(
+        f: &mut CountFixture,
+        amount: Option<&str>,
+        catalog: &TypeCatalog<'_>,
+    ) -> Result<ActionOutcome, String> {
         let (id, action, args) = if let Some(counted) = amount {
             (
                 "reconcile_count",
@@ -619,18 +631,16 @@ mod confidential_outcome {
             trace: None,
         };
         f.cell.advance_to(call.turn.now);
-        let model = f.cell.owner().model().clone();
-        let catalog = TypeCatalog::new(model.object_types());
         commit_action(
             &mut f.cell,
-            &catalog,
+            catalog,
             &call,
             &TreasuryPolicyAuthz {
                 policy: &f.policy,
                 actor_release: f.actor_release,
             },
         )
-        .map_err(|e| format!("{e:?}"))
+        .map_err(|e| e.refusal().code)
     }
 
     fn count_stage(f: &CountFixture, stage: &str) {
@@ -649,6 +659,15 @@ mod confidential_outcome {
             .object("main", "treasury.CashCount", "count-1")
             .unwrap();
         assert_eq!(count.is_some(), stage == "closed");
+        let shifts = read
+            .link_targets("main", "treasury.CashCount", "shift", "count-1", 2, 1024)
+            .unwrap()
+            .unwrap();
+        if stage == "closed" {
+            assert_eq!(shifts, ["shift-1"]);
+        } else {
+            assert!(shifts.is_empty());
+        }
     }
 
     fn assert_amount(actual: &RuntimeValue, expected: &str) {
@@ -675,20 +694,43 @@ mod confidential_outcome {
         for (policy, actor, code) in [
             (false, false, "ifc.v2.flow"),
             (false, true, "ifc.v2.flow"),
-            (true, false, "ifc.uncleared"),
+            (true, false, "ifc.v2.uncleared"),
         ] {
             let mut f = counting(policy, actor);
             let refused = count_action(&mut f, Some("1000.01")).unwrap_err();
-            assert!(refused.contains(code), "{refused}");
-            if policy {
-                assert!(refused.contains("declassify"), "{refused}");
-            }
+            assert_eq!(refused, code);
             count_stage(&f, "counting");
         }
         let mut f = count_fixture(true, true);
         let refused = count_action(&mut f, Some("1000.00")).unwrap_err();
-        assert!(refused.contains("shift_not_counting"), "{refused}");
+        assert_eq!(refused, "treasury.shift_not_counting");
         count_stage(&f, "open");
+    }
+
+    #[test]
+    fn treasury_count_link_requires_lineage_bound_to_the_installed_settings() {
+        let mut f = counting(true, true);
+        let model = f.cell.owner().model().clone();
+        assert!(!model.setting_artifacts().is_empty());
+        let stripped = model
+            .type_catalog()
+            .with_governing_laws(model.law_artifacts())
+            .with_settings(&[]);
+        let refused = count_with_catalog(&mut f, Some("950.00"), &stripped).unwrap_err();
+        assert_eq!(refused, "commit.classified_link_mutation");
+        count_stage(&f, "counting");
+        let retried = count_action(&mut f, Some("950.00"));
+        assert!(
+            matches!(retried, Ok(ActionOutcome::Committed { .. })),
+            "{retried:?}"
+        );
+        count_stage(&f, "closed");
+        let replay = count_action(&mut f, Some("950.00"));
+        assert!(
+            matches!(replay, Ok(ActionOutcome::Replayed { .. })),
+            "{replay:?}"
+        );
+        count_stage(&f, "closed");
     }
 
     #[test]
@@ -706,7 +748,7 @@ mod confidential_outcome {
             let result = count_action(&mut f, Some(observed));
             if band == "major" {
                 let refused = result.unwrap_err();
-                assert!(refused.contains("variance_out_of_band"), "{refused}");
+                assert_eq!(refused, "treasury.variance_out_of_band");
                 count_stage(&f, "counting");
                 continue;
             }
