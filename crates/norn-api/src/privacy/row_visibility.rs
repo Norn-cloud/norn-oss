@@ -24,11 +24,11 @@ pub(crate) enum Presentation {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) open spec fn authority(occurrence: bool, values: bool) -> Grant {
+    pub(crate) closed spec fn authority(occurrence: bool, values: bool) -> Grant {
         if !occurrence { Grant::Hidden } else if values { Grant::Values } else { Grant::Population }
     }
 
-    pub(crate) open spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
+    pub(crate) closed spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
         match outcome {
             Presentation::Omit => !evidence || grant == Grant::Hidden
                 || (grant == Grant::Population && held),
@@ -37,6 +37,19 @@ verus! {
             Presentation::Project => evidence && !held && grant == Grant::Values,
         }
     }
+
+    #[verifier::verify]
+    pub(crate) proof fn observable_cases(
+        occurrence: bool, values: bool, evidence: bool, held: bool, result: Presentation,
+    )
+        ensures permits(authority(occurrence, values), evidence, held, result) <==>
+            match result {
+                Presentation::Omit => !evidence || !occurrence || (!values && held),
+                Presentation::CountQuarantine => evidence && occurrence && values && held,
+                Presentation::Withhold => evidence && occurrence && !values && !held,
+                Presentation::Project => evidence && occurrence && values && !held,
+            },
+    {}
 
     #[verifier::verify]
     proof fn hidden_presence_has_one_observation(

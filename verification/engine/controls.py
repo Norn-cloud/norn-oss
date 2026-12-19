@@ -98,10 +98,11 @@ def bridge_material():
     source = (ROOT / BRIDGE).read_text()
     inputs = {path: sha((ROOT / path).read_bytes()) for path in (STORE, VISIBILITY, BRIDGE)}
     mutants = {}
+    implementation, boundary, contract = source.partition("spec fn current(")
     for name, (old, new) in HANDOFF_FAULTS.items():
-        if source.count(old) != 1 or source.index(old) > source.index("spec fn current("):
+        if not boundary or implementation.count(old) != 1:
             raise ValueError(f"{name}: missing or ambiguous handoff control")
-        mutants[name] = source.replace(old, new)
+        mutants[name] = implementation.replace(old, new) + boundary + contract
     return {
         "link": "durable->authority",
         "theorem": "exact_grid_observations",

@@ -314,12 +314,8 @@ fn missing_snapshot_for_new_marked_version_fails_closed() {
     );
 }
 
-#[test]
-fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("cell.sqlite");
-    let m = contact_model("email", &[]);
-    let mut store = open(&path, &m);
+fn create_legacy_contact(path: &Path, m: &Model) {
+    let mut store = open(path, m);
     store.bind("scope", SCOPE).expect("scope");
     write(
         &mut store,
@@ -328,12 +324,19 @@ fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
     );
     drop(store);
 
-    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    let eng = NativeEngine::open(path, StoreOptions::default()).expect("eng");
     eng.execute_batch(
         "UPDATE _norn_meta SET value = 'norn.cell.store/8' WHERE key = 'format'; DELETE FROM _norn_meta WHERE key = 'marking_snapshot_adopted_through'; DELETE FROM _norn_marking_snapshot;",
     )
     .expect("legacy representation");
-    drop(eng);
+}
+
+#[test]
+fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[]);
+    create_legacy_contact(&path, &m);
 
     let mut adopted = open(&path, &m);
     assert_eq!(
@@ -373,6 +376,57 @@ fn legacy_sparse_store_is_adopted_once_and_missing_cutoff_is_rejected() {
     .expect("set cutoff past clock");
     drop(eng);
     assert!(HostStore::open(&path, m, StoreOptions::default()).is_err());
+}
+
+#[test]
+fn legacy_sparse_fact_after_adoption_cutoff_is_not_adopted() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[]);
+    create_legacy_contact(&path, &m);
+
+    let adopted = open(&path, &m);
+    assert_eq!(
+        eff(&adopted, CONTACT_TYPE, "contact", None)["email"],
+        Vec::<String>::new()
+    );
+    drop(adopted);
+
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
+    eng.execute(
+        "UPDATE _norn_meta SET value = '0' WHERE key = 'marking_snapshot_adopted_through'",
+        &[],
+    )
+    .expect("lower adoption cutoff");
+    eng.execute("DELETE FROM _norn_marking_snapshot", &[])
+        .expect("remove snapshots");
+    drop(eng);
+
+    let below_cutoff = open(&path, &m);
+    assert!(
+        below_cutoff
+            .read()
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[test]
+fn legacy_sparse_fact_with_marking_slots_is_not_adopted_as_unmarked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    create_legacy_contact(&path, &m);
+
+    let legacy = open(&path, &m);
+    assert!(
+        legacy
+            .read()
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("read")
+            .is_none()
+    );
 }
 
 #[test]

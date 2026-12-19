@@ -21,7 +21,7 @@ structure Certificate {State : Type u}
   positive_seed : ∀ source target, initial source → step source target → positive target
   positive_closed : ∀ source target, positive source → step source target → positive target
   unreachable_exact : ∀ state, states state →
-    unreachable state ↔ ¬ initial state ∧ ¬ positive state
+    (unreachable state ↔ ¬ initial state ∧ ¬ positive state)
 
 theorem path_target_in_states
     {State : Type u} {states : State → Prop} {step : State → State → Prop}
@@ -133,16 +133,6 @@ theorem unreachable_is_exact_complement
     (certificate : Certificate states initial terminal step) {state : State}
     (stateInGraph : states state) :
     certificate.unreachable state ↔ ¬ initial state ∧ ¬ PositivePath step initial state := by
-  constructor
-  · intro unreachable
-    have exactCut := (certificate.unreachable_exact state stateInGraph).mp unreachable
-    refine ⟨exactCut.1, ?_⟩
-    rintro ⟨root, start, path⟩
-    exact exactCut.2 (path_enters_positive certificate.positive_seed certificate.positive_closed start path)
-  · intro complement
-    apply (certificate.unreachable_exact state stateInGraph).mpr
-    refine ⟨complement.1, ?_⟩
-    intro positive
-    exact complement.2 ((certificate_positive_is_exact certificate state).mp positive)
+  rw [certificate.unreachable_exact state stateInGraph, certificate_positive_is_exact certificate state]
 
 end Norn.Assurance.Graph

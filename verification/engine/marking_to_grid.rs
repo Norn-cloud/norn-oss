@@ -6,7 +6,7 @@ mod row_visibility;
 use marking_evidence::{
     Slot, complete_read, complete_read_iff_exact_revision_and_count, occupied, same_revision,
 };
-use row_visibility::{Presentation, authority, permits};
+use row_visibility::{Presentation, authority, observable_cases, permits};
 use vstd::prelude::*;
 
 verus! {
@@ -41,5 +41,7 @@ verus! {
                 !current(requested, stored, count, slots) || !occurrence || (!values && held),
     {
         complete_read_iff_exact_revision_and_count(requested, count as int, slots);
+        observable_cases(occurrence, values, requested > 0 && requested == stored
+            && complete_read(requested, count as int, slots), held, result);
     }
 }
