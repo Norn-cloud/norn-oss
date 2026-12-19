@@ -1,6 +1,7 @@
 mod finite;
 mod graph;
 mod program;
+mod registry;
 mod repair;
 mod report;
 

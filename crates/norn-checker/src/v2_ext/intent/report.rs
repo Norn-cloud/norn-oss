@@ -75,7 +75,7 @@ impl Graph<'_> {
     ) -> Result<Value, String> {
         let schema = self.validate_links(item)?;
         let owner = item.goal().and_then(|goal| self.scope_owner(goal));
-        let record = match item {
+        let mut record = match item {
             Intent::Goal {
                 id,
                 name,
@@ -165,6 +165,10 @@ impl Graph<'_> {
             .any(|field| !field.nullable && !values.contains_key(field.id.as_str()))
         {
             return Err(format!("missing required field of {}", item.object_type()));
+        }
+        let checked = self.catalog.evaluate(item.object_type(), values)?;
+        if let Some(fields) = record.as_object_mut() {
+            fields.insert("checkedOntologyLaws".to_owned(), json!(checked));
         }
         Ok(record)
     }
@@ -310,7 +314,7 @@ pub(crate) fn challenge(
         "intent":{
             "format":"norn/intent@1", "artifactSetSha256":pins.sha256,
             "scope":"declared_v2_row_writes_before_commit", "records":records, "issues":issues,
-            "objects":statements.objects
+            "objects":statements.objects, "standalone":graph.catalog.inventory(&graph)
         }
     }))
 }

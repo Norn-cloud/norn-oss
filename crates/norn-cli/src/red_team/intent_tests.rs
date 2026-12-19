@@ -49,6 +49,27 @@ export const inspect = Norn.action(book, {{ id: "inspect", pins: {{ voucher: Vou
     let objective = find("goals.Objective").ok_or("missing objective")?;
     assert_eq!(constraint["links"]["goal"], goal["values"]["id"]);
     assert_eq!(constraint["law"], "book.balanced");
+    assert_eq!(
+        constraint["checkedOntologyLaws"],
+        json!(["goals.Constraint.safety_non_compensatory"])
+    );
+    assert_eq!(
+        objective["checkedOntologyLaws"],
+        json!([
+            "goals.Objective.non_negative_weight",
+            "goals.Objective.valid_bounds"
+        ])
+    );
+    let registry = graph["standalone"]
+        .as_array()
+        .ok_or("missing registry inventory")?;
+    assert!(
+        registry
+            .iter()
+            .any(|entry| entry["id"] == "goals.Objective.valid_bounds"
+                && entry["rowEnforcement"] == "declared-only"
+                && entry["preservation"] == "unknown")
+    );
     assert_eq!(constraint["on"], "book.Voucher");
     assert_eq!(constraint["status"], "exhaustive-finite");
     assert_eq!(objective["links"]["goal"], constraint["links"]["goal"]);
@@ -183,6 +204,37 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
         second["intent"]["objects"][0]["writers"],
         json!(["book.create", "book.publish"])
     );
+    Ok(())
+}
+
+#[test]
+fn intent_runs_the_installed_predicate_and_requires_its_presence() -> Result<()> {
+    let artifacts = fixture_envelopes("book.ts", SOURCE)?;
+    for remove in [false, true] {
+        let mut base: Vec<Value> = serde_json::from_str(foundation_artifacts_json())?;
+        let id = "goals.Objective.valid_bounds.law";
+        if remove {
+            base.retain(|artifact| artifact["artifactId"] != id);
+        } else {
+            let item = base
+                .iter_mut()
+                .find(|artifact| artifact["artifactId"] == id)
+                .ok_or("missing predicate")?;
+            item["payload"]["response"]["expression"] = json!({"params":[],"body":{
+                "lets":[{"id":0,"op":{"kind":"const","value":{"kind":"bool","value":false}},"ty":{"kind":"bool"}}],
+                "result":0
+            }});
+        }
+        let (report, admitted) =
+            check_with_red_team(&artifacts, &json!({"base":base}).to_string())?;
+        assert!(!admitted);
+        let reason = if remove {
+            "missing installed ontology law goals.Objective.valid_bounds"
+        } else {
+            "installed ontology law goals.Objective.valid_bounds refused"
+        };
+        assert!(report.contains(reason), "{report}");
+    }
     Ok(())
 }
 

@@ -1160,7 +1160,7 @@ pub(crate) fn extensions(artifacts: &[ArtifactEnvelope]) -> Vec<(&ArtifactEnvelo
         .collect()
 }
 
-fn payload_json(artifact: &ArtifactEnvelope) -> Value {
+pub(crate) fn payload_json(artifact: &ArtifactEnvelope) -> Value {
     serde_json::to_value(artifact.payload.to_json_value()).map_or(Value::Null, exact)
 }
 

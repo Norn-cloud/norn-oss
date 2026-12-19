@@ -145,6 +145,28 @@ impl Program {
         Ok(Self { facts, reads })
     }
 
+    pub(super) fn persisted(&self, values: &serde_json::Map<String, Value>) -> Result<Row> {
+        let mut row = Row::new();
+        let mut error = None;
+        crate::v2_ext::law_flow::each_let(self.facts.admitted().program(), &mut |binding| {
+            if let Op::Read { path } = &binding.op {
+                let key = path.property.as_str();
+                let cell = values
+                    .get(key)
+                    .and_then(|value| norn_ir::RuntimeValue::from_json_text(value.to_string()).ok())
+                    .and_then(|value| norn_core::persisted::core(&binding.ty, &value));
+                if let Some(value) = cell {
+                    row.insert(key.to_owned(), value);
+                } else {
+                    error = Some(format!(
+                        "cannot resolve the installed ontology law input {key}"
+                    ));
+                }
+            }
+        });
+        error.map_or(Ok(row), Err)
+    }
+
     pub(super) fn eval(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Result<Cell> {
         let core = self.facts.admitted();
         let params = core

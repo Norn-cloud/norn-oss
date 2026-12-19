@@ -9,7 +9,7 @@ pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ArtifactEnvelope, ArtifactKind, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, PropertyTypeName};
 
 use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
@@ -17,7 +17,6 @@ use crate::{EntityArtifactSetContext, TenantLayer};
 
 use super::agreement::Solver;
 use super::evidence::EvidenceIdentity;
-use super::exact_artifact_digest;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProofReport {
@@ -165,24 +164,5 @@ pub fn prove_admitted_artifact_set(
 ) -> ProofReport {
     let mut report = ProofReport::default();
     crate::v2_ext::intent::record_proofs(artifacts, base, &mut report);
-    for artifact in artifacts {
-        if artifact.kind() != ArtifactKind::Law {
-            continue;
-        }
-        let Ok(value) = serde_json::to_value(artifact.payload.to_json_value()) else {
-            continue;
-        };
-        let Some(law_id) = value.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if let Ok(digest) = exact_artifact_digest(artifact) {
-            report.record_law_proof(
-                &artifact.artifact_id,
-                law_id,
-                LawProofStatus::Structural,
-                Some(digest),
-            );
-        }
-    }
     report
 }

@@ -24,6 +24,7 @@ pub(super) struct Graph<'a> {
     pub subjects: BTreeMap<&'a str, Subject<'a>>,
     pub declarations: BTreeMap<String, Declaration<'a>>,
     pub invalid: Vec<Invalid<'a>>,
+    pub catalog: super::registry::Registry<'a>,
     pub registry: BTreeMap<&'a str, Option<&'a Value>>,
     pub laws: BTreeMap<String, Option<&'a str>>,
     pub views: BTreeMap<&'a str, Option<&'a Value>>,
@@ -38,6 +39,7 @@ impl<'a> Graph<'a> {
         let mut graph = Self::default();
         for (index, (artifact, payload)) in pool.iter().enumerate() {
             let ext = at(payload, EXT);
+            graph.catalog.include(artifact, payload, index < start);
             if let Some(raw) = ext.get("intents") {
                 graph.declarations(artifact, raw);
             }

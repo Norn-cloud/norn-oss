@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) struct MappingFacts {
+pub(crate) struct MappingFacts {
     pub id: usize,
     pub term: usize,
     pub source: usize,
@@ -48,7 +48,7 @@ verus! {
     #![verifier::proof_note("provenance")]
     r <==> provenance(mapping),
 ))]
-pub(super) const fn valid(mapping: MappingFacts) -> bool {
+pub(crate) const fn valid(mapping: MappingFacts) -> bool {
     mapping.reviewed && mapping.confidence <= 10_000
 }
 
@@ -56,7 +56,7 @@ pub(super) const fn valid(mapping: MappingFacts) -> bool {
     #![verifier::proof_note("direct")]
     r <==> direct(prior, next),
 ))]
-pub(super) const fn valid_replacement(prior: MappingFacts, next: MappingFacts) -> bool {
+pub(crate) const fn valid_replacement(prior: MappingFacts, next: MappingFacts) -> bool {
     match (prior.successor, next.successor) {
         (Some(id), None) => {
             id == next.id

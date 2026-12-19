@@ -122,6 +122,21 @@ pub fn classify_law_honesty_with_evidence(
             reason: Some(reason),
         });
     }
+    for artifact in artifacts.iter().filter(|a| a.kind() == ArtifactKind::Law) {
+        let payload = crate::v2_ext::payload_json(artifact);
+        let law_id = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(&artifact.artifact_id);
+        entries.push(LawReceiptEntry {
+            artifact_id: artifact.artifact_id.clone(),
+            law_id: law_id.to_owned(),
+            enforcement: LawEnforcementStatus::DeclaredOnly,
+            proof: LawProofStatus::Unknown,
+            evidence_digest: None,
+            reason: Some("standalone registry law has no attached V2 commit rule".to_owned()),
+        });
+    }
     entries.sort();
     entries
 }

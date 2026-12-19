@@ -176,7 +176,7 @@ pub(crate) fn check_typed_root(
             check_decode!(PolicyRoot, "policy.validation.invalid_payload");
         }
         ArtifactPayload::BusinessPack(_) => {
-            crate::ontology::check_root(payload, artifact_id, diagnostics)
+            crate::ontology::check_root(payload, artifact_id, diagnostics);
         }
         ArtifactPayload::Setting(_) => {
             check_decode!(SettingRoot, "setting.validation.invalid_payload");
