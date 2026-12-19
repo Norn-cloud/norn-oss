@@ -83,6 +83,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
 #[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
+    tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
 }
 
@@ -98,8 +99,22 @@ impl Router {
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
         Self {
             client,
+            tenant_environments: None,
             allowed_origins,
         }
+    }
+
+    #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
+    pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str> {
+        let mut allowed = Vec::new();
+        for name in names.split(',').map(str::trim) {
+            if !scope_part(name, 64) {
+                return Err("NORN_TENANT_ENVIRONMENTS requires comma-separated environment IDs");
+            }
+            allowed.push(name.to_owned());
+        }
+        self.tenant_environments = Some(allowed);
+        Ok(self)
     }
 
     #[doc = "`pub async fn serve(self: Arc<Self>, request: Request) -> Response`"]
@@ -151,6 +166,13 @@ impl Router {
         };
         let (actor_name, actor_key, scope, limit) =
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
+        if self
+            .tenant_environments
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&scope.environment_id))
+        {
+            return json_refusal(StatusCode::FORBIDDEN, "scope.denied", "access denied");
+        }
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
                 .await
