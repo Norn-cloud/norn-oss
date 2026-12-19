@@ -37,13 +37,30 @@ component ReviewDirectory
     accent: string
     emptyLabel: string
     tid: string
+  view
+    ReviewPagedList(title=title, placeholder=placeholder, query=query, matches=matches, active=active, update=update, select=select, busy=busy, accent=accent, emptyLabel=emptyLabel, tid=tid, turnPage=select)
+
+component ReviewPagedList
+  props
+    title: string
+    placeholder: string
+    query: string
+    matches: ReviewMatches
+    active: string
+    update: action
+    select: action
+    busy: bool
+    accent: string
+    emptyLabel: string
+    tid: string
+    turnPage: action
   derive step = matches.limit
   derive count = matches.hits.length
   derive start = match first(matches.hits.filter(item => item.id == active)) { case some(hit) => hit.pageStart, case none => 0 }
   derive visible = matches.hits.slice(start, start + step)
   action turn(position: number)
     if !busy and position >= 0 and position < count
-      select(match first(matches.hits.slice(position, position + 1)) { case some(item) => item.id, case none => active })
+      turnPage(match first(matches.hits.slice(position, position + 1)) { case some(item) => item.id, case none => active })
   view
     column flex=1 min-width=0 min-height=0 gap=10
       row padding="0 6px" gap=6 align-items="center"

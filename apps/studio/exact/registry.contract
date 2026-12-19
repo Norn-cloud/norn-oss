@@ -157,6 +157,38 @@ shape Options
   items: Choice[]
   pills: bool
 
+style SegmentTrack
+  align-self="flex-start" min-width=0 max-width="100%" box-sizing="border-box" flex-shrink=0
+  padding="segment.inset" gap=2 border-radius="radius.segmentTrack" background-color="surface.well"
+  overflow-x="auto" scrollbar-width="none"
+
+style Segment
+  display="flex" align-items="center" justify-content="center" cursor="pointer"
+  border-radius="radius.segment" min-height="segment.desktop" padding="0 11px" border-width=0
+  flex-shrink=0 white-space="nowrap" color="ink.primary"
+  :focus-visible
+    outline="2px solid currentColor" outline-offset=-2
+  @media (max-width: 639px)
+    padding="0 9px" min-height="segment.compact"
+
+component PanelControl
+  props
+    options: Options
+    selected: string
+    label: string
+    pick: action
+    tid: string
+  view
+    if options.pills and options.items.length <= 6
+      row class=SegmentTrack role="tablist" aria-label=label testId=tid
+        for o in options.items key=o.id
+          button class=Segment role="tab" aria-selected=(selected == o.id) press=pick(o.id) testId=`${tid}-${o.id}`
+            background-color=(selected == o.id ? "segment.active" : "transparent")
+            box-shadow=(selected == o.id ? "shadow.control" : "none")
+            text o.label font="type.row" font-weight=(selected == o.id ? 500 : 400) color=(selected == o.id ? "ink.primary" : "ink.muted")
+    else
+      OptionControl(options=options, selected=selected, label=label, pick=pick, tid=tid)
+
 component OptionControl
   props
     options: Options
@@ -180,16 +212,12 @@ component OptionControl
     pick(id)
   view
     if options.pills and items.length <= 6
-      row role="radiogroup" aria-label=label testId=tid flex-wrap="wrap" padding=3 gap=2
-        background-color="surface.well" border-radius="radius.pill" align-self="flex-start" max-width="100%"
+      row class=SegmentTrack role="radiogroup" aria-label=label testId=tid
         for o in items key=o.id
-          button role="radio" aria-checked=(selected == o.id) press=pick(o.id) testId=`${tid}-${o.id}`
-            display="flex" align-items="center" justify-content="center" cursor="pointer"
-            border-radius="radius.pill" min-height=26 padding="0 10px" border-width=0
-            background-color=(selected == o.id ? "surface.raised" : "surface.well")
-            @media (max-width: 599px)
-              padding="0 8px" flex-grow=1 min-height=44
-            text o.label font="type.meta" font-weight=(selected == o.id ? 500 : 400) color=(selected == o.id ? "ink.primary" : "ink.muted")
+          button class=Segment role="radio" aria-checked=(selected == o.id) press=pick(o.id) testId=`${tid}-${o.id}`
+            background-color=(selected == o.id ? "segment.active" : "transparent")
+            box-shadow=(selected == o.id ? "shadow.control" : "none")
+            text o.label font="type.meta" color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
       column gap=6 max-width="100%" min-width=164 testId=tid
         button class=RailView press=toggle aria-label=label aria-expanded=expanded background-color="surface.well" height=36
@@ -378,7 +406,7 @@ component SpaceRail
   derive destinations = spaces.filter(d => d.label.toLowerCase().includes(term))
   derive quick = spaces.length <= 4 ? spaces : spaces.slice(0, 4).map(d => d.id).includes(space) ? spaces.slice(0, 4) : spaces.slice(0, 3).concat(spaces.filter(d => d.id == space))
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
-  derive shortcuts = recent.filter(item => item.owner != owner).slice(0, 3)
+  derive shortcuts = recent.filter(item => item.owner != owner and items.map(page => page.id).includes(item.id)).slice(0, 3)
   derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : item.owner == owner)
   action search(value: string)
     query = value
