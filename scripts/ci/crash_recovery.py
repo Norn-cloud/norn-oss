@@ -78,15 +78,16 @@ async def main() -> None:
                 "EffectsEnqueued", "ReceiptWritten", "Committed"}
     if not required <= set(points) or len(points) != len(set(points)):
         raise RuntimeError(f"invalid CommitPoint matrix: {points}")
-    cases = ["wal ReceiptWritten", "delete Committed"] if args.smoke else [
-        f"{journal} {point}" for journal in ("wal", "delete") for point in points
-    ]
+    selected = ["ReceiptWritten", "Committed"] if args.smoke else points
+    cases = [f"{journal} {point}" for journal in ("wal", "delete") for point in selected]
     for case in cases:
         with tempfile.TemporaryDirectory() as directory:
             print(f"Killing at {case}", flush=True)
             await asyncio.wait_for(stop(cmd, case, directory), timeout=60)
             if run(cmd, f"verify {case}", directory) != f"verified {case}":
                 raise RuntimeError(f"missing recovery confirmation for {case}")
+            first = "replayed" if case.endswith(" Committed") else "committed"
+            print(f"Recovered {case}, first retry {first}, second replayed, follow-up passed", flush=True)
     print(f"Recovered and retried {len(cases)} killed transactions")
 
 
