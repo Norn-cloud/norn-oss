@@ -16,6 +16,8 @@ pub struct Position {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProfileDiagnostic {
+    #[serde(skip)]
+    pub source_file: Option<String>,
     pub code: String,
     pub start: Position,
     pub end: Position,
@@ -158,6 +160,7 @@ pub(crate) fn format_construct(raw: &str) -> String {
 pub(crate) fn diagnostic_for_node(node: P<Node>, code: &str, message: &str) -> ProfileDiagnostic {
     let Some(sf) = get_source_file_of_node(node) else {
         return ProfileDiagnostic {
+            source_file: None,
             code: code.to_owned(),
             start: Position { line: 1, column: 1 },
             end: Position { line: 1, column: 1 },
@@ -168,6 +171,7 @@ pub(crate) fn diagnostic_for_node(node: P<Node>, code: &str, message: &str) -> P
     let start_off = node_start(sf, node);
     let end_off = node_end(node);
     ProfileDiagnostic {
+        source_file: Some(sf.file_name().to_owned()),
         code: code.to_owned(),
         start: pos_of(sf, start_off),
         end: pos_of(sf, end_off),

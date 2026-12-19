@@ -197,7 +197,7 @@ fn visit(
                 "package.json" => {
                     package_ui(&content).map_err(|error| format!("{file}: {error}"))?
                 }
-                _ => norn_authoring::project_ui_dependency(&content)
+                _ => norn_authoring::project_ui_dependency(&basename, &content)
                     .map_err(|error| format!("{file}: {error}"))?,
             };
             if let Some(dependency) = ui {

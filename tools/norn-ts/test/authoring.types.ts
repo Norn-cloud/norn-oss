@@ -118,6 +118,49 @@ type LegacyCtx = ActionCtx<{ readonly id: typeof Case.properties.id }, { readonl
 type ProducedCase = ReviseCtx["revised_case"]
 type NextLinkValue = NonNullable<WriteShape<typeof Revision>["next"]>
 
+const Census = Norn.object(pay, {
+  name: "Census",
+  properties: { person: T.text({ maxBytes: 32 }), tenant: T.text({ maxBytes: 32 }) },
+})
+const CountAuthority = Norn.object(pay, {
+  name: "CountAuthority",
+  properties: { principal: T.text({ maxBytes: 32 }), issuer: T.text({ maxBytes: 32 }), tenant: T.text({ maxBytes: 32 }) },
+  lifecycle: { states: ["active", "revoked"], initial: "active" },
+})
+const CountSubject = Norn.object(pay, {
+  name: "CountSubject",
+  properties: { subject: T.text({ maxBytes: 32 }), tenant: T.text({ maxBytes: 32 }) },
+})
+const CountSource = Norn.object(pay, {
+  name: "CountSource",
+  properties: { source: T.text({ maxBytes: 32 }), subjectRef: T.text({ maxBytes: 32 }) },
+})
+const CountResult = Norn.object(pay, { name: "CountResult", properties: { total: T.int({ lo: 0, hi: 100 }), note: T.text({ maxBytes: 16 }) } })
+const beginCount = Norn.action(pay, {
+  id: "beginCount",
+  pins: { census: Census, authority: CountAuthority },
+  decisionBasis: {
+    kind: "beginCount", subject: "census", actorField: "person", authority: "authority",
+    principalField: "principal", issuerField: "issuer", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
+  },
+  decide: () => ({}),
+})
+const recordCount = Norn.action(pay, {
+  id: "recordCount",
+  consumes: { count: CountSubject },
+  pins: { authority: CountAuthority, source: CountSource },
+  produces: { result: CountResult },
+  decisionBasis: {
+    kind: "recordCount", subject: "count", actorField: "subject", authority: "authority",
+    principalField: "principal", issuerField: "issuer", activeField: "status", scopeField: "tenant", authorityScopeField: "tenant",
+    source: { binding: "source", key: { source: "subject" }, measurementField: "total" },
+  },
+  decide: () => ({}),
+})
+type BeginCountBasis = Extract<NonNullable<(typeof beginCount)["decisionBasis"]>, { kind: "beginCount" }>
+type RecordCountBasis = Extract<NonNullable<(typeof recordCount)["decisionBasis"]>, { kind: "recordCount" }>
+type RecordedSource = Extract<RecordCountBasis, { authority: "authority" }>["source"]
+
 export type AuthoringContract = [
   Require<typeof over extends Expr<boolean> ? true : false>,
   Require<typeof band extends Expr<"high" | "low"> ? true : false>,
@@ -140,4 +183,20 @@ export type AuthoringContract = [
   Require<LegacyCtx["prior_case"] extends ObjectView<typeof Case> ? true : false>,
   Require<typeof replaceTicket extends { readonly actionId: "pay.replace_ticket" } ? true : false>,
   Require<typeof linkByName extends { readonly actionId: "pay.link_by_name" } ? true : false>,
+  Require<"census" extends BeginCountBasis["subject"] ? true : false>,
+  Require<"person" extends BeginCountBasis["actorField"] ? true : false>,
+  Require<"missing" extends BeginCountBasis["actorField"] ? false : true>,
+  Require<"issuer" extends BeginCountBasis["issuerField"] ? true : false>,
+  Require<"missing" extends RecordCountBasis["issuerField"] ? false : true>,
+  Require<"status" extends BeginCountBasis["activeField"] ? true : false>,
+  Require<"principal" extends BeginCountBasis["activeField"] ? false : true>,
+  Require<BeginCountBasis extends { source: unknown } ? false : true>,
+  Require<"count" extends RecordCountBasis["subject"] ? true : false>,
+  Require<"source" extends RecordedSource["binding"] ? true : false>,
+  Require<"authority" extends RecordedSource["binding"] ? false : true>,
+  Require<"total" extends RecordedSource["measurementField"] ? true : false>,
+  Require<"note" extends RecordedSource["measurementField"] ? false : true>,
+  Require<{ source: "subject" } extends RecordedSource["key"] ? true : false>,
+  Require<{ missing: "subject" } extends RecordedSource["key"] ? false : true>,
+  Require<{ source: "missing" } extends RecordedSource["key"] ? false : true>,
 ]

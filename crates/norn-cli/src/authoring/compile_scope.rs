@@ -28,14 +28,7 @@ pub(super) fn compile_with_budget(
     let root_dir = app_root
         .as_ref()
         .map_or(start_dir, |matched| matched.as_dir(start_dir));
-    let provenance_root = match (&app_root, boundary_root) {
-        (None, Some(boundary))
-            if boundary.is_absolute() && start_dir.display_path().starts_with(boundary) =>
-        {
-            boundary.to_path_buf()
-        }
-        _ => root_dir.display_path().to_path_buf(),
-    };
+    let provenance_root = provenance_root(start_dir, app_root.as_ref(), boundary_root);
     let (org, env) = resolve_scope(args, app_root.is_some(), root_dir, budget)?;
     validate_non_empty_scope("--org", &org)?;
     validate_non_empty_scope("--env", &env)?;
@@ -45,7 +38,7 @@ pub(super) fn compile_with_budget(
         boundary_root,
         sources: crate::authoring::CompileSourceOptions {
             allow_empty: false,
-            provenance_root: Some(&provenance_root),
+            provenance_root: &provenance_root,
         },
     };
     match target {
@@ -89,13 +82,30 @@ fn resolve_scope(
     }
 }
 
-pub(super) fn provenance_source_path(display: &str, root: Option<&Path>) -> String {
-    match root {
-        Some(root) if root.is_absolute() && Path::new(display).is_absolute() => {
-            lexical_relative(Path::new(display), root)
-        }
-        _ => display.to_owned(),
+pub(super) fn provenance_root(
+    start: &TrustedDir,
+    project: Option<&super::AppRootMatch>,
+    boundary: Option<&Path>,
+) -> PathBuf {
+    if let Some(project) = project {
+        return project.as_dir(start).display_path().to_path_buf();
     }
+    boundary
+        .filter(|root| root.is_absolute() && start.display_path().starts_with(root))
+        .unwrap_or_else(|| start.display_path())
+        .to_path_buf()
+}
+
+pub(super) fn provenance_source_path(
+    display: &str,
+    root: &Path,
+) -> Result<String, AuthoringFailure> {
+    let path = Path::new(display);
+    if path.is_absolute() && root.is_absolute() {
+        return Ok(lexical_relative(path, root));
+    }
+    let cwd = std::env::current_dir().map_err(|error| AuthoringFailure::Io(error.to_string()))?;
+    Ok(lexical_relative(&cwd.join(path), &cwd.join(root)))
 }
 
 fn lexical_relative(path: &Path, root: &Path) -> String {
