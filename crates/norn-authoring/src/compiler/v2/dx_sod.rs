@@ -272,7 +272,7 @@ fn resolve_binding(
     resource_key: &str,
     binding_key: &str,
 ) -> Result<(String, ObjectTypeName), CompileError> {
-    let bindings = registry.action_bindings.get(action).ok_or_else(|| {
+    let bindings = registry.locals.action_bindings.get(action).ok_or_else(|| {
         sod_error(
             action_node,
             format!("{action} is not a Norn.action declared above"),

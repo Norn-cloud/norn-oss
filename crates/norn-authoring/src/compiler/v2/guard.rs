@@ -238,6 +238,7 @@ fn suppressions(source: P<SourceFile>) -> Vec<ProfileDiagnostic> {
                 let start = u32::try_from(offset).unwrap_or(u32::MAX);
                 let end = u32::try_from(offset.saturating_add(directive.len())).unwrap_or(u32::MAX);
                 out.push(ProfileDiagnostic {
+                    source_file: Some(source.file_name().to_owned()),
                     code: "NORN-V2-SUPPRESS".to_owned(),
                     start: pos_of(source, start),
                     end: pos_of(source, end),

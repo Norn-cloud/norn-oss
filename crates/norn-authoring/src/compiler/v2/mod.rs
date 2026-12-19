@@ -211,8 +211,11 @@ pub fn compile_program(
     file: &str,
     options: &Options,
 ) -> Result<Outcome, AuthoringError> {
-    let source = program.source_file(file)?;
-    Ok(compile_sources(&[source], None, options))
+    let component = Component {
+        sources: vec![program.source_file(file)?],
+        exports: None,
+    };
+    Ok(compile_sources(&[component], options))
 }
 
 pub fn compile_source(
@@ -259,40 +262,74 @@ pub fn compile_program_graph(
     files: &[&str],
     options: &Options,
 ) -> Result<Outcome, AuthoringError> {
-    let mut sources = BTreeMap::new();
-    for file in files {
-        sources.insert(
-            crate::vfs::normalize_virtual_path(file)?,
-            program.source_file(file)?,
-        );
+    let group = files.iter().map(|file| (*file).to_owned()).collect();
+    compile_groups(program, &[group], options)
+}
+
+pub fn compile_project(
+    program: &AuthoringProgram,
+    files: &[&str],
+    options: &Options,
+) -> Result<Outcome, AuthoringError> {
+    if let [only] = files {
+        return compile_program(program, only, options);
     }
-    let order = match graph::order(&sources, &options.tool_root) {
-        Ok(order) => order,
-        Err(diagnostics) => return Ok(Outcome::Err { diagnostics }),
-    };
-    let exports: Exports = sources
-        .iter()
-        .map(|(path, source)| (path.clone(), graph::top_consts(*source)))
-        .collect();
-    let diagnostics = graph::duplicates(&exports);
+    compile_groups(program, &module_groups(program, files)?, options)
+}
+
+struct Component {
+    sources: Vec<P<SourceFile>>,
+    exports: Option<Exports>,
+}
+
+fn compile_groups(
+    program: &AuthoringProgram,
+    groups: &[Vec<String>],
+    options: &Options,
+) -> Result<Outcome, AuthoringError> {
+    let mut components = Vec::new();
+    let mut diagnostics = Vec::new();
+    for group in groups {
+        let mut sources = BTreeMap::new();
+        for file in group {
+            sources.insert(
+                crate::vfs::normalize_virtual_path(file)?,
+                program.source_file(file)?,
+            );
+        }
+        let order = match graph::order(&sources, &options.tool_root) {
+            Ok(order) => order,
+            Err(errors) => {
+                diagnostics.extend(errors);
+                continue;
+            }
+        };
+        let exports: Exports = sources
+            .iter()
+            .map(|(path, source)| (path.clone(), graph::top_consts(*source)))
+            .collect();
+        diagnostics.extend(graph::duplicates(&exports));
+        components.push(Component {
+            sources: order
+                .iter()
+                .filter_map(|path| sources.get(path).copied())
+                .collect(),
+            exports: Some(exports),
+        });
+    }
     if !diagnostics.is_empty() {
         return Ok(Outcome::Err { diagnostics });
     }
-    let ordered: Vec<P<SourceFile>> = order
-        .iter()
-        .filter_map(|path| sources.get(path).copied())
-        .collect();
-    Ok(compile_sources(&ordered, Some(&exports), options))
+    Ok(compile_sources(&components, options))
 }
 
-fn compile_sources(
-    sources: &[P<SourceFile>],
-    exports: Option<&Exports>,
-    options: &Options,
-) -> Outcome {
+type Declaration = (String, P<Node>, Builder);
+
+fn compile_sources(components: &[Component], options: &Options) -> Outcome {
     let limits = options.limits.clamped();
-    let mut diagnostics: Vec<ProfileDiagnostic> = sources
+    let mut diagnostics: Vec<ProfileDiagnostic> = components
         .iter()
+        .flat_map(|component| &component.sources)
         .flat_map(|source| guard::check(*source, limits))
         .collect();
     if !diagnostics.is_empty() {
@@ -304,11 +341,54 @@ fn compile_sources(
         .iter()
         .map(|(name, schema)| (name.0.clone(), schema.to_object_decl()))
         .collect();
-    for &source in sources {
-        match Scope::new(source, &options.tool_root, exports) {
-            Ok(scope) => session.file(&scope, source, exports.is_some(), &mut diagnostics),
-            Err(err) => diagnostics.push(err.into_diagnostic()),
+    let collect_schemas = components.len() > 1 || components.iter().any(|c| c.sources.len() > 1);
+    let mut pending = Vec::new();
+    let mut project_objects = BTreeMap::new();
+    for component in components {
+        let mut bodies = Vec::new();
+        for &source in &component.sources {
+            let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
+                Ok(scope) => scope,
+                Err(err) => {
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+            };
+            let declarations = definitions(&scope, source, &mut diagnostics);
+            if !collect_schemas {
+                session.lower(
+                    &scope,
+                    declarations,
+                    component.exports.is_some(),
+                    &mut diagnostics,
+                );
+                continue;
+            }
+            let (schema, body) = declarations.into_iter().partition(|(_, _, builder)| {
+                matches!(
+                    builder,
+                    Builder::Domain | Builder::Object | Builder::Setting | Builder::Refusal
+                )
+            });
+            session.lower(&scope, schema, true, &mut diagnostics);
+            bodies.push((scope, body));
         }
+        if collect_schemas {
+            project_objects.extend(std::mem::take(&mut session.registry.objects));
+            pending.push((std::mem::take(&mut session.registry.locals), bodies));
+        }
+    }
+    if !pending.is_empty() {
+        session.registry.objects = project_objects;
+        for (locals, bodies) in pending {
+            session.registry.locals = locals;
+            for (scope, body) in bodies {
+                session.lower(&scope, body, true, &mut diagnostics);
+            }
+            session.close_access(&mut diagnostics);
+        }
+    } else if diagnostics.is_empty() {
+        session.close_access(&mut diagnostics);
     }
     if diagnostics.is_empty() {
         session.close(&mut diagnostics);
@@ -326,19 +406,21 @@ struct Session {
     ids: BTreeSet<String>,
     registry: dx::Registry,
     access: Vec<(String, P<Node>)>,
+    policies: BTreeSet<String>,
+    grants: Vec<(String, P<Node>)>,
     laws: Vec<(String, String, P<Node>)>,
     lifecycles: Vec<(String, P<Node>)>,
 }
 
 impl Session {
-    fn file(
+    fn lower(
         &mut self,
         scope: &Scope,
-        source: P<SourceFile>,
+        declarations: Vec<Declaration>,
         graph: bool,
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
-        for (binding, call, builder) in definitions(scope, source, diagnostics) {
+        for (binding, call, builder) in declarations {
             let lowered = if is_domain_form(builder, call) {
                 dx::lower(
                     scope,
@@ -404,6 +486,15 @@ impl Session {
             }
             if let Payload::ActionDecl(action) = &declared.payload {
                 self.access.push((action.access.clone(), call));
+            } else if let Payload::Access(policy) = &declared.payload {
+                self.policies.insert(policy.policy_id.clone());
+                self.grants.extend(
+                    policy
+                        .grants
+                        .values()
+                        .flatten()
+                        .map(|id| (id.clone(), call)),
+                );
             } else if let Payload::Object(object) = &declared.payload
                 && object.lifecycle.is_some()
             {
@@ -429,30 +520,44 @@ impl Session {
         }
     }
 
+    fn close_access(&mut self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+        for (policy, call) in self.access.drain(..) {
+            if !self.policies.contains(&policy) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-ACCESS",
+                        format!("this action is governed by access policy {policy}, which no Norn.access of this module declares; an undeclared policy permits nothing"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+        self.policies.clear();
+        for (action, call) in self.grants.drain(..) {
+            if !self.registry.locals.action_bindings.contains_key(&action) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-ACCESS",
+                        format!("this policy grants {action}, which no Norn.action of this module declares"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+    }
+
     fn close(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
         let mut declared: BTreeMap<&str, DefinitionKind> = BTreeMap::new();
         for definition in &self.output.definitions {
-            if let Payload::Access(access) = &definition.payload {
-                declared.insert(access.policy_id.as_str(), definition.kind);
-            } else if let Payload::Object(object) = &definition.payload {
+            if let Payload::Object(object) = &definition.payload {
                 declared.insert(object.name.0.as_str(), definition.kind);
             } else if let Payload::Domain(domain) = &definition.payload {
                 declared.insert(domain.namespace.as_str(), definition.kind);
             }
         }
         let is = |id: &str, kind: DefinitionKind| declared.get(id) == Some(&kind);
-        for (policy, call) in &self.access {
-            if !is(policy, DefinitionKind::Access) {
-                diagnostics.push(
-                    CompileError::new(
-                        "NORN-V2-ACCESS",
-                        format!("this action is governed by access policy {policy}, which no Norn.access of this module declares; an undeclared policy permits nothing"),
-                        *call,
-                    )
-                    .into_diagnostic(),
-                );
-            }
-        }
         for (rule_id, object_type, call) in &self.laws {
             let owned = object_type
                 .rsplit_once('.')
@@ -512,7 +617,7 @@ fn definitions(
     scope: &Scope,
     source: P<SourceFile>,
     diagnostics: &mut Vec<ProfileDiagnostic>,
-) -> Vec<(String, P<Node>, Builder)> {
+) -> Vec<Declaration> {
     let mut out = Vec::new();
     for &stmt in source.as_node().statements() {
         let kind = stmt.kind();

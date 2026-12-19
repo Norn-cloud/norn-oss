@@ -108,7 +108,7 @@ pub(crate) struct TsCompileOptions<'a> {
     pub(crate) org: &'a str,
     pub(crate) env: &'a str,
     pub(crate) boundary_root: Option<&'a Path>,
-    pub(crate) provenance_root: Option<&'a Path>,
+    pub(crate) provenance_root: &'a Path,
 }
 
 pub(crate) enum TsCompileTarget<'a> {
@@ -637,7 +637,7 @@ pub(crate) fn compile_ts_targets_into(
     let _stage = cache::stage("ts_compile");
     for source_path in mounted.source_paths.values_mut() {
         *source_path =
-            super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
+            super::compile_scope::provenance_source_path(source_path, opts.provenance_root)?;
     }
     let cached = mounted.compile_cache(
         "ts_compile",
