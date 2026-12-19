@@ -305,6 +305,7 @@ fn candidate_units(
                 id,
                 evidence: status,
                 executable_contracts: scope.executable_names().map(str::to_owned).collect(),
+                theorem_statements: scope.theorem_names().map(str::to_owned).collect(),
                 relevance: "candidate-unproven",
             })
         })
@@ -346,12 +347,37 @@ fn explain_journey(
         .profiles
         .get(journey.profile)
         .ok_or("selected journey has no host profile")?;
-    let route = route_identity(journey.entry).unwrap_or_default();
-    let locations: Vec<String> = review
-        .surfaces
-        .dispatch_sites
-        .get(&route)
-        .map_or_else(Vec::new, |sites| sites.iter().cloned().collect());
+    let route = route_identity(journey.entry);
+    let locations: Vec<String> = if let Some(route) = &route {
+        review
+            .surfaces
+            .dispatch_sites
+            .get(route)
+            .map_or_else(Vec::new, |sites| sites.iter().cloned().collect())
+    } else if let Some(declaration) = review.surfaces.entries.get(journey.entry) {
+        if let Some(operation) = journey.entry.strip_prefix("sdk ") {
+            let path = review
+                .surfaces
+                .client
+                .iter()
+                .find_map(|(path, id)| (id == operation).then_some(path))
+                .ok_or("SDK operation has no OpenAPI route")?;
+            vec![
+                format!("{} ({path})", surfaces::OPENAPI),
+                format!("{declaration} ({path})"),
+            ]
+        } else {
+            vec![declaration.clone()]
+        }
+    } else {
+        Vec::new()
+    };
+    let evidence = match (route.is_some(), locations.is_empty()) {
+        (true, true) => "no-structural-route-dispatch-witness",
+        (true, false) => "structural-route-dispatch-witness",
+        (false, true) => "no-structural-entry-inventory-witness",
+        (false, false) => "structural-entry-inventory-witness",
+    };
     Ok(explain::JourneyView {
         revision: source.revision.clone(),
         dirty_paths: source.dirty_paths,
@@ -362,6 +388,12 @@ fn explain_journey(
             observer: journey.observer.to_owned(),
             status: journey.status,
         },
+        observer_description: review
+            .contracts
+            .observers
+            .get(journey.observer)
+            .ok_or("selected journey has no observer definition")?
+            .clone(),
         requirement: explain::Requirement {
             role: feature.role.clone(),
             when: feature.when.clone(),
@@ -375,11 +407,7 @@ fn explain_journey(
         },
         dispatch: explain::Dispatch {
             route,
-            evidence: if locations.is_empty() {
-                "no-syntactic-route-witness"
-            } else {
-                "structural-route-witness"
-            },
+            evidence,
             locations,
         },
         candidate_units: candidate_units(review, journey, run)?,
@@ -499,7 +527,11 @@ impl Report<'_> {
         )?;
         writeln!(
             out,
-            "Unknown: {} end-to-end journeys, {} unresolved dependencies",
+            "Checked end-to-end journeys {}/{}. Unresolved dependencies {}",
+            self.journeys
+                .iter()
+                .filter(|row| row.status == "checked-proof")
+                .count(),
             self.journeys.len(),
             self.unresolved.len()
         )?;

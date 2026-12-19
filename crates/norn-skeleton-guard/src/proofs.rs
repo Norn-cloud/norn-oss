@@ -324,6 +324,14 @@ pub(crate) struct Scope {
 
 impl Scope {
     pub(crate) fn executable_names(&self) -> impl Iterator<Item = &str> {
+        self.obligation_names(obligations::QueryMode::Exec)
+    }
+
+    pub(crate) fn theorem_names(&self) -> impl Iterator<Item = &str> {
+        self.obligation_names(obligations::QueryMode::Proof)
+    }
+
+    fn obligation_names(&self, mode: obligations::QueryMode) -> impl Iterator<Item = &str> {
         let items: &[obligations::Obligation] = match &self.check {
             units::Check::Verus { obligations, .. } => obligations,
             units::Check::SpockProve { .. }
@@ -332,7 +340,7 @@ impl Scope {
         };
         items
             .iter()
-            .filter(|item| item.mode == obligations::QueryMode::Exec)
+            .filter(move |item| item.mode == mode)
             .map(|item| item.function.as_str())
     }
 }
