@@ -42,6 +42,7 @@ pub mod metric_interchange;
 pub mod naming_series;
 pub mod object_types;
 pub mod obligations;
+mod ontology;
 pub mod parameter;
 pub mod partition_analysis;
 pub mod posting;
@@ -118,6 +119,10 @@ pub use metric_interchange::{
 };
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
+pub use ontology::{
+    ontology_term_is_a, validate_ontology_instance, validate_ontology_instance_in_registry,
+    validate_ontology_pack, validate_ontology_registry,
+};
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,

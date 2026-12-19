@@ -202,6 +202,13 @@ impl<'a> SetPasses<'a> {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
         early.extend(observe.run(CheckPhase::ReferenceScopes, || scope_diags.to_vec()));
+        if self.kinds.contains(&ArtifactKind::BusinessPack) {
+            early.extend(
+                crate::ontology::check_set(artifacts, base)
+                    .into_iter()
+                    .map(Diagnostic::from),
+            );
+        }
         early.extend(observe.run(CheckPhase::V2Programs, || {
             crate::v2_ext::check_scoped(artifacts, base, views)
         }));

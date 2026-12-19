@@ -1,0 +1,182 @@
+use super::{
+    PACK, REGISTRY, ontology_term_is_a, validate_ontology_instance_in_registry,
+    validate_ontology_pack, validate_ontology_registry,
+};
+use crate::{EntityArtifactSetContext, check_artifact_set};
+use norn_ir::{ArtifactEnvelope, JsonValue};
+use serde_json::{Value, json};
+
+const COMMERCE: &str =
+    include_str!("../../../../verification/ontology/packs/company-commerce-v0/pack.json");
+const QUANTITY: &str =
+    include_str!("../../../../verification/ontology/packs/quantity-units-v0/pack.json");
+const CASES: &str =
+    include_str!("../../../../verification/ontology/fixtures/registry-conformance-v0.json");
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn fixtures() -> Result<[Value; 2], Box<dyn std::error::Error>> {
+    let mut commerce: Value = serde_json::from_str(COMMERCE)?;
+    for item in commerce
+        .pointer_mut("/payload/mappings")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing mappings")?
+    {
+        *item.get_mut("reviewedBy").ok_or("review field")? = json!("principal.synthetic-reviewer");
+    }
+    Ok([commerce, serde_json::from_str(QUANTITY)?])
+}
+
+#[test]
+fn undeclared_reviews_are_gaps_in_actual_set_admission() -> TestResult {
+    let unreviewed: ArtifactEnvelope = serde_json::from_str(COMMERCE)?;
+    let quantity: ArtifactEnvelope = serde_json::from_str(QUANTITY)?;
+    let ctx = EntityArtifactSetContext {
+        base: &[],
+        registry: &std::collections::BTreeSet::new(),
+        tenant: None,
+    };
+    let findings = check_artifact_set(&[unreviewed, quantity], &ctx);
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.code == PACK && d.message.contains("review"))
+    );
+    let [commerce, units] = fixtures()?;
+    let docs: [ArtifactEnvelope; 2] = [
+        serde_json::from_value(commerce)?,
+        serde_json::from_value(units)?,
+    ];
+    let findings = check_artifact_set(&docs, &ctx);
+    assert!(findings.is_empty(), "{findings:?}");
+    let [product, mut unit] = docs;
+    unit.scope.org_id = Some("org_other".into());
+    let findings = check_artifact_set(&[product, unit], &ctx);
+    assert!(findings.iter().any(|d| d.code == REGISTRY));
+    Ok(())
+}
+
+#[test]
+fn checked_registry_resolves_only_active_members_and_closed_instances() -> TestResult {
+    let [commerce, units] = fixtures()?;
+    let payloads = [commerce, units]
+        .map(|v| serde_json::from_value::<ArtifactEnvelope>(v).map(|a| a.payload.to_json_value()));
+    let [catalog, measures] = payloads;
+    let registry = [catalog?, measures?];
+    assert!(validate_ontology_registry(&registry).is_ok());
+    let [first, second] = &registry;
+    assert!(validate_ontology_registry(std::slice::from_ref(first)).is_err());
+    assert!(validate_ontology_registry(&[second.clone(), second.clone()]).is_err());
+    let cases: Value = serde_json::from_str(CASES)?;
+    for item in cases
+        .get("membershipCases")
+        .and_then(Value::as_array)
+        .ok_or("membership cases")?
+    {
+        let term = item.get("termId").and_then(Value::as_str).ok_or("term")?;
+        let target = item
+            .get("targetTermId")
+            .and_then(Value::as_str)
+            .ok_or("target")?;
+        let expected = item
+            .get("expected")
+            .and_then(Value::as_bool)
+            .ok_or("membership")?;
+        assert_eq!(ontology_term_is_a(&registry, term, target), Ok(expected));
+    }
+    for item in cases
+        .get("instanceCases")
+        .and_then(Value::as_array)
+        .ok_or("instance cases")?
+    {
+        let mut sample = item.get("instance").ok_or("instance")?.clone();
+        let expected = item
+            .get("expected")
+            .and_then(Value::as_bool)
+            .ok_or("case")?;
+        let instance: JsonValue = serde_json::from_value(sample.clone())?;
+        assert_eq!(
+            validate_ontology_instance_in_registry(&registry, &instance).is_ok(),
+            expected,
+            "{item}"
+        );
+        assert!(
+            sample
+                .get_mut("values")
+                .and_then(Value::as_object_mut)
+                .ok_or("fields")?
+                .insert("conversionRate".to_string(), json!([2]))
+                .is_none()
+        );
+        assert!(
+            validate_ontology_instance_in_registry(&registry, &serde_json::from_value(sample)?)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mapping_and_promotion_rules_are_not_advisory() -> TestResult {
+    let [commerce, units] = fixtures()?;
+    for (doc, path, wrong) in [
+        (&commerce, "/mappings/0/confidenceBasisPoints", json!(10001)),
+        (&commerce, "/mappings/0/confidenceBasisPoints", json!(-1)),
+        (&commerce, "/mappings/0/reviewedBy", json!("unreviewed")),
+        (
+            &commerce,
+            "/mappings/0/reviewedAt",
+            json!("2026-02-31T00:00:00Z"),
+        ),
+        (&commerce, "/mappings/0/evidenceRefs", json!([])),
+        (
+            &commerce,
+            "/mappings/8/supersededByMappingId",
+            commerce
+                .pointer("/payload/mappings/8/mappingId")
+                .ok_or("prior identity")?
+                .clone(),
+        ),
+        (
+            &commerce,
+            "/mappings/8/supersededByMappingId",
+            commerce
+                .pointer("/payload/mappings/0/mappingId")
+                .ok_or("mapping identity")?
+                .clone(),
+        ),
+        (
+            &commerce,
+            "/mappings/9/termId",
+            commerce
+                .pointer("/payload/terms/0/termId")
+                .ok_or("term identity")?
+                .clone(),
+        ),
+        (
+            &commerce,
+            "/mappings/9/sourceId",
+            json!("source.schema-org"),
+        ),
+        (&commerce, "/terms/0/semanticAuthority", json!("writes")),
+        (
+            &commerce,
+            "/terms/1/parentTermId",
+            json!("norn.company.legal-entity"),
+        ),
+        (&commerce, "/sources/1/files/0/sha256", json!("mutable")),
+        (&units, "/shapes/0/closed", json!(false)),
+        (&units, "/sources/0/releaseId", json!("latest")),
+        (&units, "/mappings/0/sourceId", json!("source.ucum")),
+        (&units, "/mappings/0/relation", json!("exact_match")),
+    ] {
+        let mut payload = doc.get("payload").ok_or("pack payload")?.clone();
+        *payload
+            .pointer_mut(path)
+            .ok_or_else(|| format!("fixture drift at {path}"))? = wrong;
+        assert!(
+            validate_ontology_pack(&serde_json::from_value(payload)?).is_err(),
+            "{path}"
+        );
+    }
+    Ok(())
+}

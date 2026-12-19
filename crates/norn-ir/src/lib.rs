@@ -45,6 +45,7 @@ pub mod mapping;
 pub mod marking;
 pub mod members;
 pub mod metric;
+pub mod ontology;
 pub mod osi;
 #[allow(
     missing_docs,

@@ -31,6 +31,34 @@ verus! {
             Ok(_) => {},
         }
     }
+
+    #[verifier::verify]
+    proof fn observation_classifies_every_outcome<K, E>(
+        key: K, expected: u64, observed: Result<u64, E>,
+        result: Result<Option<Conflict<K>>, E>,
+    )
+        requires observation(key, expected, observed, result),
+        ensures
+            (result == Ok(None)) <==> (observed == Ok(expected)),
+            match observed {
+                Err(error) => result == Err(error),
+                Ok(current) => match result {
+                    Err(_) => false,
+                    Ok(None) => current == expected,
+                    Ok(Some((found_key, found_expected, found_current))) => {
+                        found_key == key && found_expected == expected
+                            && found_current == current && current != expected
+                    },
+                },
+            },
+    {
+        match observed {
+            Err(_) => {},
+            Ok(current) => {
+                if current == expected {}
+            },
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
