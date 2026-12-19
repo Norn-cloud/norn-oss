@@ -66,6 +66,7 @@ const suites = [
       { name: "Nullable expressions require handling absence.", source: 'void (E.read<Decimal | null>("row","amount") + E.dec("1.00"))' },
       { name: "Date comparisons reject numeric operands.", source: 'void E.le(E.date("2026-01-01"), E.dec("1.00"))' },
       { name: "Numeric comparisons reject dates.", source: 'void E.lt(E.int(1), E.date("2026-01-01"))' },
+      { name: "Trim requires text.", source: 'void E.trim(E.bool(true))' },
       { name: "Numeric helpers reject text.", source: 'void E.add(E.text("no"), E.dec("1.00"))' },
       { name: "Release needs a purpose.", source: 'Norn.declassify(row.total > E.dec("1.00"), "rows.amount")' },
       { name: "Release rejects a constant.", source: 'Norn.declassify(true, "rows.amount", "comparison")' },

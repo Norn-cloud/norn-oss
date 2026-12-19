@@ -44,11 +44,13 @@ export const PurchaseRequest = Norn.object(purchasing, {
 export const NotRequester = Norn.refusal(purchasing, { code: "not_requester", status: "permission" })
 export const NotDraft = Norn.refusal(purchasing, { code: "not_draft", status: "conflict" })
 export const NotSubmitted = Norn.refusal(purchasing, { code: "not_submitted", status: "conflict" })
+export const MissingSupplierCode = Norn.refusal(purchasing, { code: "missing_supplier_code" })
 export const SupplierCurrencyMismatch = Norn.refusal(purchasing, { code: "supplier_currency_mismatch" })
 
 export const CreateSupplier = Norn.action(purchasing, {
   id: "supplier_create",
   produces: { supplier: Supplier },
+  refusal: [MissingSupplierCode],
   input: {
     id: Supplier.properties.id,
     code: Supplier.properties.code,
@@ -56,6 +58,7 @@ export const CreateSupplier = Norn.action(purchasing, {
     currency: Supplier.properties.currency,
   },
   decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, MissingSupplierCode)],
     write: {
       supplier: {
         id: ctx.input.id,

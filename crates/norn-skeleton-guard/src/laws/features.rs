@@ -61,12 +61,14 @@ fn has_theorem(file: &syn::File, symbol: &str) -> bool {
             return false;
         }
         let tokens: Vec<_> = item.mac.tokens.clone().into_iter().collect();
-        tokens.split(|token| matches!(token, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)
+        tokens.split_inclusive(|token| matches!(token, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)
             || matches!(token, TokenTree::Punct(p) if p.as_char() == ';'))
             .any(|decl| {
-                !decl.iter().any(|token| matches!(token, TokenTree::Group(g)
-                    if g.delimiter() == Delimiter::Bracket
-                    && matches!(g.stream().into_iter().next(), Some(TokenTree::Ident(attr)) if attr == "cfg" || attr == "cfg_attr" || attr == "test")))
+                matches!(decl.last(), Some(TokenTree::Group(body)) if body.delimiter() == Delimiter::Brace)
+                && !decl.iter().any(|token| matches!(token, TokenTree::Group(g)
+                    if g.delimiter() == Delimiter::Bracket && g.stream().into_iter().any(|attr|
+                        matches!(attr, TokenTree::Ident(name) if name == "cfg" || name == "cfg_attr"
+                            || name == "test" || name == "external" || name == "external_body"))))
                 && decl.windows(3).any(|window| matches!(window,
                     [TokenTree::Ident(proof), TokenTree::Ident(keyword), TokenTree::Ident(name)]
                     if proof == "proof" && keyword == "fn" && name == symbol))
@@ -117,7 +119,7 @@ impl Registry<'_> {
             findings.push(violation(
                 "law-feature",
                 format!("{}: {reason}", feature.id),
-            ))
+            ));
         };
         for surface in &feature.surfaces {
             if let Some(gate) = surface.strip_prefix("gate:")
@@ -154,7 +156,7 @@ impl Registry<'_> {
         match feature.evidence_tier {
             Tier::CheckedProof if !proof => report("checked-proof needs an enrolled theorem"),
             Tier::Bounded | Tier::ExhaustiveFinite if !model => {
-                report("finite checks need an enrolled model")
+                report("finite checks need an enrolled model");
             }
             Tier::CheckedProof
             | Tier::Bounded
@@ -203,6 +205,9 @@ mod tests {
             #[cfg(verus_keep_ghost)]
             verus! {
                 #[cfg(any())] proof fn disabled() {}
+                #[verifier::external_body] proof fn unchecked() {}
+                #[verifier::external] proof fn trusted() {}
+                proof fn bodyless();
                 #[verifier::verify] proof fn enrolled<T>(value: T) {}
                 fn ordinary() { let s = "proof fn text()"; }
                 spec fn predicate() {}
@@ -214,6 +219,9 @@ mod tests {
             "hidden",
             "unrelated",
             "disabled",
+            "unchecked",
+            "trusted",
+            "bodyless",
             "ordinary",
             "text",
             "predicate",

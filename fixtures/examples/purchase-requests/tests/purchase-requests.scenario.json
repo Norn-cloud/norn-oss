@@ -6,6 +6,22 @@
     {
       "op": "action",
       "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "blank-code-denied",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "SUP-0002" },
+        "input": {
+          "id": "SUP-0002",
+          "code": "  \t  ",
+          "label": "Nile Paper Co.",
+          "currency": "EGP"
+        }
+      },
+      "expect": { "refusalCode": "purchasing.missing_supplier_code" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
       "idempotencyKey": "supplier-allowed",
       "actor": { "userId": "amira@example.test", "roles": ["member"] },
       "input": {
