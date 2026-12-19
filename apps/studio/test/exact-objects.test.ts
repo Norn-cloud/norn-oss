@@ -417,7 +417,16 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
   const malformed = await installedAction(async () => new Response("Interrupted",{status:502}),
     "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
   expect(malformed).toEqual({kind:"unknown",code:"transport.malformed_refusal"})
-  for (const [status,code] of [[504,"host.timeout"],[502,"host.unreachable"]] as const) {
+  for (const status of [408,500,502,503,504]) {
+    const paths:string[] = []
+    const separate = await installedAction(async path => {
+      paths.push(path)
+      return Response.json({format:"norn/refusal@2",code:"commit.v2.replayed",retryable:false},{status})
+    },"purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+    expect(separate.kind).toBe("unknown")
+    expect(paths).toEqual(["/v2/actions/purchasing.set_flag/preflight"])
+  }
+  for (const [status,code] of [[504,"host.timeout"],[502,"host.unreachable"],[408,"timeout"],[500,"internal"],[503,"busy"]] as const) {
     const late = await installedAction(async path => path.endsWith("/preflight") ? Response.json({ok:true}) :
       Response.json({format:"norn/refusal@2",code,retryable:false},{status}),
       "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")

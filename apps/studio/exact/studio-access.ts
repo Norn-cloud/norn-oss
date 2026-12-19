@@ -1,8 +1,10 @@
 import { choice, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
-import { workspace } from "./dashboard.ts"
-import { projectMaps, projectOntology, scopedArtifacts } from "./objects.ts"
+import { workspace, type ShellReads } from "./dashboard.ts"
+import { collection, installedObjects, projectMaps, projectOntology, scopedArtifacts } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
+export type StudioReads = Readonly<Pick<ShellReads, "flows">>
+const unsupportedReads: StudioReads = { flows: false }
 const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
 function scopedCatalog(value: unknown, org: string, env: string) {
@@ -13,7 +15,33 @@ function scopedCatalog(value: unknown, org: string, env: string) {
   return scopedArtifacts(value,org,env)
 }
 
-export async function installedStudio(send: Send, expected: string, requested: string, spaces: readonly ShellSpace[]) {
+export async function studioRecords(send: Send, name: string, expected: string, after = "", focus = "",
+  sections?: Parameters<typeof installedObjects>[5]) {
+  const denied = Error("Record read denied")
+  try {
+    const page = await installedObjects(async (path, init) => {
+      const response = await send(path,init)
+      if (response.status === 403 && path.startsWith("/api/host/v1/objects/")) {
+        await response.body?.cancel()
+        throw denied
+      }
+      return response
+    },name,expected,after,focus,sections)
+    return {page, denied:false}
+  } catch (error) {
+    if (error !== denied) throw error
+    await workspace(send,expected)
+    return {page:collection(name,[],[],[],expected,""), denied:true}
+  }
+}
+
+export async function installedStudio(
+  send: Send,
+  expected: string,
+  requested: string,
+  spaces: readonly ShellSpace[],
+  reads: StudioReads = unsupportedReads,
+) {
   if (!expected) throw Error("Missing Studio scope")
   const definition = spaces.find(space => space.id === "studio")
   if (!definition) throw Error("Missing Studio definition")
@@ -44,9 +72,12 @@ export async function installedStudio(send: Send, expected: string, requested: s
   if (definitions !== null) {
     sources.add("ontology")
     sources.add("workspaceMaps")
-    if (artifacts.some(a => (record(a.artifact) ? a.artifact : a).kind === "flow")) {
+    if (reads.flows === true) {
       const flows = await request("/api/host/v1/definitions:list?kind=flow&limit=1&" + scope.query).catch(() => null)
-      if (record(flows) && Array.isArray(flows.items) && flows.items.length === 1 && flows.items.every(item => record(item) && item.kind === "flow"))
+      if (record(flows) && Array.isArray(flows.items) && flows.items.length === 1 && flows.items.every(item =>
+          record(item) && item.kind === "flow" && typeof item.id === "string" && item.id !== "" &&
+          (item.lifecycle === "active" || item.lifecycle === "retired") && Number.isSafeInteger(item.version) &&
+          Number(item.version) > 0 && typeof item.canStart === "boolean"))
         sources.add("automationCatalog")
     }
   }

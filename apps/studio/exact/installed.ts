@@ -70,16 +70,23 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const hostedBase = "https://studio.example.invalid"
 
 function v2Transport(send: Send) {
-  return hostedTransport(hostedBase, async (target, init) => {
+  let uncertain = false
+  const client = hostedTransport(hostedBase, async (target, init) => {
     const url = new URL(target)
     if (url.origin !== hostedBase || url.search || url.hash || !init || init.method !== "POST" ||
         !/^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/preflight)?$/.test(url.pathname))
       throw Error("Invalid V2 action route")
-    return send(url.pathname, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" })
+    const response = await send(url.pathname, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" })
+    uncertain = response.status === 408 || response.status >= 500
+    return response
   })
+  return { client, uncertain: () => uncertain }
 }
 
-function actionBody(action: string, ids: Record<string, string>, input: Record<string, string | number | boolean>, idempotencyKey: string) {
+type Value = string | number | boolean | null | readonly Value[] | { readonly [name: string]: Value }
+type Input = Record<string, Value>
+
+function actionBody(action: string, ids: Record<string, string>, input: Input, idempotencyKey: string) {
   if (!/^[a-zA-Z][\w.-]*$/.test(action) || !idempotencyKey || !Object.keys(ids).length) throw Error("Invalid action binding")
   return { ids, input, idempotencyKey }
 }
@@ -98,7 +105,8 @@ function actionSnapshotRequest(action: string, body: ReturnType<typeof actionBod
 }
 
 async function checkAction(transport: ReturnType<typeof v2Transport>, action: string, body: ReturnType<typeof actionBody>) {
-  const result = await transport.preflight(action, body)
+  const result = await transport.client.preflight(action, body)
+  if (transport.uncertain()) return { kind: "unknown" as const, code: result.ok ? "host.unreachable" : result.refusal.code }
   if (result.ok) return { kind: "ready" as const, replay: false }
   if (result.refusal.code === "commit.v2.replayed") return { kind: "ready" as const, replay: true }
   if (unknownCode(result.refusal.code)) return { kind: "unknown" as const, code: result.refusal.code }
@@ -106,17 +114,18 @@ async function checkAction(transport: ReturnType<typeof v2Transport>, action: st
 }
 
 export async function preflightAction(send: Send, action: string, ids: Record<string, string>,
-  input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  input: Input, idempotencyKey: string) {
   return checkAction(v2Transport(send), action, actionBody(action, ids, input, idempotencyKey))
 }
 
 export async function installedAction(send: Send, action: string, ids: Record<string, string>,
-  input: Record<string, string | number | boolean>, idempotencyKey: string) {
+  input: Input, idempotencyKey: string) {
   const body = actionBody(action, ids, input, idempotencyKey)
   const transport = v2Transport(send)
   const check = await checkAction(transport, action, body)
   if (check.kind !== "ready") return check
-  const submitted = await transport.submit(action, body, { idempotencyKey })
+  const submitted = await transport.client.submit(action, body, { idempotencyKey })
+  if (transport.uncertain()) return { kind: "unknown" as const, code: submitted.ok ? "norn.submit.unknown" : submitted.refusal.code }
   if (!submitted.ok) {
     if (unknownCode(submitted.refusal.code)) return { kind: "unknown" as const, code: submitted.refusal.code }
     return { kind: "refused" as const, code: submitted.refusal.code }

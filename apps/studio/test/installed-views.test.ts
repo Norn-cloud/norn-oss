@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test"
+import { workspaceScope } from "../exact/dashboard.ts"
 import { installedPurchases, installedViews } from "../exact/installed-views.ts"
+import { viewPage } from "../exact/view-present.ts"
 
 const me = { user: { id: "reader" }, organization: { id: "a b", role: "member" }, environmentId: "dev" }
 const identity = JSON.stringify([me.user.id, me.organization.id])
+const scopePin = (profile: unknown = me) => JSON.stringify(workspaceScope(profile))
 const query = "?orgId=a%20b&environmentId=dev"
 const defs = "/api/host/v1/definitions" + query
 const view = {
@@ -33,7 +36,9 @@ function session(...replies: unknown[]) {
     if (reply === undefined) throw Error("Unexpected request")
     return reply instanceof Response ? reply : Response.json(reply)
   }
-  return { paths, purchases: (user = identity) => installedPurchases(send, user), read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user) }
+  return { paths, purchases: (user = identity) => installedPurchases(send, user),
+    read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user),
+    page: (id = "", pin = "", scope = scopePin()) => viewPage(send, id, pin, scope) }
 }
 
 function purchasingCatalog(from = "purchasing.Order", kind = "int") {
@@ -183,4 +188,138 @@ test("never display unprojected, oversized, malformed or differently marked resp
     await expect(data.read(view.viewId, pin)).rejects.toThrow()
     expect(data.paths).toEqual(["/api/me", defs, path])
   }
+})
+
+const scopedMe = { ...me, sessionBinding: { revision: "1".repeat(64), authMethod: "password" } }
+const scopedPin = scopePin(scopedMe)
+
+test("direct generic view pages agree with in-app navigation and isolate row keys across edits and environments", async () => {
+  const directSession = session(scopedMe, catalog(), answer, catalog(), scopedMe)
+  const [direct] = await directSession.page(view.viewId, "", scopedPin)
+  expect(directSession.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  expect(direct).toMatchObject({ id: view.viewId, version: "3", denied: false, review: false, writable: false, snapshot: "17" })
+  expect(direct?.rows).toHaveLength(1)
+  const key = direct!.rows[0]!.key
+  expect(key).toMatch(/^[a-f0-9]{64}$/)
+
+  const indexSession = session(scopedMe, catalog(), scopedMe)
+  const [index] = await indexSession.page("", "", scopedPin)
+  expect(indexSession.paths).toEqual(["/api/me", defs, "/api/me"])
+  const navSession = session(scopedMe, catalog(), answer, catalog(), scopedMe)
+  const [inApp] = await navSession.page(view.viewId, index!.pin, scopedPin)
+  expect(navSession.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  expect(direct).toEqual(inApp)
+
+  const [refreshed] = await session(scopedMe, catalog(), { ...answer, snapshotVersion: 18 }, catalog(), scopedMe)
+    .page(view.viewId, "", scopedPin)
+  expect(refreshed?.snapshot).toBe("18")
+  expect(refreshed?.rows[0]?.key).toBe(key)
+  const keys = new Set([key])
+  for (const changed of [{ ...row, amount: "12.01" }, { ...row, memo: "" }]) {
+    const [updated] = await session(scopedMe, catalog(), { ...answer, rows: [changed] }, catalog(), scopedMe)
+      .page(view.viewId, "", scopedPin)
+    expect(updated?.snapshot).toBe(direct!.snapshot)
+    expect(updated?.rows).toHaveLength(1)
+    expect(keys.has(updated!.rows[0]!.key)).toBe(false)
+    keys.add(updated!.rows[0]!.key)
+  }
+
+  const prodMe = { ...scopedMe, environmentId: "prod" }
+  const prodPin = scopePin(prodMe)
+  const prodQuery = "?orgId=a%20b&environmentId=prod"
+  const prodDefs = "/api/host/v1/definitions" + prodQuery
+  const prodPath = "/api/host/v1/views/" + view.viewId + prodQuery + "&limit=1"
+  const prodCatalog = catalog([view], { orgId: me.organization.id, environmentId: "prod" })
+  const prodSession = session(prodMe, prodCatalog, answer, prodCatalog, prodMe)
+  const [prod] = await prodSession.page(view.viewId, "", prodPin)
+  expect(prodSession.paths).toEqual(["/api/me", prodDefs, prodPath, prodDefs, "/api/me"])
+  expect(prod?.pin).not.toBe(direct!.pin)
+  expect(keys.has(prod!.rows[0]!.key)).toBe(false)
+
+  const crossPin = session()
+  await expect(crossPin.page(view.viewId, direct!.pin, prodPin)).rejects.toThrow("Workspace changed")
+  expect(crossPin.paths).toEqual([])
+  const foreignCatalog = session(scopedMe, prodCatalog)
+  await expect(foreignCatalog.page(view.viewId, "", scopedPin)).rejects.toThrow()
+  expect(foreignCatalog.paths).toEqual(["/api/me", defs])
+})
+
+test("direct generic view pages refuse changed scope, membership or definitions without leaking prior selections", async () => {
+  const [direct] = await session(scopedMe, catalog(), answer, catalog(), scopedMe).page(view.viewId, "", scopedPin)
+  const priorKey = direct!.rows[0]!.key
+
+  const missing = session()
+  await expect(missing.page(view.viewId, "", "")).rejects.toThrow("Missing view scope")
+  expect(missing.paths).toEqual([])
+
+  for (const changed of [
+    { ...scopedMe, organization: { ...scopedMe.organization, id: "other" } },
+    { ...scopedMe, environmentId: "prod" },
+    { ...scopedMe, user: { id: "other" } },
+    { ...scopedMe, sessionBinding: { revision: "2".repeat(64), authMethod: "password" } },
+    me,
+  ]) {
+    const before = session(changed)
+    await expect(before.page(view.viewId, "", scopedPin)).rejects.toThrow("Workspace changed")
+    expect(before.paths).toEqual(["/api/me"])
+    const during = session(scopedMe, catalog(), answer, catalog(), changed)
+    await expect(during.page(view.viewId, "", scopedPin)).rejects.toThrow("Workspace changed")
+    expect(during.paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+  }
+
+  for (const [next, message] of [
+    [{ ...scopedMe, organization: { ...scopedMe.organization, role: "viewer" } }, "Workspace changed"],
+    [new Response(null, { status: 403 }), "Dashboard unavailable"],
+  ] as const) {
+    const paths: string[] = []
+    let active: unknown = scopedMe
+    const send = async (url: string, init: RequestInit) => {
+      paths.push(url)
+      expect(init).toEqual({ credentials: "same-origin", cache: "no-store", redirect: "error",
+        ...(url === "/api/me" ? { headers: { "x-norn-session-projection": "1" } } : {}) })
+      if (url === "/api/me") return active instanceof Response ? active.clone() : Response.json(active)
+      if (url === defs) return Response.json(catalog())
+      if (url === path) {
+        active = next
+        return Response.json(answer)
+      }
+      throw Error("Unexpected request")
+    }
+    await expect(viewPage(send, view.viewId, "", scopedPin)).rejects.toThrow(message)
+    expect(paths).toEqual(["/api/me", defs, path, defs, "/api/me"])
+    await expect(viewPage(send, view.viewId, "", scopedPin)).rejects.toThrow(message)
+    expect(paths).toEqual(["/api/me", defs, path, defs, "/api/me", "/api/me"])
+  }
+
+  const forbidden = () => Response.json({ ...answer, reason: "hidden" }, { status: 403 })
+  const [deniedDirect] = await session(scopedMe, catalog(), forbidden(), catalog(), scopedMe).page(view.viewId, "", scopedPin)
+  expect(deniedDirect).toEqual({ id: view.viewId, pin: direct!.pin, version: "3", denied: true, from: view.from,
+    heading: "Order totals", type: "Order", incomplete: false, review: false, writable: false, canSubmit: false, canDecide: false, choices: [], snapshot: "", rows: [], limit: 0, atLimit: false })
+  const [deniedSelected] = await session(scopedMe, catalog(), forbidden(), catalog(), scopedMe).page(view.viewId, direct!.pin, scopedPin)
+  expect(deniedSelected).toEqual(deniedDirect)
+  const deniedDefs = session(scopedMe, forbidden())
+  await expect(deniedDefs.page(view.viewId, "", scopedPin)).rejects.toThrow("Dashboard unavailable")
+  expect(deniedDefs.paths).toEqual(["/api/me", defs])
+
+  const nextReceipt = { ...catalog(), receiptSha256: "b".repeat(64) }
+  const nextVersion = { ...catalog(), version: 4 }
+  for (const changed of [nextReceipt, nextVersion]) {
+    const stale = session(scopedMe, changed)
+    await expect(stale.page(view.viewId, direct!.pin, scopedPin)).rejects.toThrow("View selection changed")
+    expect(stale.paths).toEqual(["/api/me", defs])
+    const during = session(scopedMe, catalog(), answer, changed)
+    await expect(during.page(view.viewId, "", scopedPin)).rejects.toThrow("View definitions changed")
+    expect(during.paths).toEqual(["/api/me", defs, path, defs])
+  }
+  await expect(session(scopedMe, catalog(), forbidden(), nextVersion).page(view.viewId, "", scopedPin)).rejects.toThrow("View definitions changed")
+
+  const removed = session(scopedMe, catalog([]))
+  await expect(removed.page(view.viewId, "", scopedPin)).rejects.toThrow("View unavailable")
+  expect(removed.paths).toEqual(["/api/me", defs])
+
+  const narrowed = { ...catalog([{ ...view, select: view.select.slice(0, 4) }]), version: 4, receiptSha256: "b".repeat(64) }
+  const { memo: _, ...narrowRow } = row
+  const [redefined] = await session(scopedMe, narrowed, { ...answer, rows: [narrowRow] }, narrowed, scopedMe).page(view.viewId, "", scopedPin)
+  expect(redefined?.pin).not.toBe(direct!.pin)
+  expect(redefined?.rows[0]?.key).not.toBe(priorKey)
 })

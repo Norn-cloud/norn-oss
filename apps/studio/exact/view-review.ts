@@ -1,0 +1,221 @@
+import { workspace } from "./dashboard.ts"
+import { installedAction, preflightAction, scopedPath } from "./installed.ts"
+import { installedViews, installedReport } from "./installed-views.ts"
+import { caseView, openCase, decideCase, correctCase, sameValue, reportDuties, reviewPermissions } from "./review-binding.ts"
+import { parseReport, reportInputMessage, storedEvidence, storedPageTotals, type ParsedReport } from "./review-input.ts"
+import { presentViews, reportMoney, type reportRecord } from "./view-present.ts"
+import { digest } from "./work-items.ts"
+
+type Send = Parameters<typeof workspace>[0]
+type Report = ReturnType<typeof reportRecord>
+type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string }
+
+function outcome(status:string, message:string, proof="", receipt="", focus="", title="") {
+  return { status,message,proof,receipt,focus,title }
+}
+
+function refusal(code:string) {
+  const hint = code.split(".").at(-1)
+  if (hint === "reconciliation_blocked") return "The totals or source checks are unresolved. Request a correction."
+  if (hint === "missing_reason") return "Explain what needs to change before sending this back."
+  if (hint === "not_independent") return "Someone other than the person who submitted this report must review it."
+  if (hint === "permission_denied") return "Your current assignment does not allow this action."
+  if (hint === "reused_evidence") return "Use a new report, receipt and evidence reference for the correction."
+  if (hint === "stale_case" || hint === "wrong_state" || hint === "revision_mismatch") return "This revision changed. Refresh and review it again."
+  if (hint === "missing_evidence") return "The capture is incomplete. Check the report references and page coverage."
+  return "This change wasn’t allowed. Check your assignment and the current report revision."
+}
+
+function intake(text:string, previous?:Report):Command {
+  const {ids,input} = parseReport(text,previous ? {
+    id:previous.id, case_ref:previous.case_ref, revision:previous.revision,
+    currency:previous.currency, report_digest:previous.report_digest,
+  } : undefined)
+  const currency = String(input.currency)
+  const printed = reportMoney(String(input.printed_total_minor),currency)
+  const lines = reportMoney(String(input.line_total_minor),currency)
+  const other = input.repeated_printed_total_minor
+  const difference = typeof other === "number" ? " · Conflicting page total " + reportMoney(String(other),currency) : ""
+  const explanation = "Printed total " + printed + difference + " · Sum of lines " + lines + " · Repeated rows " + input.repeated_rows +
+    ". Save the summary for independent review. No transaction will be posted."
+  return { ids,input,action:previous ? correctCase : openCase,target:String(input.id),source:String(input.report_digest),
+    version:(previous?.revision ?? 0) + 1,status:"pending",title:String(input.case_ref),explanation }
+}
+
+function decision(item:Report, op:string, text:string):Command {
+  const reason = text.trim()
+  if ((op !== "confirmed" && op !== "correction_requested") ||
+      (op === "correction_requested" && !reason) || new TextEncoder().encode(reason).length > 500)
+    throw Error("Invalid decision")
+  const input = {expected_id:item.id,expected_revision:item.revision,expected_report_digest:item.report_digest,decision:op,reason}
+  return { ids:{report_case:item.id}, input, action:decideCase,target:item.id,version:item.revision,
+    title:item.case_ref,source:item.report_digest,status:op,explanation:op === "confirmed"
+      ? "Confirm the totals in the submitted summary. No payment or ledger entry will be created."
+      : "Return this revision for correction. The discrepancy and original evidence will stay on record." }
+}
+
+type Presented = Awaited<ReturnType<typeof presentViews>>[number]["rows"][number]
+
+async function references(send:Send, pin:string, row:Presented) {
+  const item = row.reports[0]
+  if (!item) throw Error("Missing report")
+  const record = await installedReport(send,pin,item.id)
+  for (const field of row.fields) {
+    if (!Object.hasOwn(record,field.id) || field.source.kind !== "field" || field.id !== field.source.field ||
+        (field.missing ? record[field.id] !== null : String(record[field.id]) !== field.value))
+      throw Error("Report selection changed")
+  }
+  const {pages,pairs} = storedEvidence(record.page_digests,record.repeated_pairs,item.observations)
+  const first = pairs[0]
+  if (pages.length < Number(item.page) || pairs.length !== Number(item.copies) ||
+      (first && (first.page !== Number(item.page) || first.line !== Number(item.line) ||
+       first.duplicate_page !== Number(item.otherPage) || first.duplicate_line !== Number(item.otherLine))))
+    throw Error("Inconsistent report evidence")
+  const totals = storedPageTotals(record.page_printed_totals_minor,pages.length,item.printed,item.repeated)
+  return {pages,pairs,totals,currency:item.currency}
+}
+
+export async function reportEvidence(send:Send, pin:string, identity:string, key:string) {
+  const [page] = await presentViews(await installedViews(send,caseView,pin,identity),identity)
+  const row = page?.rows.find(r => r.key === key)
+  if (!row || page?.pin !== pin) throw Error("Report not available in this workspace")
+  const {pages,pairs,totals,currency} = await references(send,pin,row)
+  return {
+    key,
+    hasPageTotals:totals.length > 0,
+    pages: pages.map((digest,index) => ({id:String(index + 1),digest,
+      total:totals.length ? reportMoney(String(totals[index]),currency) : "",
+      differs:totals.length > 0 && totals[index] !== totals[0]})),
+    pairs: pairs.map(p => ({
+      id:p.duplicate_page + "/" + p.duplicate_line, page:p.page, line:p.line,
+      otherPage:p.duplicate_page, otherLine:p.duplicate_line,
+    })),
+  }
+}
+
+async function currentPage(send:Send, pin:string, identity:string) {
+  const [page] = await presentViews(await installedViews(send,caseView,pin,identity),identity)
+  if (!page?.writable || page.denied || page.pin !== pin) throw Error("Report review unavailable")
+  return page
+}
+
+function matches(record:unknown, fields:Record<string,unknown>) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return false
+  return Object.entries(fields).every(([name,value]) => Object.hasOwn(record,name) &&
+    sameValue((record as Record<string,unknown>)[name],value))
+}
+
+function opening(command:Command, actor:string) {
+  const values = Object.fromEntries(Object.entries(command.input).filter(([name]) =>
+    name !== "previous_revision" && name !== "expected_report_digest" && name !== "revision_link_id"))
+  return {...values,revision:command.version,opened_by:actor,
+    difference_minor:Number(values.line_total_minor) - Number(values.printed_total_minor),
+    duplicate_signal:Number(values.repeated_rows) > 0}
+}
+
+function verifyChange(command:Command, actor:string, output:Record<string,unknown>, record:Record<string,unknown>) {
+  if (record.id !== command.target || record.case_ref !== command.title ||
+      record.revision !== command.version || record.report_digest !== command.source)
+    throw Error("Unexpected report revision")
+  if (command.action === decideCase) {
+    const expected = {decision_by:actor,decision_reason:command.input.reason,status:command.status}
+    if (!matches(record,expected) || !matches(output.report_case,expected)) throw Error("Unconfirmed decision")
+    return command.status === "confirmed" ? "Totals confirmed." : "Correction requested. The discrepancy remains open."
+  }
+  const created = command.action === correctCase ? output.revised_case : output.report_case
+  const fields = opening(command,actor)
+  if (!matches(created,{...fields,status:"pending",decision_by:"",decision_reason:""}) || !matches(record,fields))
+    throw Error("Unconfirmed report evidence")
+  if (record.status === "pending" && record.decision_by === "" && record.decision_reason === "")
+    return "Report saved for independent review."
+  if (typeof record.decision_by !== "string" || !record.decision_by || record.decision_by === actor)
+    throw Error("Unexpected report reviewer")
+  if (record.status === "confirmed") return "Report receipt recovered. A reviewer has since confirmed the totals."
+  if (record.status === "correction_requested" && typeof record.decision_reason === "string" && record.decision_reason.trim())
+    return "Report receipt recovered. A reviewer has since requested a correction."
+  throw Error("Unexpected report decision")
+}
+
+export async function reviewChange(send:Send, pin:string, identity:string, key:string, op:string, text:string, proof?:string) {
+  const submit = proof !== undefined
+  let sent = false
+  try {
+    if (!pin || !identity || (submit && !/^[0-9a-f]{64}$/.test(proof!)) || (op === "open") !== (key === ""))
+      throw Error("Missing review selection")
+    const page = await currentPage(send,pin,identity)
+    const selection = page.rows.find(r => r.key === key)
+    const item = selection?.reports[0]
+    if (key && !item) return outcome("stale","This report is no longer visible. Refresh the list.")
+    const recovering = op === "recover_correction" || op === "recover_decision"
+    let command:Command
+    if (op === "open" || op === "correct" || op === "recover_correction") {
+      if (op !== "open" && item?.status !== "correction_requested")
+        return outcome("stale","Select the returned report before attaching corrected evidence.")
+      try { command = intake(text,item) }
+      catch (error) { return outcome("invalid",reportInputMessage(error,op !== "open")) }
+    } else if (op === "recover_decision") {
+      if (!item?.decidedHere || item.status === "pending" || text !== "")
+        return outcome("refused","Select a revision you have already reviewed.")
+      command = decision(item,item.status,item.reason)
+    } else {
+      if (!item) throw Error("Missing review case")
+      try { command = decision(item,op,text) }
+      catch { return outcome("invalid","Use a short reason when requesting a correction. The limit is 500 bytes.") }
+    }
+    const {action,ids,input} = command
+    const {active,query,confirm,duties} = await workspace(send,JSON.parse(pin)[0],reportDuties)
+    const permissions = reviewPermissions(duties)
+    if (!active.revision || page.canSubmit !== permissions.canSubmit || page.canDecide !== permissions.canDecide)
+      throw Error("Session changed")
+    const actor = "user:" + active.user
+    const existing = page.rows.find(row => row.reports[0]?.id === command.target)?.reports[0]
+    const retry = existing?.revision === command.version && existing.report_digest === command.source &&
+      (action === decideCase ? existing.status === command.status && existing.decidedBy === actor && existing.reason === input.reason
+        : existing.openedBy === actor)
+    if (recovering && (!retry || (action === correctCase && (selection?.latest || existing?.case_ref !== item?.case_ref))))
+      return outcome("stale","The original submission could not be matched. Check the revision and the file.")
+    if (action === correctCase && !selection?.latest && !retry)
+      return outcome("stale","This report already has a newer revision. Review the latest evidence.")
+    const token = await digest([active.org,active.env,active.user,action,ids,input])
+    const expected = await digest([pin,key,token])
+    if (submit && expected !== proof) return outcome("stale","The review changed. Check the latest details before saving.")
+    if (action === decideCase ? !permissions.canDecide : !permissions.canSubmit)
+      return outcome("refused",refusal("permission_denied"))
+    if (recovering && action === correctCase && !matches(await installedReport(send,pin,command.target),opening(command,actor)))
+      return outcome("stale","The file differs from the original correction.")
+    const scoped:Send = async (path,init) => {
+      await confirm()
+      const headers = new Headers(init.headers)
+      headers.set("x-norn-expected-org",active.org)
+      headers.set("x-norn-expected-env",active.env)
+      if (!path.endsWith("/preflight")) sent = true
+      return send("/api/host" + scopedPath(path,query),{...init,headers})
+    }
+    if (!submit) {
+      const result = await preflightAction(scoped,action,ids,input,token)
+      await confirm()
+      if (result.kind === "refused") return outcome("refused",refusal(result.code))
+      if (result.kind !== "ready") return outcome("unavailable","The check couldn’t finish. Try again.")
+      if (retry || result.replay) return outcome("replay","This revision is already on file. Retrieve the original receipt.",
+        expected,"","",command.title)
+      return outcome("ready",command.explanation,expected,"","",command.title)
+    }
+    const result = await installedAction(scoped,action,ids,input,token)
+    await confirm()
+    if (result.kind === "refused") return outcome("refused",refusal(result.code))
+    if (result.kind !== "committed") throw Error("Result uncertain")
+    const record = await installedReport(send,pin,command.target)
+    const message = verifyChange(command,actor,result.output,record)
+    const after = await currentPage(send,pin,identity)
+    const row = after.rows.find(r => r.reports[0]?.id === command.target)
+    if (row && (row.reports[0]?.revision !== command.version || row.reports[0]?.report_digest !== command.source))
+      throw Error("Mismatched report in list")
+    await confirm()
+    return outcome("committed",row ? message : command.title + " · " + message + " This revision is outside the visible list.",
+      "",result.receipt,row?.key ?? "",command.title)
+  } catch {
+    return sent
+      ? outcome("unknown","The save may have completed. Check the same request again to recover its receipt.")
+      : outcome("unavailable","Couldn’t check this report. Refresh and check your workspace access.")
+  }
+}

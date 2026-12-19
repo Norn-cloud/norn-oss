@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { configureWebMCP } from "./webmcp-support.ts"
 import { nativeCli } from "./native-cli.ts"
 import { recordReads } from "../exact/objects.ts"
+import { shellReads } from "../exact/dashboard.ts"
 import { fileURLToPath } from "node:url"
 import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
@@ -80,7 +81,9 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   const { admission } = await import("./screen-admission.ts")
   const api = Bun.spawnSync([nativeCli(), "openapi"], {timeout: 10000})
   if (!api.success) throw Error("Runtime API unavailable")
-  const reads = recordReads(JSON.parse(api.stdout.toString()))
+  const spec = JSON.parse(api.stdout.toString())
+  const reads = recordReads(spec)
+  const supported = shellReads(spec)
   const dir = join(import.meta.dir,"../exact")
   const { admitInterface } = await import("./interface-admission.ts")
   const policy = admission(dir)
@@ -165,6 +168,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
     "\nexport const recordSupport = " + JSON.stringify(reads) + " as const" +
+    "\nexport const shellSupport = " + JSON.stringify(supported) + " as const" +
     "\nexport const limits = shell.limits" +
     "\nexport const explorer: import(\"./ontology.ts\").ExplorerConfig = " + JSON.stringify(ui.explorer) +
     "\nexport const hostBindings: import(\"./bindings.ts\").HostBindingProjection = " + JSON.stringify(ui.bindings) +

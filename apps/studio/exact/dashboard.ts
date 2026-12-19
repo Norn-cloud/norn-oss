@@ -1,5 +1,5 @@
 import { readDocument, member } from "../src/lib/exact.ts"
-import { sessionBinding } from "./studio-schema.ts"
+import { memberDuties, sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
 type Scope = { org: string; env: string; user: string; role: string; revision?: string }
@@ -10,6 +10,44 @@ function text(v: unknown): string {
   if (typeof v !== "string" || !v.trim() || /[\x00-\x1f\x7f]/.test(v)) throw Error("Invalid text")
   return v
 }
+
+export type ShellReads = { saved: boolean; flows: boolean }
+
+export function shellReads(api: unknown): ShellReads {
+  if (!record(api) || !record(api.paths)) throw Error("Missing runtime paths")
+  const paths = api.paths
+  const schemas = record(api.components) && record(api.components.schemas) ? api.components.schemas : {}
+  function supports(route: string, method: "get" | "post", fields: readonly string[], status = "200") {
+    const path = Object.hasOwn(paths, route) ? paths[route] : null
+    const op = record(path) && Object.hasOwn(path, method) ? path[method] : null
+    const responses = record(op) ? op.responses : null
+    const response = record(responses) && Object.hasOwn(responses, status) ? responses[status] : null
+    const content = record(response) && record(response.content) && Object.hasOwn(response.content, "application/json")
+      ? response.content["application/json"] : null
+    if (!record(content) || !record(content.schema)) return false
+    const ref = content.schema.$ref
+    const prefix = "#/components/schemas/"
+    const schema = typeof ref === "string"
+      ? (ref.startsWith(prefix) && Object.hasOwn(schemas, ref.slice(prefix.length)) ? schemas[ref.slice(prefix.length)] : null)
+      : content.schema
+    const properties = record(schema) ? schema.properties : null
+    return record(properties) && fields.every(field => Object.hasOwn(properties, field))
+  }
+  const list = supports("/v1/definitions:list", "get", ["items", "cursor"])
+  const detail = supports("/v1/definitions/{id}", "get", ["id", "kind", "lifecycle", "version", "payload"])
+  const evaluate = supports("/v1/questions:evaluate", "post", ["rows", "lineageRef", "freshness"])
+  const run = ["id","flow","version","generation","state","createdCommitSeq","updatedCommitSeq","terminal","steps"]
+  const launch = supports("/v1/runs","post",run) || supports("/v1/runs","post",run,"201")
+  const inspect = supports("/v1/runs/{id}","get",run)
+  return { saved: list && detail && evaluate, flows: list && detail && launch && inspect }
+}
+
+export function requireShellRead(reads: Readonly<ShellReads>, name: string) {
+  if ((name === "saved" && !reads.saved) ||
+      (["automationCatalog","startAutomationRun","readAutomationRun"].includes(name) && !reads.flows))
+    throw Error("Shell read unavailable")
+}
+
 export async function signInProfile(send: Transport) {
   let signedOut = false
   try {
@@ -114,24 +152,29 @@ export function workspaceScope(me: unknown): Scope {
     ...(binding ? {revision:binding.revision} : {}) }
 }
 
-export async function workspace(send: Transport, expected: string) {
+export async function workspace(send: Transport, expected: string, requested: readonly string[] = []) {
   async function request(path: string, init: RequestInit = {}) {
     const response = await send(path, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store" })
     if (response.status !== 200) throw Error("Dashboard unavailable")
     return response.text()
   }
-  async function scope(): Promise<Scope> {
-    const me: unknown = JSON.parse(await request("/api/me",{headers:{"x-norn-session-projection":"1"}}))
-    return workspaceScope(me)
+  async function scope() {
+    const headers: Record<string,string> = {"x-norn-session-projection":"1"}
+    if (requested.length) headers["x-norn-session-duties"] = requested.join(",")
+    const me: unknown = JSON.parse(await request("/api/me",{headers}))
+    const active = workspaceScope(me)
+    return {active,duties:active.revision ? memberDuties(me,requested) : []}
   }
-  const active = await scope()
+  const {active,duties} = await scope()
   const pin = JSON.stringify(active)
   if (expected && expected !== pin) throw Error("Workspace changed")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   async function confirm() {
-    if (JSON.stringify(await scope()) !== pin) throw Error("Workspace changed")
+    const current = await scope()
+    if (JSON.stringify(current.active) !== pin || JSON.stringify(current.duties) !== JSON.stringify(duties))
+      throw Error("Workspace changed")
   }
-  return { request, active, pin, query, confirm }
+  return { request, active, pin, query, confirm, duties }
 }
 
 export async function savedDashboard(send: Transport, id: string, expected: string) {

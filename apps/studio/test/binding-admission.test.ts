@@ -9,7 +9,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostBindings)
-  expect(result.projection.length).toBe(45)
+  expect(result.projection.length).toBe(49)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -18,6 +18,15 @@ test("all Exact host bindings receive native Norn admission and round trip", () 
 test("native admission denies publishing local dashboard write bindings to the web", () => {
   for (const name of ["previewPage","compose","keepPage"]) {
     const operations = hostBindings.map(op => op.name === name ? {...op,surfaces:["preview","web"]} : op)
+    expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
+      .toThrow("Native admission refused")
+  }
+},15000)
+
+test("native view admission refuses unsigned reads or a save described as a read", () => {
+  for (const name of ["reportEvidence","saveReport"]) {
+    const operations = hostBindings.map(op => op.name !== name ? op : name === "saveReport"
+      ? {...op,effect:"read"} : {...op,surfaces:["preview"]})
     expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
       .toThrow("Native admission refused")
   }
@@ -55,6 +64,18 @@ test("web-only server operations and typed argument positions fail closed", () =
   expect(assertHostBinding(projection,"trySample",["sam"],false,"web").effect).toBe("action")
   expect(() => assertHostBinding(projection,"trySample",["sam"],false,"native")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"connectorChange",["connect","id","name","account","scope"],false,"web").effect).toBe("action")
+  expect(assertHostBinding(projection,"studioAccess",["scope","Ontology"],false,"web").effect).toBe("read")
+  expect(() => assertHostBinding(projection,"studioAccess",["scope","Ontology"],true,"web")).toThrow("Norn denied")
+  expect(assertHostBinding(projection,"reportEvidence",["scope","identity","record"],false,"web").effect).toBe("read")
+  const check = ["scope","identity","record","confirmed",""]
+  const submit = [...check,"proof"]
+  expect(assertHostBinding(projection,"checkReport",check,false,"web").effect).toBe("read")
+  expect(assertHostBinding(projection,"saveReport",submit,false,"web").effect).toBe("action")
+  expect(() => assertHostBinding(projection,"saveReport",check,false,"web")).toThrow("Norn denied")
+  for (const [preview, host] of [[true,"web"], [false,"native"]] as const) {
+    expect(() => assertHostBinding(projection,"checkReport",check,preview,host)).toThrow("Norn denied")
+    expect(() => assertHostBinding(projection,"saveReport",submit,preview,host)).toThrow("Norn denied")
+  }
   const selection = ["", "", "member"]
   expect(assertHostBinding(projection,"installedViews",selection,false,"web").effect).toBe("read")
   for (const [preview, host] of [[true,"web"], [false,"native"]] as const)

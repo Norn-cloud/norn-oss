@@ -1,5 +1,5 @@
 import { connectors, requirements, manage } from "./connectors.ts"
-import { overview as defaultOverview, shell, explorer, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
+import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
@@ -7,17 +7,19 @@ import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrig
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
-import { installedStudio } from "./studio-access.ts"
+import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
-import { installedPurchases, installedViews } from "./installed-views.ts"
+import { installedPurchases } from "./installed-views.ts"
+import { viewPage } from "./view-present.ts"
+import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
-import { type OntologyType, installedOntology, collection, evidence, fieldLineage, installedMaps, installedObjects, objectLinks, objectTimeline, proposeDashboard, reply } from "./objects.ts"
+import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, reply } from "./objects.ts"
 import { automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
-import { accountProfile, changeSession, memberships, savedDashboard } from "./dashboard.ts"
+import { accountProfile, changeSession, memberships, requireShellRead, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
@@ -56,8 +58,11 @@ const dateLabel = (iso: string) => {
 
 function operations(snapshot?: Snapshot): Result<"orderBook"> {
   const overview = present(defaultOverview, limits)
-  const spaces = preview || snapshot ? shell.spaces : shell.spaces.map(space => ({
-    ...space, apps: space.apps.filter(app => !app.pages.some(page => page.source === "orderBook")),
+  const spaces = preview ? shell.spaces : shell.spaces.map(space => ({
+    ...space, apps: space.apps.map(app => ({
+      ...app, pages: app.pages.filter(page =>
+        (page.source !== "orderBook" || !!snapshot) && (page.source !== "saved" || shellSupport.saved)),
+    })).filter(app => app.pages.some(page => page.audience !== "preview")),
   }))
   const { rows: orders, total, received, unpaid } = snapshot ?? { rows: [], total: 0, received: 0, unpaid: 0 }
   const open = orders.filter(o => o.amount > o.received)
@@ -118,8 +123,11 @@ const objectColors = explorerColors(explorer)
 function colorDataset<T extends {target:string}>(dataset:T) {
   return {...dataset, tone:objectTone(dataset.target,objectColors)}
 }
-function colorPage<T extends {id:string}>(page:T) {
-  return {...page,tone:objectTone(page.id,objectColors)}
+function colorPage(page: ReturnType<typeof collection>, denied = false) {
+  const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
+  return {...page, denied, tone:objectTone(page.id,objectColors), reads:recordSupport,
+    rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
+    states:page.states.map(stage => ({...stage, label:label(stage.id)}))}
 }
 function studioDatasets() {
   const sourceIndexes = [0, 1, 2, 4]
@@ -247,7 +255,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
   }
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return installedStudio(send,args[0],args[1],shell.spaces).then(({types,datasets,...menu}) =>
+    return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
       ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
@@ -309,6 +317,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "openDrawer" && preview && typeof args[0] === "string" && typeof args[1] === "string")
     return openDrawer((path, init) => send("/__norn" + path, init), args[0], args[1])
+  if ((name === "evidence" || name === "fieldLineage") && args[3] === "") return []
+  requireRecordRead(recordSupport, name, args[3])
+  if (!preview) requireShellRead(shellSupport, name)
   if (name === "objectLinks" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return objectLinks(send, args[0], args[1], args[2]).then(result => [{
@@ -358,13 +369,24 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     })
     if (exactHost() !== "web") throw Error("A Studio web session is required")
     if (!args[1]) throw Error("Missing Studio scope")
-    return installedObjects(send, args[0], args[1], after, focus, shell.recordSections).then(page => [colorPage(page)])
+    return studioRecords(send, args[0], args[1], after, focus, shell.recordSections).then(({page,denied}) => [colorPage(page,denied)])
   }
   if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
-    return installedViews(send, args[0], args[1], args[2])
-  if (name === "saved" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string") {
+    return viewPage(send, args[0], args[1], args[2])
+  if (name === "reportEvidence" && !preview && exactHost() === "web" && args.length === 3 &&
+      typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
+    return reportEvidence(send,args[0],args[1],args[2])
+  if ((name === "checkReport" || name === "saveReport") && !preview && exactHost() === "web") {
+    const [pin, identity, key, op, value, proof] = args as readonly string[]
+    if (!pin || !identity || key === undefined || !op || value === undefined || (name === "saveReport" && !proof))
+      throw Error("Incomplete review request")
+    const contents = op === "open" || op === "correct" || op === "recover_correction"
+      ? pickedText(storage,value,65536,"report summary") : Promise.resolve(value)
+    return contents.then(text => reviewChange(send,pin,identity,key,op,text,proof))
+  }
+  if (!preview && name === "saved" && args.length === 2 && args[1] !== "" && typeof args[0] === "string" && typeof args[1] === "string") {
     if (exactHost() !== "web") throw Error("A Studio web session is required")
     return savedDashboard(send, args[0], args[1])
   }

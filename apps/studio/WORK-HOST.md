@@ -8,6 +8,14 @@ The managed `/work/api/me` response includes a `workCatalog` with each visible o
 
 The loopback host runs one durable native Norn cell per configured workspace. Each cell is bound to the identity provider, organization, environment and practice setting. The sample launcher offers three fictional people. Alex builds apps in a fresh workspace. Sam and Kim have fixed duties in separate finance samples. Anyone who can reach the sample can choose any of them. Keep sample and hosted data separate.
 
+## Signed views and report review
+
+The primary signed host supplies the installed catalog and scoped views through `/api/host/v1/definitions` and `/api/host/v1/views/{viewId}`. These reads work independently of the optional Work service. The [report reconciliation pack](packs/report-reconciliation/README.md) runs in that same catalog. Installing the pack does not create memberships or grant access.
+
+The shell requests a session projection from `/api/me`. Only the report view opts into its two named duties with `x-norn-session-duties`. The account service intersects them with the current member's grants. Missing duty information leaves the view read-only. Actions require a matching definition, a current session, native preflight, a signed commit and a scoped read of the result. A new workspace or changed membership invalidates the selection. Duplicate requests can recover the original receipt.
+
+Direct links under `/views/{qualifiedName}` and `/views/{qualifiedName}/rows/{rowKey}` require a corresponding page route in the signed host. Row keys cover the workspace, view and row contents. Only the returned window is searchable. The review queue withholds all visible revisions of a case if one has unreadable evidence.
+
 ## Hosted workspace setup
 
 The shared shell uses the existing account service. Mount Work on the same origin. App packs contain typed Norn definitions under `src/`, editor projections in `studio.json`, native scenarios and optional typed `Norn.page` declarations under `exact/`. The renderer owns the shared controls. A pack cannot include a shell launcher or its own renderer contract.

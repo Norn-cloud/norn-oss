@@ -30,6 +30,12 @@ The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source p
 
 Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
+## Work with installed views
+
+Open **Work → Views** to see views admitted in the current workspace. Select a row to inspect its fields or reopen it from a direct link. A link identifies a selection and confers no permission. The shell checks the account and installed definitions again before returning the row. When its contents change, reopen the updated record.
+
+The [report reconciliation pack](packs/report-reconciliation/README.md) adds an evidence review, independent decisions and linked corrections. It uses the existing signed workspace. The pack's typed definitions are editable without a separate frontend or login.
+
 ## Try a screen
 
 Run from this directory with Bun and a native Norn CLI that supports v2 actions.

@@ -20,6 +20,20 @@ test("losing a workspace restores account selection without accepting a differen
     await expect(read(body)).rejects.toThrow("Session unavailable")
 })
 
+test("a signed account without a Work service returns to the workspace picker on membership removal", async () => {
+  const account = {user:{id:"u", name:"User", email:"member@example.test"}, organization:null}
+  const calls:string[] = []
+  const read = (body:unknown) => studioIdentity(async (path,init) => {
+    calls.push(path)
+    return new Headers(init.headers).get("x-norn-session-projection") === "1"
+      ? new Response(null,{status:403}) : Response.json(body)
+  }, "", "https://studio.example.test")
+  expect(await read(account)).toMatchObject({ signedOut:false, operations:false, org:"", workspacePin:"",
+    pin:JSON.stringify(["u",null]), designer:false, workApps:[] })
+  expect(calls).toEqual(["/api/me","/api/me"])
+  await expect(read({...account,organization:{id:"other",name:"Other"}})).rejects.toThrow("Session unavailable")
+})
+
 const objectType = "receivables.Receivable"
 const scope = "office/local"
 const programs = [receivables, cashCount]

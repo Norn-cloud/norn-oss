@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { studioRecords } from "../exact/studio-access.ts"
 import { installedObjects, recordReads, requireRecordRead } from "../exact/objects.ts"
 
 const pin = JSON.stringify({org:"one",env:"main",user:"reader",role:"member"})
@@ -72,6 +73,27 @@ test("wrong-scope, unreadable and unversioned record details never reach the ins
   const denied = async(path:string)=>path=== "/api/me" ? Response.json(identity)
     :path.startsWith(base)?new Response(null,{status:403}):Response.json(definitions)
   await expect(installedObjects(denied,order,pin)).rejects.toThrow()
+})
+
+test("Studio distinguishes a record denial from a session change or failed catalog", async () => {
+  for (const focus of ["","r/1"]) {
+    let membership = true
+    const send = async (path:string) => {
+      if (path === "/api/me") return Response.json(membership ? identity : {...identity,environmentId:"other"})
+      if (!path.startsWith(base)) return Response.json(definitions)
+      return Response.json(document,{status:403})
+    }
+    const blocked = await studioRecords(send,order,pin,"",focus)
+    expect(blocked).toMatchObject({denied:true,page:{id:order,pin,rows:[],details:[]}})
+    expect(JSON.stringify(blocked)).not.toContain("in_review")
+    await expect(studioRecords(async path => {
+      const response = await send(path)
+      if (path.startsWith(base)) membership = false
+      return response
+    },order,pin,"",focus)).rejects.toThrow("Workspace changed")
+  }
+  await expect(studioRecords(async path => path === "/api/me"
+    ? Response.json(identity) : new Response(null,{status:403}),order,pin)).rejects.toThrow()
 })
 
 test("a conflicting catalog scope refuses before listing records", async () => {
