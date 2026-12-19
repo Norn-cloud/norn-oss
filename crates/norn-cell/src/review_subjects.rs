@@ -80,7 +80,7 @@ verus! {
         }
         if subject_applies(object_type, chain, aliases, added@) {
             assert(subjects.push(added).last() == added);
-            assert(subjects.push(added).last() == subjects.push(added)[subjects.len()]);
+            assert(subjects.push(added).last() == subjects.push(added)[subjects.len() as int]);
             assert(any_subject_applies(object_type, chain, aliases, subjects.push(added)));
         }
     }

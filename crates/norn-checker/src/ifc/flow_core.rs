@@ -9,7 +9,7 @@ verus! {
     pub(crate) closed spec fn covers_bytes(parent: Seq<u8>, child: Seq<u8>) -> bool {
         child.len() >= parent.len()
             && (forall |i: int| 0 <= i < parent.len() ==> #[trigger] parent[i] == child[i])
-            && (child.len() == parent.len() || child[parent.len()] == b'.')
+            && (child.len() == parent.len() || child[parent.len() as int] == b'.')
     }
 
     pub(crate) closed spec fn covers_path(parent: Seq<char>, child: Seq<char>) -> bool {
@@ -52,11 +52,11 @@ verus! {
         }
         if c.len() > a.len() {
             if b.len() == a.len() {
-                assert(c[b.len()] == b'.');
+                assert(c[b.len() as int] == b'.');
             } else {
                 assert(b.len() > a.len());
-                assert(c[a.len()] == b[a.len()]);
-                assert(b[a.len()] == b'.');
+                assert(c[a.len() as int] == b[a.len() as int]);
+                assert(b[a.len() as int] == b'.');
             }
         }
     }
