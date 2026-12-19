@@ -776,41 +776,6 @@ impl HostStore<NativeEngine> {
     pub fn open_in_memory(model: Model) -> Result<Self, CellError> {
         Self::from_engine(NativeEngine::open_in_memory()?, model)
     }
-    const RECEIPT_KEY_SLOT: &str = "private:receipt-handle:v1";
-
-    pub(crate) fn read_receipt_key(
-        engine: &NativeEngine,
-    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, CellError> {
-        let Some(value) = meta_get(engine, Self::RECEIPT_KEY_SLOT)? else {
-            return Ok(None);
-        };
-        let encoded = zeroize::Zeroizing::new(value);
-        let mut key = zeroize::Zeroizing::new([0_u8; 32]);
-        hex::decode_to_slice(encoded.as_bytes(), key.as_mut_slice())
-            .map_err(|_decode_error| CellError::Encoding("invalid receipt handle key".into()))?;
-        Ok(Some(key))
-    }
-
-    pub(crate) fn insert_receipt_key(&self, key: &[u8; 32]) -> Result<(), CellError> {
-        let encoded = zeroize::Zeroizing::new(hex::encode(key));
-        meta_insert(&self.conn, Self::RECEIPT_KEY_SLOT, &encoded)
-    }
-
-    pub fn receipt_handle_key(
-        &self,
-        generate: impl FnOnce(&mut [u8; 32]) -> Result<(), CellError>,
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, CellError> {
-        self.write_tx(|| {
-            if let Some(key) = Self::read_receipt_key(&self.conn)? {
-                return Ok(key);
-            }
-            let mut key = zeroize::Zeroizing::new([0_u8; 32]);
-            generate(&mut key)?;
-            self.insert_receipt_key(&key)?;
-            Ok(key)
-        })
-    }
-
     pub fn checkpoint_wal(&self) -> Result<(), CellError> {
         self.conn.checkpoint_wal()
     }
@@ -902,6 +867,41 @@ fn persist_definition_rows<E: SqlEngine>(
 }
 
 impl<E: SqlEngine> HostStore<E> {
+    const RECEIPT_KEY_SLOT: &str = "private:receipt-handle:v1";
+
+    pub(crate) fn read_receipt_key(
+        engine: &E,
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, CellError> {
+        let Some(value) = meta_get(engine, Self::RECEIPT_KEY_SLOT)? else {
+            return Ok(None);
+        };
+        let encoded = zeroize::Zeroizing::new(value);
+        let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+        hex::decode_to_slice(encoded.as_bytes(), key.as_mut_slice())
+            .map_err(|_decode_error| CellError::Encoding("invalid receipt handle key".into()))?;
+        Ok(Some(key))
+    }
+
+    pub(crate) fn insert_receipt_key(&self, key: &[u8; 32]) -> Result<(), CellError> {
+        let encoded = zeroize::Zeroizing::new(hex::encode(key));
+        meta_insert(&self.conn, Self::RECEIPT_KEY_SLOT, &encoded)
+    }
+
+    pub fn receipt_handle_key(
+        &self,
+        generate: impl FnOnce(&mut [u8; 32]) -> Result<(), CellError>,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, CellError> {
+        self.write_tx(|| {
+            if let Some(key) = Self::read_receipt_key(&self.conn)? {
+                return Ok(key);
+            }
+            let mut key = zeroize::Zeroizing::new([0_u8; 32]);
+            generate(&mut key)?;
+            self.insert_receipt_key(&key)?;
+            Ok(key)
+        })
+    }
+
     pub fn engine_is_fresh(engine: &E) -> Result<bool, CellError> {
         let platform = engine.platform_table_globs();
         let filter = " AND (CASE WHEN type = 'index' THEN tbl_name ELSE name END) NOT GLOB ?"
