@@ -207,7 +207,14 @@ fn complete_jsx(file: P<SourceFile>, node: P<Node>, hints: Option<&AngleSyntax>)
             let close = element.closing_element;
             let tag = open.as_jsx_opening_element().tag_name;
             let end_tag = close.as_jsx_closing_element().tag_name();
-            !open.flags().intersects(NodeFlags::ThisNodeHasError)
+            let arrow_span = hints.is_some_and(|syntax| {
+                syntax
+                    .openings
+                    .get(&node_start(file, node))
+                    .is_some_and(Option::is_some)
+            });
+            (!open.flags().intersects(NodeFlags::ThisNodeHasError) || arrow_span)
+                && node_text_static(file, open).ends_with('>')
                 && !close.flags().intersects(NodeFlags::ThisNodeHasError)
                 && !node_text_static(file, tag).is_empty()
                 && node_text_static(file, close).ends_with('>')
