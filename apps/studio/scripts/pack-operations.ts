@@ -1,15 +1,20 @@
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
-import { checkFiles, fileHash } from "./operations-files.ts"
+import { checkFiles, fileHash, isBareServiceOrigin } from "./operations-files.ts"
 import { adapters } from "../exact/operations.ts"
-import { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
 import { checkPackProject, packIds } from "./work-sources.ts"
 
-const [web,output] = process.argv.slice(2)
-if (!web || !output || !process.env.EXACT_CHECKOUT) throw Error("Provide the Studio web directory, package destination and EXACT_CHECKOUT")
+const args = process.argv.slice(2)
+const service = args[0] === "--service"
+const origin = service ? args[1] : undefined
+const web = service ? undefined : args[0]
+const output = service ? args[2] : args[1]
+if (args.length !== (service ? 3 : 2) || !output || (!service && (!web || !process.env.EXACT_CHECKOUT)) ||
+    (service && !isBareServiceOrigin(origin)))
+  throw Error("Use --service https://account.example OUTPUT or set EXACT_CHECKOUT and pass WEB_DIRECTORY OUTPUT")
 const app = resolve(import.meta.dir,"..")
 const repo = resolve(app,"../..")
 const bundleDir = resolve(output)
@@ -33,8 +38,10 @@ function assets(base: string, prefix: string) {
   }
 }
 try {
-  if (!lstatSync(join(web,"index.html")).isFile()) throw Error("Missing packaged client")
-  assets(web,"web/")
+  if (!service) {
+    if (!lstatSync(join(web!,"index.html")).isFile()) throw Error("Missing packaged client")
+    assets(web!,"web/")
+  }
   const definitions = join(stage,"definitions")
   copy(join(app,"norn.json"),"norn.json")
   for (const id of packIds(join(app,"exact"))) {
@@ -67,29 +74,33 @@ try {
   copy(join(repo,"NOTICE"),"NOTICE")
   copy(join(app,"WORK.md"),"README.md")
   copy(join(app,"WORK-HOST.md"),"WORK-HOST.md")
-  for (const name of ["LICENSE","NOTICE"])
-    copy(join(process.env.EXACT_CHECKOUT,name),"licenses/exact-"+name)
+  if (!service) for (const name of ["LICENSE","NOTICE"])
+    copy(join(process.env.EXACT_CHECKOUT!,name),"licenses/exact-"+name)
   for (const name of ["LICENSE.txt","ThirdPartyNoticeText.txt"])
     copy(join(app,"node_modules/typescript",name),"licenses/typescript-"+name)
   copy(join(app,"node_modules/effect/LICENSE"),"licenses/effect-LICENSE")
-  const samples = {
-    "orders.csv":[sampleOrder,sampleControl],
-    "buyer-report.csv":[sampleReport],
-    "statement.csv":[sampleCredit],
-    "statement-v2.csv":[sampleCredit.replace(",Statement,1,",",Statement,2,")],
-    "report-to-correct.csv":[sampleReport.replace("ORD-1045","ORD-1054")],
-    "template.csv":[],
-  }
-  mkdirSync(join(stage,"examples"))
-  for (const [name,rows] of Object.entries(samples)) {
-    const file = "examples/" + name
-    writeFileSync(join(stage,file),[csvHeader,...rows,""].join("\n"))
-    files.push(file)
+  if (!service) {
+    const { csvHeader, sampleControl, sampleCredit, sampleOrder, sampleReport } = await import("../exact/receivables-import.ts")
+    const samples = {
+      "orders.csv":[sampleOrder,sampleControl],
+      "buyer-report.csv":[sampleReport],
+      "statement.csv":[sampleCredit],
+      "statement-v2.csv":[sampleCredit.replace(",Statement,1,",",Statement,2,")],
+      "report-to-correct.csv":[sampleReport.replace("ORD-1045","ORD-1054")],
+      "template.csv":[],
+    }
+    mkdirSync(join(stage,"examples"))
+    for (const [name,rows] of Object.entries(samples)) {
+      const file = "examples/" + name
+      writeFileSync(join(stage,file),[csvHeader,...rows,""].join("\n"))
+      files.push(file)
+    }
   }
   const hashes: Record<string,string> = {}
   for (const file of files.sort()) hashes[file] = await fileHash(join(stage,file))
-  writeFileSync(join(stage,"release.json"),JSON.stringify({ version:1, platform:process.platform, arch:process.arch,
-    interface: policy.receipt, pages, hashes },null,2) + "\n")
+  const release = { version:1, ...(service ? {mode:"service",origin,nativeCli:{path:"bin/norn",sha256:hashes["bin/norn"]}} : {}),
+    platform:process.platform, arch:process.arch, interface:policy.receipt, pages, hashes }
+  writeFileSync(join(stage,"release.json"),JSON.stringify(release,null,2) + "\n")
   const home = mkdtempSync(join(parent,".operations-check-"))
   try {
     const result = Bun.spawnSync([process.execPath, join(stage,"work.js"), "verify"], {

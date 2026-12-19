@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
 import { createReadStream, lstatSync, readFileSync, readdirSync, openSync, readSync, closeSync } from "node:fs"
 import { join } from "node:path"
+import * as Schema from "effect/Schema"
+import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import { checkPackProject, packIds } from "./work-sources.ts"
 
 export async function fileHash(path: string) {
@@ -17,6 +19,7 @@ export function assertPackageFile(root:string,path:string) {
   const extension=path.toLowerCase().split(".").pop() ?? ""
   if (["sh","bash","zsh","ksh","fish","command","cmd","bat","ps1","psm1"].includes(extension) ||
       (path!=="bin/norn" && (stat.mode & 0o111)!==0)) throw Error("Standalone launch scripts are not part of a Work release")
+  if (path === "bin/norn" && (stat.mode & 0o111) === 0) throw Error("The pinned Norn binary must be executable")
   const descriptor=openSync(join(root,path),"r")
   try {
     const prefix=Buffer.alloc(2)
@@ -34,18 +37,68 @@ function allowedReleasePath(path:string) {
     /^licenses\/[a-zA-Z0-9._-]+$/.test(path) || /^examples\/[a-zA-Z0-9._-]+\.csv$/.test(path)
 }
 
+export function isBareServiceOrigin(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  try {
+    const url = new URL(value)
+    return url.protocol === "https:" && url.origin === value && !url.username && !url.password
+  } catch { return false }
+}
+
+const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const PageRelease = Schema.Struct({
+  id:Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/)),
+  definition:Digest,
+  content:Digest,
+  receipt:Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+})
+const ReleasePath = Schema.String.check(Schema.isMaxLength(512))
+const Hashes = Schema.Record(ReleasePath,Digest).check(
+  Schema.makeFilter<Record<string,string>>(value=>Object.keys(value).length <= 512))
+const CommonRelease = {
+  version:Schema.Literal(1),
+  platform:Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,32}$/)),
+  arch:Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,32}$/)),
+  interface:Digest,
+  pages:Schema.Array(PageRelease).check(Schema.isMaxLength(64)),
+  hashes:Hashes,
+}
+const WebRelease = Schema.Struct(CommonRelease)
+const ServiceRelease = Schema.Struct({
+  ...CommonRelease,
+  mode:Schema.Literal("service"),
+  origin:Schema.String.check(Schema.isMaxLength(2048),Schema.makeFilter<string>(isBareServiceOrigin)),
+  nativeCli:Schema.Struct({path:Schema.Literal("bin/norn"),sha256:Digest}),
+})
+const Release = Schema.Union([ServiceRelease,WebRelease])
+type Release = Mutable<typeof Release.Type>
+
 export async function checkFiles(root: string) {
   const manifest = join(root, "release.json")
   if (!lstatSync(root).isDirectory() || !lstatSync(manifest).isFile() || lstatSync(manifest).size > 1048576)
     throw Error("Expected the Work package and its release manifest")
   assertPackageFile(root,"release.json")
-  const release = JSON.parse(readFileSync(manifest, "utf8"))
-  if (release.version !== 1 || release.platform !== process.platform || release.arch !== process.arch)
+  let release: Release
+  try { release = decodeStrict(Release,JSON.parse(readFileSync(manifest,"utf8"))) }
+  catch { throw Error("Invalid Work release manifest") }
+  const mode = "mode" in release ? "service" : "web"
+  const hashes = release.hashes
+  if (release.platform !== process.platform || release.arch !== process.arch)
     throw Error("Use a Work package built for " + process.platform + " " + process.arch)
-  const hashes: Record<string,string> = release.hashes
-  if (!hashes || typeof hashes !== "object" || Array.isArray(hashes) || !Array.isArray(release.pages) ||
-      !["norn.json","bin/norn","work.js","web/index.html","web/routes.json","definitions/studio-ui/norn.json"].every(key => Object.hasOwn(hashes,key)))
+  const required = ["norn.json","bin/norn","work.js","definitions/studio-ui/norn.json",...(mode==="web"?["web/index.html","web/routes.json"]:[])]
+  if (!required.every(key => Object.hasOwn(hashes,key)))
     throw Error("Incomplete Work release manifest")
+  const unexpected = Object.keys(hashes).find(path=>!allowedReleasePath(path))
+  if (unexpected) throw Error("Unexpected package path " + unexpected)
+  if (new Set(release.pages.map(page => page.id)).size !== release.pages.length)
+    throw Error("Duplicate Work page release metadata")
+  if ("mode" in release) {
+    if (release.nativeCli.sha256 !== hashes["bin/norn"] ||
+        ["README.md","WORK-HOST.md","LICENSE","NOTICE","licenses/effect-LICENSE","licenses/typescript-LICENSE.txt",
+          "licenses/typescript-ThirdPartyNoticeText.txt"].some(path => !Object.hasOwn(hashes,path)) ||
+        Object.keys(hashes).some(path => path.startsWith("web/") || path.startsWith("examples/") || path.startsWith("licenses/exact-")))
+      throw Error("Invalid API service release metadata")
+  }
   const missing = new Set(Object.keys(hashes))
   async function inspect(prefix: string) {
     for (const entry of readdirSync(join(root,prefix), { withFileTypes:true })) {
@@ -70,10 +123,17 @@ export async function checkFiles(root: string) {
   if (!ids.length) throw Error("The Work package must declare at least one typed app pack")
   const packageIds=readdirSync(join(root,"packs"),{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort()
   if (packageIds.join("\n")!==[...ids].sort().join("\n")) throw Error("The package must contain exactly the declared app packs")
-  const { base, origin } = JSON.parse(readFileSync(join(root,"web/routes.json"),"utf8"))
-  if ((base && base !== "/work/") || Boolean(base) !== Boolean(origin) ||
-      (origin && (typeof origin !== "string" || new URL(origin).origin !== origin || new URL(origin).protocol !== "https:")))
-    throw Error("Expected a loopback sample or the Studio HTTPS mount")
-  return { origin: (origin || null) as string | null, files: Object.keys(hashes).length, platform: release.platform, arch: release.arch,
-    interface: release.interface as string, pages: release.pages as { id:string; definition:string; content:string; receipt:string }[] }
+  let origin: string | null = null
+  if ("mode" in release) origin = release.origin
+  else {
+    const rawRoutes: unknown = JSON.parse(readFileSync(join(root,"web/routes.json"),"utf8"))
+    const routes = Schema.decodeUnknownSync(Schema.Struct({
+      base:Schema.optional(Schema.Literal("/work/")), origin:Schema.optional(Schema.String)
+    }))(rawRoutes)
+    origin = routes.origin ?? null
+    if (Boolean(routes.base) !== (origin !== null) || (origin !== null && !isBareServiceOrigin(origin)))
+      throw Error("Expected a loopback sample or the Studio HTTPS mount")
+  }
+  return { mode, origin, files: Object.keys(hashes).length, platform: release.platform, arch: release.arch,
+    interface: release.interface, pages: release.pages }
 }

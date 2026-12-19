@@ -140,8 +140,9 @@ if [[ $mode == operations ]]; then
   '
 fi
 cp "$source_dir/app.test.contract" .
-mkdir -p node_modules
+mkdir -p node_modules/@norn
 ln -sfn "$source_dir/../node_modules/effect" node_modules/effect
+ln -sfn "$source_dir/../node_modules/@norn/authoring" node_modules/@norn/authoring
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
@@ -154,6 +155,12 @@ bun -e '
     const [mode, dir, ...args] = process.argv.slice(1)
     const files = ["review.contract", ...args.slice(0, args.indexOf("--"))]
     const flags = args.slice(args.indexOf("--") + 1)
+    const preview = ["stage","pack","proof","check"].includes(mode) || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1")
+    const live = "https://studio.example.invalid"
+    const parsed = new URL(preview ? "http://127.0.0.1:8765" : process.env.EXACT_STUDIO_ORIGIN || live)
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
+        parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
+    const origin = parsed.origin
     function sync(file) {
       if (file === "app.contract" || file.endsWith(".norn.ts")) {
         const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
@@ -164,19 +171,13 @@ bun -e '
       const source = join(dir, file === "exact.ts" ? "../src/lib/exact.ts" : file)
       if (!existsSync(source)) throw Error("Missing Studio source: " + file)
       const tmp = "." + file + ".tmp"
-      if (file === "app.ts" && (mode === "stage" || mode === "pack" || mode === "proof" || mode === "check" || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1"))) {
+      if (file === "app.ts" && preview) {
         const app = readFileSync(source, "utf8")
-        const live = "net.fetch https://studio.example.invalid"
-        if (app.split(live).length !== 2) throw Error("Unexpected Studio grant")
-        writeFileSync(tmp, app.replace(live, "net.fetch http://127.0.0.1:8765"))
+        const grant = "net.fetch " + live
+        if (app.split(grant).length !== 2) throw Error("Unexpected Studio grant")
+        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin))
       } else if (file === "app.ts" && process.env.EXACT_STUDIO_ORIGIN) {
-        const parsed = new URL(process.env.EXACT_STUDIO_ORIGIN)
-        if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
-          throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
-        }
-        const origin = parsed.origin
         const app = readFileSync(source, "utf8")
-        const live = "https://studio.example.invalid"
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
         const configured = app.split(live).join(origin)
           .replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked")
@@ -186,7 +187,9 @@ bun -e '
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
       } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "work-session.ts") {
-        writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
+        const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
+        if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
+        writeFileSync(tmp, file === "installed.ts" ? module.replace(live,origin) : module)
       } else {
         copyFileSync(source, tmp)
       }

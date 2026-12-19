@@ -41,6 +41,19 @@ export function pageActions(dir: string, app: AppDesign) {
     Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
 }
 
+export function checkPackPages(project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
+  const sources = new Map(pages.map(page => [page.id,page.source]))
+  if (sources.size !== pages.length) throw Error("Duplicate admitted page in the app packs")
+  for (const app of resolveApps(project)) {
+    const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
+    for (const {id} of [app,...(app.surfaces ?? [])]) {
+      if (sources.get(id) !== app.source + "." + name) throw Error("The app pack has no admitted page for " + id)
+      sources.delete(id)
+    }
+  }
+  if (sources.size) throw Error("Unexpected admitted page in the app packs")
+}
+
 function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
   const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)

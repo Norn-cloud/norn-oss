@@ -43,7 +43,6 @@ const messages = {
   "Opening…": "جارٍ الفتح…",
   "Drawer opened": "تم فتح الدرج",
   "Open another": "فتح درج آخر",
-  "Couldn’t refresh the drawer details.": "تعذّر تحديث بيانات الدرج.",
   "We couldn’t confirm whether the drawer opened. Try again with the same number and currency.": "تعذّر تأكيد فتح الدرج. حاول مرة أخرى بنفس الرقم والعملة.",
   "Use up to 36 letters, numbers, dashes or underscores.": "استخدم حتى ٣٦ حرفًا لاتينيًا أو رقمًا أو شرطة أو شرطة سفلية.",
   "This drawer was opened in another currency. Check the drawer number or change the currency.": "فُتح هذا الدرج بعملة أخرى. راجع رقم الدرج أو غيّر العملة.",

@@ -403,6 +403,19 @@ test("v2 commits need a receipt, recovery keeps the intent and a failed read can
     return Response.json({ ok: false, refusal: { code: "commit.v2.replay_mismatch" } }, { status: 409 })
   }, "X", "EGP")
   expect(refused).toEqual({ status: "conflict" })
+  const changed = await openDrawer(async path => path.endsWith("/preflight") ? Response.json({ok:true}) :
+    Response.json({refusal:{code:"action.idempotency_conflict"}},{status:409}),"X","USD")
+  expect(changed).toEqual({status:"conflict"})
+  const lost = await installedAction(async (path,init) => {
+    expect(init).toMatchObject({method:"POST",cache:"no-store",credentials:"same-origin",redirect:"error"})
+    expect(JSON.parse(String(init.body)).idempotencyKey).toBe("same-intent")
+    if (path.endsWith("/preflight")) return Response.json({ok:true})
+    throw Error("Response lost")
+  },"purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+  expect(lost).toEqual({kind:"unknown",code:"norn.submit.unknown"})
+  const malformed = await installedAction(async () => new Response("Interrupted",{status:502}),
+    "purchasing.set_flag",{order:"ORD-1"},{flagged:true},"same-intent")
+  expect(malformed).toEqual({kind:"unknown",code:"transport.malformed_refusal"})
   const unknown = await openDrawer(async () => Response.json({ code: "internal.detail" }, { status: 409 }), "X", "USD")
   expect(unknown).toEqual({ status: "refused" })
   const unavailable = await openDrawer(async () => Response.json({ ok: false, refusal: { code: "action.receipt_unavailable" } }, { status: 503 }), "X", "USD")

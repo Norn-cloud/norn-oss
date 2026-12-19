@@ -18,13 +18,15 @@ An operator can put an editable Norn project in the private data directory at `p
 
 ### Service operators
 
-Build a separate package from the Studio source directory with the HTTPS origin of the existing Norn account service.
+Build an operator-only API package from the Studio source. It contains the typed app packs, the pinned native Norn binary and a `work.js` service launcher. The package omits the web shell and CSV examples. It requires no Exact SDK or frontend build.
 
 ```sh
-EXACT_STUDIO_ORIGIN=https://studio.example.org bun run pack:work
-bun dist/work/work.js verify
-bun dist/work/work.js serve DATA
+bun scripts/pack-operations.ts --service https://studio.example.org dist/work-service
+bun dist/work-service/work.js verify
+bun dist/work-service/work.js serve DATA
 ```
+
+The service package is separate from the offline sample release. Its HTTPS account origin is fixed in the release manifest. `verify` checks the package hashes, typed pack projections, page digests and pinned Norn binary before the host starts. In a service release, `serve` runs only the API. Demo commands are unavailable.
 
 Use a private directory with mode `0700` for `DATA`. Supply a `workspaces.json` there with the actual user, company and environment IDs from the existing account service. The directory sets initial Studio access. Publishers review and apply changes. Managers assign duties. Both must be authors and at least one publisher must be a manager.
 
@@ -49,16 +51,18 @@ Use a private directory with mode `0700` for `DATA`. Supply a `workspaces.json` 
 }
 ```
 
-Keep existing account routes at `/api/*`. Forward `/work/api/*` to the loopback host at `127.0.0.1:8791` with the public host, path, query, cookies, origin and browser fetch metadata intact. The optional `/work/` shell uses the same service. Serve the shared shell for `/exact/studio/Apps`, `/exact/operations/Work`, `/exact/apps/:page` and `/exact/apps/:page/records/:id`, including direct reloads.
+Keep existing account routes at `/api/*`. Forward `/work/api/*` to the loopback host at `127.0.0.1:8791` with the public host, path, query, cookies, origin and browser fetch metadata intact. Serve the existing shared shell for `/exact/studio/Apps`, `/exact/my-work`, `/exact/operations/Work`, `/exact/apps/:page` and `/exact/apps/:page/records/:id`, including direct reloads.
 
 Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. Directory changes require a service restart. Authors publish app and duty changes in Studio. The service refuses hosted directories that configure business roles or fixed applications. A legacy fixed cell needs a reviewed migration before it can use managed releases. Preserve the old directory and data until that migration is complete.
 
 ## Account contract
 
-A hosted package is mounted at `/work/` on the existing HTTPS account origin. The account service owns sign-in, membership, workspace selection and sign-out. The browser uses its existing session cookie. The Work host has no password form, email delivery or account database.
+The service mounts at `/work/api/` on the existing HTTPS account origin. The account service owns sign-in, membership, workspace selection and sign-out. The browser uses its existing session cookie. The Work host has no password form, email delivery or account database.
 
 - The gateway reads `/api/me` with the cookie before and after each native call. It checks the current user, active organization, organization role and environment. The installed grants for that user ID and workspace supply domain roles. An owner with no assignment sees no apps and cannot read or change records.
-- Profile checks and writes also read `/api/auth/get-session` to bind the authentication method and session revision. For concurrent record reads, the host reuses that binding for up to 30 seconds only for the same cookie, profile scope and caller pin. A queue load checks the full profile at both ends. No cookie, session token or client-supplied actor header reaches the cell. The host signs a short-lived token scoped to the current assignment.
+- The host requests `x-norn-session-projection: 1` on `/api/me`. A supporting account service returns `sessionBinding` with `authMethod` and an opaque `revision` of 64 lowercase hexadecimal characters derived from the verified session and membership. Change it on session replacement or revision, company switch, membership replacement, role change and environment change. Reject revoked memberships. The host reads this binding afresh for every check and refuses malformed values.
+- Account services that omit `sessionBinding` must provide `/api/auth/get-session`. Profile checks and writes read it to match the authentication method, user, selected company and session revision. Concurrent record reads may reuse that result for up to 30 seconds only while the cookie, current profile scope and caller pin match. A queue load checks the full profile at both ends.
+- The cell receives a short-lived token scoped to the current assignment. The gateway strips cookies, session tokens and browser actor headers before forwarding a request to the cell.
 - `/work/api/me` projects the profile and available pages. `/work/api/host/*` forwards the supported native operations. The browser uses the root account routes `/api/workspaces`, `/api/workspaces/{id}/activate` and `/api/auth/sign-out` directly.
 - A session change can interrupt a response after a commit. Reload the authoritative record before retrying. Check the existing account service’s request limits when importing multiple rows. Each row has its own preflight and commit.
 

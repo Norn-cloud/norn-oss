@@ -1122,7 +1122,7 @@ component CashDesk
   state showResult = false
   mutation opened as shape ActionResult
   derive status = match opened { case some(result) => result.status, case none => "" }
-  derive success = showResult and !pending(opened) and !failed(opened) and (status == "opened" or status == "unconfirmedDetails")
+  derive success = showResult and !pending(opened) and !failed(opened) and status == "opened"
   action edit(value: string)
     drawer = value
     showResult = false
@@ -1142,8 +1142,6 @@ component CashDesk
           column flex=1 min-width=144 gap=3
             text t("Drawer opened") font="type.strong"
             text `${drawer} · ${currency}` font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            if status == "unconfirmedDetails"
-              text t("Couldn’t refresh the drawer details.") font="type.row" color="ink.amber"
           button class=PillAction press=edit("")
             text t("Open another")
       else
@@ -1158,7 +1156,7 @@ component CashDesk
           button class=PrimaryAction align-self="center" press=submit disabled=(drawer == "" or pending(opened)) testId="open-drawer"
             text (pending(opened) ? t("Opening…") : t("Open drawer"))
         if showResult and !pending(opened)
-          if failed(opened) or status == ""
+          if failed(opened) or status == "" or status == "unconfirmedDetails"
             text t("We couldn’t confirm whether the drawer opened. Try again with the same number and currency.") font="type.row" color="ink.amber" role="alert"
           else
             text (status == "conflict" ? t("This drawer was opened in another currency. Check the drawer number or change the currency.") : status == "invalid" ? t("Use up to 36 letters, numbers, dashes or underscores.") : status == "denied" ? t("You don’t have permission to open this drawer.") : t("Couldn’t open this drawer. Check the drawer number and try again.")) font="type.row" color="ink.rose" role="alert" testId="drawer-refused"

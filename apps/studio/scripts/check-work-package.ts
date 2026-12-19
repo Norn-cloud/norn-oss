@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { assertPackageFile, checkFiles, fileHash } from "./operations-files.ts"
 import { checkPackProject, packIds } from "./work-sources.ts"
 import { addPack, studioPacks } from "./studio-packs.ts"
+import { checkPackPages } from "./studio-compile.ts"
 import { blank } from "./studio-project.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
@@ -21,12 +22,14 @@ function write(name:string,contents:string) {
   return path
 }
 
-async function manifest() {
+async function manifest(mode?:"service",origin="https://studio.example.com") {
   const hashes: Record<string,string>={}
   for await (const name of new Bun.Glob("**/*").scan({cwd:scratch,onlyFiles:true})) {
     if (name!=="release.json") hashes[name]=await fileHash(join(scratch,name))
   }
-  write("release.json",JSON.stringify({version:1,platform:process.platform,arch:process.arch,hashes,pages:[]}))
+  write("release.json",JSON.stringify({version:1,...(mode?{mode,origin,nativeCli:{path:"bin/norn",sha256:hashes["bin/norn"]}}:{}),
+    platform:process.platform,arch:process.arch,interface:"a".repeat(64),
+    pages:[{id:"cash-count",definition:"b".repeat(64),content:"c".repeat(64),receipt:"sha256:"+"d".repeat(64)}],hashes}))
 }
 
 try {
@@ -45,11 +48,19 @@ try {
   cpSync(join(app,"packs"),join(scratch,"packs"),{recursive:true})
   write("definitions/studio-ui/norn.json","{}")
   write("bin/norn","native")
+  chmodSync(join(scratch,"bin/norn"),0o755)
   write("work.js","")
   write("web/index.html","")
   write("web/routes.json",JSON.stringify({base:"/work/",origin:"https://studio.example.com"}))
   write("web/assets/geist-LICENSE.txt","")
   write("web/app.plan","")
+  write("README.md","")
+  write("WORK-HOST.md","")
+  write("LICENSE","")
+  write("NOTICE","")
+  write("licenses/effect-LICENSE","")
+  write("licenses/typescript-LICENSE.txt","")
+  write("licenses/typescript-ThirdPartyNoticeText.txt","")
   await manifest()
   assert.equal((await checkFiles(scratch)).origin,"https://studio.example.com")
   const ids=packIds(dir)
@@ -58,6 +69,13 @@ try {
   const empty=blank()
   for (const pack of packs) addPack(empty,pack)
   assert.equal(empty.assignments.length,0)
+  const pages = [{id:"receivables",source:"receivables.Receivable"},{id:"cash-count",source:"treasury.CashAccount"},
+    {id:"time-off",source:"company_leave.Record"},{id:"leave-decisions",source:"company_leave.Record"}]
+  checkPackPages(empty,pages)
+  assert.throws(()=>checkPackPages(empty,pages.slice(0,3)),/leave-decisions/)
+  assert.throws(()=>checkPackPages(empty,[...pages,pages[0]!]),/Duplicate/)
+  assert.throws(()=>checkPackPages(empty,[...pages,{id:"extra",source:"company_leave.Record"}]),/Unexpected/)
+  assert.throws(()=>checkPackPages(empty,[{id:"receivables",source:"receivables"},...pages.slice(1)]),/receivables/)
   assert.throws(()=>addPack(empty,packs[0]!),/already exists/)
   const cash=blank()
   addPack(cash,packs.find(pack=>pack.id==="app-cash-count")!)
@@ -114,5 +132,32 @@ try {
   }
   await manifest()
   await checkFiles(scratch)
+  rmSync(join(scratch,"web"),{recursive:true,force:true})
+  await manifest("service")
+  const service=await checkFiles(scratch)
+  assert.equal(service.mode,"service")
+  assert.equal(service.origin,"https://studio.example.com")
+  write("web/index.html","")
+  await manifest("service")
+  await assert.rejects(checkFiles(scratch),/Invalid API service release metadata/)
+  rmSync(join(scratch,"web"),{recursive:true,force:true})
+  await manifest("service","https://studio.example.com/")
+  await assert.rejects(checkFiles(scratch),/Invalid Work release manifest/)
+  write("web/index.html","")
+  const routes={routes:[{name:"operations",pattern:"/",render:"client",notfound:false}],files:{"app.js":"app-34567890.js"}}
+  write("web/routes.json",JSON.stringify(routes))
+  await manifest()
+  const sample=await checkFiles(scratch)
+  assert.equal(sample.mode,"web")
+  assert.equal(sample.origin,null)
+  for (const mount of [{base:"/work/"},{origin:"https://studio.example.com"},{base:"/work/",origin:"http://studio.example.com"},
+      {base:"/admin/",origin:"https://studio.example.com"},{base:"/work/",origin:"https://studio.example.com/app"}]) {
+    write("web/routes.json",JSON.stringify({...routes,...mount}))
+    await manifest()
+    await assert.rejects(checkFiles(scratch))
+  }
+  write("web/routes.json",JSON.stringify({...routes,base:"/work/",origin:"https://studio.example.com"}))
+  await manifest()
+  assert.equal((await checkFiles(scratch)).origin,"https://studio.example.com")
   console.log("App source, projection and release file checks passed")
 } finally { rmSync(scratch,{recursive:true,force:true}) }

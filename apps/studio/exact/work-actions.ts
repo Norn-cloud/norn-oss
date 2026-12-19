@@ -22,7 +22,7 @@ function refused(code: string, adapter?: WorkAdapter) {
   if (code.startsWith("authz.") || code.endsWith("permission_denied") || code.endsWith("self_review") ||
       code.endsWith("cashier_cannot_reconcile"))
     return response("denied", "This step needs a different authorized person. Refresh to see who can act.")
-  if (code === "commit.v2.replay_mismatch" || code.endsWith("credit_not_current") ||
+  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch" || code.endsWith("credit_not_current") ||
       code.endsWith("stale_count") || code.endsWith("proposal_expired") || code.endsWith("already_decided") || code.endsWith("not_approved"))
     return response("stale", "The record changed. Refresh and review the current details.")
   if (code.endsWith("not_assigned_cashier")) return response("denied", "Only the assigned cashier can submit this count.")

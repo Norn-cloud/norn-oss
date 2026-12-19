@@ -8,7 +8,7 @@ import { addPack, studioPacks } from "./studio-packs.ts"
 import { hostedDirectory } from "./operations-directory.ts"
 import { blank, makeDesign, type StudioAccess } from "./studio-project.ts"
 import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
-import { compileProject } from "./studio-compile.ts"
+import { checkPackPages, compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
 import { adapters } from "../exact/operations.ts"
@@ -20,18 +20,21 @@ const root = dirname(realpathSync(process.argv[1]!))
 const dir = join(root,"definitions")
 const assets = join(root,"web")
 const print = (value: unknown) => console.log(JSON.stringify(value,null,2))
-const usage = [
-  "bun work.js verify",
-  "bun work.js demo DATA",
-  "bun work.js copy-demo PREVIOUS NEW_DIRECTORY",
-  "bun work.js serve DATA",
-  "bun work.js inspect DATA",
-  "bun work.js preview DATA APP FILE",
-  "bun work.js publish DATA APP FILE DIGEST REVISION HASH",
-  "bun work.js history DATA",
-  "bun work.js preview-rollback DATA REVISION",
-  "bun work.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
-].join("\n")
+function usage(mode:string,origin:string|null) {
+  if (mode === "service" || origin) return ["bun work.js verify","bun work.js inspect DATA","bun work.js serve DATA"].join("\n")
+  return [
+    "bun work.js verify",
+    "bun work.js demo DATA",
+    "bun work.js copy-demo PREVIOUS NEW_DIRECTORY",
+    "bun work.js serve DATA",
+    "bun work.js inspect DATA",
+    "bun work.js preview DATA APP FILE",
+    "bun work.js publish DATA APP FILE DIGEST REVISION HASH",
+    "bun work.js history DATA",
+    "bun work.js preview-rollback DATA REVISION",
+    "bun work.js rollback DATA REVISION DIGEST CURRENT_REVISION HASH",
+  ].join("\n")
+}
 
 type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[]; studio?: StudioAccess }
 type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
@@ -77,12 +80,14 @@ function source(path: string) {
 }
 
 async function main([command, data, ...args]: string[]) {
-  if (!command || command === "help" || command === "--help") return console.log(usage)
+  const release = await checkFiles(root)
+  if (!command || command === "help" || command === "--help") return console.log(usage(release.mode,release.origin))
   const count = new Map([["demo",0],["copy-demo",1],["serve",0],["inspect",0],["preview",2],["publish",5],
     ["history",0],["preview-rollback",1],["rollback",4]])
   const verify = command === "verify" && data === undefined
-  if (!verify && (!data || count.get(command) !== args.length)) throw Error(usage)
-  const release = await checkFiles(root)
+  if (!verify && (!data || count.get(command) !== args.length)) throw Error(usage(release.mode,release.origin))
+  if (release.mode === "service" && !["verify","inspect","serve"].includes(command))
+    throw Error("The API service release supports only verify, inspect and serve")
   const binary = join(root,"bin","norn")
   if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
   process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
@@ -102,8 +107,7 @@ async function main([command, data, ...args]: string[]) {
     const target = {id:"local",environmentId:"dev"}
     if (installed.objects.length) {
       const {pages} = compileProject(dir,target,installed,[])
-      for (const app of installed.apps) if (!pages.some(page => page.id===app.id && page.source===app.source))
-        throw Error("The app pack has no admitted page for " + app.id)
+      checkPackPages(installed,pages)
     }
     const app = makeDesign("records","Requests","People","requests")
     const people = [{id:"sam",name:"Sam",roles:["editor"]},{id:"kim",name:"Kim",roles:["reviewer"]}]
@@ -118,7 +122,7 @@ async function main([command, data, ...args]: string[]) {
   }
   if (release.origin && command !== "serve" && command !== "inspect")
     throw Error("Use the signed-in Studio workspace to review and publish app changes.")
-  if (command === "serve" && !release.origin) throw Error("Build with EXACT_STUDIO_ORIGIN to serve Work under Studio")
+  if (command === "serve" && !release.origin) throw Error("Build a signed service release to serve Work under Studio")
   const home = resolve(data!)
   if (home === root || !relative(root,home).startsWith(".." + sep) || home === dirname(home))
     throw Error("Choose a private data directory outside the package")
@@ -156,7 +160,7 @@ async function main([command, data, ...args]: string[]) {
     if (releases && command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
     const host = await runOperationsHost({
-      home,assets,binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
+      home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
       ...(releases ? {pages: (workspaceId:string) => {
         const workspace = workspaces.find(w => w.id === workspaceId)
@@ -164,8 +168,10 @@ async function main([command, data, ...args]: string[]) {
         return adapters.filter(a => workspace?.apps.includes(a.id)).map(a => pages.find(p => p.id === a.id)!)
       }} : {}),
     })
-    console.log("Norn Work · " + (release.origin ? release.origin + "/work/" : host.url) + " · revision " + host.revision)
-    if (release.origin) console.log("Forward /work/ to " + host.url + " with the original host and path.")
+    console.log((release.mode === "service" ? "Norn Work API · " + release.origin + "/work/api/" :
+      "Norn Work · " + (release.origin ? release.origin + "/work/" : host.url)) + " · revision " + host.revision)
+    if (release.mode === "service") console.log("Forward /work/api/* to " + host.url + " with the original host and path.")
+    else if (release.origin) console.log("Forward /work/ to " + host.url + " with the original host and path.")
     else console.log("Local sample only. Choose Alex to build apps, Sam to enter records or Kim to review.")
     const stopped = Promise.withResolvers<void>()
     for (const signal of ["SIGINT","SIGTERM"] as const) process.once(signal, () => stopped.resolve())
