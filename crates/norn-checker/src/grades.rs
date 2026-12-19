@@ -14,7 +14,7 @@ pub const MODEL_DISAGREEMENT: &str = "core.laws.model_disagreement";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grade {
-    Checked,
+    Local,
     Unknown,
 }
 
@@ -22,7 +22,7 @@ impl Grade {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Checked => "checked",
+            Self::Local => "local",
             Self::Unknown => "unknown",
         }
     }
@@ -59,6 +59,7 @@ impl Graded {
             "member": self.member,
             "protected": self.protected,
             "grade": self.grade.as_str(),
+            "meetsProofPolicy": false,
             "evidenceKind": self.evidence_kind.as_str(),
             "agreement": self.agreement,
             "reason": self.reason,
@@ -141,15 +142,15 @@ fn declared_laws(artifacts: &[ArtifactEnvelope]) -> BTreeMap<(String, String), b
 fn local_grade(ev: Option<&Evidence>) -> (Grade, &'static str) {
     match ev.map(|e| e.proof) {
         Some(LawProofStatus::CheckedProof) => (
-            Grade::Checked,
-            "the theorem scope and implementation correspondence are unbound",
+            Grade::Local,
+            "reported theorem has no authenticated scope or implementation correspondence",
         ),
         Some(LawProofStatus::ExhaustiveFinite) => (
-            Grade::Checked,
+            Grade::Local,
             "exhaustive over a finite domain without a lifting theorem",
         ),
-        Some(LawProofStatus::BoundedChecked) => (Grade::Checked, "bounded exploration"),
-        Some(LawProofStatus::FrameProved) => (Grade::Checked, "local frame only"),
+        Some(LawProofStatus::BoundedChecked) => (Grade::Local, "bounded exploration"),
+        Some(LawProofStatus::FrameProved) => (Grade::Local, "local frame only"),
         Some(LawProofStatus::Structural | LawProofStatus::Unknown) | None => (
             Grade::Unknown,
             "no unique current evidence for the declared law",
@@ -173,6 +174,22 @@ pub fn grade_rules_with_solver(
             .and_modify(|entry| *entry = None)
             .or_insert(Some(item));
     }
+    let relevant = candidates
+        .keys()
+        .map(|(id, _)| *id)
+        .collect::<BTreeSet<_>>();
+    let mut digests = BTreeMap::new();
+    if derive {
+        for artifact in artifacts
+            .iter()
+            .filter(|a| relevant.contains(a.artifact_id.as_str()))
+        {
+            digests
+                .entry(artifact.artifact_id.as_str())
+                .and_modify(|digest| *digest = None)
+                .or_insert_with(|| crate::obligations::exact_artifact_digest(artifact).ok());
+        }
+    }
     let grades = declared_laws(artifacts)
         .into_iter()
         .map(|((artifact_id, member), admitted)| {
@@ -181,10 +198,10 @@ pub fn grade_rules_with_solver(
                 .copied()
                 .flatten()
                 .filter(|ev| {
-                    derive
-                        && admitted
+                    admitted
                         && ev.identity == EvidenceIdentity::Current
-                        && valid_digest(&ev.digest)
+                        && digests.get(artifact_id.as_str()).and_then(Option::as_ref)
+                            == Some(&ev.digest)
                 });
             let (grade, reason) = local_grade(ev);
             Graded {
@@ -260,12 +277,16 @@ mod tests {
             .into_iter()
             .find(|law| law.refusal.is_none())
             .unwrap();
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact.artifact_id == law.artifact_id)
+            .unwrap();
         let mut item = Evidence {
             artifact_id: law.artifact_id.clone(),
             member: law.law_id.clone(),
             proof: LawProofStatus::Unknown,
             identity: EvidenceIdentity::Current,
-            digest: "a".repeat(64),
+            digest: crate::obligations::exact_artifact_digest(artifact).unwrap(),
         };
         let grade = |items: &[Evidence], admitted| {
             let grading =
@@ -284,14 +305,32 @@ mod tests {
             LawProofStatus::CheckedProof,
         ] {
             item.proof = proof;
-            assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Checked);
+            assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Local);
         }
+        item.proof = LawProofStatus::CheckedProof;
+        let grading = grade_rules_with_solver(
+            &artifacts,
+            &[],
+            &BTreeSet::new(),
+            std::slice::from_ref(&item),
+            true,
+            None,
+        );
+        let serialized = grading
+            .grades
+            .iter()
+            .find(|g| g.artifact_id == law.artifact_id && g.member == law.law_id)
+            .unwrap()
+            .to_json();
+        assert_eq!(serialized["grade"], "local");
+        assert_eq!(serialized["meetsProofPolicy"], false);
+        assert_eq!(serialized["evidenceKind"], "checked-proof");
         assert_eq!(grade(&[], true), Grade::Unknown);
         assert_eq!(grade(&[item.clone(), item.clone()], true), Grade::Unknown);
         assert_eq!(grade(std::slice::from_ref(&item), false), Grade::Unknown);
         for invalid in [
             Evidence {
-                digest: "stale".into(),
+                digest: format!("sha256:{}", "a".repeat(64)),
                 ..item.clone()
             },
             Evidence {
