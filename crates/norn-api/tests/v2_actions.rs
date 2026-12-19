@@ -563,7 +563,9 @@ fn malformed_receipt_key_refuses_startup_before_pack_install()
         "UPDATE _norn_meta SET value='zz' WHERE key='private:receipt-handle:v1'",
         &[],
     )?;
-    drop(engine);
+    assert!(
+        LocalCell::open_engine(engine, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs, None).is_err()
+    );
     assert!(open(&packs).is_err());
     let engine = NativeEngine::open(&path, StoreOptions::default())?;
     assert_eq!(

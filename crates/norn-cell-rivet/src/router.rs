@@ -83,6 +83,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
 #[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
+    tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
     git_hosting_enabled: bool,
 }
@@ -109,9 +110,23 @@ impl Router {
     ) -> Self {
         Self {
             client,
+            tenant_environments: None,
             allowed_origins,
             git_hosting_enabled: enabled,
         }
+    }
+
+    #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
+    pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str> {
+        let mut allowed = Vec::new();
+        for name in names.split(',').map(str::trim) {
+            if !scope_part(name, 64) {
+                return Err("NORN_TENANT_ENVIRONMENTS requires comma-separated environment IDs");
+            }
+            allowed.push(name.to_owned());
+        }
+        self.tenant_environments = Some(allowed);
+        Ok(self)
     }
 
     #[doc = "`pub async fn serve(self: Arc<Self>, request: Request) -> Response`"]
@@ -170,6 +185,13 @@ impl Router {
         };
         let (actor_name, actor_key, scope, limit) =
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
+        if self
+            .tenant_environments
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&scope.environment_id))
+        {
+            return json_refusal(StatusCode::FORBIDDEN, "scope.denied", "access denied");
+        }
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
                 .await
@@ -211,18 +233,10 @@ impl Router {
             self.client
                 .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
         else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor is unavailable",
-            );
+            return actor_unavailable("the actor is unavailable");
         };
         let Ok(answered) = handle.fetch(&forwarded, parts.method, headers, body).await else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor did not answer",
-            );
+            return actor_unavailable("the actor did not answer");
         };
         let status = answered.status();
         let out = response_headers(answered.headers());
@@ -230,11 +244,7 @@ impl Router {
             Body::empty()
         } else {
             let Ok(bytes) = answered.bytes().await else {
-                return json_refusal(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "host.unavailable",
-                    "the actor response body was interrupted",
-                );
+                return actor_unavailable("the actor response body was interrupted");
             };
             Body::from(bytes)
         };
@@ -441,6 +451,10 @@ pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+}
+
+fn actor_unavailable(message: &str) -> Response {
+    json_refusal(StatusCode::SERVICE_UNAVAILABLE, "host.unavailable", message)
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {

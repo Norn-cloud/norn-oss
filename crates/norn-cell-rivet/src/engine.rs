@@ -50,7 +50,9 @@ impl RivetEngine {
     }
 
     fn block<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
-        self.runtime.block_on(future).map_err(sqlite_error)
+        self.runtime
+            .block_on(future)
+            .map_err(|error| sqlite_error(&error))
     }
 
     fn run(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
@@ -258,7 +260,7 @@ impl SqlEngine for RivetEngine {
     }
 }
 
-fn sqlite_error(error: anyhow::Error) -> CellError {
+fn sqlite_error(error: &anyhow::Error) -> CellError {
     if error
         .downcast_ref::<sqlite_embedded::query::SqliteStatementError>()
         .is_some_and(|statement| statement.code == SQLITE_CONSTRAINT_UNIQUE_CODE)
