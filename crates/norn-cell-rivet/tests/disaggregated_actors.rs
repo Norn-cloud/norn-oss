@@ -1180,6 +1180,13 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             expected
         );
     }
+    assert_governed_search(&headers).await?;
+    let outcome = assert_cell_push_fencing(client, headers).await;
+    server.abort();
+    outcome
+}
+
+async fn assert_governed_search(headers: &HeaderMap) -> Result<()> {
     let docs = ["inv:01", "stale", "secret", "mismatch"]
         .into_iter()
         .enumerate()
@@ -1204,7 +1211,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         top_k: 5,
         include_snippets: true,
     };
-    let result = search.governed_query(&query, &headers).await?;
+    let result = search.governed_query(&query, headers).await?;
     assert_eq!(result.total_hits, 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
     assert!(matches!(
@@ -1215,14 +1222,12 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
                     vector: Some(vec![1.0]),
                     ..query
                 },
-                &headers
+                headers
             )
             .await,
         Err(norn_cell::search::SearchError::PinMismatch(_))
     ));
-    let outcome = assert_cell_push_fencing(client, headers).await;
-    server.abort();
-    outcome
+    Ok(())
 }
 
 async fn assert_cell_push_fencing(

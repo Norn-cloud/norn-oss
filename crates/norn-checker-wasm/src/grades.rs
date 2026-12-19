@@ -143,18 +143,33 @@ mod tests {
 
     #[test]
     fn grades_require_the_replayed_admission_input() {
-        let app = include_str!("../../norn-checker/tests/fixtures/v2/treasury.json");
-        let other = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+        let app = concat!(
+            "[",
+            include_str!(
+                "../../../fixtures/ir/entity-v2/artifact-set/commerce.property-types.entity.json"
+            ),
+            "]"
+        );
+        let other = include_str!("../../norn-checker/tests/fixtures/v2/treasury.json");
         let raw = check_artifact_set_json(app, "null").unwrap();
         let report: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(report["admitted"], true);
+        assert_eq!(report["admitted"], true, "{}", report["diagnostics"]);
         let sidecar = grades_sidecar_json(app, &raw).unwrap();
         let checked: Value = serde_json::from_str(&sidecar).unwrap();
         assert_eq!(
             checked["proofPolicy"],
             report["featureReachability"]["proofPolicy"]
         );
+        assert_eq!(
+            checked["artifacts"],
+            report["receipt"]["artifactSet"]["artifacts"]
+        );
         assert!(grades_sidecar_json(other, &raw).is_err());
+        let mut refused: Value =
+            serde_json::from_str(&check_artifact_set_json(other, "null").unwrap()).unwrap();
+        assert_eq!(refused["admitted"], false);
+        refused["admitted"] = json!(true);
+        assert!(grades_sidecar_json(other, &refused.to_string()).is_err());
         for (key, value) in [
             ("receiptSha256", json!("stale")),
             ("admitted", json!(false)),
