@@ -200,9 +200,9 @@ fn compile_files(files: &[(&str, &str)], options: &Options) -> Outcome {
     compile_project(&program, &roots, options).unwrap()
 }
 
-fn expect_ok(files: &[(&str, &str)], options: &Options) -> Box<super::Output> {
+fn expect_ok(files: &[(&str, &str)], options: &Options) -> super::Output {
     match compile_files(files, options) {
-        Outcome::Ok(output) => output,
+        Outcome::Ok(output) => *output,
         Outcome::Err { diagnostics } => panic!("expected Ok, got diagnostics: {diagnostics:#?}"),
     }
 }
@@ -435,6 +435,57 @@ fn independent_components_cannot_attach_mutations_to_foreign_objects() {
 }
 
 #[test]
+fn namespace_ownership_uses_the_complete_project_in_both_orders() {
+    let owner = ("/vault/vault.ts", VAULT_OWNER);
+    for (extra, code) in [
+        (
+            r#"export const score = Norn.rule({id:"vault.drain.score",params:{},output:T.bool(),body:E.bool(true)})"#,
+            "NORN-V2-NAME",
+        ),
+        (
+            r#"export const check = Norn.law({id:"other.check",params:{},slice:{box:{objectType:"vault.Missing",key:"trigger"}},holds:E.bool(true)})"#,
+            "NORN-V2-LAW",
+        ),
+    ] {
+        let source = format!("{OTHER_BASE}\n{extra}");
+        let other = ("/other/other.ts", source.as_str());
+        for files in [[owner, other], [other, owner]] {
+            assert_err_at(&files, code, other.0, extra);
+        }
+    }
+    let external = format!(
+        r#"{OTHER_BASE}
+export const check = Norn.law({{ id:"other.check", params:{{}}, slice:{{box:{{objectType:"external.Missing",key:"trigger"}}}}, holds:E.bool(true) }})"#
+    );
+    let _ = expect_ok(
+        &[owner, ("/other/other.ts", &external)],
+        &Options::default(),
+    );
+}
+
+#[test]
+fn two_domains_cannot_overwrite_one_unbound_policy_extension() {
+    let first = r#"import { Norn } from "@norn/authoring/v2"
+export const left = Norn.domain({ namespace:"left", version:"1.0.0", scope:["org","environment"], access:"shared.ops" })"#;
+    let second = r#"export const right = Norn.domain({ namespace:"right", version:"1.0.0", scope:["org","environment"], access:"shared.ops" })"#;
+    let right = format!("import {{ Norn }} from \"@norn/authoring/v2\"\n{second}");
+    let together = format!("{first}\n{second}");
+    let _ = expect_ok(&[("/left.ts", first)], &Options::default());
+    let left = ("/left.ts", first);
+    let right = ("/right.ts", right.as_str());
+    for files in [
+        vec![left, right],
+        vec![right, left],
+        vec![("/together.ts", together.as_str())],
+    ] {
+        let diagnostics = expect_err(&files, &Options::default());
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "NORN-V2-ACCESS");
+        assert!(diagnostics[0].message.contains("shared.ops"));
+    }
+}
+
+#[test]
 fn independent_components_cannot_expand_foreign_policies() {
     let domain_only = r#"import { Norn } from "@norn/authoring/v2"
 export const app = Norn.domain({
@@ -613,6 +664,35 @@ export const tag = Norn.action(ops, {
 })
 export const desk = Norn.access(ops, { id: "desk", roles: ["clerk"] })"#;
     let _ = expect_ok(&[("/ops/branch.ts", consumer)], &base_opts);
+    let shadow = r#"
+export const org = Norn.domain({ namespace:"org", version:"1.0.0", scope:["org","environment"], access:"org.defaults" })
+export const OrgUnit = Norn.object(org, {
+  name: "OrgUnit", implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 32 }), capacity: T.int({lo:0,hi:50}) },
+  invariants: { capacity_check: (item) => item.capacity > 0 },
+})"#;
+    let base_first = format!("{consumer}{shadow}");
+    let from_base = expect_ok(&[("/ops/branch.ts", &base_first)], &base_opts);
+    assert!(
+        from_base
+            .core_programs
+            .contains_key("org.org_unit.capacity_check")
+    );
+    assert!(
+        !from_base
+            .core_programs
+            .contains_key("ops.branch.capacity_check")
+    );
+    let local_first = consumer.replace(
+        "export const Branch =",
+        &format!("{shadow}\nexport const Branch ="),
+    );
+    let from_local = expect_ok(&[("/ops/branch.ts", &local_first)], &base_opts);
+    assert!(
+        from_local
+            .core_programs
+            .contains_key("ops.branch.capacity_check")
+    );
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -93,16 +94,22 @@ pub(super) fn scan_sources(
     sources: &[PathBuf],
     budget: &mut InvocationBudget,
 ) -> Result<TopLevelScan, String> {
-    let mut files = BTreeMap::new();
+    let mut files: BTreeMap<String, super::fs_io::LoadedFile> = BTreeMap::new();
     for source in sources {
         let mut scan = root.open_subdir_rel(source)?.scan_top_level(budget)?;
         let nested = super::fs_io::read_project_source_subdirs(&scan.subdirs, budget)?;
         scan.files.extend(nested);
         for mut file in scan.files {
             file.rel_path = source.join(file.rel_path);
-            files
-                .entry(display_posix_path(&file.rel_path))
-                .or_insert(file);
+            match files.entry(display_posix_path(&file.rel_path)) {
+                Entry::Vacant(slot) => {
+                    slot.insert(file);
+                }
+                Entry::Occupied(slot) if slot.get().rel_path != file.rel_path => {
+                    return Err(format!("ambiguous project source path {:?}", slot.key()));
+                }
+                Entry::Occupied(_) => {}
+            }
         }
     }
     Ok(TopLevelScan {

@@ -142,7 +142,8 @@ fn ui_package(specifier: &str) -> bool {
 
 #[derive(Default)]
 struct AngleSyntax {
-    openings: BTreeMap<u32, u32>,
+    openings: BTreeMap<u32, Option<u32>>,
+    boundaries: BTreeSet<u32>,
     closings: BTreeSet<u32>,
     recovered: bool,
 }
@@ -150,11 +151,19 @@ struct AngleSyntax {
 impl AngleSyntax {
     fn record(&mut self, file: P<SourceFile>, node: P<Node>) {
         match node.kind() {
+            Kind::VariableDeclaration
+            | Kind::FunctionDeclaration
+            | Kind::ClassDeclaration
+            | Kind::ReturnStatement
+            | Kind::ThrowStatement => {
+                self.boundaries.insert(node_start(file, node));
+            }
             Kind::TypeAssertionExpression => {
-                self.openings.insert(node_start(file, node), u32::MAX);
+                self.openings.insert(node_start(file, node), None);
             }
             Kind::ArrowFunction if node.as_arrow_function().type_parameters().is_some() => {
-                self.openings.insert(node_start(file, node), node_end(node));
+                self.openings
+                    .insert(node_start(file, node), Some(node_end(node)));
             }
             Kind::RegularExpressionLiteral => {
                 if let Some(offset) = node_start(file, node).checked_sub(1)
@@ -172,11 +181,18 @@ impl AngleSyntax {
         if self.recovered {
             return true;
         }
-        let Some(end) = self.openings.get(&node_start(file, node)) else {
+        let start = node_start(file, node);
+        let Some(end) = self.openings.get(&start) else {
             return false;
         };
         let close = node_start(file, node.as_jsx_element().closing_element);
-        close < *end && self.closings.contains(&close)
+        self.closings.contains(&close)
+            && end.is_none_or(|limit| close < limit)
+            && self
+                .boundaries
+                .range(..close)
+                .next_back()
+                .is_none_or(|boundary| *boundary <= start)
     }
 }
 
@@ -598,6 +614,9 @@ mod tests {
         }
         let non_jsx_cases = [
             "const value = <T>input; // explanation",
+            "const value = <T>input; const ok = a</T>/g;",
+            "const value = <T>input, ok = a</T>/g;",
+            "function f() { const value = <T>input; return a</T>/g }",
             "const value = <Ns.Type>input; // explanation",
             "const value = <number>a / b; // explanation",
             "const ok = <number>a < b / c; // explanation",

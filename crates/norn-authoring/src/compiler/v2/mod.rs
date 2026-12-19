@@ -458,6 +458,8 @@ struct Session {
     policies: BTreeSet<String>,
     project_policies: BTreeMap<String, usize>,
     domain_access: Vec<(String, usize, P<Node>)>,
+    project_domains: BTreeSet<String>,
+    namespaced: Vec<(String, usize, P<Node>)>,
     grants: Vec<(String, P<Node>)>,
     approval_actions: Vec<(String, P<Node>)>,
     timers: Vec<(String, P<Node>)>,
@@ -504,6 +506,7 @@ impl Session {
                 }
             }
         }
+        self.close_namespaces(diagnostics);
         self.close_domain_access(&failed_components, diagnostics);
     }
 
@@ -540,8 +543,8 @@ impl Session {
             }
             let type_name = &task.deferred.object_type.0;
             if let Some(project) = self.registry.objects.get_mut(type_name) {
-                project.invariants = lowered.invariants.clone();
-                project.inherited.invariants = lowered.inherited.clone();
+                project.invariants.clone_from(&lowered.invariants);
+                project.inherited.invariants.clone_from(&lowered.inherited);
             }
             if let Some(Definition {
                 payload: Payload::Object(decl),
@@ -603,25 +606,8 @@ impl Session {
             if matches!(
                 declared.kind,
                 DefinitionKind::Rule | DefinitionKind::Law | DefinitionKind::Affine
-            ) && let Some((namespace, _)) = declared.id.rsplit_once('.')
-                && self
-                    .output
-                    .components
-                    .get(namespace)
-                    .is_some_and(|owner| *owner != component)
-            {
-                diagnostics.push(
-                    CompileError::new(
-                        "NORN-V2-NAME",
-                        format!(
-                            "definition {} belongs to a different module's namespace",
-                            declared.id
-                        ),
-                        call,
-                    )
-                    .into_diagnostic(),
-                );
-                continue;
+            ) {
+                self.namespaced.push((declared.id.clone(), component, call));
             }
             self.record_definition(&declared, component, call);
             if self.record_modules {
@@ -703,6 +689,7 @@ impl Session {
     fn record_definition(&mut self, declared: &dx::Declared, component: usize, call: P<Node>) {
         match &declared.payload {
             Payload::Domain(domain) => {
+                self.project_domains.insert(domain.namespace.clone());
                 self.domain_access
                     .push((domain.access.clone(), component, call));
             }
@@ -830,15 +817,11 @@ impl Session {
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
         for (rule_id, object_type, call) in self.laws.drain(..) {
-            let owned = object_type.rsplit_once('.').is_some_and(|(namespace, _)| {
-                self.registry
-                    .locals
-                    .domains
-                    .values()
-                    .any(|domain| domain.namespace == namespace)
-            });
+            let owned = object_type
+                .rsplit_once('.')
+                .is_some_and(|(namespace, _)| self.project_domains.contains(namespace));
             let local = self.registry.local_object(&object_type).is_some();
-            if owned && !local {
+            if owned && !self.registry.objects.contains_key(&object_type) {
                 diagnostics.push(
                     CompileError::new(
                         "NORN-V2-LAW",
@@ -887,29 +870,47 @@ impl Session {
         }
     }
 
-    fn close_domain_access(
-        &self,
-        failed_components: &BTreeSet<usize>,
-        diagnostics: &mut Vec<ProfileDiagnostic>,
-    ) {
-        for (policy, component, call) in &self.domain_access {
-            if failed_components.contains(component) {
-                continue;
-            }
-            if self
-                .project_policies
-                .get(policy)
-                .is_some_and(|owner| owner != component)
+    fn close_namespaces(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+        for (id, component, call) in &self.namespaced {
+            if let Some((namespace, _)) = id.rsplit_once('.')
+                && self
+                    .output
+                    .components
+                    .get(namespace)
+                    .is_some_and(|owner| owner != component)
             {
                 diagnostics.push(
                     CompileError::new(
-                        "NORN-V2-ACCESS",
-                        format!("this domain references access policy {policy}, which belongs to another module"),
+                        "NORN-V2-NAME",
+                        format!("definition {id} belongs to a different module's namespace"),
                         *call,
                     )
                     .into_diagnostic(),
                 );
             }
+        }
+    }
+
+    fn close_domain_access(
+        &self,
+        failed_components: &BTreeSet<usize>,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        let mut undeclared = BTreeSet::new();
+        for (policy, component, call) in &self.domain_access {
+            if failed_components.contains(component) {
+                continue;
+            }
+            let message = match self.project_policies.get(policy) {
+                Some(owner) if owner != component => format!(
+                    "this domain references access policy {policy}, which belongs to another module"
+                ),
+                None if !undeclared.insert(policy) => {
+                    format!("multiple domains cannot share undeclared access policy {policy}")
+                }
+                Some(_) | None => continue,
+            };
+            diagnostics.push(CompileError::new("NORN-V2-ACCESS", message, *call).into_diagnostic());
         }
     }
 }

@@ -96,12 +96,17 @@ impl Registry {
     }
 }
 
+enum InvariantSource {
+    Local(ObjectTypeName),
+    Base(ObjectTypeName),
+}
+
 pub(super) struct DeferredInvariants {
     pub(super) domain: DomainDecl,
     pub(super) name: String,
     pub(super) object_type: ObjectTypeName,
     pub(super) invariants_node: Option<P<Node>>,
-    pub(super) extends: Option<ObjectTypeName>,
+    parent: Option<InvariantSource>,
     pub(super) spec: P<Node>,
 }
 
@@ -426,6 +431,13 @@ fn object(
     let rows = parent
         .as_ref()
         .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
+    let invariant_source = parent.as_ref().map(|object| {
+        if registry.locals.objects.contains(&object.name.0) {
+            InvariantSource::Local(object.name.clone())
+        } else {
+            InvariantSource::Base(object.name.clone())
+        }
+    });
     super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
@@ -446,7 +458,7 @@ fn object(
             name,
             object_type,
             invariants_node,
-            extends: decl.extends.clone(),
+            parent: invariant_source,
             spec,
         });
     Ok((
@@ -473,11 +485,22 @@ pub(super) fn lower_deferred_invariants(
         &deferred.object_type,
         deferred.invariants_node,
     )?;
-    let inherited_rules = deferred
-        .extends
-        .as_ref()
-        .and_then(|parent| registry.local_or_base_object(&parent.0))
-        .map_or_else(Vec::new, |parent| parent.invariants.clone());
+    let inherited_rules = if let Some(source) = &deferred.parent {
+        let parent = match source {
+            InvariantSource::Local(name) => registry.local_object(&name.0),
+            InvariantSource::Base(name) => registry.base_objects.get(&name.0),
+        }
+        .ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-EXTENDS",
+                "invariant source is unavailable",
+                deferred.spec,
+            )
+        })?;
+        parent.invariants.clone()
+    } else {
+        Vec::new()
+    };
     let inherited = super::dx_object::rebind(
         inherited_rules,
         &deferred.object_type,

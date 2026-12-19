@@ -167,6 +167,29 @@ fn project_receipt_survives_relocation_and_matches_cell_compilation() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn distinct_paths_with_one_display_name_never_silently_discard_a_source() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("source-path-collision")?;
+        ws.write("src/x/y.json", "[]")?;
+        let root = TrustedDir::open(ws.path())?;
+        let scan = |paths: [&str; 2]| {
+            super::project::scan_sources(
+                &root,
+                &paths.map(std::path::PathBuf::from),
+                &mut InvocationBudget::new(),
+            )
+        };
+        assert_eq!(scan(["src", "src/x"])?.files.len(), 1);
+        ws.write(r"src/x\y.json", "[]")?;
+        for roots in [["src", "src/x"], ["src/x", "src"]] {
+            assert_err_contains(scan(roots), "ambiguous project source path");
+        }
+        Ok(())
+    });
+}
+
 #[test]
 fn reversed_project_sources_preserve_receipt_and_shared_provenance() {
     crate::test_support::assert_hegel(1, |_tc| {
