@@ -464,28 +464,7 @@ impl World {
         out
     }
 
-    fn action(
-        &self,
-        site: &mut Site<'_>,
-        payload: &Value,
-        action: &Value,
-        mut sites: Option<&mut Vec<ActionEndorsement>>,
-    ) {
-        let action_id = at(action, "/contract/actionId")
-            .as_str()
-            .unwrap_or_default();
-        let access = at(action, "/access").as_str();
-        let scope: Vec<String> = strings(at(payload, "/scopeRequired"));
-        let ledgered = at(payload, "/ledgered").as_bool() == Some(true);
-        let none = Grants::new();
-        let audit = Audit {
-            ledger: ledgered.then_some(action_id),
-            access,
-            scope: &scope,
-            grants: access
-                .and_then(|id| self.declassifies.get(id))
-                .unwrap_or(&none),
-        };
+    fn check_action_contract(&self, site: &mut Site<'_>, action_id: &str, action: &Value) {
         if !law_flow::consistent_write_bindings(action) {
             site.push(
                 codes::CORE_ADMIT,
@@ -518,6 +497,31 @@ impl World {
                 format!("{action_id}: {reason}"),
             );
         }
+    }
+
+    fn action(
+        &self,
+        site: &mut Site<'_>,
+        payload: &Value,
+        action: &Value,
+        mut sites: Option<&mut Vec<ActionEndorsement>>,
+    ) {
+        let action_id = at(action, "/contract/actionId")
+            .as_str()
+            .unwrap_or_default();
+        let access = at(action, "/access").as_str();
+        let scope: Vec<String> = strings(at(payload, "/scopeRequired"));
+        let ledgered = at(payload, "/ledgered").as_bool() == Some(true);
+        let none = Grants::new();
+        let audit = Audit {
+            ledger: ledgered.then_some(action_id),
+            access,
+            scope: &scope,
+            grants: access
+                .and_then(|id| self.declassifies.get(id))
+                .unwrap_or(&none),
+        };
+        self.check_action_contract(site, action_id, action);
         let aliases = aliases(action);
         let core_env = snapshot_env(aliases.keys().cloned());
         let outcome = confidential_outcome::resolve(self, site, action_id, action)
