@@ -2,8 +2,23 @@ import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import { readRows, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
+import { studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
 import { bindCommand, validatePage, type WorkPage } from "../exact/work-pages.ts"
+
+test("losing a workspace restores account selection without accepting a different workspace", async () => {
+  const account = { user:{id:"u",name:"User",email:"member@example.test"}, operations:true, organization:null,
+    sessionPin:"current", studio:true }
+  const read = (body:unknown) => studioIdentity(async (path,init) => {
+    expect(path).toBe("/api/me")
+    return new Headers(init.headers).get("x-norn-session-projection") === "1"
+      ? new Response(null,{status:403}) : Response.json(body)
+  }, "https://work.example.test")
+  expect(await read(account)).toMatchObject({ signedOut:false, operations:true, org:"", workspacePin:"",
+    pin:JSON.stringify(["u",null,"current"]), designer:false, workApps:[] })
+  for (const body of [null, {}, {...account, organization:{id:"other",name:"Other"}}, {...account,sessionPin:""}])
+    await expect(read(body)).rejects.toThrow("Session unavailable")
+})
 
 const objectType = "receivables.Receivable"
 const scope = "office/local"

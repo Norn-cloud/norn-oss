@@ -307,6 +307,7 @@ component App
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
+    showSpaces = false
     close("preferences")
     nav = open(nav, "/")
     refresh identity
@@ -432,10 +433,14 @@ component App
     nav = depth(nav) >= retainedPageLimit ? open(nav, url) : go(nav, url)
   action toggleSpaces
     showSpaces = !showSpaces
+  derive previousStudio = top(select(nav, "studio"))
+  derive availableStudio = previousStudio.name != "studioPage" or (identity.designer and previousStudio.params.page == "Apps") or studioPages.map(p => p.id).includes(previousStudio.params.page)
   action switchSpace(name: string)
     showSpaces = false
     if name == "studio" and !canInspect and identity.designer
       openPublished("@studio")
+    else if name == "studio" and canInspect and !availableStudio
+      chooseData(workspaceHome)
     else if name != "studio" or canInspect
       nav = select(nav, name)
   action chooseWork(page: string)
@@ -456,6 +461,7 @@ component App
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
   action openPublished(page: string)
+    showSpaces = false
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
   action choosePublishedSpace(id: string)
@@ -471,7 +477,8 @@ component App
     follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
-  derive agentReady = current(identity) and !identity.signedOut and !usingApps and !changing and !preferencesOpen and current(c)
+  derive accessSettled = !accessReady or scoped or failed(access)
+  derive agentReady = current(identity) and !identity.signedOut and !usingApps and !changing and !preferencesOpen and current(c) and accessSettled
   derive agentPreview = agentReady and watchingDashboards and current(previews)
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and current(identity) and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
@@ -561,7 +568,10 @@ component App
           row gap=8 flex-wrap="wrap"
             button class=PillAction press=accountHome
               text "Back to workspace"
-            if accessReady
+            if canInspect
+              button class=PrimaryAction press=chooseData(workspaceHome) testId="studio-home"
+                text "Open Studio"
+            if accessReady and failed(access)
               button class=PillAction press=retryAccess
                 text "Try again"
             if identity.designer
@@ -726,14 +736,14 @@ component App
                 view position="absolute" top=0 right=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
                 row position="absolute" bottom=0 left=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
                   text (nav.tab == "studio" ? `${studioPins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
-      row role="tablist" testId="spaces" display=(!changing and switching ? "flex" : "none")
-        button role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" flex=1
-          image "@space.operations.icon"
-          text "@space.operations.label"
-        if canLaunch
-          button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
-            image "@space.studio.icon"
-            text "@space.studio.label"
+        row role="tablist" testId="spaces" display=(!changing and switching ? "flex" : "none")
+          button role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" flex=1
+            image "@space.operations.icon"
+            text "@space.operations.label"
+          if canLaunch
+            button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
+              image "@space.studio.icon"
+              text "@space.studio.label"
 
 component Preferences
   props

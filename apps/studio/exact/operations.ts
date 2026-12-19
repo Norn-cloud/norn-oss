@@ -46,7 +46,13 @@ async function readProfile(send: Send) {
     const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
     if (response.status === 403) {
       const account = await send(path,init)
-      if (account.ok && (await account.clone().json()).organization === null) return account
+      if (account.ok) {
+        const body: unknown = await account.clone().json()
+        if (record(body) && body.organization === null) {
+          data = body
+          return account
+        }
+      }
     }
     if (response.ok) data = await response.clone().json()
     return response
@@ -64,7 +70,7 @@ type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
 function workEntry(profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
   const entry = { ...profile, ...ordinary, sample, accountUrl, appPin:profile.pin }
-  const designer = data.studio === true
+  const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = workSession(data,adapters)
