@@ -9,10 +9,10 @@ use norn_cell::engine::{
     FaultSwitch, NativeEngine, SqlEngine,
 };
 use norn_cell::{
-    ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
+    CellError, ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::world::outbox_ledger::ReconciliationDecision;
+use norn_kernel::world::outbox_ledger::{OutboxLedgerRefusal, ReconciliationDecision};
 use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, Effect, FactKey, FactMutation, FactVersion,
     FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LogicalTime, Timer, TimerId,
@@ -300,11 +300,21 @@ impl Run<'_> {
                 &(command == &c1),
             )?;
         }
+        let settled = ok(cell.owner().image())?;
         eq(
             "duplicate ACK",
-            &ok(cell.complete_perform(&c1, "duplicate".into()))?,
+            &ok(cell.complete_perform(&c1, "ok".into()))?,
             &None,
         )?;
+        eq("duplicate ACK state", &ok(cell.owner().image())?, &settled)?;
+        let divergent = cell.complete_perform(&c1, "different".into());
+        req(
+            &format!("conflicting ACK: {divergent:?}"),
+            matches!(divergent, Err(CellError::OutboxLedgerRefused {
+                command_id, generation: 1, refusal: OutboxLedgerRefusal::OutcomeDiverged,
+            }) if command_id == "pay"),
+        )?;
+        eq("rejected ACK state", &ok(cell.owner().image())?, &settled)?;
         drop(cell);
         let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         eq("unique outcome", &ok(cell.executions())?, &1)?;

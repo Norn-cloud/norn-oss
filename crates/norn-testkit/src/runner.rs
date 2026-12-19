@@ -244,10 +244,17 @@ pub fn hegel_settings(base_cases: u64) -> hegel::Settings {
 pub const DEFAULT_CASES: u32 = 64;
 pub const DEFAULT_SEED: u64 = 0x6e6f_726e_2d70_736d;
 
+#[derive(Debug, Clone, Copy)]
+enum Budget {
+    Scaled(u32),
+    AtLeast(u32),
+    Exact(u32),
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     source_file: &'static str,
-    cases: u32,
+    cases: Budget,
     seed: Option<u64>,
     transitions: Range<usize>,
     persist: bool,
@@ -259,7 +266,7 @@ impl Settings {
     pub const fn new(source_file: &'static str) -> Self {
         Self {
             source_file,
-            cases: DEFAULT_CASES,
+            cases: Budget::Scaled(DEFAULT_CASES),
             seed: None,
             transitions: 1..32,
             persist: true,
@@ -269,7 +276,20 @@ impl Settings {
 
     #[must_use]
     pub const fn cases(mut self, cases: u32) -> Self {
-        self.cases = cases;
+        self.cases = Budget::Scaled(cases);
+        self
+    }
+
+    #[must_use]
+    pub const fn at_least_cases(mut self, cases: u32) -> Self {
+        self.cases = Budget::AtLeast(cases);
+        self
+    }
+
+    #[must_use]
+    pub const fn exact_cases(mut self, cases: u32) -> Self {
+        assert!(cases > 0);
+        self.cases = Budget::Exact(cases);
         self
     }
 
@@ -308,9 +328,11 @@ impl Settings {
 
     #[must_use]
     pub fn case_budget(&self) -> u64 {
-        let authored = u64::from(self.cases.max(1));
-        cases_override()
-            .unwrap_or_else(|| TestProfile::from_env().scale_cases(authored).max(authored))
+        match self.cases {
+            Budget::Scaled(n) => effective_cases(u64::from(n)),
+            Budget::AtLeast(n) => effective_cases(u64::from(n)).max(u64::from(n)),
+            Budget::Exact(n) => u64::from(n),
+        }
     }
 
     #[must_use]
@@ -395,32 +417,31 @@ pub(crate) trait MachineTest {
 
 struct FailureCapture<T> {
     by_reason: BTreeMap<String, Vec<T>>,
+    last: Option<String>,
 }
 
 impl<T> Default for FailureCapture<T> {
     fn default() -> Self {
         Self {
             by_reason: BTreeMap::new(),
+            last: None,
         }
     }
 }
 
 impl<T: Clone> FailureCapture<T> {
     fn record(&mut self, reason: String, recorded: &[T]) {
-        match self.by_reason.get_mut(&reason) {
-            Some(existing) if existing.len() < recorded.len() => {}
-            Some(existing) => {
-                existing.clear();
-                existing.extend_from_slice(recorded);
-            }
-            None => {
-                self.by_reason.insert(reason, recorded.to_vec());
-            }
+        if !reason.is_empty() {
+            self.last = Some(reason.clone());
+            self.by_reason.insert(reason, recorded.to_vec());
         }
     }
 
     fn take_for_reason(&mut self, reason: &str) -> Vec<T> {
-        self.by_reason.remove(reason).unwrap_or_default()
+        self.by_reason
+            .remove(reason)
+            .or_else(|| self.by_reason.remove(self.last.as_deref()?))
+            .unwrap_or_default()
     }
 }
 
@@ -454,8 +475,12 @@ impl<M: MachineTest> Running<'_, M> {
         let Some(reference) = &self.reference else {
             return;
         };
-        let transition = M::Reference::transitions(reference, &tc);
-        if !M::Reference::preconditions(reference, &transition) {
+        let (transition, allowed) = capture_failure(self.capture, self.recorded, || {
+            let transition = M::Reference::transitions(reference, &tc);
+            let allowed = M::Reference::preconditions(reference, &transition);
+            (transition, allowed)
+        });
+        if !allowed {
             let mut stats = self.stats.borrow_mut();
             stats.rejected_transitions = stats.rejected_transitions.saturating_add(1);
             drop(stats);
@@ -505,7 +530,7 @@ pub(crate) fn run_machine<M: MachineTest>(
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         Hegel::new(|tc: TestCase| {
             let recorded = RefCell::new(Vec::new());
-            let reference = M::Reference::init_state(&tc);
+            let reference = capture_failure(&capture, &recorded, || M::Reference::init_state(&tc));
             let sut = capture_failure(&capture, &recorded, || M::init_test(&reference));
             hegel::stateful::machine(Running::<M> {
                 reference: Some(reference),

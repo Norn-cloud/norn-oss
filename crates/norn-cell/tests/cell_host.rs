@@ -293,10 +293,10 @@ impl<S: OpenCallbackStorage> LawEngine for CallbackEngine<S> {
 type CallbackLawEngine<S = CallbackStorageEmulator> = Restricted<CallbackEngine<S>>;
 
 #[derive(Debug)]
-struct RollbackMutant<const BUG: u8>(CallbackStorageEmulator);
+struct RollbackMutant<const BUG: u8>(CallbackStorageEmulator, FaultSwitch);
 impl<const BUG: u8> OpenCallbackStorage for RollbackMutant<BUG> {
     fn over(n: NativeEngine, f: &FaultSwitch) -> Self {
-        Self(CallbackStorageEmulator::over(n, f))
+        Self(CallbackStorageEmulator::over(n, f), f.clone())
     }
 }
 impl<const BUG: u8> CallbackStorage for RollbackMutant<BUG> {
@@ -318,7 +318,7 @@ impl<const BUG: u8> Transact for RollbackMutant<BUG> {
     fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(&self, cb: &mut F) -> Result<(), Thrown> {
         let mut sw = None;
         let r = self.0.transaction_sync(&mut || match cb() {
-            Err(t) if BUG == SWALLOW => {
+            Err(t) if BUG == SWALLOW && self.1.fired() => {
                 sw = Some(t);
                 Ok(())
             }
@@ -362,8 +362,13 @@ impl<const R: bool, S: LawEngine, const N: bool, const M: u8> LawSqlite<R, S, N,
         }
         if let Some((_, p)) = &self.file {
             let now = self.cell.now();
-            self.cell = law_cell(S::open_law_engine(Some(p), &self.faults).expect("reopen"))
-                .expect("store");
+            let reopened = law_cell(S::open_law_engine(Some(p), &self.faults).expect("reopen"));
+            if self.fired
+                && let Err(error @ CellError::LedgerCorrupt { .. }) = &reopened
+            {
+                panic!("law violated: corrupt ledger after interruption\n{error:?}");
+            }
+            self.cell = reopened.expect("store");
             self.cell.advance_to(now);
         }
     }
@@ -612,7 +617,7 @@ mod overlay_trace;
 mod timers_trace;
 
 fn laws(cases: u32) -> Settings {
-    Settings::new(file!()).cases(cases)
+    Settings::new(file!()).at_least_cases(cases)
 }
 type FaultHost<S, const NETWORK: bool = false> = LawSqlite<true, FaultEngine<S>, NETWORK>;
 
@@ -700,12 +705,21 @@ fn run_hegel(labels: &[&str], cases: &[HostCase]) {
                             steps: failure.transitions.clone(),
                         };
                         let json = serde_json::to_string(&trace).expect("serialize host failure");
-                        writeln!(std::io::stderr().lock(), "HEGEL_TRACE {json}")
+                        let replay = trace.replay();
+                        let reproduced = replay.as_ref().is_err_and(|reason| {
+                            !reason.is_empty()
+                                && reason.lines().next() == failure.reason.lines().next()
+                        });
+                        let label = if reproduced {
+                            "HEGEL_TRACE"
+                        } else {
+                            "HEGEL_PREFIX"
+                        };
+                        writeln!(std::io::stderr().lock(), "{label} {json}")
                             .expect("write host history");
-                        let replay = trace.replay().expect_err("counterexample must replay");
                         assert!(
-                            failure.reason.starts_with(&replay),
-                            "replay failure changed: {replay} vs {failure}"
+                            reproduced,
+                            "only an executed prefix was recovered: {replay:?} vs {failure}"
                         );
                     }
                     panic!("{}: {failure}", case.name);
@@ -926,12 +940,28 @@ fn historical_refusals_preserve_the_durable_image() {
     };
     let mut host = Durable::sim_new();
     host.commit(tomb.clone()).expect("tombstone");
+    let reader = host.cell.owner().read();
+    let markings = |version| {
+        reader
+            .effective_markings(norn_cell::MAIN_WORLD, LAW_CHILD, "k2", version)
+            .expect("lineage")
+    };
+    assert!(markings(Some(1)).is_some());
+    assert_eq!(markings(None), None);
     let before = host.cell.owner().image().expect("before");
-    assert!(matches!(
-        host.commit(read(1)),
-        Err(CommitError::ClassifiedLinkMutation)
-    ));
+    let refusal = host.commit(read(1));
+    assert!(
+        matches!(refusal, Err(CommitError::ClassifiedLinkMutation)),
+        "{refusal:?}"
+    );
     assert_eq!(host.cell.owner().image().expect("after"), before);
+    let mut live = Durable::sim_new();
+    live.commit(CellCommit {
+        writes: vec![fw_put(law_key(2), FactVersion::ABSENT, law_values(1))],
+        ..CellCommit::empty()
+    })
+    .expect("live");
+    live.commit(read(1)).expect("live unmarked source");
     let tomb = CellOp::Commit(tomb);
     for trace in [
         vec![CellOp::Commit(read(0))],
@@ -952,7 +982,9 @@ fn nightly_host_refusals_are_atomic() {
 }
 
 fn mutant() -> Settings {
-    Settings::new(file!()).without_persistence()
+    Settings::new(file!())
+        .without_persistence()
+        .at_least_cases(64)
 }
 fn assert_mutant<M: SimulatedCell, H: SimulatedCell>(
     settings: &Settings,
@@ -969,7 +1001,8 @@ fn assert_mutant<M: SimulatedCell, H: SimulatedCell>(
     let replayed = run_cell_host_sequence::<M>(f.transitions.clone())
         .expect_err("reported transitions must reproduce mutant failure");
     assert!(
-        laws.iter().any(|&law| replayed.contains(law)),
+        laws.iter()
+            .any(|&law| replayed.contains(law) && f.reason.contains(law)),
         "replayed reason mismatch:\nreported: {f}\nreplayed: {replayed}"
     );
     if let Some((_, prefix)) = f.transitions.split_last() {
@@ -987,22 +1020,23 @@ fn rollback_and_result_mutants_violate_the_model() {
     const REFINES: &str = "host state does not refine the cell model";
     const FAULTED_COMMIT: &str = "law violated: a faulted commit did not fail with a host error";
     const STALE: &str = "law violated: a result is recorded only";
+    const ROLLBACK: &[&str] = &[
+        LOST,
+        REFINES,
+        "law violated: corrupt ledger after interruption",
+    ];
     let mutants: [fn(); 6] = [
         || {
             assert_mutant::<
                 LawSqlite<true, FaultEngine<CommitsAfterFault<NativeEngine>>>,
                 FaultHost<NativeEngine>,
-            >(&mutant(), &[LOST, REFINES], |o| {
-                matches!(o, CellOp::Faulted(_))
-            });
+            >(&mutant(), ROLLBACK, |o| matches!(o, CellOp::Faulted(_)));
         },
         || {
             assert_mutant::<
                 LawSqlite<true, FaultEngine<CallbackLawEngine<RollbackMutant<SWALLOW>>>>,
                 FaultHost<CallbackLawEngine>,
-            >(&mutant(), &[LOST, REFINES], |o| {
-                matches!(o, CellOp::Faulted(_))
-            });
+            >(&mutant(), ROLLBACK, |o| matches!(o, CellOp::Faulted(_)));
         },
         || {
             assert_mutant::<
@@ -1045,12 +1079,12 @@ fn hegel_seed_replay_and_shrinking_match_executed_transitions() {
     let unshrunk_settings = Settings::new(file!())
         .without_persistence()
         .seed(0x5eed_cafe_0001)
-        .cases(32)
+        .exact_cases(32)
         .without_shrinking();
     let shrunk_settings = Settings::new(file!())
         .without_persistence()
         .seed(0x5eed_cafe_0001)
-        .cases(32);
+        .exact_cases(32);
     let first_unshrunk = run_cell_host::<NetDouble>(&unshrunk_settings).expect_err("unshrunk");
     let second_unshrunk = run_cell_host::<NetDouble>(&unshrunk_settings).expect_err("replay");
     assert_eq!(first_unshrunk, second_unshrunk);
@@ -1082,12 +1116,13 @@ fn hegel_seed_replay_and_shrinking_match_executed_transitions() {
     let seeded = Settings::new(file!())
         .without_persistence()
         .seed(0x5eed_cafe_0002)
-        .cases(8)
+        .exact_cases(8)
         .transitions(1..16);
     let cov_a = check_cell_host::<LawSqlite<false>>(&seeded);
     let cov_b = check_cell_host::<LawSqlite<false>>(&seeded);
     assert_eq!(cov_a, cov_b);
-    cov_a.assert_non_vacuous(8, 8);
+    assert_eq!(seeded.case_budget(), 8);
+    cov_a.assert_non_vacuous(seeded.case_budget(), seeded.case_budget());
     assert_eq!(cov_a.rejected_transitions(), 0, "{cov_a}");
     assert!(cov_a.max_trace_len() >= 1, "{cov_a}");
 }
