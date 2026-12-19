@@ -952,8 +952,11 @@ impl<E: SqlEngine> CellRuntime<E> {
                     Err(refusal) => HttpResponse::refusal(&refusal),
                 }
             }
-            [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
-                if let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
+            [raw_type, raw_id] | [raw_type, raw_id, "lineage"]
+                if !raw_type.is_empty() && !raw_id.is_empty() =>
+            {
+                let lineage = segments.len() == 3;
+                if !lineage && let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
                     return self.dispatch_reveal(
                         method,
                         scope,
@@ -974,6 +977,28 @@ impl<E: SqlEngine> CellRuntime<E> {
                     Ok(i) => i,
                     Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
                 };
+                if lineage {
+                    let result = self
+                        .definitions_epoch
+                        .read()
+                        .map_err(Refusal::host)
+                        .and_then(|_epoch| {
+                            with_actor(actor, || {
+                                crate::object_routes::lineage::get_object_lineage(
+                                    &self.host,
+                                    scope,
+                                    actor.map(|a| a.user_id.as_str()),
+                                    &object_type,
+                                    &id,
+                                    &PolicyObjectAccess,
+                                )
+                            })
+                        });
+                    return match result {
+                        Ok(doc) => HttpResponse::disclosed(&doc),
+                        Err(refusal) => HttpResponse::refusal(&refusal),
+                    };
+                }
                 match self.get_object(scope, actor, &object_type, &id) {
                     Ok(doc) => HttpResponse::disclosed(&doc),
                     Err(refusal) => HttpResponse::refusal(&refusal),
@@ -986,7 +1011,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 StatusCode::NOT_FOUND,
                 "route.not_found",
                 "unknown object route",
-                "expected /v1/objects/{type}[/{id}[:reveal]]",
+                "expected /v1/objects/{type}[/{id}[:reveal|/lineage]]",
             )),
         }
     }

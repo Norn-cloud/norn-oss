@@ -917,6 +917,25 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&get().body).unwrap()["version"],
         2
     );
+    let lineage = dispatch_serve(
+        cell,
+        state,
+        &make_request(
+            "GET",
+            "/v1/objects/serve.Note/live1/lineage",
+            Q_DEV,
+            &[("authorization", token)],
+            "",
+        ),
+    );
+    assert_eq!(lineage.status, 200, "{}", lineage.body);
+    let history: Value = serde_json::from_str(&lineage.body).unwrap();
+    assert_eq!(
+        history["versions"][0]["changedProperties"],
+        json!(["weight"])
+    );
+    assert_eq!(history["versions"][1]["version"], 1);
+    assert!(!lineage.body.contains("user:u1"));
     let historical = send("/v2/actions/serve.create", token, body);
     assert_eq!(
         serde_json::from_str::<Value>(&historical.body).unwrap(),
