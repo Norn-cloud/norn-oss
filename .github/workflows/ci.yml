@@ -741,13 +741,29 @@ jobs:
             ($summary | length) == 1 and ($rows | length) == 1 and
             $view.revision == .binding.revision and $view.dirty_paths == 0 and
             $view.identity == ($row | {feature, entry, profile, observer, status}) and
+            $view.observer_description == $full.review.contracts.observers[$row.observer] and
+            $view.dispatch.evidence == "structural-route-dispatch-witness" and
+            $view.dispatch.locations == $full.review.surfaces.dispatch_sites[$view.dispatch.route] and
             $view.open_handoffs == $row.open_links and
             [$view.open_domains[].name] == $row.open_layers and
             [$view.candidate_units[].id] == ([$row.layers[] as $id | $full.review.contracts.layers[$id].units[]] | unique) and
             all($view.candidate_units[]; .relevance == "candidate-unproven" and .evidence == "not-run") and
+            any($view.candidate_units[]; .id == "crates/norn-api/src/privacy/row_visibility.rs" and
+                (.theorem_statements | index("public_rows_are_exactly_the_permitted_history")) != null) and
             any($view.candidate_units[]; .id == "crates/norn-cell/src/search/visibility_core.rs" and
                 (.executable_contracts | index("projected_fields_valid")) != null)
           ' "$RUNNER_TEMP/engine.json"
+          "$RUNNER_TEMP/gate/norn-gate" assurance --base "$NORN_CI_BASE" --json \
+            --entry 'sdk query_decision' --profile hosted --observer caller > "$RUNNER_TEMP/sdk-journey.json"
+          jq -e --slurpfile inventory "$RUNNER_TEMP/engine.json" '
+            .identity.entry == "sdk query_decision" and .identity.status == "unknown" and
+            .dispatch.route == null and .dispatch.evidence == "structural-entry-inventory-witness" and
+            .dispatch.locations as $paths |
+            ($paths | length) == 2 and
+            ($inventory[0].review.surfaces.entries["sdk query_decision"] as $path |
+              any($paths[]; startswith($path + " ("))) and
+            any($paths[]; startswith("sdks/openapi/norn-api.openapi.json ("))
+          ' "$RUNNER_TEMP/sdk-journey.json"
       - name: Install checksum-pinned Lean
         if: ${{ !cancelled() }}
         run: |
@@ -783,7 +799,17 @@ jobs:
           set -euo pipefail
           cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
           python3 -B verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
-          jq -r '.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '
+            .progress as $p |
+            "### End-to-end evidence",
+            "Complete journeys \($p.journeys.checked)/\($p.journeys.required). Complete handoffs \($p.handoffs.checked)/\($p.handoffs.required).",
+            "### Separate local checks",
+            (["rust_modules", "executable_contracts", "named_theorems"][] as $name |
+              "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),
+            "- Deliberate faults rejected \($p.faults.rejected)/\($p.faults.required) (sampled)",
+            (.partial_handoff_checks[] | "- \(.link) checks \(.scope). Still open — \(.open_steps | join(", "))."),
+            (.claims | to_entries[] | "- **\(.key)** — model \(.value.conditional_model), implementation \(.value.implementation)")
+          ' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
           jq -r '"Open handoffs " + (.open_handoffs | length | tostring) + ". Domain review covers " + (.domain_impact.reprove_domains | length | tostring) + " domains and " + (.domain_impact.recheck_links | length | tostring) + " handoffs."' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
           jq -r '.open_boundaries | to_entries[] | "- Open at **\(.key)** — \(.value)"' "$RUNNER_TEMP/assessment.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -793,6 +819,7 @@ jobs:
           path: |
             ${{ runner.temp }}/engine.json
             ${{ runner.temp }}/journey.json
+            ${{ runner.temp }}/sdk-journey.json
             ${{ runner.temp }}/lean.json
             ${{ runner.temp }}/assessment.json
           retention-days: 7

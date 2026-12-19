@@ -48,6 +48,10 @@ fn observed_alias(file: &syn::File) -> bool {
     )
 }
 
+fn disclosure_collector(file: &syn::File) -> bool {
+    body(file, "disclose_reversed_rows").is_some()
+}
+
 fn with_values(file: &syn::File) -> bool {
     same_body(
         file,
@@ -79,12 +83,13 @@ fn held_rows(file: &syn::File) -> bool {
                     "grid metadata batch",
                 )));
             }
-            let rows = seen
+            let candidates = seen
                 .into_iter()
-                .zip(held)
-                .zip(markings)
-                .zip(disclosed)
-                .filter_map(|((((values, row), held), marks), occurrence)| {
+                .rev()
+                .zip(held.into_iter().rev())
+                .zip(markings.into_iter().rev())
+                .zip(disclosed.into_iter().rev())
+                .map(|((((values, row), held), marks), occurrence)| {
                     let norn_cell::ObjectRecord {
                         object_type,
                         id,
@@ -101,9 +106,10 @@ fn held_rows(file: &syn::File) -> bool {
                         version,
                         values: row_values,
                     };
-                    disclose(grant(occurrence, values), held, identity, row_values, marks)
+                    (grant(occurrence, values), held, identity, row_values, marks)
                 })
                 .collect();
+            let rows = disclose_reversed_rows(candidates);
             Ok(RowDisclosures { rows, catalog })
         })
     }"#,
@@ -233,6 +239,10 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     if !row_identity(&routes)
         || !row_values(&routes)
         || !observed_alias(&routes)
+        || !disclosure_collector(&parse(
+            root,
+            "crates/norn-api/src/privacy/row_visibility.rs",
+        )?)
         || !with_values(&routes)
         || !held_rows(&routes)
     {
@@ -282,8 +292,9 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{
-        authorized_sources, body, held_rows, observed_alias, projected_reader, projected_scan,
-        queried_reader, queried_withheld, row_identity, row_values, with_values,
+        authorized_sources, body, disclosure_collector, held_rows, observed_alias,
+        projected_reader, projected_scan, queried_reader, queried_withheld, row_identity,
+        row_values, with_values,
     };
 
     #[test]
@@ -321,16 +332,32 @@ mod tests {
         assert!(observed_alias(&routes));
         assert!(with_values(&routes));
         assert!(held_rows(&routes));
+        let collector = parsed(include_str!(
+            "../../../../../../crates/norn-api/src/privacy/row_visibility.rs"
+        ));
+        assert!(disclosure_collector(&collector));
         for (old, new) in [
             ("grant(occurrence, values)", "grant(values, occurrence)"),
             (
                 "let row_values = RowValues {",
                 "let row_values = OtherValues {",
             ),
-            (".zip(disclosed)", ".zip(markings)"),
             (
-                "disclose(grant(occurrence, values), held, identity, row_values, marks)",
-                "disclose(grant(occurrence, values), held, row_values, identity, marks)",
+                ".zip(disclosed.into_iter().rev())",
+                ".zip(markings.into_iter().rev())",
+            ),
+            (
+                ".zip(held.into_iter().rev())",
+                ".zip(markings.into_iter().rev())",
+            ),
+            (".zip(markings.into_iter().rev())", ".zip(markings)"),
+            (
+                "let rows = disclose_reversed_rows(candidates);",
+                "let rows = candidates;",
+            ),
+            (
+                "(grant(occurrence, values), held, identity, row_values, marks)",
+                "(grant(occurrence, values), held, row_values, identity, marks)",
             ),
             (
                 "if [held.len(), markings.len(), disclosed.len()]",
@@ -343,6 +370,7 @@ mod tests {
         ] {
             assert!(!held_rows(&parsed(&source.replace(old, new))), "{old}");
         }
+        assert!(!disclosure_collector(&parsed("fn disclose_rows() {}")));
         assert!(!row_identity(&parsed(
             &source.replace("pub(crate) id: String", "id: String")
         )));

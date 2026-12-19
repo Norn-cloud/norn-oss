@@ -22,9 +22,9 @@ use crate::store::{
 };
 use crate::system::{
     FACT_VALUES, INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
-    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, TIMER, VERSIONS,
-    apply_sparse_declassification, ensure_marking_subject, has_marking_snapshot, marking_subject,
-    persist_sparse_marking_rows, query_marking_slot, write_nonempty_marking_slot,
+    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, SlotEdit, TIMER,
+    VERSIONS, apply_sparse_declassification, edit_marking_slot, ensure_marking_subject,
+    has_marking_snapshot, marking_subject, persist_sparse_marking_rows, query_marking_slot,
 };
 
 type DestinationMarkings = BTreeMap<(String, String), BTreeSet<String>>;
@@ -1182,7 +1182,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         labels: &BTreeSet<String>,
     ) -> Result<(), CellError> {
         let sub = ensure_marking_subject(self.conn, self.world, ty, key)?;
-        let enc = serde_json::to_string(labels).map_err(CellError::Json)?;
         let v_sql = to_i64(ver, "marking snapshot version")?;
         let target = MarkingTarget {
             world: self.world,
@@ -1190,9 +1189,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             key,
             version: v_sql,
         };
-        write_nonempty_marking_slot(self.conn, false, &target, sub, prop, &enc)?;
+        edit_marking_slot(self.conn, &target, sub, prop, SlotEdit::Historical(labels))?;
         if self.has_effective_snapshot(ty, key, ver, true)? {
-            write_nonempty_marking_slot(self.conn, true, &target, sub, prop, &enc)?;
+            edit_marking_slot(self.conn, &target, sub, prop, SlotEdit::Current(labels))?;
         }
         Ok(())
     }

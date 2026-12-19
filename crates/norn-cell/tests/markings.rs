@@ -541,6 +541,97 @@ fn subject_keys_declassification_lineage_and_restore_hold() {
     .run();
 }
 
+#[test]
+fn current_marking_counts_track_declassification_and_reject_bad_evidence() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let model = contact_model("email", &[CONTACT, HEALTH]);
+    let mut store = open(&path, &model);
+    store.bind("scope", SCOPE).expect("bind");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    let count = |id: &str, current: bool| {
+        let values = engine
+            .query(
+                "SELECT nonempty_slots FROM _norn_marking_snapshot WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND version = 1 AND is_current = ?4",
+                &[
+                    MAIN_WORLD.into(),
+                    CONTACT_TYPE.into(),
+                    id.into(),
+                    SqlValue::Integer(i64::from(current)),
+                ],
+            )
+            .expect("snapshot");
+        let row = values.first().expect("snapshot row");
+        SqlRow(row.clone()).get::<i64>(0).expect("count")
+    };
+    assert_eq!(count("contact", true), 1);
+    assert_eq!(count("contact", false), 1);
+    store
+        .commit(&declassify(
+            2,
+            vec![declass(CONTACT_TYPE, "contact", "email", 1, &[CONTACT])],
+        ))
+        .expect("remove one label");
+    assert_eq!(count("contact", true), 1);
+    assert_eq!(
+        labels(&store, CONTACT_TYPE, "contact", None, "email"),
+        [HEALTH]
+    );
+    assert_eq!(count("contact", false), 1);
+    store
+        .commit(&declassify(
+            3,
+            vec![declass(CONTACT_TYPE, "contact", "email", 1, &[HEALTH])],
+        ))
+        .expect("remove final label");
+    assert_eq!(count("contact", true), 0);
+    assert_eq!(
+        labels(&store, CONTACT_TYPE, "contact", None, "email"),
+        Vec::<String>::new()
+    );
+    assert_eq!(count("contact", false), 1);
+    assert_eq!(
+        labels(&store, CONTACT_TYPE, "contact", Some(1), "email"),
+        [CONTACT, HEALTH]
+    );
+    drop(store);
+    let mut reopened = open(&path, &model);
+    assert_eq!(
+        labels(&reopened, CONTACT_TYPE, "contact", None, "email"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        labels(&reopened, CONTACT_TYPE, "contact", Some(1), "email"),
+        [CONTACT, HEALTH]
+    );
+    write(
+        &mut reopened,
+        4,
+        vec![put(CONTACT_TYPE, "bad", &[("email", "c@d")])],
+    );
+    engine
+        .execute(
+            "UPDATE _norn_marking_snapshot SET nonempty_slots = 0 WHERE world = ?1 AND object_type = ?2 AND id = ?3 AND is_current = 1",
+            &[MAIN_WORLD.into(), CONTACT_TYPE.into(), "bad".into()],
+        )
+        .expect("corrupt count");
+    let before = raw_db_state(&engine);
+    assert!(
+        reopened
+            .commit(&declassify(
+                5,
+                vec![declass(CONTACT_TYPE, "bad", "email", 1, &[CONTACT])],
+            ))
+            .is_err()
+    );
+    assert_eq!(raw_db_state(&engine), before);
+}
+
 #[hegel::test(cases(5))]
 fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
     let dir = tempfile::tempdir().expect("dir");

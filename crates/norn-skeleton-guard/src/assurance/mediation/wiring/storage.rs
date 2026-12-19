@@ -244,6 +244,41 @@ fn consumes_snapshot(block: &syn::Block) -> bool {
         })
 }
 
+fn writes_checked_slot_count(block: &syn::Block) -> bool {
+    let contract = r##"{
+        let was_present = !labels.is_empty();
+        let (recorded, count) = match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(1)?) {
+            (Some(version), Some(count)) => (version, count),
+            (None, None) if !was_present => (t.version, 0),
+            _ => return Err(invalid()),
+        };
+        let updated = edit.apply(&mut labels)?;
+        let next = crate::marking_evidence::slot_count_after(
+            t.version, recorded, count, was_present, !updated.is_empty(),
+        ).ok_or_else(invalid)?;
+        if updated.is_empty() {
+            delete_current_slot(e, t, subject, property)?;
+        } else {
+            let encoded = serde_json::to_string(updated)?;
+            upsert_marking_slot(e, current, &t.slot(subject, property), &encoded)?;
+        }
+        if next != count {
+            e.execute_ref(
+                &format!(
+                    r#"INSERT INTO "{MARKING_SNAPSHOT}" (world, object_type, id, version, is_current, nonempty_slots)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT (world, object_type, id, version, is_current)
+                DO UPDATE SET nonempty_slots = excluded.nonempty_slots"#
+                ),
+                params_ref![t.world, t.object_type, t.key, t.version, i64::from(current), next],
+            )?;
+        }
+        Ok(())
+    }"##;
+    syn::parse_str::<syn::Block>(contract)
+        .is_ok_and(|expected| block.stmts.ends_with(&expected.stmts))
+}
+
 fn check_snapshot_flow(
     root: &Path,
     direct: &syn::File,
@@ -294,6 +329,14 @@ fn check_snapshot_flow(
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    let system = parse(root, "crates/norn-cell/src/system.rs")?;
+    if !body(&system, "edit_marking_slot").is_some_and(writes_checked_slot_count) {
+        fail(
+            findings,
+            "marking slot update",
+            "slot edits must persist the validated count for the same version and current or historical snapshot",
+        );
+    }
     let objects = parse(root, "crates/norn-cell/src/read/objects.rs")?;
     check_snapshot_flow(root, &objects, findings)?;
     let mut returned = ReturnedCall { found: false };
@@ -314,6 +357,31 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{ReturnedCall, SnapshotBinding, Visit, body, consumes_snapshot};
+
+    #[test]
+    fn edited_slot_and_persisted_count_have_one_version() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/system.rs");
+        let matches = |s: &str| {
+            body(&parsed(s), "edit_marking_slot").is_some_and(super::writes_checked_slot_count)
+        };
+        assert!(matches(source));
+        for (old, new) in [
+            (
+                "let was_present = !labels.is_empty()",
+                "let was_present = true",
+            ),
+            ("!updated.is_empty(),", "true,"),
+            ("if next != count", "if false"),
+            ("i64::from(current), next]", "i64::from(current), count]"),
+            (
+                "DO UPDATE SET nonempty_slots = excluded.nonempty_slots",
+                "DO NOTHING",
+            ),
+        ] {
+            let changed = source.replace(old, new);
+            assert!(!matches(&changed), "{old}");
+        }
+    }
 
     #[test]
     fn persisted_evidence_must_flow_to_the_admission_return() {

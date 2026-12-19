@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +44,14 @@ HANDOFF_FAULTS = {
 CONTROLS = [
     ("accept-wrong-certificate", "admission-soundness", CHECKER, "admit",
      "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
+    ("admit-out-of-range-edge", "admission-soundness", RANK, "build_rank_targets",
+     "return None;", "return Some(targets);"),
+    ("erase-declared-nodes", "feature-completeness", RANK, "build_rank_targets",
+     "\n    Some(targets)", "\n    Some(Vec::new())"),
+    ("accept-all-lifecycle-ranks", "admission-soundness", RANK, "validate_rank_targets",
+     "Some((targets, valid))", "Some((targets, true))"),
+    ("deny-all-lifecycle-ranks", "feature-completeness", RANK, "validate_rank_targets",
+     "Some((targets, valid))", "Some((targets, false))"),
     ("accept-unrooted-rank", "feature-completeness", RANK, "validate_target",
      "Some(rank) => rank > 0 && has_predecessor", "Some(rank) => rank > 0"),
     ("trust-initial-edge", "feature-completeness", RANK, "validate_target",
@@ -72,6 +81,8 @@ CONTROLS = [
     ("return-revoked-value", "information-flow", VISIBILITY, "decide",
      "(Grant::Population, false) => Presentation::Withhold",
      "(Grant::Population, false) => Presentation::Project"),
+    ("drop-all-authorized-rows", "feature-completeness", VISIBILITY, "disclose_reversed_rows",
+     "\n    result", "\n    Vec::new()"),
     ("return-payload-to-population", "information-flow", VISIBILITY, "disclose",
      "(Presentation::Withhold, _) => Some(Disclosure::Withheld(identity)),",
      "(Presentation::Withhold, Some(m)) => Some(Disclosure::Projected(identity, value, m)),"),
@@ -79,6 +90,16 @@ CONTROLS = [
      "Some(Disclosure::Projected(identity, value, m))", "Some(Disclosure::Withheld(identity))"),
     ("expose-held-identity", "information-flow", VISIBILITY, "disclose",
      "Some(Disclosure::Quarantined)", "Some(Disclosure::Withheld(identity))"),
+    ("replace-without-increment", "information-flow", STORE, "slot_count_after",
+     "count.checked_add(1_i64)", "Some(count)"),
+    ("count-twice-on-replacement", "information-flow", STORE, "slot_count_after",
+     "(true, true) | (false, false) => Some(count)", "(true, true) | (false, false) => count.checked_add(1_i64)"),
+    ("keep-last-removed-label", "information-flow", STORE, "slot_count_after",
+     "count.checked_sub(1_i64)", "Some(count)"),
+    ("ignore-slot-revision", "information-flow", STORE, "slot_count_after",
+     "recorded != expected", "false"),
+    ("allow-slot-underflow", "information-flow", STORE, "slot_count_after",
+     "(was_present && count == 0)", "false"),
     ("accept-new-sparse-row", "information-flow", STORE, "legacy_sparse_allowed",
      "&& commit_seq <= adopted_through", "&& commit_seq <= current_seq"),
     ("substitute-snapshot", "information-flow", STORE, "bind_snapshot",
@@ -160,34 +181,85 @@ def require_rejection(work, name, file, lines):
     print(f"rejected {name} in {file.name}", file=sys.stderr)
 
 
+class Bridge(NamedTuple):
+    path: str
+    link: str
+    files: tuple
+    scope: str
+    queries: dict
+    assumptions: tuple
+    open_steps: tuple
+
+
 BRIDGES = {
-    "grid": (BRIDGE, "durable->authority", "exact_grid_observations", HANDOFF_FAULTS,
-             (STORE, VISIBILITY, BRIDGE),
-             "versioned snapshot and authority to the exact permitted identity or typed payload for arbitrary slot sequences"),
-    "search": (SEARCH_BRIDGE, "authority->derived", "include_row", SEARCH_FAULTS,
-               (STORE, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
-               "grid presentation, current field evidence and authorized search eligibility for arbitrary row sequences"),
+    "grid": Bridge(
+        BRIDGE, "durable->authority", (STORE, VISIBILITY, BRIDGE),
+        "versioned snapshot and authority to the exact permitted identity or typed payload for arbitrary slot sequences",
+        {"read_all": ("exec", {"ignore-unfilled-slots": ("snapshot.is_complete()", "true")}),
+         "exact_grid_observations": ("exec", HANDOFF_FAULTS)},
+        ("the slots and count describe this object and revision", "the supplied permissions and hold are current"),
+        ("read the right object and scope from storage", "preserve classifications through recovery and migration",
+         "derive permission and quarantine facts for the actual caller", "bind the production caller to this composition")),
+    "search": Bridge(
+        SEARCH_BRIDGE, "authority->derived", (STORE, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
+        "grid disclosure, current field evidence and authorized search eligibility for arbitrary row sequences",
+        {"include_row": ("exec", SEARCH_FAULTS),
+         "excluded_row_is_inert_at_every_position": ("proof", {}),
+         "selected_identities": ("exec", {"drop-visible-search-rows": ("\n        identities", "\n        Vec::new()")})},
+        ("the supplied row and field evidence is current", "the predicate and restricted-field flags match the query"),
+        ("build evidence from the indexed and current fields", "bind the actual corpus to the selected rows",
+         "preserve authorization through ranking, pagination and aggregation", "account for counts, errors and timing")),
 }
 
 
-def bridge_material(key):
-    path, edge, theorem, faults, files, scope = BRIDGES[key]
-    source = (ROOT / path).read_text()
-    inputs = {file: sha((ROOT / file).read_bytes()) for file in files}
-    mutants = {}
-    declaration, = re.finditer(rf"\bfn {re.escape(theorem)}(?:<[^>\n]+>)?\(", source)
+def bridge_function(source, symbol):
+    declaration, = re.finditer(rf"\bfn {re.escape(symbol)}(?:<[^>\n]+>)?\(", source)
     start = source.index("\n    {", declaration.end())
     end = source.index("\n    }", start)
-    contract, implementation, suffix = source[:start], source[start:end], source[end:]
-    for name, (old, new) in faults.items():
-        if implementation.count(old) != 1:
-            raise ValueError(f"{name}: missing or ambiguous handoff control")
-        mutants[name] = contract + implementation.replace(old, new) + suffix
+    return declaration.start(), start, end
+
+
+def bridge_material(key):
+    bridge = BRIDGES[key]
+    source = (ROOT / bridge.path).read_text()
+    inputs = {file: sha((ROOT / file).read_bytes()) for file in bridge.files}
+    queries, mutants, rejected = {}, {}, {}
+    for symbol, (mode, faults) in bridge.queries.items():
+        declaration, start, end = bridge_function(source, symbol)
+        statement, implementation = source[declaration:start], source[start:end]
+        if "ensures" not in statement or (mode == "exec" and not faults):
+            raise ValueError(f"{key}: no contract or mutations for {symbol}")
+        queries[symbol] = {"mode": mode, "statement_sha256": sha(statement.encode())}
+        for name, (old, new) in faults.items():
+            if implementation.count(old) != 1 or old == new or name in mutants:
+                raise ValueError(f"{name}: missing, inert or ambiguous handoff control")
+            changed = source[:start] + implementation.replace(old, new) + source[end:]
+            mutants[name] = changed
+            rejected[name] = {"function": symbol, "mutant_sha256": sha(changed.encode())}
     return {
-        "link": edge, "theorem": theorem, "scope": scope, "inputs_sha256": inputs,
-        "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},
+        "link": bridge.link, "scope": bridge.scope, "inputs_sha256": inputs,
+        "queries": queries, "rejected_mutants": rejected,
+        "assumptions": list(bridge.assumptions), "open_steps": list(bridge.open_steps),
         "implementation_correspondence": "structural",
     }, mutants
+
+
+def check_bridge_queries(file, response, expected):
+    result = response["verification-results"]
+    if (result["success"] is not True or result["is-verifying-entire-crate"] is not True
+            or result["encountered-error"] is not False or result["encountered-vir-error"] is not False
+            or result["errors"] != 0 or result["verified"] < 1 or not expected):
+        raise ValueError(f"{file.name}: incomplete handoff proof")
+    modes = {}
+    for module in response["times-ms"]["smt"]["smt-run-module-times"]:
+        for query in module["function-breakdown"]:
+            name = query["function"].removeprefix(file.stem + "::")
+            if query["success"] is not True or name in modes:
+                raise ValueError(f"{file.name}: failed or ambiguous verification for {name}")
+            if name in expected:
+                modes[name] = query["mode:"]
+    if modes != {name: item["mode"] for name, item in expected.items()}:
+        raise ValueError(f"{file.name}: incorrect or missing handoff queries {modes}")
 
 
 def check_bridge(work, key):
@@ -199,14 +271,16 @@ def check_bridge(work, key):
         if sha(data) != digest:
             raise ValueError(f"changed handoff input {path}")
         target.write_bytes(data)
-    file = work / BRIDGES[key][0]
-    status, summaries, output = verify(file, work)
-    if status or len(summaries) != 1 or not int(summaries[0][0]) or int(summaries[0][1]):
-        raise ValueError(f"{key}: clean handoff did not prove\n{output}")
+    file = work / BRIDGES[key].path
+    clean = subprocess.run(["verus", "--time", "--output-json", *FLAGS, str(file)], cwd=work, text=True,
+                           capture_output=True, timeout=120)
+    if clean.returncode:
+        raise ValueError(f"{key}: clean handoff did not prove\n{clean.stderr}")
+    check_bridge_queries(file, json.loads(clean.stdout), material["queries"])
     for name, changed in mutants.items():
         file.write_text(changed)
-        start = changed.index("fn " + material["theorem"])
-        end = changed.index("\n    {", start)
+        symbol = material["rejected_mutants"][name]["function"]
+        start, end, _ = bridge_function(changed, symbol)
         lines = range(changed.count("\n", 0, start) + 1, changed.count("\n", 0, end) + 2)
         require_rejection(work, name, file, lines)
     return material

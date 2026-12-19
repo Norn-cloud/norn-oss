@@ -21,7 +21,7 @@ use crate::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page,
         },
-        row_visibility::{Disclosure, Grant, compose, disclose, grant},
+        row_visibility::{Disclosure, Grant, compose, disclose_reversed_rows, grant},
     },
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -417,12 +417,13 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
                 "grid metadata batch",
             )));
         }
-        let rows = seen
+        let candidates = seen
             .into_iter()
-            .zip(held)
-            .zip(markings)
-            .zip(disclosed)
-            .filter_map(|((((values, row), held), marks), occurrence)| {
+            .rev()
+            .zip(held.into_iter().rev())
+            .zip(markings.into_iter().rev())
+            .zip(disclosed.into_iter().rev())
+            .map(|((((values, row), held), marks), occurrence)| {
                 let norn_cell::ObjectRecord {
                     object_type,
                     id,
@@ -439,9 +440,10 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
                     version,
                     values: row_values,
                 };
-                disclose(grant(occurrence, values), held, identity, row_values, marks)
+                (grant(occurrence, values), held, identity, row_values, marks)
             })
             .collect();
+        let rows = disclose_reversed_rows(candidates);
         Ok(RowDisclosures { rows, catalog })
     })
 }

@@ -470,31 +470,26 @@ fn validate_positive_ranks(
         .enumerate()
         .map(|(index, state)| (*state, index))
         .collect();
-    let mut incoming = vec![Vec::<usize>::new(); states.len()];
-    for (source, edges) in outgoing {
+    let mut indexed_edges = Vec::new();
+    for (source, transitions) in outgoing {
         let source_index = *indices
             .get(source)
             .ok_or_else(|| "lifecycle graph source is undeclared".to_owned())?;
-        for edge in edges {
+        for transition in transitions {
             let target_index = *indices
-                .get(edge.to.as_str())
+                .get(transition.to.as_str())
                 .ok_or_else(|| "lifecycle graph target is undeclared".to_owned())?;
-            incoming
-                .get_mut(target_index)
-                .ok_or_else(|| "lifecycle graph target is undeclared".to_owned())?
-                .push(source_index);
+            indexed_edges.push((source_index, target_index));
         }
     }
-    let targets: Vec<rank_core::TargetRank> = states
+    let nodes: Vec<(bool, Option<usize>)> = states
         .iter()
-        .zip(incoming)
-        .map(|(state, predecessors)| rank_core::TargetRank {
-            initial: initial.contains(state),
-            rank: ranks.get(state).copied(),
-            predecessors,
-        })
+        .map(|state| (initial.contains(state), ranks.get(state).copied()))
         .collect();
-    if rank_core::validate_targets(&targets) {
+    if matches!(
+        rank_core::validate_rank_targets(&nodes, &indexed_edges),
+        Some((_, true)),
+    ) {
         return Ok(());
     }
     match validate_positive_ranks_diagnostic(ranks, positive, initial, outgoing) {

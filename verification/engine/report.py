@@ -9,7 +9,7 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import BRIDGES, CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
+from controls import BRIDGES, CONTROLS, POLICY, ROOT, bridge_material, check_bridge_queries, mutate, sha
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
@@ -383,11 +383,21 @@ def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
     require(set(BRIDGES) == {"grid", "search"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
-    require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
+    require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
+    require(len(CONTROLS) == len(controls["controls"])
+            and set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing or duplicated negative control")
+    markings = units["crates/norn-cell/src/marking_evidence.rs"]
+    require("slot_count_after" in markings["executable_contracts"]
+            and {"slot_edit_preserves_complete_read", "complete_read_iff_exact_revision_and_count"}
+            <= markings["theorem_statements"].keys(), "missing link between slot edits and the reader")
     disclosure = units["crates/norn-api/src/privacy/row_visibility.rs"]
-    require("disclose" in disclosure["executable_contracts"]
+    require({"disclose", "disclose_reversed_rows"} <= disclosure["executable_contracts"].keys()
             and "public_rows_are_exactly_the_permitted_history" in disclosure["theorem_statements"],
             "unbound disclosure transition or history theorem")
+    graph = units["crates/norn-checker/src/feature_reachability/rank_core.rs"]
+    require({"build_rank_targets", "validate_rank_targets", "validate_targets"} <= graph["executable_contracts"].keys()
+            and "accepted_ranks_are_exact_shortest_distances" in graph["theorem_statements"],
+            "unbound graph adapter or rank theorem")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)
@@ -399,6 +409,65 @@ def check_controls(controls, units):
             "law": law, "module": module, "function": function, "mutant_sha256": sha(mutant.encode()),
             "failure": "postcondition",
         }, f"{name}: wrong failure or contract")
+
+
+def partial_handoffs(controls, units, interfaces, network):
+    bound = {edge: {path for path in paths if path.endswith(".rs")}
+             for edge, paths in interfaces["proof_inputs"].items() if "->" in edge}
+    exercised = {}
+    output = {}
+    for key, bridge in controls["handoffs"].items():
+        link = bridge["link"]
+        require(link in network["links"] and bridge["open_steps"] and bridge["assumptions"],
+                f"{key}: incomplete handoff scope")
+        detail = network["links"][link]
+        inputs = bridge["inputs_sha256"]
+        harnesses = {path for path in inputs if path.startswith("verification/engine/")}
+        exercised.setdefault(link, set()).update(harnesses)
+        production = inputs.keys() - harnesses
+        require(production and BRIDGES[key].path in harnesses and production <= units.keys(),
+                f"{key}: missing implementation contracts")
+        checked = {}
+        for path in production:
+            unit = units[path]
+            require(unit["scope"] == "implementation-contract" and unit["executable_contracts"]
+                    and digest(ROOT / path) == inputs[path], f"{key}: unrelated implementation input {path}")
+            checked[path] = {"key": unit["key"], "evidence": unit["evidence"]}
+        for domain in (detail["provider"], detail["consumer"]):
+            sources = network["domains"][domain]["inputs"]
+            require(production.intersection(sources)
+                    and all(sources.get(path) == inputs[path] for path in harnesses),
+                    f"{key}: input absent from {domain}")
+        output[key] = {**bridge, "model": "checked-proof", "handoff": detail["status"],
+                       "contract_sha256": detail["contract_sha256"], "production_units": checked}
+    require(exercised == {edge: files for edge, files in bound.items() if files},
+            "handoff proofs differ from the interface inventory")
+    return output
+
+
+def progress(engine, units, controls):
+    def coverage(rows):
+        return {"checked": sum(row["status"] == "checked-proof" for row in rows), "required": len(rows)}
+    network = engine["review"]["network"]
+    rust = [unit for unit in units.values() if unit["scope"] == "implementation-contract"]
+    def local(field):
+        def count(unit):
+            return len(unit[field]) if field else 1
+        return {"checked": sum(count(unit) for unit in rust if unit["evidence"] == "checked-proof"),
+                "cached": sum(count(unit) for unit in rust if unit["evidence"] == "cached-verdict"),
+                "required": sum(map(count, rust))}
+    return {
+        "journeys": coverage(engine["journeys"]), "handoffs": coverage(network["links"].values()),
+        "rust_modules": local(None), "executable_contracts": local("executable_contracts"),
+        "named_theorems": local("theorem_statements"),
+        "faults": {
+            "rejected": len(controls["controls"]) + sum(len(item["rejected_mutants"])
+                                                      for item in controls["handoffs"].values()),
+            "required": len(CONTROLS) + sum(len(faults) for bridge in BRIDGES.values()
+                                           for _, faults in bridge.queries.values()),
+            "evidence": "sampled",
+        },
+    }
 
 
 def reject(change, reason):
@@ -458,6 +527,13 @@ def combine(folder, revision, base, expected):
            "replaced proof tool")
     check_lean(lean, policy)
     check_controls(controls, units)
+    handoffs = partial_handoffs(controls, units, interfaces, network)
+    totals = progress(engine, units, controls)
+    require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
+    require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
+            "local results promoted to complete proof")
+    reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
+           "handoff proof without an interface binding")
     first_unit = CONTROLS[0][2]
     first_check = scopes[first_unit]["check"]
     first_pins = read(ROOT / impact.OBLIGATIONS)[first_unit]
@@ -468,7 +544,14 @@ def combine(folder, revision, base, expected):
     unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}
     reject(lambda: check_controls(controls, unbound), "unrelated executable proof")
     for key, bridge in controls["handoffs"].items():
-        require(bridge["link"] in network["links"], "unregistered handoff proof")
+        staged = {**controls["handoffs"], key: {**bridge, "queries": {}}}
+        reject(lambda: check_controls({**controls, "handoffs": staged}, units), "missing bridge query")
+        unrelated = {"verification-results": {"success": True, "is-verifying-entire-crate": True,
+                     "encountered-error": False, "encountered-vir-error": False, "verified": 1, "errors": 0},
+                     "times-ms": {"smt": {"smt-run-module-times": [{"function-breakdown": [
+                         {"function": "unrelated", "mode:": "exec", "success": True}]}]}}}
+        reject(lambda: check_bridge_queries(Path(BRIDGES[key].path), unrelated, bridge["queries"]),
+               "unrelated handoff theorem")
         omitted = {k: v for k, v in controls["handoffs"].items() if k != key}
         reject(lambda: check_controls({**controls, "handoffs": omitted}, units), "omitted handoff proof")
     reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
@@ -499,13 +582,22 @@ def combine(folder, revision, base, expected):
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
-        "checked_contract_composition": controls["handoffs"],
+        "partial_handoff_checks": handoffs, "progress": totals,
+        "marking_storage": {
+            "unit": units["crates/norn-cell/src/marking_evidence.rs"],
+            "scope": "one versioned insertion, replacement or removal at any position in a complete sparse snapshot",
+            "theorem": "slot_edit_preserves_complete_read",
+            "assumptions": ["one slot per property", "exact initial revision and cardinality",
+                            "slot and count belong to the same object", "atomic isolated write"],
+            "open": ["SQL selection and encoding", "lineage", "recovery", "migration and physical durability"],
+            "whole_handoff": "unknown",
+        },
         "row_disclosure": {
             "decision_contract": units["crates/norn-api/src/privacy/row_visibility.rs"],
             "history_theorem": "public_rows_are_exactly_the_permitted_history",
             "scope": "ordered sequences of authority, quarantine, identity, value and optional classification inputs",
             "withheld": ["object type", "object ID", "scope"],
-            "open": ["mapping from SQL rows", "iterator behavior", "field masking", "wire encoding", "timing"],
+            "open": ["mapping from SQL rows", "input alignment and order", "field masking", "wire encoding", "timing"],
             "whole_journey": "unknown",
         },
         "declared_lifecycle": {
@@ -513,8 +605,9 @@ def combine(folder, revision, base, expected):
             "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],
             "incoming_rank_model": "checked-proof",
             "executable_decision_scope": "numeric graph, predecessor IDs, initial bits, exact shortest positive distance or no nonempty path",
-            "graph_construction": "structural",
-            "assumption": "incoming lists contain all and only declared edges, initial sources contribute zero",
+            "graph_construction": "structural from artifact to numeric state IDs",
+            "incoming_index": "exact numeric edge multiplicities, in-range sources, initial bits and ranks",
+            "assumption": "the numeric state IDs and edge list encode exactly the declared lifecycle",
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
         },

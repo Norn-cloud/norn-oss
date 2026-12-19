@@ -129,6 +129,24 @@ unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::watermark_admissible"
 
+[mediation."crates/norn-cell/src/system.rs::edit_marking_slot -> query_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell/src/system.rs::edit_marking_slot -> serde_json::to_string"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-cell/src/system.rs::edit_marking_slot -> execute_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/marking_evidence.rs"
+law = "classification-version"
+guard = "crate::marking_evidence::slot_count_after"
+
 [features.health]
 role = "Unauthenticated probe"
 when = "Host running or starting"

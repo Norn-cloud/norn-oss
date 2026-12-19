@@ -1,4 +1,5 @@
 #![deny(clippy::default_numeric_fallback)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -29,9 +30,10 @@ pub(crate) enum Disclosure<I, V, M> {
     Projected(I, V, M),
 }
 
+pub(crate) type Candidate<I, V, M> = (Grant, bool, I, V, Option<M>);
+
 #[cfg(verus_keep_ghost)]
 verus! {
-    type Candidate<I, V, M> = (Grant, bool, I, V, Option<M>);
 
     pub(crate) closed spec fn released<I, V, M>(
         access: Grant, held: bool, identity: I, value: V, markings: Option<M>,
@@ -100,7 +102,7 @@ verus! {
         released(row.0, row.1, row.2, row.3, row.4)
     }
 
-    spec fn public_rows<I, V, M>(rows: Seq<Candidate<I, V, M>>) -> Seq<Disclosure<I, V, M>>
+    pub(crate) closed spec fn public_rows<I, V, M>(rows: Seq<Candidate<I, V, M>>) -> Seq<Disclosure<I, V, M>>
         decreases rows.len(),
     {
         if rows.len() == 0 {
@@ -169,6 +171,59 @@ verus! {
             }
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result@ == public_rows(rows@.reverse())))]
+pub(crate) fn disclose_reversed_rows<I, V, M>(
+    mut rows: Vec<Candidate<I, V, M>>,
+) -> Vec<Disclosure<I, V, M>> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost original = rows@;
+    }
+    let mut result = Vec::with_capacity(rows.len());
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            result@ + public_rows(rows@.reverse()) == public_rows(original.reverse()),
+        decreases rows.len(),
+    ))]
+    while !rows.is_empty() {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost old_remaining = rows@;
+            let ghost old_result = result@;
+        }
+        let Some((access, held, identity, value, markings)) = rows.pop() else {
+            return result;
+        };
+        let disclosure = disclose(access, held, identity, value, markings);
+        if let Some(row) = disclosure {
+            result.push(row);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let candidate = old_remaining.reverse()[0];
+            assert(candidate == (access, held, identity, value, markings));
+            assert(old_remaining.reverse().drop_first() =~= rows@.reverse());
+            public_head(old_remaining.reverse());
+            if payload(candidate).is_some() {
+                assert(public_rows(old_remaining.reverse())
+                    == seq![payload(candidate).unwrap()] + public_rows(rows@.reverse()));
+                assert(result@ =~= old_result + seq![payload(candidate).unwrap()]);
+            } else {
+                assert(public_rows(old_remaining.reverse()) == public_rows(rows@.reverse()));
+                assert(result@ =~= old_result);
+            }
+            assert(old_result + public_rows(old_remaining.reverse()) == public_rows(original.reverse()));
+            assert(result@ + public_rows(rows@.reverse()) =~= old_result + public_rows(old_remaining.reverse()));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(public_rows(rows@.reverse()).len() == 0);
+        assert(result@ =~= public_rows(original.reverse()));
+    }
+    result
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

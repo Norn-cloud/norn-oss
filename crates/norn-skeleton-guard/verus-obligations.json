@@ -3,6 +3,7 @@
     "compose": "r => ensures\n    r == composed_authority(row, source),",
     "decide": "r => ensures\n    permits(access, evidence, held, r),",
     "disclose": "r => ensures\n    r == released(access, held, identity, value, markings),",
+    "disclose_reversed_rows": "result => ensures result@ == public_rows(rows@.reverse())",
     "grant": "r => ensures\n    r == authority(occurrence, values),",
     "proof:authorized_rows_are_available": "proof fn authorized_rows_are_available(outcome: Presentation)\n        requires permits(authority(true, true), true, false, outcome),\n        ensures outcome == Presentation::Project,",
     "proof:lost_or_stale_evidence_hides_counts_and_values": "proof fn lost_or_stale_evidence_hides_counts_and_values(\n        grant: Grant, held: bool, outcome: Presentation,\n    )\n        requires permits(grant, false, held, outcome),\n        ensures outcome == Presentation::Omit,",
@@ -26,6 +27,8 @@
     "Snapshot::is_complete": "r => ensures r == (self.slots_left() == 0)",
     "legacy_sparse_allowed": "r => ensures\n    r == legacy_sparse_allowed_spec(commit_seq, adopted_through, current_seq, has_marking_slots),",
     "proof:complete_read_iff_exact_revision_and_count": "proof fn complete_read_iff_exact_revision_and_count(version: i64, left: int, slots: Seq<Slot>)\n        requires left >= 0,\n        ensures complete_read(version, left, slots) <==>\n            same_revision(version, slots) && occupied(slots) == left,\n        decreases slots.len(),",
+    "proof:slot_edit_preserves_complete_read": "proof fn slot_edit_preserves_complete_read(\n        version: i64, left: Seq<Slot>, right: Seq<Slot>, was_present: bool, is_present: bool, count: int,\n    )\n        requires count >= 0, complete_read(version, count, with_slot(version, left, was_present, right)),\n        ensures\n            edited_count(count, was_present, is_present) >= 0,\n            forall |expected: int| expected >= 0 ==>\n                (complete_read(version, expected, with_slot(version, left, is_present, right))\n                    <==> expected == edited_count(count, was_present, is_present)),",
+    "slot_count_after": "r => ensures\n    (r is Some) == (expected > 0 && recorded == expected && count >= 0\n        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),\n    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),",
     "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
   },
   "crates/norn-cell/src/search/visibility_core.rs": {
@@ -48,7 +51,10 @@
     "is_nondominated": "result => ensures result == nondominated_spec(objectives@, target as int),"
   },
   "crates/norn-checker/src/feature_reachability/rank_core.rs": {
+    "build_rank_targets": "result => ensures\n        result.is_some() <==> valid_indexed_edges(nodes.len() as int, edges@),\n        result.is_some() ==> edge_index_matches(nodes@, result.unwrap()@, edges@),",
+    "empty_rank_targets": "result => ensures result.is_some(),\n    result.is_some() ==> result.unwrap()@.len() == nodes@.len(),\n    result.is_some() ==> forall |i: int| 0 <= i && i < nodes@.len() ==>\n        result.unwrap()@[i].initial == nodes@[i].0 && result.unwrap()@[i].rank == nodes@[i].1\n            && result.unwrap()@[i].predecessors@.len() == 0,",
     "proof:accepted_ranks_are_exact_shortest_distances": "proof fn accepted_ranks_are_exact_shortest_distances(targets: Seq<TargetRank>)\n        requires valid_targets(targets),\n        ensures exact_distances(targets),",
+    "validate_rank_targets": "result => ensures\n        result.is_some() <==> valid_indexed_edges(nodes.len() as int, edges@),\n        result.is_some() ==> edge_index_matches(nodes@, result.unwrap().0@, edges@),\n        result.is_some() ==> result.unwrap().1 == valid_targets(result.unwrap().0@),\n        result.is_some() && result.unwrap().1 ==> exact_distances(result.unwrap().0@),",
     "validate_target": "result => ensures result == valid_target(targets@, target_index as int),",
     "validate_targets": "result => ensures result == valid_targets(targets@),\n    result ==> exact_distances(targets@),"
   },

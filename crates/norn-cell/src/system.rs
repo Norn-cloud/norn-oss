@@ -233,48 +233,119 @@ fn delete_current_slot<E: SqlEngine>(
     )
 }
 
-fn adjust_snapshot_nonempty_slots<E: SqlEngine>(
-    e: &E,
-    t: &MarkingTarget<'_>,
-    current: bool,
-    delta: i64,
-) -> Result<(), CellError> {
-    e.execute(
-        &format!("UPDATE \"{MARKING_SNAPSHOT}\" SET \"nonempty_slots\"=\"nonempty_slots\"+?1 WHERE \"world\"=?2 AND \"object_type\"=?3 AND \"id\"=?4 AND \"version\"=?5 AND \"is_current\"=?6"),
-        params![delta, t.world, t.object_type, t.key, t.version, i64::from(current)],
-    )
+pub(crate) enum SlotEdit<'a> {
+    Current(&'a BTreeSet<String>),
+    Historical(&'a BTreeSet<String>),
+    Declassify(&'a [String]),
 }
 
-fn upsert_snapshot_increment<E: SqlEngine>(
-    e: &E,
-    t: &MarkingTarget<'_>,
-    current: bool,
-) -> Result<(), CellError> {
-    if current {
-        e.execute_ref(
-            &format!("DELETE FROM \"{MARKING_SNAPSHOT}\" WHERE \"world\"=?1 AND \"object_type\"=?2 AND \"id\"=?3 AND \"version\"!=?4 AND \"is_current\"=1"),
-            params_ref![t.world, t.object_type, t.key, t.version],
-        )?;
+impl<'a> SlotEdit<'a> {
+    fn apply(self, prior: &'a mut BTreeSet<String>) -> Result<&'a BTreeSet<String>, CellError> {
+        match self {
+            Self::Current(labels) | Self::Historical(labels) => {
+                if labels.is_empty() {
+                    return Err(CellError::Engine(
+                        "expected a nonempty marking slot".to_owned(),
+                    ));
+                }
+                Ok(labels)
+            }
+            Self::Declassify(remove) => {
+                if remove.is_empty() || remove.iter().any(|label| !prior.remove(label)) {
+                    return Err(invalid_declassification());
+                }
+                Ok(prior)
+            }
+        }
     }
-    e.execute_ref(
-        &format!("INSERT INTO \"{MARKING_SNAPSHOT}\" (\"world\",\"object_type\",\"id\",\"version\",\"is_current\",\"nonempty_slots\") VALUES (?1,?2,?3,?4,?5,1) ON CONFLICT (\"world\",\"object_type\",\"id\",\"version\",\"is_current\") DO UPDATE SET \"nonempty_slots\"=\"nonempty_slots\"+1"),
-        params_ref![t.world, t.object_type, t.key, t.version, i64::from(current)],
+}
+
+fn invalid_declassification() -> CellError {
+    CellError::MarkingDeclassificationInvalid(
+        "a requested marking is duplicated or is not effective on the property".to_owned(),
     )
 }
 
-pub(crate) fn write_nonempty_marking_slot<E: SqlEngine>(
+pub(crate) fn edit_marking_slot<E: SqlEngine>(
     e: &E,
-    current: bool,
     t: &MarkingTarget<'_>,
     subject: i64,
     property: &str,
-    encoded: &str,
+    edit: SlotEdit<'_>,
 ) -> Result<(), CellError> {
-    let slot = t.slot(subject, property);
-    let was_nonempty = query_marking_slot(e, current, &slot)?.is_some_and(|raw| raw != "[]");
-    upsert_marking_slot(e, current, &slot, encoded)?;
-    if !was_nonempty {
-        upsert_snapshot_increment(e, t, current)?;
+    let current = !matches!(edit, SlotEdit::Historical(_));
+    let (table, snapshot_version, slot_version) = if current {
+        (MARKING_CURRENT, "", "")
+    } else {
+        (
+            MARKING_VERSION,
+            "AND s.version = request.version",
+            "AND m.version = request.version",
+        )
+    };
+    let rows = e.query_ref(
+        &format!(
+            r#"SELECT s.version, s.nonempty_slots, m.version, m.markings
+            FROM (SELECT ?4 AS version) AS request
+            LEFT JOIN "{MARKING_SNAPSHOT}" AS s ON s.world = ?1 AND s.object_type = ?2
+                AND s.id = ?3 AND s.is_current = ?5 {snapshot_version}
+            LEFT JOIN "{table}" AS m ON m.world = ?1 AND m.object_type = ?2
+                AND m.subject = ?6 AND m.property = ?7 {slot_version}
+            LIMIT 2"#
+        ),
+        params_ref![
+            t.world,
+            t.object_type,
+            t.key,
+            t.version,
+            i64::from(current),
+            subject,
+            property
+        ],
+    )?;
+    let invalid = || CellError::Engine("inconsistent marking snapshot for slot edit".to_owned());
+    let mut rows = rows.into_iter().map(SqlRow);
+    let row = rows.next().ok_or_else(invalid)?;
+    if rows.next().is_some() {
+        return Err(invalid());
+    }
+    let mut labels: BTreeSet<String> =
+        match (row.get::<Option<i64>>(2)?, row.get::<Option<String>>(3)?) {
+            (Some(version), Some(raw)) if version == t.version => serde_json::from_str(&raw)?,
+            (None, None) => BTreeSet::new(),
+            _ => return Err(invalid()),
+        };
+    let was_present = !labels.is_empty();
+    let (recorded, count) = match (row.get::<Option<i64>>(0)?, row.get::<Option<i64>>(1)?) {
+        (Some(version), Some(count)) => (version, count),
+        (None, None) if !was_present => (t.version, 0),
+        _ => return Err(invalid()),
+    };
+    let updated = edit.apply(&mut labels)?;
+    let next = crate::marking_evidence::slot_count_after(
+        t.version,
+        recorded,
+        count,
+        was_present,
+        !updated.is_empty(),
+    )
+    .ok_or_else(invalid)?;
+    if updated.is_empty() {
+        delete_current_slot(e, t, subject, property)?;
+    } else {
+        let encoded = serde_json::to_string(updated)?;
+        upsert_marking_slot(e, current, &t.slot(subject, property), &encoded)?;
+    }
+    if next != count {
+        e.execute_ref(
+            &format!(
+                r#"INSERT INTO "{MARKING_SNAPSHOT}" (world, object_type, id, version, is_current, nonempty_slots)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT (world, object_type, id, version, is_current)
+                DO UPDATE SET nonempty_slots = excluded.nonempty_slots"#
+            ),
+            params_ref![t.world, t.object_type, t.key, t.version, i64::from(current), next],
+        )?;
     }
     Ok(())
 }
@@ -327,37 +398,9 @@ pub(crate) fn apply_sparse_declassification<E: SqlEngine>(
     property: &str,
     remove: &[String],
 ) -> Result<(), CellError> {
-    let invalid = || {
-        CellError::MarkingDeclassificationInvalid(
-            "a requested marking is duplicated or is not effective on the property".to_owned(),
-        )
-    };
-    let Some(subject) = marking_subject(e, t.world, t.object_type, t.key)? else {
-        return Err(invalid());
-    };
-    let slot = t.slot(subject, property);
-    let mut labels: BTreeSet<String> = query_marking_slot(e, true, &slot)?
-        .map(|encoded| serde_json::from_str(&encoded).map_err(CellError::Json))
-        .transpose()?
-        .unwrap_or_default();
-    let distinct: BTreeSet<_> = remove.iter().collect();
-    if distinct.len() != remove.len() || remove.iter().any(|m| !labels.contains(m)) {
-        return Err(invalid());
-    }
-    for m in remove {
-        labels.remove(m);
-    }
-    if labels.is_empty() {
-        delete_current_slot(e, t, subject, property)?;
-        adjust_snapshot_nonempty_slots(e, t, true, -1)
-    } else {
-        upsert_marking_slot(
-            e,
-            true,
-            &slot,
-            &serde_json::to_string(&labels).map_err(CellError::Json)?,
-        )
-    }
+    let subject =
+        marking_subject(e, t.world, t.object_type, t.key)?.ok_or_else(invalid_declassification)?;
+    edit_marking_slot(e, t, subject, property, SlotEdit::Declassify(remove))
 }
 
 pub const SYSTEM_DDL: &[&str] = &[

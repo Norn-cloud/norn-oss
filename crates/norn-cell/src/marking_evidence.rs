@@ -82,6 +82,63 @@ verus! {
         }
     }
 
+    pub(crate) closed spec fn edited_count(count: int, was_present: bool, is_present: bool) -> int {
+        count - (if was_present { 1int } else { 0int }) + (if is_present { 1int } else { 0int })
+    }
+
+    spec fn with_slot(version: i64, left: Seq<Slot>, present: bool, right: Seq<Slot>) -> Seq<Slot> {
+        if present { left + seq![(version, true)] + right } else { left + right }
+    }
+
+    #[verifier::verify]
+    proof fn slot_cardinality(version: i64, left: Seq<Slot>, present: bool, right: Seq<Slot>)
+        ensures
+            occupied(with_slot(version, left, present, right))
+                == occupied(left) + (if present { 1nat } else { 0nat }) + occupied(right),
+            same_revision(version, with_slot(version, left, present, right))
+                == (same_revision(version, left) && same_revision(version, right)),
+        decreases left.len(),
+    {
+        let rows = with_slot(version, left, present, right);
+        if left.len() == 0 {
+            if present {
+                assert(rows[0] == (version, true));
+                assert(rows.drop_first() =~= right);
+            } else {
+                assert(rows =~= right);
+            }
+        } else {
+            slot_cardinality(version, left.drop_first(), present, right);
+            assert(rows[0] == left[0]);
+            assert(rows.drop_first() =~= with_slot(version, left.drop_first(), present, right));
+        }
+    }
+
+    #[verifier::verify]
+    proof fn slot_edit_preserves_complete_read(
+        version: i64, left: Seq<Slot>, right: Seq<Slot>, was_present: bool, is_present: bool, count: int,
+    )
+        requires count >= 0, complete_read(version, count, with_slot(version, left, was_present, right)),
+        ensures
+            edited_count(count, was_present, is_present) >= 0,
+            forall |expected: int| expected >= 0 ==>
+                (complete_read(version, expected, with_slot(version, left, is_present, right))
+                    <==> expected == edited_count(count, was_present, is_present)),
+    {
+        let old_rows = with_slot(version, left, was_present, right);
+        let new_rows = with_slot(version, left, is_present, right);
+        complete_read_iff_exact_revision_and_count(version, count, old_rows);
+        slot_cardinality(version, left, was_present, right);
+        slot_cardinality(version, left, is_present, right);
+        assert(occupied(new_rows) == edited_count(count, was_present, is_present));
+        assert(same_revision(version, new_rows));
+        assert forall |expected: int| expected >= 0 implies
+            (complete_read(version, expected, new_rows)
+                <==> expected == edited_count(count, was_present, is_present)) by {
+            complete_read_iff_exact_revision_and_count(version, expected, new_rows);
+        }
+    }
+
     pub(crate) closed spec fn watermark_admissible_spec(adopted_through: i64, current_seq: i64) -> bool {
         adopted_through >= 0 && current_seq >= 0 && adopted_through <= current_seq
     }
@@ -129,6 +186,28 @@ verus! {
             has_marking_slots
                 ==> !legacy_sparse_allowed_spec(commit_seq, adopted_through, current_seq, has_marking_slots),
     {}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Some) == (expected > 0 && recorded == expected && count >= 0
+        && (!was_present || count > 0) && edited_count(count as int, was_present, is_present) <= i64::MAX),
+    r matches Some(next) ==> next >= 0 && next as int == edited_count(count as int, was_present, is_present),
+))]
+pub(crate) const fn slot_count_after(
+    expected: i64,
+    recorded: i64,
+    count: i64,
+    was_present: bool,
+    is_present: bool,
+) -> Option<i64> {
+    if expected <= 0 || recorded != expected || count < 0 || (was_present && count == 0) {
+        return None;
+    }
+    match (was_present, is_present) {
+        (false, true) => count.checked_add(1_i64),
+        (true, false) => count.checked_sub(1_i64),
+        (true, true) | (false, false) => Some(count),
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

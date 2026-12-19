@@ -15,6 +15,150 @@ pub(crate) struct TargetRank {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    pub(crate) closed spec fn valid_indexed_edges(
+        state_count: int,
+        edges: Seq<(usize, usize)>,
+    ) -> bool {
+        forall |i: int| 0 <= i && i < edges.len() ==>
+            (edges[i].0 as int) < state_count && (edges[i].1 as int) < state_count
+    }
+
+    closed spec fn edge_count(
+        edges: Seq<(usize, usize)>, source: usize, target: usize,
+    ) -> nat
+        decreases edges.len(),
+    {
+        if edges.len() == 0 {
+            0
+        } else {
+            edge_count(edges.drop_last(), source, target)
+                + if edges[edges.len() - 1].0 == source && edges[edges.len() - 1].1 == target {
+                    1nat
+                } else {
+                    0nat
+                }
+        }
+    }
+
+    closed spec fn predecessor_count(predecessors: Seq<usize>, source: usize) -> nat
+        decreases predecessors.len(),
+    {
+        if predecessors.len() == 0 {
+            0
+        } else {
+            predecessor_count(predecessors.drop_last(), source)
+                + if predecessors[predecessors.len() - 1] == source { 1nat } else { 0nat }
+        }
+    }
+
+    pub(crate) closed spec fn edge_index_matches(
+        nodes: Seq<(bool, Option<usize>)>, targets: Seq<TargetRank>, edges: Seq<(usize, usize)>,
+    ) -> bool {
+        nodes.len() == targets.len()
+            && (forall |i: int| 0 <= i && i < nodes.len() ==>
+                nodes[i].0 == targets[i].initial && nodes[i].1 == targets[i].rank)
+            && (forall |target: int, predecessor: int|
+                0 <= target && target < targets.len()
+                    && 0 <= predecessor && predecessor < targets[target].predecessors@.len() ==>
+                    (targets[target].predecessors@[predecessor] as int) < nodes.len())
+            && (forall |source: int, target: int|
+                0 <= source && source < nodes.len() && 0 <= target && target < nodes.len() ==>
+                    predecessor_count(targets[target].predecessors@, source as usize)
+                        == edge_count(edges, source as usize, target as usize))
+    }
+
+    #[verifier::verify]
+    proof fn edge_count_push(
+        edges: Seq<(usize, usize)>, source: usize, target: usize,
+        edge_source: usize, edge_target: usize,
+    )
+        ensures edge_count(edges.push((edge_source, edge_target)), source, target)
+            == edge_count(edges, source, target)
+                + if source == edge_source && target == edge_target { 1nat } else { 0nat },
+    {
+        reveal(edge_count);
+        assert(edges.push((edge_source, edge_target)).drop_last() =~= edges);
+        assert(edges.push((edge_source, edge_target))[edges.push((edge_source, edge_target)).len() - 1]
+            == (edge_source, edge_target));
+    }
+
+    #[verifier::verify]
+    proof fn predecessor_count_push(
+        predecessors: Seq<usize>, source: usize, new_source: usize,
+    )
+        ensures predecessor_count(predecessors.push(new_source), source)
+            == predecessor_count(predecessors, source)
+                + if source == new_source { 1nat } else { 0nat },
+    {
+        reveal(predecessor_count);
+        assert(predecessors.push(new_source).drop_last() =~= predecessors);
+        assert(predecessors.push(new_source)[predecessors.push(new_source).len() - 1] == new_source);
+    }
+
+    #[verifier::verify]
+    proof fn appended_edge_preserves_bounds(
+        old_targets: Seq<TargetRank>, targets: Seq<TargetRank>, state_count: int,
+        source_id: usize, target_id: usize,
+    )
+        requires
+            targets.len() == old_targets.len(),
+            (source_id as int) < state_count,
+            forall |target: int, predecessor: int|
+                0 <= target && target < old_targets.len()
+                    && 0 <= predecessor && predecessor < old_targets[target].predecessors@.len() ==>
+                    (old_targets[target].predecessors@[predecessor] as int) < state_count,
+            forall |target: int| 0 <= target && target < targets.len() ==>
+                if target == target_id as int {
+                    targets[target].predecessors@ =~= old_targets[target].predecessors@.push(source_id)
+                } else {
+                    targets[target].predecessors@ =~= old_targets[target].predecessors@
+                },
+        ensures forall |target: int, predecessor: int|
+            0 <= target && target < targets.len()
+                && 0 <= predecessor && predecessor < targets[target].predecessors@.len() ==>
+                (targets[target].predecessors@[predecessor] as int) < state_count,
+    {
+        assert forall |target: int, predecessor: int|
+            0 <= target && target < targets.len()
+                && 0 <= predecessor && predecessor < targets[target].predecessors@.len()
+            implies (targets[target].predecessors@[predecessor] as int) < state_count by {
+            if target == target_id as int && predecessor == old_targets[target].predecessors@.len() {
+                assert((source_id as int) < state_count);
+            } else {
+                assert((old_targets[target].predecessors@[predecessor] as int) < state_count);
+            }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn appended_edge_preserves_counts(
+        old_targets: Seq<TargetRank>, targets: Seq<TargetRank>, source_id: usize, target_id: usize,
+    )
+        requires
+            targets.len() == old_targets.len(),
+            forall |target: int| 0 <= target && target < targets.len() ==>
+                if target == target_id as int {
+                    targets[target].predecessors@ =~= old_targets[target].predecessors@.push(source_id)
+                } else {
+                    targets[target].predecessors@ =~= old_targets[target].predecessors@
+                },
+        ensures forall |source: int, target: int|
+            0 <= source && source < targets.len() && 0 <= target && target < targets.len() ==>
+                predecessor_count(targets[target].predecessors@, source as usize)
+                    == predecessor_count(old_targets[target].predecessors@, source as usize)
+                        + if source == source_id as int && target == target_id as int { 1nat } else { 0nat },
+    {
+        assert forall |source: int, target: int|
+            0 <= source && source < targets.len() && 0 <= target && target < targets.len()
+            implies predecessor_count(targets[target].predecessors@, source as usize)
+                == predecessor_count(old_targets[target].predecessors@, source as usize)
+                    + if source == source_id as int && target == target_id as int { 1nat } else { 0nat } by {
+            if target == target_id as int {
+                predecessor_count_push(old_targets[target].predecessors@, source as usize, source_id);
+            }
+        }
+    }
+
     closed spec fn edge_is_valid(target: Option<usize>, source: Option<usize>) -> bool {
         match source {
             None => true,
@@ -222,6 +366,157 @@ verus! {
             }
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    result => ensures result.is_some(),
+    result.is_some() ==> result.unwrap()@.len() == nodes@.len(),
+    result.is_some() ==> forall |i: int| 0 <= i && i < nodes@.len() ==>
+        result.unwrap()@[i].initial == nodes@[i].0 && result.unwrap()@[i].rank == nodes@[i].1
+            && result.unwrap()@[i].predecessors@.len() == 0,
+))]
+fn empty_rank_targets(nodes: &[(bool, Option<usize>)]) -> Option<Vec<TargetRank>> {
+    let mut targets = Vec::new();
+    let mut node_index: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant node_index <= nodes.len(),
+        targets@.len() == node_index as int,
+        forall |i: int| 0 <= i && i < node_index as int ==>
+            targets@[i].initial == nodes@[i].0 && targets@[i].rank == nodes@[i].1
+                && targets@[i].predecessors@.len() == 0,
+        decreases nodes.len() - node_index,
+    ))]
+    while node_index < nodes.len() {
+        let node = nodes.get(node_index)?;
+        targets.push(TargetRank {
+            initial: node.0,
+            rank: node.1,
+            predecessors: Vec::new(),
+        });
+        node_index = node_index.saturating_add(1);
+    }
+    Some(targets)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    result => ensures
+        result.is_some() <==> valid_indexed_edges(nodes.len() as int, edges@),
+        result.is_some() ==> edge_index_matches(nodes@, result.unwrap()@, edges@),
+))]
+pub(crate) fn build_rank_targets(
+    nodes: &[(bool, Option<usize>)],
+    edges: &[(usize, usize)],
+) -> Option<Vec<TargetRank>> {
+    let mut targets = empty_rank_targets(nodes)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall |source: int, target: int|
+            0 <= source && source < nodes@.len() && 0 <= target && target < nodes@.len()
+            implies predecessor_count(targets@[target].predecessors@, source as usize)
+                == edge_count(edges@.subrange(0, 0), source as usize, target as usize) by {
+            assert(targets@[target].predecessors@.len() == 0);
+            assert(edges@.subrange(0, 0).len() == 0);
+        }
+    }
+    let mut edge_index: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            edge_index <= edges.len(),
+            targets@.len() == nodes@.len(),
+            forall |i: int| 0 <= i && i < edge_index as int ==>
+                (edges@[i].0 as int) < nodes@.len() && (edges@[i].1 as int) < nodes@.len(),
+            forall |i: int| 0 <= i && i < targets@.len() ==>
+                targets@[i].initial == nodes@[i].0 && targets@[i].rank == nodes@[i].1,
+            forall |target: int, predecessor: int|
+                0 <= target && target < targets@.len() && 0 <= predecessor
+                    && predecessor < targets@[target].predecessors@.len() ==>
+                    (targets@[target].predecessors@[predecessor] as int) < nodes@.len(),
+            forall |source: int, target: int|
+                0 <= source && source < nodes@.len() && 0 <= target && target < nodes@.len() ==>
+                    predecessor_count(targets@[target].predecessors@, source as usize)
+                        == edge_count(edges@.subrange(0, edge_index as int), source as usize, target as usize),
+        decreases edges.len() - edge_index,
+    ))]
+    while edge_index < edges.len() {
+        let (source, target) = edges.get(edge_index)?;
+        if *source >= nodes.len() || *target >= nodes.len() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(!valid_indexed_edges(nodes@.len(), edges@));
+            }
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost old_targets = targets@;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(*target < targets.len());
+        }
+        {
+            let target_row = targets.get_mut(*target)?;
+            target_row.predecessors.push(*source);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let source_id = *source;
+            let target_id = *target;
+            let prefix = edges@.subrange(0, edge_index as int);
+            let edge = (source_id, target_id);
+            assert(edges@.subrange(0, edge_index as int + 1) =~= prefix.push(edge));
+            assert forall |target_index: int| 0 <= target_index && target_index < targets@.len()
+                implies if target_index == target_id as int {
+                    targets@[target_index].predecessors@ =~= old_targets[target_index].predecessors@.push(source_id)
+                } else {
+                    targets@[target_index].predecessors@ =~= old_targets[target_index].predecessors@
+                } by {}
+            appended_edge_preserves_counts(old_targets, targets@, source_id, target_id);
+            assert forall |source_index: int, target_index: int|
+                0 <= source_index && source_index < nodes@.len()
+                    && 0 <= target_index && target_index < nodes@.len()
+                implies predecessor_count(targets@[target_index].predecessors@, source_index as usize)
+                    == edge_count(edges@.subrange(0, edge_index as int + 1), source_index as usize, target_index as usize) by {
+                edge_count_push(
+                    prefix,
+                    source_index as usize,
+                    target_index as usize,
+                    source_id,
+                    target_id,
+                );
+            }
+            appended_edge_preserves_bounds(old_targets, targets@, nodes@.len(), source_id, target_id);
+        }
+        edge_index = edge_index.saturating_add(1);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(edge_index == edges.len());
+        assert(edges@.subrange(0, edge_index as int) =~= edges@);
+        assert forall |i: int| 0 <= i && i < edges@.len() implies
+            (edges@[i].0 as int) < nodes@.len() && (edges@[i].1 as int) < nodes@.len() by {
+            assert(i < edge_index as int);
+        }
+        assert(valid_indexed_edges(nodes@.len(), edges@));
+        assert(edge_index_matches(nodes@, targets@, edges@));
+    }
+    Some(targets)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    result => ensures
+        result.is_some() <==> valid_indexed_edges(nodes.len() as int, edges@),
+        result.is_some() ==> edge_index_matches(nodes@, result.unwrap().0@, edges@),
+        result.is_some() ==> result.unwrap().1 == valid_targets(result.unwrap().0@),
+        result.is_some() && result.unwrap().1 ==> exact_distances(result.unwrap().0@),
+))]
+pub(crate) fn validate_rank_targets(
+    nodes: &[(bool, Option<usize>)],
+    edges: &[(usize, usize)],
+) -> Option<(Vec<TargetRank>, bool)> {
+    let targets = build_rank_targets(nodes, edges)?;
+    let valid = validate_targets(&targets);
+    Some((targets, valid))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
