@@ -73,6 +73,7 @@ impl<'m, 'a> CommitModel<'m, 'a> {
         self.catalog
             .ancestry(object_type)
             .into_iter()
+            .rev()
             .find(|def| def.links.iter().any(|entry| entry.id.as_str() == link))
             .map(|def| def.name.clone())
     }

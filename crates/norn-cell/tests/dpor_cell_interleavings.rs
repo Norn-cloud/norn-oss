@@ -250,6 +250,7 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
 }
 
 pub(super) fn acyclic_commit_regression() {
+    acyclic::inherited_role_regression();
     let mut suite = Suite::new();
     some(suite.0.first_mut().and_then(|ty| ty.links.first_mut())).acyclic = true;
     let [a, b, c] = ["a", "b", "c"].map(|id| fk(ITEM, id));

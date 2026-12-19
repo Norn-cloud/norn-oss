@@ -56,6 +56,96 @@ fn graph_suite() -> Suite {
     suite
 }
 
+const CHILD: &str = "dpor.Child";
+
+fn inherited() -> Suite {
+    let mut suite = graph_suite();
+    let roles = &some(suite.0.first()).links;
+    suite.0.push(ok(serde_json::from_value(serde_json::json!({
+        "name": CHILD, "extends": ITEM, "links": roles
+    }))));
+    suite
+}
+
+pub(super) fn inherited_role_regression() {
+    let suite = inherited();
+    let catalog = TypeCatalog::new(&suite.0);
+    let model = CommitModel::new(&catalog);
+    let a = fk(ITEM, "a");
+    let b = fk(CHILD, "b");
+    let slot = fk(super::SLOT, "slot");
+    let (mut mem, mut sql) = suite.hosts();
+    let mut commit = |request: Commit, expected| {
+        assert_eq!(tag(&mem.commit(request.clone())), expected);
+        assert_eq!(tag(&sql.commit(request)), expected);
+    };
+    for key in [&a, &b, &slot] {
+        commit(put(key, 0, 1), Tag::Ok);
+    }
+    for role in [PARENT, super::SLOT_LINK] {
+        assert_eq!(
+            model.link_owner(&b.object_type, role),
+            Some(a.object_type.clone())
+        );
+    }
+    let add = link_add(&a, PARENT, &b);
+    let reverse = link_add(&b, PARENT, &a);
+    let mut both = add.clone();
+    both.links.extend(reverse.links.clone());
+    commit(both, Tag::Cycle);
+    commit(add, Tag::Ok);
+    commit(reverse, Tag::Cycle);
+    let first = link_add(&a, super::SLOT_LINK, &slot);
+    let second = link_add(&b, super::SLOT_LINK, &slot);
+    let mut both = first.clone();
+    both.links.extend(second.links.clone());
+    commit(both, Tag::LinkCardinality);
+    commit(first, Tag::Ok);
+    commit(second, Tag::LinkCardinality);
+}
+
+#[test]
+fn inherited_roles_and_new_nodes_match_the_topological_oracle_on_both_hosts() {
+    let suite = inherited();
+    let mut initial = delta(0, 1);
+    for key in [fk(ITEM, "a"), fk(CHILD, "b")] {
+        initial.writes.extend(put(&key, 0, 1).writes);
+    }
+    let c = fk(ITEM, "c");
+    let mut accepted = 0_usize;
+    for after in 0..64 {
+        let (mut mem, mut sql) = suite.hosts();
+        ok(mem.commit(initial.clone()));
+        ok(sql.commit(initial.clone()));
+        let mut edit = delta(1, after);
+        edit.writes.extend(put(&c, 0, 1).writes);
+        let allowed = acyclic(after);
+        accepted = accepted.saturating_add(usize::from(allowed));
+        let expected = if allowed { Tag::Ok } else { Tag::Cycle };
+        assert_eq!(tag(&mem.commit(edit.clone())), expected, "mask {after}");
+        edit.links.reverse();
+        assert_eq!(tag(&sql.commit(edit)), expected, "mask {after}");
+        assert_eq!(ok(mem.load(&c)).exists(), allowed);
+        assert_eq!(ok(sql.load(&c)).exists(), allowed);
+        let final_mask = if allowed { after } else { 1 };
+        for (bit, src, dst) in EDGES {
+            let key = LinkKey::new(fk(ITEM, src), PARENT, fk(ITEM, dst));
+            let expected = final_mask & bit != 0;
+            assert_eq!(
+                ok(mem.load_link(&key)).exists(),
+                expected,
+                "mask {after}, {key:?}"
+            );
+            assert_eq!(
+                ok(sql.load_link(&key)).exists(),
+                expected,
+                "mask {after}, {key:?}"
+            );
+        }
+    }
+    assert_eq!(accepted, 25);
+}
+
 #[test]
 fn every_three_node_dag_edit_agrees_with_a_topological_order() {
     let suite = graph_suite();
