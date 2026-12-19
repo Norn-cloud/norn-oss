@@ -71,6 +71,20 @@ verus! {
             }
     }
 
+    #[verifier::verify]
+    proof fn valid_incoming_edge(targets: Seq<TargetRank>, target: int, index: int)
+        requires
+            valid_target(targets, target),
+            0 <= target < targets.len(),
+            0 <= index < targets[target].predecessors@.len(),
+        ensures
+            (targets[target].predecessors@[index] as int) < targets.len(),
+            edge_is_valid(
+                targets[target].rank,
+                source_rank_at(targets, targets[target].predecessors@[index]),
+            ),
+    {}
+
     pub(crate) closed spec fn valid_targets(targets: Seq<TargetRank>) -> bool {
         forall |i: int| 0 <= i && i < targets.len() ==> valid_target(targets, i)
     }
@@ -221,6 +235,8 @@ pub(crate) fn validate_target(targets: &[TargetRank], target_index: usize) -> bo
     let mut has_predecessor = false;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
+            target_index < targets.len(),
+            *target == targets@[target_index as int],
             index <= target.predecessors.len(),
             forall |i: int| 0 <= i && i < index as int ==>
                 (target.predecessors@[i] as int) < targets@.len()
@@ -241,31 +257,23 @@ pub(crate) fn validate_target(targets: &[TargetRank], target_index: usize) -> bo
         let Some(source_index) = target.predecessors.get(index) else {
             return false;
         };
-        let Some(source) = targets.get(*source_index) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(index < target.predecessors.len());
-                assert(target.predecessors@[index as int] as int >= targets@.len());
-                assert(!valid_target(targets@, target_index as int));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = target_index as int;
+            let i = index as int;
+            assert(*source_index == targets@[t].predecessors@[i]);
+            if valid_target(targets@, t) {
+                valid_incoming_edge(targets@, t, i);
+                assert((*source_index as int) < targets@.len());
+                assert(edge_is_valid(target.rank, source_rank_at(targets@, *source_index)));
             }
+        }
+        let Some(source) = targets.get(*source_index) else {
             return false;
         };
         let source_rank = if source.initial { Some(0) } else { source.rank };
         match (target.rank, source_rank) {
-            (None, Some(_)) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(index < target.predecessors.len());
-                    assert((target.predecessors@[index as int] as int) < targets@.len());
-                    assert(source_rank_at(targets@, target.predecessors@[index as int]).is_some());
-                    assert(!edge_is_valid(
-                        target.rank,
-                        source_rank_at(targets@, target.predecessors@[index as int]),
-                    ));
-                    assert(!valid_target(targets@, target_index as int));
-                }
-                return false;
-            }
+            (None, Some(_)) => return false,
             (Some(target_rank), Some(source_rank)) => {
                 if let Some(distance) = target_rank.checked_sub(source_rank) {
                     if distance > 1 {

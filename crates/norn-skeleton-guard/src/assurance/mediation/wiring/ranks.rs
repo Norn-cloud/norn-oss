@@ -151,8 +151,8 @@ mod tests {
             (
                 "        let source_index = *indices
             .get(source)",
-                "        let source_index = 0usize;
-        let _ = source;",
+                "        let source_index = *indices
+            .get(source).map(|_| &0usize)",
             ),
             (
                 "        .iter()\n        .zip(incoming)",

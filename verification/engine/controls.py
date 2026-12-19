@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -207,6 +208,15 @@ def check_module(work, unit, cases):
     return sha(data), controls
 
 
+class ControlFailures(RuntimeError):
+    def __init__(self, failures):
+        self.failures = failures
+        details = "\n".join(
+            f"{name}\n{detail.rstrip()}" for name, detail in failures
+        )
+        super().__init__(f"{len(failures)} independent engine proof control job(s) failed\n{details}")
+
+
 def run(work):
     policy = json.loads(POLICY.read_bytes())
     if {law for _, law, *_ in CONTROLS} != set(policy["laws"]):
@@ -218,19 +228,39 @@ def run(work):
             raise ValueError(f"{name}: unregistered module or duplicate control")
         names.add(name)
         grouped.setdefault(unit, []).append((name, law, function, before, after))
-    audited, controls = {}, {}
+    audited, controls, handoffs = {}, {}, {}
+    failures = []
     with ThreadPoolExecutor(max_workers=4) as pool:
         links = {key: pool.submit(check_bridge, work / key, key) for key in BRIDGES}
         jobs = {unit: pool.submit(check_module, work / str(i), unit, cases)
                 for i, (unit, cases) in enumerate(grouped.items())}
         for unit, job in jobs.items():
-            audited[unit], results = job.result()
-            controls.update(results)
-        handoffs = {key: job.result() for key, job in links.items()}
+            try:
+                audited[unit], results = job.result()
+                controls.update(results)
+            except Exception:
+                failures.append((f"Verus module {unit}", traceback.format_exc()))
+        for key, job in links.items():
+            try:
+                handoffs[key] = job.result()
+            except Exception:
+                failures.append((f"Verus handoff {key}", traceback.format_exc()))
+    if failures:
+        raise ControlFailures(failures)
     return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
             "modules": audited, "controls": controls, "handoffs": handoffs}
 
 
+def main():
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = run(Path(tmp))
+    except ControlFailures as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        print(json.dumps(run(Path(tmp)), sort_keys=True))
+    raise SystemExit(main())
