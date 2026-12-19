@@ -1,7 +1,32 @@
 import Composition
 import Domains
+import StorageLink
+import VersionScan
 
 open Norn.Assurance
+
+section
+open Norn.Assurance.Probes
+
+example (n : Nat) (q : Strategy)
+    (same : ∀ w, (run w q).1 = (run w (productionScan n 0)).1) (w : Host) :
+    First w 0 n (run w (productionScan n 0)).1 ∧
+      (run w (productionScan n 0)).2.length ≤ (run w q).2.length :=
+  version_scan_probe_optimal n q same w
+
+end
+
+section
+open Norn.Assurance.Persistence
+
+example (left right : Journal) (queries : List Query)
+    (hiddenLeft : ∀ q ∈ queries, Hidden (replay left) q)
+    (hiddenRight : ∀ q ∈ queries, Hidden (replay right) q) :
+    history (connect journal authorize) (left, index (replay left)) (queries.map Command.read) =
+    history (connect journal authorize) (right, index (replay right)) (queries.map Command.read) :=
+  journal_noninterference left right queries hiddenLeft hiddenRight
+
+end
 
 example (m : Engine) : AdmissionSoundnessRules m → m.AdmissionSoundness := admission_soundness
 example (m : Engine) : ExecutionRefinementRules m → m.ExecutionRefinement := execution_refinement
@@ -95,3 +120,25 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.fair_descent
 #print axioms Norn.Assurance.accepted_progress
 #print axioms Norn.Assurance.compose_engine
+#print axioms Norn.Assurance.Persistence.publication_preserves_stamp
+#print axioms Norn.Assurance.Persistence.handoff_matches_published_revision
+#print axioms Norn.Assurance.Persistence.storage_policy_compatible
+#print axioms Norn.Assurance.Persistence.journal_implements_storage
+#print axioms Norn.Assurance.Persistence.api_models_itself
+#print axioms Norn.Assurance.Persistence.every_command_history_is_legal
+#print axioms Norn.Assurance.Persistence.journal_preserves_authorized_history
+#print axioms Norn.Assurance.Persistence.hidden_row_is_indistinguishable_from_absence
+#print axioms Norn.Assurance.Persistence.hidden_lookup_history
+#print axioms Norn.Assurance.Persistence.journal_noninterference
+#print axioms Norn.Assurance.Persistence.stale_handoff_is_refused
+#print axioms Norn.Assurance.Persistence.authorized_publication_then_revocation
+#print axioms Norn.Assurance.Persistence.dropping_marking_check_changes_result
+#print axioms Norn.Assurance.Probes.prepend_equal_probe
+#print axioms Norn.Assurance.Probes.version_scan_exact_cost
+#print axioms Norn.Assurance.Probes.unqueried_response_is_irrelevant
+#print axioms Norn.Assurance.Probes.same_answer_determines_prefix
+#print axioms Norn.Assurance.Probes.all_decisive_rows_must_be_queried
+#print axioms Norn.Assurance.Probes.probes_covering_prefix
+#print axioms Norn.Assurance.Probes.version_scan_probe_optimal
+#print axioms Norn.Assurance.Probes.all_matching_requires_every_probe
+#print axioms Norn.Assurance.Probes.repeated_key_can_save_a_probe

@@ -8,6 +8,11 @@ import tomllib
 
 from controls import CONTROLS, POLICY, ROOT, mutate, sha
 
+sys.path.insert(0, str(ROOT / "verification/assurance"))
+import inputs
+import snapshot
+import version_scan
+
 
 def require(condition, reason):
     if not condition:
@@ -139,18 +144,37 @@ def check_lean(lean, policy):
             and not lean["missing_declarations"] and not lean["custom_axiom_declarations"], "unsafe model replay")
     require(lean["required_laws"].keys() == policy["laws"].keys()
             and lean["policy_sha256"] == digest(POLICY), "different goals")
-    for name in ("Semantics", "Interfaces", "Domains", "Specification", "Rules", "Assurance", "Composition", "Audit"):
+    require(lean["input_sha256"] == snapshot.capture(ROOT), "stale proof inputs")
+    require("leanprover/lean4:v" + lean["lean"] == (ROOT / "verification/kernel-l1/lean-toolchain").read_text().strip(),
+            "wrong Lean toolchain")
+    for name in snapshot.LEAN:
         file = name + ".lean"
         require(lean["source_sha256"].get(file) == digest(ROOT / "verification/assurance" / file),
                 f"{file} changed after replay")
     require(lean["artifact_set_file_sha256"] == digest(ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"),
             "stale graph proof")
+    fixture = ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"
+    require(lean["source_sha256"]["Inputs.lean"] == sha(inputs.extract(fixture.read_bytes()).encode()),
+            "stale graph translation")
+    compiled, scan = version_scan.analyze(ROOT)
+    require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
+            lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
+            "stale version scan or omitted control")
     for law, definition in policy["laws"].items():
         checked = lean["required_laws"][law]
         target = "Norn.Assurance." + definition["theorem"]
         require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
                 and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
-    require("Norn.Assurance.compose_engine" in lean["checked_declarations"], "missing composition")
+    for declaration in (
+        "compose_engine", "connect_domains", "replace_private_implementation",
+        "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
+        "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
+        "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
+        "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
+    ):
+        theorem = "Norn.Assurance." + declaration
+        require(theorem in lean["checked_declarations"] and theorem in lean["dependencies"],
+                f"missing model theorem {theorem}")
 
 
 def check_controls(controls, units):
@@ -201,6 +225,8 @@ def combine(folder, revision, expected):
     reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
     reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
     reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
+    reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
+           "omitted cost control")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     claims = {law: {
         "domain": definition["domain"],
@@ -214,6 +240,14 @@ def combine(folder, revision, expected):
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
         "domain_impact": network["impact"],
+        "journal_to_policy": {
+            "model": "checked-proof", "implementation": "unknown",
+            "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",
+        },
+        "probe_cost": {
+            **lean["version_scan"], "optimality_in_model": "checked-proof", "implementation": "unknown",
+            "limitation": "a repeated key with the same stable response may save a probe",
+        },
         "open_handoffs": {edge: link["terms"]["handoff"] for edge, link in network["links"].items()},
         "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
         "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
