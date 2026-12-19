@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "verification",
   "title": "Verification Integrity & Formal Assurance",
-  "summary": "Formal assurance models, executable correspondence tests, and workspace enforcement of the end-to-end law registry.",
+  "summary": "Active Verus/Spock proof stages, historical formal assurance targets, executable correspondence evidence, and workspace enforcement of the end-to-end law registry.",
   "features": [
     {
       "id": "verification-assurance-certificates",
@@ -32,7 +32,10 @@
       "sourcePaths": [
         "crates/norn-cert/src/cert_core.rs",
         "crates/norn-cert/src/proof_log.rs",
-        "crates/norn-ir/src/v2/proof.rs"
+        "crates/norn-ir/src/v2/proof.rs",
+        "verification/kernel-l1/VersionProof.lean",
+        "crates/norn-skeleton-guard/src/proofs.rs",
+        ".github/workflows/ci.yml"
       ],
       "invariants": [
         "assurance-ivm-composition-lean",
@@ -46,9 +49,10 @@
         "semantics-v1-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
-        "observableEndState": "Every assurance-certificates gate records zero proof holes (`sorry`/`axiom` outside `trusted-assumptions.json`) and passes its correspondence harness on exact HEAD.",
+        "drive": "Review the surviving proof sources and the active CI proof workflow. Run `norn-gate prove --verus` and `norn-gate prove --spock` only in CI or a disposable proof environment; no current unified assurance-certificate coverage-v1 manifest or promoted-gate driver remains. Treat the listed assurance, OWL-Time, bi-additivity, lineage, and semantics IDs as historical targets until an active proof mapping and exact-HEAD run are available.",
+        "observableEndState": "The active Verus/Spock stages report their actual proof results on exact HEAD. This does not establish that every historical assurance-certificate, OWL-Time, bi-additivity, lineage, or semantics target is currently checked or that a model proof covers runtime behavior.",
         "gotchas": [
+          "The former `verification/coverage-v1/assurance-certificate-obligations.json`, `verification/coverage-v1/promoted-gates.json`, and `scripts/verify-promoted-subsystems.sh` references are retired; the IDs remain historical targets rather than active coverage claims.",
           "Reference proofs over a model do not constitute an implementation proof without the corresponding translation/evaluator correspondence gate."
         ]
       }
@@ -75,7 +79,7 @@
       ],
       "probe": {
         "drive": "Run `norn-gate check --only laws` from the workspace.",
-        "observableEndState": "All ten laws name enabled executable evidence, and the proof escape scan accepts no new occurrences.",
+        "observableEndState": "The current registry contains six laws, each names enabled executable evidence, and the proof escape scan accepts no new occurrences. The guard checks registration; corresponding test jobs execute the evidence.",
         "gotchas": [
           "The guard checks evidence registration. The corresponding test jobs execute the evidence."
         ]

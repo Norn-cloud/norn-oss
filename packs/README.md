@@ -1,26 +1,30 @@
-# Zero-CI Ontology Packs (`packs/`)
+# Editable Norn packs
 
-Domain, normative-overlay, connector, and lexicon packs that are **not**
-embedded engine test fixtures live under `packs/` rather than `registry/packs/`.
+The [root index](../norn-packs.json) lists typed sources you can copy and change. The [registry](../registry/README.md) also contains foundation contracts and historical engine fixtures. Start with one workflow and reuse a pack before adding another model or renderer.
 
-## Why `packs/` is outside Rust / WASM / TS CI
+| Pack | Use | Boundary |
+| --- | --- | --- |
+| [purchase-requests](../fixtures/examples/purchase-requests) | Create a supplier, submit a request and require an independent decision | The ERPNext snapshot is sample input. There is no live connector. |
+| [studio-ui](studio-ui) | Inspect and adapt the Studio shell declarations | The shared renderer supplies the signed-in session and bindings. |
+| [lake-intent](lake-intent/src) | Propose and review evidence | Only the typed domain is copied. External inference and media adapters require separate configuration. |
+| [norn-code](norn-code) | Model repository policy and review | Installing the pack leaves Git hosting disabled. |
 
-- `registry/core/` and fixture packs under `registry/packs/` are loaded directly by
-  Rust engine tests (`norn-checker`, `norn-cell`, `norn-api`, `norn-cell-rivet`),
-  so editing them marks affected engine crates in Moon.
-- Packs under `packs/` follow Norn's **Zero-CI downstream model**: excluded from
-  `.moon/tasks/all.yml` (`rust-shared`, `rust`, `wasm-shared`, `wasm`, `typescript`),
-  so pack edits do not trigger engine CI shards.
+## Copy and review
 
-## Authoring and Checking Locally
+Run these commands from a downstream project with a scoped `norn.json`. Replace the revision with the full commit you reviewed.
 
-Write definitions in `@norn/authoring/v2` (typed Core) or `@norn/authoring` and
-check locally with `norn`:
-
-```bash
-norn check --source packs/<pack-id>/<pack-id>.ts --foundation
+```sh
+norn add purchase-requests --from Norn-cloud/norn-oss --ref <commit>
+norn check --source . --foundation
+norn test --source . --foundation packs/purchase-requests/tests
+norn pack diff purchase-requests --ref <new-commit>
+norn pack update purchase-requests --ref <new-commit>
 ```
 
-Downstream `norn.json` projects copy and merge packs with `norn add` and
-`norn pack diff|update`. Admission is governed by checker receipts and atomic
-`install_retained_definition` migrations — never per-pack CI workflows.
+A trusted local Git checkout also works as `--from /path/to/checkout`. Its canonical absolute path becomes the lock source. Keep a portable repository URL when the environment can fetch it directly. Review upstream and local changes before using `--write` or `--continue`.
+
+A fresh `source-v2` lock entry contributes the installed pack's declared source directories. Without a pack manifest the installation directory is the source. Keep editable UI assets, scenarios, adapters and recorded examples alongside the source directory. The containing project selects scope and dependencies. A pack cannot change them through its own manifest. On older CLIs and older unmarked locks, list the relative source directories explicitly in the parent `sources` array. The compiler joins imports across declared source roots and preserves independent module namespaces.
+
+## Runtime checks
+
+Use the installed CLI and the [authoring workflow](../docs/authoring/agent-handbook.md). Downstream apps and packs have no CI workflow. A scenario exercises the actions and actors it names. For an actual installation, check the signed-in user's workspace, authorized read, committed result, retry and refusal paths on a durable cell. Keep a failed admission visible and correct the typed source.

@@ -29,15 +29,9 @@ terms.
 | [business-work-hr](packs/business-work-hr) | Work, time, approvals, and payroll | business-party-org |
 | [business-xpa](packs/business-xpa) | Provenanced market observations and planning questions | business-work-hr (transitively business-party-org) |
 
-From a project, add dependencies separately, then run
-`norn add business-accounting --from /path/to/pack-distribution`
-(see [norn-packs.json](norn-packs.json)). Review upstream changes with
-`norn pack diff business-accounting` and apply them with
-`norn pack update business-accounting`. Compile `src` for your
-project's org and env. Committed `compiled/artifacts.json` arrays use each pack's
-demo scope and the same envelopes accepted by `norn check` and `norn test`.
+The [registry index](norn-packs.json) describes a separate distribution rooted at this directory. The checked-in arrays preserve historical scoped fixtures. Legacy `@norn/authoring` source cannot be recompiled with the v2 CLI. Use the [root index](../norn-packs.json) for editable v2 examples and [pack installation](../packs/README.md) for the copy and review workflow.
 
-## Verify the business packs
+## Check the archived business definitions
 
 Run from the repository root with `norn`. `--foundation` (or `--base std`) loads
 all canonical foundation packs (`core`, `quantity-units`, `rea`, `org`, `place`,
@@ -59,18 +53,6 @@ fi
 
 norn check --artifacts "$path/compiled/artifacts.json" "${scope[@]}" "${bases[@]}" \
   --strict-anchoring --forbid-structural-duplicates
-
-if [[ "$pack" == business-xpa ]]; then
-  norn test --source "$path/src/xpa.ts" "${scope[@]}" "${bases[@]}" "$path/scenarios"
-else
-  norn test --artifacts "$path/compiled/artifacts.json" "${scope[@]}" "${bases[@]}" "$path/scenarios"
-fi
 ```
 
-Regenerate a pack's artifact array from its main module (`xpa-questions.ts`
-supplies questions and a dashboard to `norn question` / `norn dashboard`):
-
-```bash
-module="${pack#business-}"
-norn compile "$path/src/$module.ts" "${scope[@]}" --out "$path/compiled/artifacts.json"
-```
+An admitted artifact array tells you which definitions passed structural checks. The archived accounting scenario still sends a legacy `display_name` input that the current action refuses. Historical question and dashboard scenarios can also require source declarations absent from the arrays. For a runnable workflow use the [typed purchasing example](../fixtures/examples/purchase-requests) and its scenarios.

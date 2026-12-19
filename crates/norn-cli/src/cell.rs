@@ -749,6 +749,26 @@ fn load_pack(
     }
 }
 
+fn post_plan(
+    client: &Client,
+    pack: Vec<Artifact>,
+    source: bool,
+) -> Result<(u16, Value, Vec<Artifact>), String> {
+    let (status, plan) = client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+    if source
+        && (400..500).contains(&status)
+        && let Some(retried_pack) =
+            crate::cell_source::remove_remote_shadowed_source_stubs(&pack, &plan)
+    {
+        let (status, plan) = client.post(
+            norn_api::cell_definitions::PLAN_PATH,
+            &body(&retried_pack, None)?,
+        )?;
+        return Ok((status, plan, retried_pack));
+    }
+    Ok((status, plan, pack))
+}
+
 pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
     match &args.command {
         CellCommand::Plan(target) => {
@@ -756,8 +776,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
             let _stage = crate::cache::stage("hosted_plan");
-            let (status, plan) =
-                client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+            let (status, plan, _) = post_plan(&client, pack, target.source_input.source.is_some())?;
             Ok(answer(target.json, status, &plan, plan_summary))
         }
         CellCommand::Apply {
@@ -768,20 +787,25 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
             let mut shown = String::new();
-            let expected = if let Some(version) = expected_version {
-                *version
+            let source = target.source_input.source.is_some();
+            let (pack, expected) = if let (false, Some(version)) = (source, expected_version) {
+                (pack, *version)
             } else {
-                let (status, plan) =
-                    client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
+                let (status, plan, pack) = post_plan(&client, pack, source)?;
                 let (text, accepted) = answer(target.json, status, &plan, plan_summary);
                 if !accepted {
                     return Ok((text, false));
                 }
-                shown.push_str(&text);
-                shown.push('\n');
-                plan.get("baseVersion")
-                    .and_then(Value::as_u64)
-                    .ok_or("the plan names no base revision")?
+                let expected = if let Some(version) = expected_version {
+                    *version
+                } else {
+                    shown.push_str(&text);
+                    shown.push('\n');
+                    plan.get("baseVersion")
+                        .and_then(Value::as_u64)
+                        .ok_or("the plan names no base revision")?
+                };
+                (pack, expected)
             };
             let (status, applied) = client.post(
                 norn_api::cell_definitions::APPLY_PATH,

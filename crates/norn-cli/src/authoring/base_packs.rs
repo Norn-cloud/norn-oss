@@ -53,7 +53,7 @@ pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<
     out
 }
 
-fn is_synthesized_entity(artifact: &Value) -> bool {
+pub(super) fn is_synthesized_entity(artifact: &Value) -> bool {
     artifact.get("kind").and_then(Value::as_str) == Some("entity")
         && artifact
             .get("payload")

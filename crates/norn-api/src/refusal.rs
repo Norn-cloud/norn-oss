@@ -447,6 +447,15 @@ impl Refusal {
 
     #[must_use]
     pub fn from_cell_error(error: &norn_cell::CellError) -> Self {
+        if matches!(error, norn_cell::CellError::UniqueConflict) {
+            return Self::new(
+                StatusCode::CONFLICT,
+                "action.write.unique_conflict",
+                "a declared unique key is already in use",
+                "choose a value that does not collide with another live object in this scope and world",
+            )
+            .with_category(RefusalCategory::Conflict);
+        }
         if let Some(refusal) = Self::cell_availability_refusal(error) {
             return refusal;
         }
@@ -486,6 +495,9 @@ impl Refusal {
         else {
             return None;
         };
+        if matches!(host_error, norn_cell::CellError::UniqueConflict) {
+            return Some(Self::from_cell_error(host_error));
+        }
         if let norn_cell::CellError::Quantity(reason) = host_error {
             if matches!(reason, QuantityError::StaleVersion { .. }) {
                 return Some(
@@ -571,6 +583,35 @@ impl Refusal {
             return Err(Self::fenced(finding));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Refusal, RefusalCategory, codes};
+    use http::StatusCode;
+
+    #[test]
+    fn declared_unique_conflicts_are_typed_without_storage_details() {
+        let error: norn_kernel::ActionRefusal<norn_cell::CellError> =
+            norn_kernel::DecisionRefusal::Host(norn_cell::CellError::UniqueConflict).into();
+        let refusal = Refusal::from_action_host_error(&error);
+        assert!(refusal.is_some());
+        if let Some(refusal) = refusal {
+            assert_eq!(refusal.status, StatusCode::CONFLICT.as_u16());
+            assert_eq!(refusal.code, "action.write.unique_conflict");
+            assert_eq!(refusal.category, RefusalCategory::Conflict);
+            assert!(refusal.reason.is_none());
+            assert!(refusal.extra.is_none());
+        }
+    }
+
+    #[test]
+    fn unclassified_storage_errors_remain_internal() {
+        let refusal =
+            Refusal::from_cell_error(&norn_cell::CellError::Engine("storage failure".to_owned()));
+        assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR.as_u16());
+        assert_eq!(refusal.code, codes::HOST_ERROR);
     }
 }
 

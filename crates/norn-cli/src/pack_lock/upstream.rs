@@ -1,4 +1,4 @@
-use super::store::{Files, Source, check_collisions, checked_relative};
+use super::store::{Files, PackKind, Source, check_collisions, checked_relative};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -248,7 +248,11 @@ impl Upstream {
             .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
     }
 
-    pub(super) fn pack_path(&self, commit: &str, pack: &str) -> Result<String, String> {
+    pub(super) fn pack_info(
+        &self,
+        commit: &str,
+        pack: &str,
+    ) -> Result<(String, Option<PackKind>), String> {
         if !is_commit_id(commit) {
             return Err(format!("`{commit}` is not a full commit id"));
         }
@@ -261,21 +265,37 @@ impl Upstream {
         if index.get("format").and_then(serde_json::Value::as_str) != Some(INDEX_FORMAT) {
             return Err(format!("{INDEX_FILE} at {commit} is not {INDEX_FORMAT}"));
         }
-        let path = index
+        let entry = index
             .get("packs")
             .and_then(|packs| packs.get(pack))
-            .and_then(|entry| entry.get("path"))
+            .ok_or_else(|| format!("upstream {INDEX_FILE} at {commit} has no pack `{pack}`"))?;
+        let path = entry
+            .get("path")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("upstream {INDEX_FILE} at {commit} has no pack `{pack}`"))?
+            .ok_or_else(|| {
+                format!("upstream {INDEX_FILE} at {commit} has no path for pack `{pack}`")
+            })?
             .trim_end_matches('/')
             .to_owned();
+        let pack_kind = match entry.get("kind") {
+            None => None,
+            Some(serde_json::Value::String(kind)) if kind == "source-v2" => {
+                Some(PackKind::SourceV2)
+            }
+            Some(serde_json::Value::String(_)) => None,
+            Some(_) => {
+                return Err(format!(
+                    "{INDEX_FILE} at {commit} has an invalid kind for pack `{pack}`"
+                ));
+            }
+        };
         checked_relative(&path)?;
         if self.object_type(commit, &path).as_deref() != Some("tree") {
             return Err(format!(
                 "upstream {INDEX_FILE} at {commit} points `{pack}` at {path}, which is not a directory there"
             ));
         }
-        Ok(path)
+        Ok((path, pack_kind))
     }
 
     pub(super) fn files(&self, commit: &str, path: &str) -> Result<Files, String> {

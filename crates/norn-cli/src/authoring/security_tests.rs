@@ -27,6 +27,58 @@ fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
     }
 }
 
+#[test]
+fn project_layout_is_checked_before_source_and_artifact_admission() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("downstream-layout")?;
+        let run = |args: &crate::CheckArgs| crate::run_check_args_confined(args, ws.path());
+        let mut args = crate::CheckArgs::default();
+        assert_eq!(run(&args).exit_code, 2);
+        ws.write("norn.json", &manifest_json("demo", &["src"], false))?;
+        let entry = ws.write(
+            "src/purchasing/domain.ts",
+            include_str!("../../../../fixtures/examples/purchase-requests/src/purchasing.ts"),
+        )?;
+        let artifacts = ws.write("build/out.json", "[]")?;
+        ws.write("node_modules/example/index.jsx", "export const A = <div />")?;
+        ws.write(".norn/staging/old/index.html", "old")?;
+        ws.write("tools/check.ts", "const note = \"import 'react'\"")?;
+        args.artifact_input.foundation.foundation = true;
+        let accepted = run(&args);
+        assert_eq!(accepted.exit_code, 0, "{accepted:?}");
+        ws.write(
+            ".hidden/ui.ts",
+            "export { createRoot } from 'react-dom/client'",
+        )?;
+        ws.write(
+            "web/package.json",
+            r#"{"dependencies":{"renderer":"npm:react@18"}}"#,
+        )?;
+        ws.write("app/.github/workflows/test.yml", "name: app")?;
+        for mode in 0..3 {
+            args.source_input.source = (mode == 1).then(|| entry.clone());
+            args.artifact_input.artifacts = (mode == 2).then(|| artifacts.clone());
+            let result = run(&args);
+            assert_eq!(result.exit_code, 1, "{result:?}");
+            for expected in [
+                ".hidden/ui.ts",
+                "web/package.json",
+                "NORN-PROJECT-UI",
+                "NORN-PROJECT-CI",
+            ] {
+                assert!(result.stdout.contains(expected), "{result:?}");
+            }
+        }
+        let compiled = execute_compile(&CompileArgs {
+            path: entry,
+            ..Default::default()
+        });
+        assert_eq!(compiled.exit_code, 1, "{compiled:?}");
+        assert!(compiled.stdout.contains("NORN-PROJECT-UI"));
+        Ok(())
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn atomic_writes_cannot_cross_links() {

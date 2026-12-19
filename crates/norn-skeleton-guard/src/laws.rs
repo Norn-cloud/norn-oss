@@ -26,6 +26,8 @@ pub(crate) struct Law {
     id: &'static str,
     statement: &'static str,
     production_symbol: &'static str,
+    production_path: &'static str,
+    production_owner: Option<&'static str>,
     enforced_by: &'static [Evidence],
     max_escapes: u64,
 }
@@ -34,6 +36,13 @@ pub(crate) struct Law {
 struct Evidence {
     path: &'static str,
     symbol: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct ProductionAnchor<'a> {
+    path: &'a str,
+    owner: Option<&'a str>,
+    symbol: &'a str,
 }
 
 #[derive(Default)]
@@ -54,6 +63,120 @@ fn disabled(attrs: &[syn::Attribute]) -> bool {
         (attr.path().is_ident("cfg") && parts == ["any", "(", ")"])
             || (attr.path().is_ident("cfg_attr") && parts.iter().any(|p| p == "ignore"))
     })
+}
+
+fn implementation(attrs: &[syn::Attribute]) -> bool {
+    crate::production_ast::production(attrs)
+        && !disabled(attrs)
+        && !attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg_attr")
+                && matches!(&attr.meta, syn::Meta::List(list) if
+                crate::production_ast::parse_cfg_attr_metas(list).is_ok_and(|metas|
+                    metas.iter().any(|meta| matches!(meta,
+                        syn::Meta::List(inner) if inner.path.is_ident("cfg")
+                            && flat_tokens(inner.tokens.clone()) == ["any", "(", ")"]
+                    ))
+                ))
+        })
+}
+
+fn declares(syntax: &syn::File, owner: Option<&str>, symbol: &str) -> bool {
+    implementation(&syntax.attrs)
+        && syntax.items.iter().any(|item| {
+            if let syn::Item::Fn(function) = item {
+                return owner.is_none()
+                    && function.sig.ident == symbol
+                    && implementation(&function.attrs);
+            }
+            let (Some(owner), syn::Item::Impl(block)) = (owner, item) else {
+                return false;
+            };
+            let syn::Type::Path(path) = block.self_ty.as_ref() else {
+                return false;
+            };
+            block.trait_.is_none()
+                && implementation(&block.attrs)
+                && path.path.segments.len() == 1
+                && path
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|part| part.ident == owner)
+                && block.items.iter().any(|item| {
+                    matches!(item, syn::ImplItem::Fn(method)
+                if method.sig.ident == symbol && implementation(&method.attrs))
+                })
+        })
+}
+
+fn check_production(root: &Path, anchor: ProductionAnchor<'_>) -> Result<(), String> {
+    let path = Path::new(anchor.path);
+    if anchor.symbol.trim().is_empty()
+        || anchor.owner.is_some_and(|owner| owner.trim().is_empty())
+        || !path.components().all(|c| matches!(c, Component::Normal(_)))
+        || path.extension().is_none_or(|e| e != "rs")
+    {
+        return Err(
+            "expected repo-relative .rs path and nonempty production symbol/owner".to_owned(),
+        );
+    }
+    let file = root.join(path).canonicalize().map_err(|e| e.to_string())?;
+    if !file.starts_with(root) {
+        return Err("production path resolves outside repository".to_owned());
+    }
+    let package = file
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("production file is not under a crate src directory")?;
+    let cargo = crate::workspace_policy::manifest(&package.join("Cargo.toml"))?;
+    let crate_name = cargo
+        .get("lib")
+        .and_then(|lib| lib.get("name"))
+        .and_then(toml::Value::as_str)
+        .or_else(|| cargo.get("package")?.get("name")?.as_str())
+        .ok_or("crate manifest is missing its name")?
+        .replace('-', "_");
+    let segments: Vec<_> = anchor.symbol.split("::").collect();
+    let symbol = anchor.symbol.rsplit("::").next().unwrap_or(anchor.symbol);
+    let tail = segments
+        .strip_prefix(&[crate_name.as_str()])
+        .ok_or("production symbol has the wrong crate prefix")?;
+    if file.parent() != Some(package.join("src").as_path()) {
+        return Err("implementation must be under the crate source root".to_owned());
+    }
+    let module = if file == package.join("src/lib.rs") {
+        None
+    } else {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or("invalid module name")?;
+        let lib =
+            syn::parse_file(&read(&package.join("src/lib.rs"))?).map_err(|e| e.to_string())?;
+        if !lib.items.iter().any(|item| {
+            matches!(item, syn::Item::Mod(m)
+            if m.ident == name && m.content.is_none() && implementation(&m.attrs))
+        }) {
+            return Err("implementation module is not declared in the crate root".to_owned());
+        }
+        Some(name)
+    };
+    let expected = match anchor.owner {
+        Some(owner) => {
+            tail == [owner, symbol] || module.is_some_and(|name| tail == [name, owner, symbol])
+        }
+        None => tail == [symbol] || module.is_some_and(|name| tail == [name, symbol]),
+    };
+    if !expected {
+        return Err(
+            "production symbol does not match its crate, source module, owner, and item".to_owned(),
+        );
+    }
+    let syntax = syn::parse_file(&read(&file)?).map_err(|e| e.to_string())?;
+    if !declares(&syntax, anchor.owner, symbol) {
+        return Err("enabled production function or owner not found".to_owned());
+    }
+    Ok(())
 }
 
 impl<'ast> Visit<'ast> for EvidenceSearch {
@@ -328,6 +451,10 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
         if law.id.trim().is_empty()
             || law.statement.trim().is_empty()
             || law.production_symbol.trim().is_empty()
+            || law.production_path.trim().is_empty()
+            || law
+                .production_owner
+                .is_some_and(|owner| owner.trim().is_empty())
             || law.enforced_by.is_empty()
             || law.max_escapes != 0
             || !ids.insert(law.id)
@@ -338,6 +465,19 @@ pub(crate) fn check(root: &Path, summaries: &Summaries, manifest: &Manifest) -> 
                     "{MANIFEST}: {:?} needs unique ID, statement, symbol, evidence, zero escapes",
                     law.id
                 ),
+            ));
+        }
+        if let Err(err) = check_production(
+            &root,
+            ProductionAnchor {
+                path: law.production_path,
+                owner: law.production_owner,
+                symbol: law.production_symbol,
+            },
+        ) {
+            findings.push(violation(
+                "law-production",
+                format!("{}: {}: {err}", law.id, law.production_symbol),
             ));
         }
         for ev in law.enforced_by {
@@ -528,4 +668,56 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
         }
     }
     Ok(findings)
+}
+
+#[cfg(test)]
+mod production_tests {
+    use super::{EvidenceSearch, ProductionAnchor, check_production, declares, registry};
+    use std::path::Path;
+    use syn::visit::Visit;
+
+    #[test]
+    fn registry_anchors_resolve_and_reject_wrong_crate_or_module() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        for law in registry::LAWS {
+            let anchor = ProductionAnchor {
+                path: law.production_path,
+                owner: law.production_owner,
+                symbol: law.production_symbol,
+            };
+            assert_eq!(check_production(root, anchor), Ok(()), "{}", law.id);
+            for symbol in ["fake::HostStore::open", "norn_cell::other::HostStore::open"] {
+                assert!(check_production(root, ProductionAnchor { symbol, ..anchor }).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn implementation_and_evidence_are_distinct() {
+        let syntax = syn::parse_file(
+            "#[cfg(test)] mod tests { #[test] fn witness() {} }
+             #[cfg(all(feature = \"x\", test))] fn fake() {}
+             #[cfg(any())] fn fake() {}
+             #[test] fn fake() {}
+             #[ignore] fn fake() {}
+             #[cfg_attr(test, cfg(any()))] fn fake() {}
+             #[cfg(not(test))] fn real() {}
+             impl Actual { fn method() {} }
+             impl Other for Actual { fn spoof() {} }
+             mod nested { fn hidden() {} }",
+        )
+        .unwrap();
+        let mut evidence = EvidenceSearch::default();
+        evidence.visit_file(&syntax);
+        assert!(evidence.names.iter().any(|name| name == "witness"));
+        assert!(!declares(&syntax, None, "fake"));
+        assert!(!declares(&syntax, None, "hidden"));
+        assert!(declares(&syntax, None, "real"));
+        assert!(declares(&syntax, Some("Actual"), "method"));
+        assert!(!declares(&syntax, Some("Other"), "method"));
+        assert!(!declares(&syntax, Some("Actual"), "spoof"));
+    }
 }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "authoring-and-cli",
   "title": "Native Authoring & CLI Surface",
@@ -10,7 +10,7 @@
   "features": [
     {
       "id": "cli-authoring-compile-and-format",
-      "title": "Native TypeScript authoring compile, format, profile, question, and dashboard CLI",
+      "title": "Native TypeScript authoring compile and format CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "crates/norn-cli/cli.contract.json"
@@ -19,10 +19,7 @@
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "cli:norn compile",
-        "cli:norn dashboard",
-        "cli:norn fmt",
-        "cli:norn profile",
-        "cli:norn question"
+        "cli:norn fmt"
       ],
       "sourcePaths": [
         "crates/norn-cli/src/main.rs",
@@ -35,10 +32,11 @@
         "checker:crates/norn-authoring/src/profile.rs"
       ],
       "probe": {
-        "drive": "Using the native `norn` CLI, compile `fixtures/authoring_v2/commerce/commerce.ts` with `norn compile --org example --env local --out <tmp>/commerce.json`, run `norn fmt --check` on an authoring source, and exercise `norn profile`, `norn question` or `norn dashboard` on their respective declarations.",
-        "observableEndState": "The native CLI emits canonical JSON IR deterministically; formatting and profiling accept conformant authoring files and refuse unsupported source constructs.",
+        "drive": "Using the native `norn` CLI, compile `fixtures/authoring_v2/commerce/commerce.ts` with `norn compile --org example --env local --out <tmp>/commerce.json`, then run `norn fmt --check` on an authoring source. The legacy `norn profile`, `norn question`, and `norn dashboard` commands are retired compatibility entries and should return their explicit retirement errors; exercise their replacements through `Norn.view` and the v2 compiler/checker.",
+        "observableEndState": "The native CLI emits canonical JSON IR deterministically and formats conformant authoring sources. The legacy profile, question, and dashboard commands refuse with retirement messages; v2 authoring uses compile/check and `Norn.view`.",
         "gotchas": [
-          "Downstream Norn apps run with zero CI: `norn check --source` refuses `.github/workflows/` inside `norn.json` app directories."
+          "Downstream Norn apps run with zero CI: `norn check` applies project admission and refuses `.github/workflows/` inside `norn.json` app directories.",
+          "`norn profile`, `norn question`, and `norn dashboard` remain compatibility command names in the CLI contract, but their implementations are retired."
         ]
       }
     },
@@ -73,7 +71,7 @@
     },
     {
       "id": "cli-check-and-explain",
-      "title": "Shared checker admission (`norn check`) and explanation (`norn explain`) CLI",
+      "title": "Project-aware checker admission (`norn check`) and explanation (`norn explain`) CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
         "crates/norn-cli/cli.contract.json"
@@ -92,17 +90,19 @@
         "crates/norn-cli/src/explain_support.rs",
         "crates/norn-cli/src/authoring/relationship_reachability.rs",
         "crates/norn-checker/src/admission_analysis.rs",
-        "crates/norn-cli/src/red_team.rs"
+        "crates/norn-cli/src/red_team.rs",
+        "crates/norn-cli/src/authoring/mod.rs"
       ],
       "invariants": [
         "checker-certificates-correspondence",
         "artifact-governance-checker-receipt-lean"
       ],
       "probe": {
-        "drive": "Run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local`, then `norn explain concept <id> --defs <json> --format json` against a checked definition set.",
-        "observableEndState": "`norn check` prints the canonical report with `admitted`, diagnostics and `receiptSha256` without installing definitions; `norn explain` renders the shared `norn/explain@2` explanation with honest proof status.",
+        "drive": "From a downstream project with `norn.json`, run `norn check` at the project root and `norn check --source <entry.ts>`; also run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local` as standalone input, then inspect an admitted definition with `norn explain concept <id> --defs <json> --format json`. Project admission scans the project layout before checking and should reject downstream CI pipelines and separate UI framework dependencies.",
+        "observableEndState": "`norn check` auto-discovers all sources from the enclosing `norn.json` when no input is supplied, and emits the canonical admission report with diagnostics and `receiptSha256` without installing definitions. Project layout violations refuse admission; `norn explain` reports the shared `norn/explain@2` explanation and honest proof status.",
         "gotchas": [
-          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` projects."
+          "`--artifacts` and `--source` are mutually exclusive in Rust `norn check`; `--org` and `--env` must be passed together or both omitted for `norn.json` scope.",
+          "The `norn check` project walk is bounded and does not follow symlinks; hidden dependency/work directories such as `.git`, `node_modules`, and `.norn` are excluded."
         ]
       }
     },

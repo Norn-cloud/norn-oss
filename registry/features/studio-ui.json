@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "studio-ui",
   "title": "Norn Studio UI Surface",
@@ -14,7 +14,8 @@
       "domain": "studio-ui",
       "specContracts": [
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
@@ -31,17 +32,20 @@
       "sourcePaths": [
         "apps/studio/exact/dashboard.ts",
         "apps/studio/exact/screens.ts",
-        "crates/norn-authoring/src/compiler/v2/dx_view.rs"
+        "crates/norn-authoring/src/compiler/v2/dx_view.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-api/src/routes.rs"
       ],
       "invariants": [
         "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Distinguish UI stand-in checks from live cell persistence: (1) for UI/workflow contracts only, run `cd apps/studio && bunx playwright test e2e/dashboards.e2e.ts e2e/views.e2e.ts` (mocked/stand-in routes only); (2) for live read/render checks, launch Studio over a disposable `norn dev` cell (`cd apps/studio && bun run build && bun run local --project <proj> --port <port>`) and visit `/dashboards`, `/views`, and missing IDs; (3) for live save/edit persistence across reload, drive `/dashboards/new`, `/dashboards/$id/edit`, `/views/new`, and `/views/$id/edit` against a hosted cell (not `norn dev` or stand-in Playwright).",
-        "observableEndState": "Stand-in Playwright specs verify Studio UI flows, checker verdicts, layout/filter editing, and undo against mocked `/api/host` routes ONLY (never live persistence); live cell runs confirm `/api/host` reads and honest unavailable states for missing IDs, while hosted-cell runs confirm dashboard/view definition saves persist across reload.",
+        "drive": "For UI behavior only, run `cd apps/studio && bunx playwright test e2e/dashboards.e2e.ts e2e/views.e2e.ts`; these suites use mocked/stand-in host responses. For a live host, inspect the dashboard calls in `apps/studio/exact/dashboard.ts` against `CellRuntime::dispatch_v1`: the OpenAPI document declares `GET /v1/definitions:list` and `POST /v1/questions:evaluate`, but the current dispatcher has no handlers for either route, so successful live dashboard reads are not currently supported by this host.",
+        "observableEndState": "Stand-in Playwright specs verify Studio rendering and builder interactions only. `CellRuntime` does not currently dispatch `/v1/definitions:list` or `/v1/questions:evaluate`; the dashboard feature remains partial until those real-host routes exist and are exercised. Definition writes also require a host that supports governed install/retire operations.",
         "gotchas": [
-          "`apps/studio/e2e/dashboards.e2e.ts` mocks `/api/host/v1/definitions` with an in-memory `Map`, and `apps/studio/e2e/views.e2e.ts` uses the deterministic `workspaceCell` stand-in (skipping whenever `E2E_BASE` is set); neither suite proves live cell persistence.",
-          "`norn dev` refuses `/v1/definitions:install` and `/v1/definitions/{id}:retire` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1`), so live dashboard/view definition saves require a hosted cell.",
+          "`apps/studio/e2e/dashboards.e2e.ts` and `apps/studio/e2e/views.e2e.ts` use mock/stand-in routes; neither proves live backend persistence.",
+          "The OpenAPI document declares `GET /v1/definitions:list` and `POST /v1/questions:evaluate`, but `CellRuntime::dispatch_v1` currently returns `route.not_found` for both.",
+          "`norn dev` refuses `/v1/definitions:install` and `/v1/definitions/{id}:retire` with `409 defs.dev_sources_only` (`DEV-ONE-AUTHORITY-1`), so live dashboard/view definition saves require a hosted cell with those operations.",
           "Never open Studio directly against a shared production cell; always bind `bun run local` to a disposable loopback `norn dev` project."
         ]
       }
@@ -70,7 +74,7 @@
         "approval-fencing-quint"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, exercise both flows separately: (1) for a parked-action approval (`APPROVAL-1`), park a gated action as requester, open `/decisions` as reviewer (`bun run local --project <proj> --as reviewer --port <port>`) and approve it in the floating DetailSheet (confirming `not_executed` / waiting for requester), then switch back to the requester's Studio instance to retry the exact approved call (`Approved, run it`); (2) for a flow-step decision (`DECISIONS-1`), decide the pending flow decision on `/decisions` as reviewer and inspect `/runs/$id`; separately, `cd apps/studio && bunx playwright test e2e/decisions.e2e.ts e2e/approved-run.e2e.ts` tests UI behavior against stand-in routes only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, exercise both flows separately: (1) for a parked-action approval (`APPROVAL-1`), park a gated action as requester, open `/decisions` as reviewer (`bun run local --project <proj> --as reviewer --port <port>`) and approve it in the floating DetailSheet (confirming `not_executed` / waiting for requester), then switch back to the requester's Studio instance to retry the exact approved call (`Approved, run it`); (2) for a flow-step decision (`DECISIONS-1`), decide the pending flow decision on `/decisions` as reviewer and inspect `/runs/$id`; separately, `cd apps/studio && bunx playwright test e2e/decisions.e2e.ts e2e/approved-run.e2e.ts` tests UI behavior against stand-in routes only.",
         "observableEndState": "Against a live cell, pending decisions list honestly and self-approval shows the cell's refusal; for a parked action, reviewer approval records the decision with `not_executed` (`Approved; waiting for the requester to run it.`) and only the requester's retry executes and commits it; separately, deciding a flow-step decision commits the run's result turn and transitions `/runs/$id`; stand-in Playwright specs verify UI flows only.",
         "gotchas": [
           "`e2e/decisions.e2e.ts` and `e2e/approved-run.e2e.ts` use stand-in `/api/host` route mocks (skipping when `E2E_BASE` is set) and do not prove live cell persistence.",
@@ -103,7 +107,7 @@
         "checker:crates/norn-checker/src/markings.rs"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, open `/`, `/markings`, and `/connections` against a disposable local `norn dev` cell, toggle dock/sidebar navigation, and verify `/api/me` session identity; separately, `cd apps/studio && bunx playwright test e2e/home.e2e.ts e2e/nav.e2e.ts e2e/markings.e2e.ts` tests UI rendering against mocked `/api/host` routes only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, open `/`, `/markings`, and `/connections` against a disposable local `norn dev` cell, toggle dock/sidebar navigation, and verify `/api/me` session identity; separately, `cd apps/studio && bunx playwright test e2e/home.e2e.ts e2e/nav.e2e.ts e2e/markings.e2e.ts` tests UI rendering against mocked `/api/host` routes only.",
         "observableEndState": "Against a live cell, the home shell renders with domain-agnostic ShellCard + StatWell hierarchy, markings page reflects declared privacy policies, and connections page lists configured connectors and tool bindings; stand-in Playwright specs verify UI layout/interactions only.",
         "gotchas": [
           "`e2e/home.e2e.ts` and `e2e/markings.e2e.ts` intercept `/api/host/v1/**` with route mocks and do not prove live backend persistence.",
@@ -133,7 +137,7 @@
         "ontology-mapping-provenance-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, visit `/imports` on a disposable `norn dev` cell with real import findings and inspect quarantined rows and crosswalk mismatches; separately, `cd apps/studio && bunx playwright test e2e/import-triage.e2e.ts` exercises the UI against synthetic stand-in routes only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, visit `/imports` on a disposable `norn dev` cell with real import findings and inspect quarantined rows and crosswalk mismatches; separately, `cd apps/studio && bunx playwright test e2e/import-triage.e2e.ts` exercises the UI against synthetic stand-in routes only.",
         "observableEndState": "Against a live cell, quarantined records display exact `DataQualityFinding` diagnostics and provenance and unmapped rows never silently promote into authoritative ontology records; the stand-in Playwright spec verifies UI triage interactions only.",
         "gotchas": [
           "`e2e/import-triage.e2e.ts` uses a synthetic `/api/host/v1/imports/triage` stand-in (skipping under `E2E_BASE`) and does not prove live cell persistence.",
@@ -169,7 +173,7 @@
         "artifact-governance-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, navigate `/learning/episodes`, `/episodes/$id`, `/learning/cases`, `/learning/misfit`, `/learning/proposals`, and `/learning/proposals/$id` over a cell with the learning pack installed; separately, `cd apps/studio && bunx playwright test e2e/episodes.e2e.ts e2e/learning-cases.e2e.ts e2e/learning-misfit.e2e.ts e2e/learning-proposals.e2e.ts` exercises UI flows against stand-in mocks only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, navigate `/learning/episodes`, `/episodes/$id`, `/learning/cases`, `/learning/misfit`, `/learning/proposals`, and `/learning/proposals/$id` over a cell with the learning pack installed; separately, `cd apps/studio && bunx playwright test e2e/episodes.e2e.ts e2e/learning-cases.e2e.ts e2e/learning-misfit.e2e.ts e2e/learning-proposals.e2e.ts` exercises UI flows against stand-in mocks only.",
         "observableEndState": "Against a live cell, learning surfaces display persisted episodes, case clusters, misfit evidence, and proposed definition changes gated behind governed review; stand-in Playwright specs verify UI flows only.",
         "gotchas": [
           "`e2e/episodes.e2e.ts`, `e2e/learning-cases.e2e.ts`, `e2e/learning-misfit.e2e.ts`, and `e2e/learning-proposals.e2e.ts` use in-memory stand-in mocks (skipping under `E2E_BASE`) and do not prove live backend persistence.",
@@ -183,7 +187,8 @@
       "domain": "studio-ui",
       "specContracts": [
         "DESIGN.md",
-        "apps/studio/exact/app.contract"
+        "apps/studio/exact/app.contract",
+        "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "partial",
       "evidenceTier": "unverified",
@@ -196,17 +201,19 @@
       "sourcePaths": [
         "apps/studio/exact/dashboard.ts",
         "crates/norn-ir/src/metric.rs",
-        "crates/norn-checker/src/metric_interchange.rs"
+        "crates/norn-checker/src/metric_interchange.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
       "invariants": [
         "bi-additivity-lean",
         "assurance-ivm-composition-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, open `/metrics`, `/metrics/new`, `/metrics/build`, and `/metrics/$name` over a live/hosted cell and inspect answers and numeric traces; separately, `cd apps/studio && bunx playwright test e2e/metrics-builder.e2e.ts e2e/question-save.e2e.ts` exercises the UI against recorded/stand-in route fixtures only.",
-        "observableEndState": "Against a live cell, metrics list matches `GET /v1/questions:metrics` and `/metrics/$name` renders exact totals with contribution traces (live question definition saves require a hosted cell); stand-in Playwright specs verify UI rendering and builder flows only.",
+        "drive": "For UI behavior only, run `cd apps/studio && bunx playwright test e2e/metrics-builder.e2e.ts e2e/question-save.e2e.ts`; these tests use recorded/stand-in responses. The OpenAPI document declares the `/v1/questions:*` operations, but `CellRuntime::dispatch_v1` currently has no handlers for them, so a successful live metrics/question read is not yet a supported-host probe.",
+        "observableEndState": "Stand-in specs exercise the metrics catalog and question builder UI. The real host currently does not dispatch `/v1/questions:*` (including catalog, answer, trace, and evaluate), so live answer rendering and definition-save behavior remain unverified until real host handlers are added and exercised.",
         "gotchas": [
           "`e2e/metrics-builder.e2e.ts` and `e2e/question-save.e2e.ts` use mocked/recorded stand-in routes and do not prove live backend persistence.",
+          "OpenAPI declares the `/v1/questions:*` routes, but `CellRuntime::dispatch_v1` currently falls through those paths to `route.not_found`.",
           "Verify `/questions` still redirects cleanly to `/metrics` for saved bookmarks."
         ]
       }
@@ -238,7 +245,7 @@
         "data-lineage-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, open `/sources`, `/sources/$concept`, `/sources/$concept/$`, and `/objects/$type` against a disposable `norn dev` cell and execute an available action from the record page; separately, `cd apps/studio && bunx playwright test e2e/records-explorer.e2e.ts e2e/records-grid.e2e.ts e2e/record-page.e2e.ts` exercises UI flows against stand-in/recorded fixtures only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, open `/sources`, `/sources/$concept`, `/sources/$concept/$`, and `/objects/$type` against a disposable `norn dev` cell and execute an available action from the record page; separately, `cd apps/studio && bunx playwright test e2e/records-explorer.e2e.ts e2e/records-grid.e2e.ts e2e/record-page.e2e.ts` exercises UI flows against stand-in/recorded fixtures only.",
         "observableEndState": "Against a live cell, the grid paginates/filters live objects, record detail renders properties/links/lineage/history and honest refusal panels, and mutations persist and refresh over `/api/host/v1/subscribe`; stand-in Playwright specs verify UI behavior only.",
         "gotchas": [
           "`e2e/records-explorer.e2e.ts`, `e2e/records-grid.e2e.ts`, and `e2e/record-page.e2e.ts` use stand-in/recorded route mocks (skipping under `E2E_BASE`) and do not prove live backend persistence.",
@@ -274,7 +281,7 @@
         "data-lineage-lean"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. For live cell verification, open `/transforms`, `/transforms/$id`, `/workflows`, `/map`, `/canvas`, and `/rules` over a disposable `norn dev` cell with the WASM checker built (`apps/studio/src/checker`); separately, `cd apps/studio && bunx playwright test e2e/transforms.e2e.ts e2e/workflows.e2e.ts e2e/semantic-map.e2e.ts e2e/rules.e2e.ts` tests UI behavior against stubbed/recorded cell fixtures only.",
+        "drive": "Historical acceptance target retained for traceability; the workflow below is a proposed follow-up probe, not recorded evidence. For live cell verification, open `/transforms`, `/transforms/$id`, `/workflows`, `/map`, `/canvas`, and `/rules` over a disposable `norn dev` cell with the WASM checker built (`apps/studio/src/checker`); separately, `cd apps/studio && bunx playwright test e2e/transforms.e2e.ts e2e/workflows.e2e.ts e2e/semantic-map.e2e.ts e2e/rules.e2e.ts` tests UI behavior against stubbed/recorded cell fixtures only.",
         "observableEndState": "Against a live cell, transforms show real plan/rows/lineage and canvas/rules run the real Rust WASM checker in-browser (flagging stuck states on deleted lifecycle steps) rather than faking admission in TypeScript; stand-in Playwright specs verify UI flows only.",
         "gotchas": [
           "`e2e/transforms.e2e.ts`, `e2e/workflows.e2e.ts`, `e2e/semantic-map.e2e.ts`, and `e2e/rules.e2e.ts` replay stubbed/recorded `/api/host/v1/**` responses (skipping under `E2E_BASE`) and do not prove live cell execution.",

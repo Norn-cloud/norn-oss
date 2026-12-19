@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "api-and-hosts",
   "title": "HTTP API & Cell Host Surface",
-  "summary": "Selected OpenAPI v1 HTTP routes served by norn-api / norn-cell hosts: provisioning, governed definitions, objects, actions, runs, decisions, inbox, questions, transforms, datasets, privacy guard, and MCP.",
+  "summary": "OpenAPI v1 declarations and current norn-api / norn-cell host coverage for provisioning, governed definitions, objects, actions, runs, decisions, inbox, questions, transforms, datasets, privacy guard, MCP, and opt-in Rivet Git hosting. Definition-list and question route gaps are recorded per feature.",
   "features": [
     {
       "id": "api-actions-and-runs",
@@ -48,8 +48,8 @@
       "specContracts": [
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
         "http:GET /v1/definitions",
         "http:GET /v1/definitions/{id}",
@@ -69,7 +69,11 @@
         "crates/norn-cli/src/local/dev_server.rs",
         "crates/norn-api/tests/host_perimeter.rs",
         "crates/norn-api/src/host/definition_cache.rs",
-        "crates/norn-api/src/host/install_backfill.rs"
+        "crates/norn-api/src/host/install_backfill.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs",
+        "crates/norn-cell-rivet/src/router.rs",
+        "crates/norn-cell-rivet/src/lib.rs"
       ],
       "invariants": [
         "artifact-governance-lean",
@@ -77,11 +81,13 @@
         "artifact-governance-checker-receipt-lean"
       ],
       "probe": {
-        "drive": "Target a provisioned hosted cell / Rivet instance for `POST /v1/cell:provision`, `POST /v1/cell/definitions:plan`, `POST /v1/cell/definitions:apply` (with `expectedVersion`), `POST /v1/definitions:install`, and `POST /v1/definitions/{id}:retire`; read back via `GET /v1/definitions?orgId=<orgId>&environmentId=<environmentId>`, `GET /v1/definitions:list`, and `GET /v1/definitions/{id}` (read and `:admit` routes are also served on `norn dev`).",
-        "observableEndState": "On a provisioned hosted cell, plan reports the exact diff without mutating state, apply advances the definition revision atomically via CAS on `expectedVersion`, and catalog endpoints return the active definitions with matching digest. Use `norn serve` for a durable self-hosted cell and `norn dev` for a loopback development cell.",
+        "drive": "Use `norn dev` or a hosted cell to exercise the implemented provision, plan/apply, install, admit, retire, and `/v1/definitions` catalog routes. The OpenAPI document also declares `GET /v1/definitions:list`; inspect `CellRuntime::dispatch_v1` before relying on it, because the current dispatcher does not handle that path.",
+        "observableEndState": "Provisioning and governed plan/apply use the host handlers and CAS on `expectedVersion`; the current `CellRuntime` dispatcher serves `/v1/definitions` but does not serve the OpenAPI-declared `/v1/definitions:list` catalog path. This grouped feature remains partial until the list operation is routed and exercised against a real host.",
         "gotchas": [
           "Applying against a stale `expectedVersion` or as a non-admin/non-owner principal must fail closed.",
-          "Use a provisioned hosted cell or durable self-hosted `norn serve` when validating hosted plan/apply behavior; `norn dev` is an ephemeral source-backed development cell."
+          "Use a provisioned hosted cell or durable self-hosted `norn serve` when validating hosted plan/apply behavior; `norn dev` is an ephemeral source-backed development cell.",
+          "The OpenAPI document declares `GET /v1/definitions:list`, but `CellRuntime::dispatch_v1` currently has no handler for it; do not cite Studio mocks as evidence of real-host support.",
+          "Rivet Git hosting is separately opt-in: unset `NORN_GIT_HOSTING_ENABLED` defaults to false and disables repository actor registration and `/git/*` routes; enabling it requires `true` plus the documented HTTPS, persistent lake, and JWT prerequisites."
         ]
       }
     },
@@ -228,8 +234,8 @@
       "specContracts": [
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
         "http:GET /v1/questions/{question}/answer",
         "http:GET /v1/questions/{question}/trace",
@@ -243,16 +249,18 @@
         "sdks/openapi/norn-api.openapi.json",
         "crates/norn-ir/src/metric.rs",
         "crates/norn-checker/src/metric_interchange.rs",
-        "crates/norn-api/src/view_routes.rs"
+        "crates/norn-api/src/view_routes.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
       "invariants": [
         "assurance-ivm-composition-lean",
         "bi-additivity-lean"
       ],
       "probe": {
-        "drive": "Query `GET /v1/questions:catalog` and `GET /v1/questions:metrics` on a `norn dev` cell, fetch `GET /v1/questions/{question}/answer` and `/trace`, and execute an ad-hoc `POST /v1/questions:evaluate` + `POST /v1/questions:trace`.",
-        "observableEndState": "Answers return exact decimal values, frontier/revision pins, and contribution trace rows matching the underlying authorized object snapshot.",
+        "drive": "Use the OpenAPI document as the declared contract and inspect `CellRuntime::dispatch_v1` before attempting host calls. The current dispatcher has no handlers for `/v1/questions:*`, so do not treat Studio stand-in requests or the OpenAPI declaration as live-host evidence. The engine/checker computation sources remain available for component-level review.",
+        "observableEndState": "Question IR, metric interchange, and cell computation code are present, and OpenAPI declares catalog/evaluation/trace operations. Current `CellRuntime` routing does not serve the `/v1/questions:*` routes, so this end-to-end HTTP feature remains partial until the host dispatcher and a real-host probe cover them.",
         "gotchas": [
+          "The OpenAPI path declaration is not evidence that the route is dispatched. `CellRuntime::dispatch_v1` currently falls through unknown `/v1/questions:*` paths to `route.not_found`.",
           "As-of-knowledge and as-of-effective cutoffs must agree on canonical totals at the same revision frontier."
         ]
       }

@@ -221,11 +221,6 @@ fn make_snapshot_pin(scope: &CellScope, commit_seq: u64) -> SnapshotPin {
 }
 
 #[test]
-fn registry_registers_all_four_specialized_actors() {
-    let _registry = norn_cell_rivet::registry();
-}
-
-#[test]
 fn router_parses_specialized_actor_targets_and_rejects_traversal() {
     let git_info = parse_route_target(
         "/git/org_acme/prod/core-repo/info/refs",
@@ -315,14 +310,16 @@ fn router_parses_specialized_actor_targets_and_rejects_traversal() {
 async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()> {
     use rivetkit::client::{Client, ClientConfig};
     let client = Client::new(ClientConfig::new("http://default:t@127.0.0.1:1".to_owned()));
-    let router = Arc::new(norn_cell_rivet::router::Router::new(client, Vec::new()));
+    let router = Arc::new(norn_cell_rivet::router::Router::new(
+        client.clone(),
+        Vec::new(),
+    ));
     for (method, path) in [
         ("POST", "/v2/search/query?orgId=org_acme&environmentId=prod"),
         (
             "GET",
             "/v2/analytics/manifest?orgId=org_acme&environmentId=prod",
         ),
-        ("GET", "/git/org_acme/prod/core-repo/info/refs"),
     ] {
         let request = http::Request::builder()
             .method(method)
@@ -333,6 +330,28 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
             Arc::clone(&router).serve(request).await.status(),
             StatusCode::FORBIDDEN
         );
+    }
+    let enabled = Arc::new(norn_cell_rivet::router::Router::new_with_git_hosting(
+        client,
+        Vec::new(),
+        true,
+    ));
+    for (method, tail) in [
+        ("GET", "info/refs"),
+        ("POST", "git-upload-pack"),
+        ("POST", "git-receive-pack"),
+        ("POST", "compact"),
+    ] {
+        for (host, status) in [
+            (&router, StatusCode::NOT_FOUND),
+            (&enabled, StatusCode::FORBIDDEN),
+        ] {
+            let req = http::Request::builder()
+                .method(method)
+                .uri(format!("/git/org_acme/prod/core-repo/{tail}"))
+                .body(axum::body::Body::empty())?;
+            assert_eq!(Arc::clone(host).serve(req).await.status(), status);
+        }
     }
     Ok(())
 }
@@ -1126,7 +1145,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         )
         .is_err()
     );
-    access::install(Arc::new(resolver), client.clone())?;
+    access::install_with_git_hosting(Arc::new(resolver), client.clone(), true)?;
     let mut headers = HeaderMap::new();
     headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
     let issue = |role: &str| {
@@ -1155,6 +1174,23 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         let uri = format!("/v2/search/{route}?orgId=org_acme&environmentId={env}").parse()?;
         assert_eq!(
             access::authorize(&target, &http::Method::POST, &uri, &headers)
+                .await
+                .is_some(),
+            expected
+        );
+    }
+    let git_target = RouteTarget::GitRepo {
+        scope: demo_scope(),
+        repo_id: "core-repo".to_owned(),
+    };
+    for (query, expected) in [
+        ("service=git-upload-pack", true),
+        ("orgId=other", false),
+        ("environmentId=dev", false),
+    ] {
+        let uri = format!("/git/org_acme/prod/core-repo/info/refs?{query}").parse()?;
+        assert_eq!(
+            access::authorize(&git_target, &http::Method::GET, &uri, &headers)
                 .await
                 .is_some(),
             expected

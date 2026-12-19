@@ -1,0 +1,102 @@
+{
+  "name": "purchase request submission and maker checker",
+  "org": "org_purchasing",
+  "env": "dev",
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "supplier-allowed",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "SUP-0002" },
+        "input": {
+          "id": "SUP-0002",
+          "code": "SUP-0002",
+          "label": "Nile Paper Co.",
+          "currency": "EGP"
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_create",
+      "idempotencyKey": "currency-mismatch-denied",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "input": {
+        "ids": { "request": "MAT-MR-2026-00005", "supplier": "SUP-0002" },
+        "input": {
+          "label": "Mismatched currency request",
+          "request_id": "MAT-MR-2026-00005",
+          "amount": "3500.00",
+          "currency": "USD"
+        }
+      },
+      "expect": { "refusalCode": "purchasing.supplier_currency_mismatch" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_create",
+      "idempotencyKey": "create-allowed",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "input": {
+        "ids": { "request": "MAT-MR-2026-00003", "supplier": "SUP-0002" },
+        "input": {
+          "label": "Nile paper stock",
+          "request_id": "MAT-MR-2026-00003",
+          "amount": "3500.00",
+          "currency": "EGP"
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_submit",
+      "idempotencyKey": "submit-denied",
+      "actor": { "userId": "guest@example.test", "roles": ["viewer"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_submit",
+      "idempotencyKey": "submit-allowed",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "approval-role-denied",
+      "actor": { "userId": "buyer@example.test", "roles": ["member"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "self-approval-denied",
+      "actor": { "userId": "amira@example.test", "roles": ["member", "manager"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "approval-allowed",
+      "actor": { "userId": "buyer@example.test", "roles": ["manager"] },
+      "input": { "ids": { "request": "MAT-MR-2026-00003" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "purchasing.PurchaseRequest",
+      "id": "MAT-MR-2026-00003",
+      "actor": { "userId": "amira@example.test", "roles": ["member"] },
+      "expect": { "fields": { "status": "approved" } }
+    }
+  ]
+}

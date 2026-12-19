@@ -67,6 +67,8 @@ define_cell_error! {
     #[error("`{object_type}.{property}` is a lifecycle property; it changes only through a transition")] LifecycleWrite { object_type: String, property: String },
     #[error("`{object_type}` `{id}` already exists in world `{world}`")] ObjectExists { object_type: String, id: String, world: String },
     #[error("`{object_type}` `{id}` does not exist in world `{world}`")] ObjectMissing { object_type: String, id: String, world: String },
+    #[error("action.write.unique_conflict")]
+    UniqueConflict,
     #[error("`{owner}.{property}` needs a value")] MissingValue { owner: String, property: String },
     #[error("`{owner}.{property}` expects {expected}")] ValueType { owner: String, property: String, expected: &'static str },
     #[error("`{object_type}` declares no transition `{transition}` of lifecycle `{lifecycle}`")] UnknownTransition { object_type: String, lifecycle: String, transition: String },
@@ -103,6 +105,18 @@ pub struct DefinitionLawFinding {
 }
 
 impl CellError {
+    pub(crate) fn unique_key_conflict(self) -> Self {
+        #[cfg(feature = "native")]
+        if matches!(
+            &self,
+            Self::Sqlite(rusqlite::Error::SqliteFailure(error, _))
+                if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        ) {
+            return Self::UniqueConflict;
+        }
+        self
+    }
+
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {
         #[allow(
             clippy::wildcard_enum_match_arm,
@@ -124,5 +138,37 @@ impl CellError {
             },
             other => norn_kernel::CommitError::Host(other),
         }
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::CellError;
+
+    #[test]
+    fn unique_constraints_are_safe_write_conflicts() -> rusqlite::Result<()> {
+        let connection = rusqlite::Connection::open_in_memory()?;
+        connection.execute_batch(
+            "CREATE TABLE keyed (value TEXT UNIQUE); INSERT INTO keyed VALUES ('secret')",
+        )?;
+        let unique = match connection.execute("INSERT INTO keyed VALUES ('secret')", []) {
+            Err(error) => error,
+            Ok(_) => return Err(rusqlite::Error::InvalidQuery),
+        };
+        assert!(matches!(
+            CellError::from(unique).unique_key_conflict(),
+            CellError::UniqueConflict
+        ));
+
+        connection.execute_batch("CREATE TABLE checked (value INTEGER CHECK (value > 0))")?;
+        let constraint = match connection.execute("INSERT INTO checked VALUES (0)", []) {
+            Err(error) => error,
+            Ok(_) => return Err(rusqlite::Error::InvalidQuery),
+        };
+        assert!(matches!(
+            CellError::from(constraint).unique_key_conflict(),
+            CellError::Sqlite(_)
+        ));
+        Ok(())
     }
 }

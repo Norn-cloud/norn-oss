@@ -949,15 +949,15 @@ impl TrustedDir {
     }
 }
 
-enum DirEntryKind {
+pub(super) enum DirEntryKind {
     File(std::fs::File),
     Dir(TrustedDir),
 }
 
-type OnChildEntry<'a> =
+pub(super) type OnChildEntry<'a> =
     dyn FnMut(&str, PathBuf, DirEntryKind, &mut InvocationBudget) -> Result<(), String> + 'a;
 
-fn for_each_child_no_follow(
+pub(super) fn for_each_child_no_follow(
     dir: &TrustedDir,
     budget: &mut InvocationBudget,
     on_entry: &mut OnChildEntry<'_>,

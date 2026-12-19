@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "core-engine",
   "title": "Core Engine & IR Semantics",
@@ -166,11 +166,12 @@
         "transition-lean"
       ],
       "probe": {
-        "drive": "Submit a signed action through POST /v2/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId> with a pinned object, an optional output and an idempotency key. Read the stored value. Retry the same request, then try a conflicting payload and a stale version with a fresh key. Check proof scope in verification/coverage-v1/promoted-gates.json.",
-        "observableEndState": "The first call commits atomically and returns a receipt with the in-range stamp stored exactly once. Identical replay returns the same receipt without duplicate effects. A conflicting payload or stale revision leaves state unchanged. The linked Lean, Verus and Aeneas obligations must also pass without proof holes.",
+        "drive": "Submit a signed action through `POST /v2/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with a pinned object, optional output, and idempotency key. Read the stored value, retry the same request, then try a conflicting payload and stale version with a fresh key. For currently registered proof evidence, run `norn-gate prove --verus` in CI or a disposable proof environment; do not use the retired coverage-v1 manifest as a proof inventory.",
+        "observableEndState": "The first call commits atomically and returns a receipt with the in-range stamp stored exactly once. Identical replay returns the same receipt without duplicate effects. A conflicting payload or stale revision leaves state unchanged. Report the executed proof stages separately: the former coverage-v1 manifest and historical Lean/Aeneas target list do not establish that every listed obligation passed.",
         "gotchas": [
-          "The optional output cases in crates/norn-core/tests/cases.rs exercise value bounds. A workflow run on the same revision does not prove that either host executed those cases.",
-          "Bounded Quint checks for approval fencing, hosted timers, and v2 commit admission live under `core-approval-fencing-and-timers` (`bounded`), separate from these unbounded Lean/Verus proofs."
+          "Optional output cases in `crates/norn-core/tests/cases.rs` exercise value bounds; a workflow run on the same revision does not prove that either host executed those cases.",
+          "Bounded Quint checks for approval fencing, hosted timers, and v2 commit admission belong to `core-approval-fencing-and-timers` (`bounded`), separate from unbounded Lean/Verus proof claims.",
+          "`verification/coverage-v1/promoted-gates.json` is retired; retain its former target list only as historical context, not as evidence of active proof gates."
         ]
       }
     },
@@ -286,7 +287,7 @@
         "preservation-correspondence"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Compile and check a pack defining `Norn.law`, `Norn.obligation`, `Norn.prohibition`, and `Norn.permission` via `norn check --source <pack>`, then inspect `norn explain law <id> --defs <artifacts> --format json`.",
+        "drive": "Historical target retained for traceability; if exercising it, compile and check a pack defining `Norn.law`, `Norn.obligation`, `Norn.prohibition`, and `Norn.permission` via `norn check --source <pack>`, then inspect `norn explain law <id> --defs <artifacts> --format json`. This acceptance probe has not been run on the current checkout.",
         "observableEndState": "Checker admits sound laws and rejects weakened inherited interface laws (`law.model.weakens_inherited`); `norn explain` reports explicit proof status without fabricating verified claims.",
         "gotchas": [
           "Defeasible `unless` runtime commit evaluation and `severity: { override }` remain explicitly tracked engine gaps (`core.laws.unsupported_semantics`); report them honestly."

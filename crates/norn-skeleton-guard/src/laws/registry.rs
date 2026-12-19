@@ -35,6 +35,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "atomic-commit",
         statement: "HostStore commits all effects atomically, and each eligible input commits at most once.",
         production_symbol: "norn_cell::HostStore::commit_guarded_inner",
+        production_path: "crates/norn-cell/src/store.rs",
+        production_owner: Some("HostStore"),
         enforced_by: &[
             Evidence {
                 path: "crates/norn-cell/tests/cell_host.rs",
@@ -71,6 +73,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "dpor-frontier",
         statement: "For the six-event read/write domain, reduced schedules cover the same dependency orders as naive enumeration and signal truncation below the required budget. Opposite acyclic writes retain both winners.",
         production_symbol: "norn_testkit::dpor::DporExplorer::explore",
+        production_path: "crates/norn-testkit/src/dpor.rs",
+        production_owner: Some("DporExplorer"),
         enforced_by: &[
             Evidence {
                 path: "crates/norn-cell/tests/dpor_cell_interleavings.rs",
@@ -87,6 +91,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "quantity-conservation",
         statement: "Every posting balances within each unit and layer, holds remain funded, and retries cannot post a second time.",
         production_symbol: "norn_kernel::quantity::prepare_quantity",
+        production_path: "crates/norn-kernel/src/quantity.rs",
+        production_owner: None,
         enforced_by: &[
             Evidence {
                 path: "crates/norn-checker/tests/quantity_ledger.rs",
@@ -103,6 +109,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "trustworthy-reopen",
         statement: "A reopened cell serves only projections that match its verified immutable history.",
         production_symbol: "norn_cell::HostStore::open",
+        production_path: "crates/norn-cell/src/store.rs",
+        production_owner: Some("HostStore"),
         enforced_by: &[
             Evidence {
                 path: "crates/norn-cell/tests/recovery.rs",
@@ -119,6 +127,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "evaluation-agreement",
         statement: "The checker and runtime interpreter agree on the result of a lowered expression, including when evaluation refuses.",
         production_symbol: "norn_checker_wasm::evaluate_core_program_json",
+        production_path: "crates/norn-checker-wasm/src/core_program.rs",
+        production_owner: None,
         enforced_by: &[Evidence {
             path: "crates/norn-checker-wasm/tests/parity.rs",
             symbol: "writes_native_outputs_for_the_wasm_parity_run",
@@ -129,6 +139,8 @@ pub(super) const LAWS: &[Law] = &[
         id: "canonical-determinism",
         statement: "Identical Ring-0 inputs produce bit-identical canonical bytes and hashes on native and WebAssembly targets.",
         production_symbol: "norn_canonical::HashProfile::canonicalize_json",
+        production_path: "crates/norn-canonical/src/lib.rs",
+        production_owner: Some("HashProfile"),
         enforced_by: &[
             Evidence {
                 path: "crates/norn-checker-wasm/tests/parity.rs",
