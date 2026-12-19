@@ -245,9 +245,16 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
         self.conn.read_snapshot(|| {
             self.check_live()?;
             let current = version.is_none();
-            let version = match version {
-                Some(v) => v,
-                None => self.version(world, object_type, id)?,
+            let version = if let Some(version) = version {
+                version
+            } else {
+                let Some((concrete, _, live_version)) = self.root_row(world, object_type, id)? else {
+                    return Ok(None);
+                };
+                if concrete != object_type || self.version(world, object_type, id)? != live_version {
+                    return Ok(None);
+                }
+                live_version
             };
             if version == 0 {
                 return Ok(None);
