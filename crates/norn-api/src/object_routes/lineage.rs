@@ -58,29 +58,38 @@ fn reported_source<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
-) -> Option<ReportedSource> {
+) -> Result<Option<ReportedSource>, Refusal> {
     let ty = norn_kernel::ACTION_CALL_TYPE;
     let mut writes = receipt.body.written.iter().filter(|w| w.object_type == ty);
-    let write = writes.next()?;
+    let Some(write) = writes.next() else {
+        return Ok(None);
+    };
     if writes.next().is_some() || write.version != 1 {
-        return None;
+        return Ok(None);
     }
-    let call = reader
+    let Some(call) = reader
         .object_at_version(MAIN_WORLD, ty, &write.key, write.version)
-        .ok()??;
+        .map_err(|_error| not_found())?
+    else {
+        return Ok(None);
+    };
     if call.scope != row.scope
         || call.object_type != ty
         || call.id != write.key
         || reader
             .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
-            .ok()?
+            .map_err(|_error| not_found())?
             .hash
             != receipt.hash
+        || !is_unmarked(reader, &call, Some(write.version))?
+        || !is_unmarked(reader, &call, None)?
     {
-        return None;
+        return Ok(None);
     }
-    unmarked(reader, &call, Some(write.version)).ok()?;
-    unmarked(reader, &call, None).ok()?;
+    Ok(parse_source(row, &call))
+}
+
+fn parse_source(row: &ObjectRecord, call: &ObjectRecord) -> Option<ReportedSource> {
     let record = norn_kernel::ActionCallRecord::from_values(&call.values)?;
     if record.object.object_type.as_str() != row.object_type || record.object.key != row.id {
         return None;
@@ -108,11 +117,11 @@ fn reported_source<E: SqlEngine>(
     Some(source)
 }
 
-fn unmarked<E: SqlEngine>(
+fn is_unmarked<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: Option<u64>,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     let clear = reader
         .effective_markings(MAIN_WORLD, &row.object_type, &row.id, version)
         .map_err(|_error| not_found())?
@@ -121,14 +130,10 @@ fn unmarked<E: SqlEngine>(
             .fact_occurrence_markings(MAIN_WORLD, &row.object_type, &row.id, version)
             .map_err(|_error| not_found())?
             .is_some_and(|marks| marks.is_empty());
-    if !clear
-        || reader
+    Ok(clear
+        && !reader
             .observation_is_quarantined(MAIN_WORLD, row)
-            .map_err(|_error| not_found())?
-    {
-        return Err(not_found());
-    }
-    Ok(())
+            .map_err(|_error| not_found())?)
 }
 
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
@@ -165,10 +170,10 @@ pub fn get_object_lineage<E: SqlEngine>(
                 .run_question_source_types(MAIN_WORLD, object_type, id)
                 .map_err(|_error| not_found())?
                 .is_empty()
+            || !is_unmarked(reader, &row, None)?
         {
             return Err(not_found());
         }
-        unmarked(reader, &row, None)?;
         Ok(row)
     })?;
     let readable = |row: &ObjectRecord| {
@@ -191,14 +196,14 @@ pub fn get_object_lineage<E: SqlEngine>(
                 || row.id != id
                 || row.version != version
                 || (version == current.version && row != current)
+                || !is_unmarked(reader, &row, Some(version))?
             {
                 return Err(not_found());
             }
-            unmarked(reader, &row, Some(version))?;
             let receipt = reader
                 .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
                 .map_err(|_error| not_found())?;
-            let source = reported_source(reader, &row, &receipt);
+            let source = reported_source(reader, &row, &receipt)?;
             Ok((row, receipt.body, source))
         })?;
         if !readable(&row) {
