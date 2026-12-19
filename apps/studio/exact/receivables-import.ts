@@ -1,9 +1,23 @@
 import { digest } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import { usd } from "./receivables.ts"
+import type { ReviewDataType } from "./review.ts"
 
-export const csvHeader = "record,order,customer,account,currency,amount,reference,source,version,booked,observed"
-export const sampleOrder = "order,ORD-1045,Beacon Foods,Operating,USD,48200.00,,,,,"
+export const receivableColumns: readonly { key: string; label: string; dataType?: ReviewDataType; example: string }[] = [
+  { key: "record", label: "Record type", dataType: "Text", example: "order" },
+  { key: "order", label: "Order reference", dataType: "Reference", example: "ORD-1045" },
+  { key: "customer", label: "Customer", dataType: "Text", example: "Beacon Foods" },
+  { key: "account", label: "Account reference", dataType: "Reference", example: "Operating" },
+  { key: "currency", label: "Currency", dataType: "Text", example: "USD" },
+  { key: "amount", label: "Amount", dataType: "Money", example: "48200.00" },
+  { key: "reference", label: "Source reference", dataType: "Reference", example: "" },
+  { key: "source", label: "Source system", dataType: "Text", example: "" },
+  { key: "version", label: "Source version", dataType: "Number", example: "" },
+  { key: "booked", label: "Booking date", dataType: "Date", example: "" },
+  { key: "observed", label: "Observed at (UTC)", example: "" },
+]
+export const csvHeader = receivableColumns.map(column => column.key).join(",")
+export const sampleOrder = receivableColumns.map(column => column.example).join(",")
 export const sampleControl = "order,ORD-1046,Hill Market,Operating,USD,1200.00,,,,,"
 export const sampleReport = "report,ORD-1045,,,USD,20000.00,DEP-8841,,,,"
 export const sampleCredit = "credit,ORD-1045,Beacon Foods,Operating,USD,20000.00,DEP-8841,Statement,1,2026-01-06,2026-01-06T09:00:00Z"
@@ -23,7 +37,7 @@ function csvRow(line: string) {
     else field += c
   }
   values.push(field.trim())
-  if (quoted || values.length !== 11) throw Error("Use all 11 columns in the template.")
+  if (quoted || values.length !== receivableColumns.length) throw Error("Use all 11 columns in the template.")
   if (values.some(v => /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v) || new TextEncoder().encode(v).length > 120))
     throw Error("Use short, single-line values.")
   return values

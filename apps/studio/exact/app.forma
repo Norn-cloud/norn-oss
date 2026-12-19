@@ -1,17 +1,17 @@
 forma polar
 
 theme
-  space.gold = light-dark(#fbf4e9, #241e19)
-  space.credit = light-dark(#ebf6f3, #112321)
-  space.operations = light-dark(#edf3fc, #101827)
-  space.studio = light-dark(#f3effc, #1d162a)
-  space.operations.selected = light-dark(#d8e6fc, #223958)
-  space.studio.selected = light-dark(#e6ddfa, #392859)
-  space.caption = light-dark(#525d70, #b6bbcb)
-  rail.focus = light-dark(#6874bf, #a5b4fc)
-  rail.wash = light-dark(rgb(39 36 62 / 0.055), rgb(231 226 255 / 0.072))
-  rail.current = light-dark(rgb(255 255 255 / 0.90), rgb(241 239 255 / 0.145))
-  rail.rule = light-dark(rgb(40 37 60 / 0.15), rgb(231 226 255 / 0.18))
+  space.gold = light-dark(#faf5eb, #231e18)
+  space.credit = light-dark(#ecf6f3, #11201f)
+  space.operations = light-dark(#eef3fb, #141c2a)
+  space.studio = light-dark(#f3f0fb, #1d1928)
+  space.operations.selected = light-dark(#dce8fc, #253c5c)
+  space.studio.selected = light-dark(#e9e2fa, #392859)
+  space.caption = light-dark(#515c70, #b8c0d0)  pair=space.credit,space.gold,space.operations,space.studio
+  rail.focus = light-dark(#526bd1, #a5b4fc)
+  rail.wash = light-dark(rgb(39 36 62 / 0.045), rgb(231 226 255 / 0.065))
+  rail.current = light-dark(rgb(255 255 255 / 0.94), rgb(241 239 255 / 0.12))
+  rail.rule = light-dark(rgb(40 37 60 / 0.11), rgb(231 226 255 / 0.13))
   cover.blue = light-dark(#a6c8ff, #243e85)
   cover.sky = light-dark(#c5eaff, #174368)
   cover.mint = light-dark(#95e5c4, #115340)
@@ -19,37 +19,38 @@ theme
   cover.peach = light-dark(#ffcfaa, #813e34)
   cover.pink = light-dark(#fda9c9, #78294e)
   cover.glow = light-dark(rgb(255 255 255 / 0.21), rgb(255 255 255 / 0.07))
-  surface.ground = light-dark(#f6f6f6, #090909)
-  surface.subtle = light-dark(#fafafa, #191919)
-  surface.island = light-dark(#ffffff, #111111)
-  surface.well = light-dark(#f6f6f6, #1e1e1e)
-  surface.raised = light-dark(#ffffff, #181818)
-  line.hairline = light-dark(#ebebeb, #262626)
-  line.border = light-dark(#e5e5e5, #212121)
-  line.input = light-dark(#e1e1e1, #2e2e2e)
-  line.well = light-dark(#e9e9e9, #262626)
-  shade.edge = light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.3))
-  shade.contact = light-dark(rgb(0 0 0 / 0.09), rgb(0 0 0 / 0.42))
-  shade.ambient = light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.55))
-  shade.rim = light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.09))
-  shade.glint = light-dark(rgb(255 255 255 / 0.28), rgb(255 255 255 / 0.9))
-  shadow.island: box-shadow = 0 1px 2px shade.edge, 0 12px 28px -10px shade.ambient
-  shadow.control: box-shadow = inset 0 1px 0 shade.rim, 0 1px 2px shade.contact, 0 3px 6px -3px shade.ambient
-  shadow.panel: box-shadow = inset 0 1px 0 shade.rim, 0 1px 1px shade.edge, 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
-  shadow.action: box-shadow = inset 0 1px 0 shade.glint, inset 0 -2px 2px shade.ambient, 0 1px 2px shade.contact, 0 4px 8px -3px shade.ambient
-  fill.hover = light-dark(rgb(0 0 0 / 0.04), rgb(255 255 255 / 0.06))
-  action.fill = light-dark(#181818, #f4f4f4)
-  action.text = light-dark(#fafafa, #181818)
-  ink.primary = light-dark(#171717, #ededed)  pair=surface.island
-  ink.muted = light-dark(#6d6d6d, #969696)  pair=surface.island
-  ink.faint = light-dark(#8a8a8a, #7a7a7a)
-  ink.emerald = light-dark(#047857, #6ee7b7)
-  ink.indigo = light-dark(#4338ca, #a5b4fc)
-  ink.sky = light-dark(#0369a1, #7dd3fc)
-  ink.violet = light-dark(#7e22ce, #d8b4fe)
-  ink.gold = light-dark(#b45309, #fcd34d)
-  ink.amber = light-dark(#c2410c, #fdba74)
-  ink.rose = light-dark(#be123c, #fda4af)
+  surface.ground = light-dark(#f6f7f9, #101113)
+  surface.subtle = light-dark(#fafbfc, #191a1d)
+  surface.island = light-dark(#ffffff, #151618)
+  surface.well = light-dark(#f5f6f8, #202226)
+  surface.raised = light-dark(#ffffff, #303339)
+  surface.selection = light-dark(#eef3ff, #222e49)
+  line.hairline = light-dark(#eaecef, #2b2d32)
+  line.border = light-dark(#e1e4e9, #34363c)
+  line.input = light-dark(#c6cbd3, #565b66)
+  line.well = light-dark(#e9ebef, #30333a)
+  shade.edge = light-dark(rgb(18 24 38 / 0.055), rgb(0 0 0 / 0.12))
+  shade.ambient = light-dark(rgb(18 24 38 / 0.08), rgb(0 0 0 / 0.20))
+  shadow.island: box-shadow = 0 1px 2px shade.edge
+  shadow.control: box-shadow = none
+  shadow.action: box-shadow = none
+  shadow.frame: box-shadow = inset 0 0 0 1px line.border
+  shadow.panel: box-shadow = 0 1px 3px shade.edge
+  shadow.overlay: box-shadow = 0 1px 3px shade.edge, 0 5px 16px -6px shade.ambient
+  fill.hover = light-dark(rgb(23 30 48 / 0.045), rgb(255 255 255 / 0.065))
+  action.fill = light-dark(#181818, #f3f4f6)
+  action.text = light-dark(#ffffff, #18191c)  pair=action.fill
+  action.inactive = light-dark(#eceef1, #2b2e34)
+  ink.primary = light-dark(#1a1c20, #f0f1f3)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection
+  ink.muted = light-dark(#5d6470, #a7afbc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,action.inactive
+  ink.faint = light-dark(#686e7a, #a2aab8)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection
+  ink.emerald = light-dark(#046b50, #6ee7b7)  pair=surface.island,surface.well
+  ink.indigo = light-dark(#4338ca, #a5b4fc)  pair=surface.island,surface.well
+  ink.sky = light-dark(#075d94, #7dd3fc)  pair=surface.island,surface.well
+  ink.violet = light-dark(#7e22ce, #d8b4fe)  pair=surface.island,surface.well
+  ink.gold = light-dark(#984800, #fcd34d)  pair=surface.island,surface.well
+  ink.amber = light-dark(#aa390b, #fdba74)  pair=surface.island,surface.well
+  ink.rose = light-dark(#b01942, #fda4af)  pair=surface.island,surface.well
   AccentColor = light-dark(#181818, #f4f4f4)
   viz.gold = light-dark(#d97706, #f59e0b)
   viz.indigo = light-dark(#3a6df0, #5b8cff)
@@ -73,16 +74,63 @@ theme
   bar.redacted = light-dark(rgb(23 23 23 / 0.07), rgb(237 237 237 / 0.07))
   family.sans = Geist, system-ui, sans-serif
   family.mono = "Geist Mono", ui-monospace, monospace
-  type.hero = 500 1.8rem/1.15 Manrope, system-ui, sans-serif
-  type.stat = 500 1.35rem/1.2 Manrope, system-ui, sans-serif
-  type.unit = 400 0.9rem/1.45 Geist, system-ui, sans-serif
-  type.strong = 500 0.9rem/1.45 Geist, system-ui, sans-serif
-  type.row = 400 0.9rem/1.45 Geist, system-ui, sans-serif
-  type.meta = 400 0.756rem/1.4 Geist, system-ui, sans-serif
-  type.tag = 500 0.756rem/1.4 "Geist Mono", ui-monospace, monospace
-  type.mono = 400 0.756rem/1.4 "Geist Mono", ui-monospace, monospace
-  radius.island: length = 16px
-  radius.panel: length = 26px
-  radius.well: length = 21px
-  radius.row: length = 16px
-  radius.search: length = 14px
+  type.hero = 500 1.375rem/1.15 Manrope, system-ui, sans-serif
+  type.stat = 500 1.0625rem/1.2 Manrope, system-ui, sans-serif
+  type.section = 500 0.8125rem/1.35 Geist, system-ui, sans-serif
+  type.unit = 400 0.75rem/1.45 Geist, system-ui, sans-serif
+  type.strong = 500 0.75rem/1.45 Geist, system-ui, sans-serif
+  type.row = 400 0.75rem/1.45 Geist, system-ui, sans-serif
+  type.meta = 400 0.6875rem/1.4 Geist, system-ui, sans-serif
+  type.tag = 500 0.6875rem/1.4 "Geist Mono", ui-monospace, monospace
+  type.mono = 400 0.6875rem/1.4 "Geist Mono", ui-monospace, monospace
+  radius.island: length = 11px
+  radius.panel: length = 18px
+  radius.well: length = 13px
+  radius.row: length = 7px
+  radius.search: length = 8px
+  radius.card: length = 10px
+  radius.pill: length = 999px
+
+icons
+  icon.activity = icon(svg "lucide-activity.svg")
+  icon.adjust = icon(svg "lucide-sliders-horizontal.svg")
+  icon.back = icon(svg "lucide-chevron-left.svg")
+  icon.book = icon(svg "lucide-book-open.svg")
+  icon.bookmark = icon(svg "lucide-bookmark.svg")
+  icon.calendar = icon(svg "lucide-calendar-days.svg")
+  icon.chart = icon(svg "lucide-chart-no-axes-column.svg")
+  icon.checkmark = icon(svg "lucide-check.svg")
+  icon.chevron = icon(svg "lucide-chevron-right.svg")
+  icon.close = icon(svg "lucide-x.svg")
+  icon.collapse = icon(svg "lucide-minimize-2.svg")
+  icon.compose = icon(svg "lucide-square-pen.svg")
+  icon.document = icon(svg "lucide-file-text.svg")
+  icon.down = icon(svg "lucide-arrow-down.svg")
+  icon.expand = icon(svg "lucide-maximize-2.svg")
+  icon.external = icon(svg "lucide-arrow-up-right.svg")
+  icon.globe = icon(svg "lucide-globe.svg")
+  icon.help = icon(svg "lucide-life-buoy.svg")
+  icon.image = icon(svg "lucide-image.svg")
+  icon.inbox = icon(svg "lucide-inbox.svg")
+  icon.last = icon(svg "lucide-chevrons-right.svg")
+  icon.layers = icon(svg "lucide-layers.svg")
+  icon.link = icon(svg "lucide-link-2.svg")
+  icon.list = icon(svg "lucide-list.svg")
+  icon.lock = icon(svg "lucide-lock-keyhole.svg")
+  icon.logout = icon(svg "lucide-log-out.svg")
+  icon.mail = icon(svg "lucide-mail.svg")
+  icon.moon = icon(svg "lucide-moon.svg")
+  icon.more = icon(svg "lucide-ellipsis.svg")
+  icon.next = icon(svg "lucide-arrow-right.svg")
+  icon.package = icon(svg "lucide-package.svg")
+  icon.people = icon(svg "lucide-users.svg")
+  icon.person = icon(svg "lucide-user-round.svg")
+  icon.plus = icon(svg "lucide-plus.svg")
+  icon.refresh = icon(svg "lucide-refresh-cw.svg")
+  icon.review = icon(svg "lucide-list-checks.svg")
+  icon.search = icon(svg "lucide-search.svg")
+  icon.send = icon(svg "lucide-arrow-up.svg")
+  icon.settings = icon(svg "lucide-settings.svg")
+  icon.sidebar = icon(svg "lucide-panel-left.svg")
+  icon.sun = icon(svg "lucide-sun.svg")
+  icon.timer = icon(svg "lucide-clock-3.svg")

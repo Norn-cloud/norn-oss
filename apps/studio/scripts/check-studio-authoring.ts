@@ -169,6 +169,11 @@ async function setup(host: Host) {
   const sample = await alex.run("data","?","check",{csv})
   assert.equal(sample.samples[0]?.source.fields.find(field => field.id === "name")?.quote," train ")
   assert.equal(sample.samples[0]?.steps[0]?.value,"train → TRAIN")
+  assert.equal(sample.samples[0]?.source.fields.find(field => field.id === "amount")?.dataType,"Number")
+  const missingColumn = await alex.run("data","?","check",{csv:"reference,memo\nE-01, train "})
+  assert.deepEqual(missingColumn.samples[0]?.source.missing.map(field => field.id),["amount"])
+  assert(!missingColumn.samples[0]?.source.fields.some(field => field.id === "amount"))
+  assert.match(missingColumn.samples[0]?.error ?? "",/Missing CSV column/)
   assert.equal((await alex.get("data","?")).samples,undefined)
   const rows = csv+"\nE-03, Plane ,151\nE-04, Malformed ,none"
   await alex.run("data","?","save-sample",{csv:rows})
@@ -219,6 +224,12 @@ async function setup(host: Host) {
   })
   const shared = await alex.get("surfaces","expense-review")
   assert.equal(shared.heading,"Edit shared page")
+  const starter = await alex.get("data","?","receivables")
+  const starterCsv = starter.fields.find(field => field.key === "csv")!.value
+  const starterPreview = await alex.submit(starter,"check",{})
+  assert.equal(starterPreview.samples[0]?.source.fields.find(field => field.id === "amount")?.dataType,"Money")
+  const starterImport = await alex.run("data","?","run",{csv:starterCsv,testAs:"sam"},"receivables")
+  assert.match(starterImport.message,/1 accepted · 0 held/)
   const orders = [csvHeader,sampleOrder,sampleReport,sampleControl].join("\n")
   const orderLimit = {key:"order_limit",label:"Request a larger order limit",on:"open_receivable",operator:"le",value:"1200.00"}
   const floatLimit = {key:"float_limit",label:"Use a float of 500 or less",on:"open_shift",operator:"le",value:"500.00"}

@@ -153,7 +153,7 @@ bun -e '
     import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
     const [mode, dir, ...args] = process.argv.slice(1)
-    const files = ["review.contract", ...args.slice(0, args.indexOf("--"))]
+    const files = ["controls.contract", "review.contract", ...args.slice(0, args.indexOf("--"))]
     const flags = args.slice(args.indexOf("--") + 1)
     const preview = ["stage","pack","proof","check"].includes(mode) || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1")
     const live = "https://studio.example.invalid"
@@ -247,7 +247,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp review.contract "$generation/source/"
+  cp controls.contract review.contract "$generation/source/"
   cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null

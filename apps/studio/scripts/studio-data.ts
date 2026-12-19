@@ -1,5 +1,6 @@
 import { additional } from "./studio-rules.ts"
 import { mappingSamples } from "./studio-mapping.ts"
+import { receivableColumns } from "../exact/receivables-import.ts"
 import type { TestImport } from "./studio-import.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { objectGrants } from "./studio-permissions.ts"
@@ -16,8 +17,9 @@ function example({app}: Active) {
   const csv = app.pipeline!
   const columns = [...new Set([csv.keyColumn,...csv.fields.filter(m => m.transform !== "constant").map(m => m.column)])]
   const sample = (column: string) => {
+    const key = csv.fields.find(m => m.transform !== "constant" && m.column === column)?.field
+    if (app.kind === "receivables" && key) return receivableColumns.find(field => field.key === key)!.example
     if (column === csv.keyColumn) return "EX-001"
-    const key = csv.fields.find(m => m.column === column)?.field
     const field = app.model.fields.find(f => f.key === key)
     if (field) return ({int:"120",text:"Example",date:"2026-03-01",bool:"true"})[field.kind]
     return "Sample"
@@ -29,7 +31,8 @@ function example({app}: Active) {
 export function data(f: Form, ctx: Active, trial:TestImport) {
   const {app} = ctx
   const flow = app.pipeline!
-  const fieldLabel = (key: string) => app.model.fields.find(field => field.key === key)?.label ?? names(key)
+  const fields = app.kind === "receivables" ? receivableColumns : app.model.fields
+  const fieldLabel = (key: string) => fields.find(field => field.key === key)?.label ?? names(key)
   f.panel.item=f.panel.item.replace(/^(condition|skip|join)\//,"step/")
   const key = f.list("Data","Map incoming columns, apply steps in order, then check rows before importing them from Work.","Pipeline",[
     entry("@",flow.name,"CSV source · key " + flow.keyColumn),
@@ -57,7 +60,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     const saved = app.sampleCsv ?? ""
     f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview how fields map, then test the import with a person’s draft duties.")
     f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
-    if (saved && key === "records") f.panel.samples = mappingSamples(app,saved)
+    if (saved && key === "records") f.panel.samples = mappingSamples(app,mappingPreview(app,saved))
     if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
     const imports = new Set(objectGrants(ctx.project).filter(grant => grant.source === app.source &&
       (app.kind === "receivables" || app.model.roles.some(role => role.key === grant.role && role.create))).map(grant => grant.user))
@@ -67,7 +70,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     f.action("check","Preview rows",v => {
       const preview = mappingPreview(app,fieldValue(v,"csv"))
       const {rows} = preview
-      const samples = mappingSamples(app,fieldValue(v,"csv"),preview)
+      const samples = mappingSamples(app,preview)
       const held = rows.filter(r => r.error).length
       return { readOnly:true,samples,message:(rows.length-held) + " mapped · " + held + " held · Mapping only. Run a test import to check rules and access.",
         lines:samples.length ? (samples.length < rows.length ? ["Showing the first 10 rows."] : []) : rows.slice(0,10).map(row => {

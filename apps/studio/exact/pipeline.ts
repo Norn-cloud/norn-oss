@@ -1,4 +1,4 @@
-import { csvHeader, planReceivables } from "./receivables-import.ts"
+import { receivableColumns, planReceivables } from "./receivables-import.ts"
 import { financeContext } from "./finance-adapter.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
@@ -14,10 +14,10 @@ const MAX_STEP_TEXT_BYTES = 512
 export const MAX_TEST_INPUT_BYTES = 12288
 export const MAX_TEST_ROWS = 10
 const RECORD_KEY = /^[A-Za-z0-9_-]{1,48}$/
-const RECEIVABLES = csvHeader.split(",")
+const RECEIVABLES = receivableColumns.map(column => column.key)
 const RESERVED_FIELDS = new Set(["__proto__", "prototype", "constructor"])
 
-type ParsedRow = { line: string; cells: string[]; error?: string }
+type ParsedRow = { line: string; cells: string[]; error?: string; sample?: { text: string; ranges?: ColumnRange[] } }
 type StepTrace = { key: string; label: string; field: string; input: string; output: string; error: string; skipped?: boolean }
 type MappingTrace = { field:string; column:string; input:string; output:string; transform:FieldMap["transform"] }
 type PreviewRow = { line: string; key: string; values: { field: string; value: string }[]; mappedValues: { field: string; value: string }[]; mappings:MappingTrace[]; steps: StepTrace[]; error: string; failedStep?: string }
@@ -25,12 +25,6 @@ type Csv = { headers: string[]; rows: ParsedRow[] }
 type MappingResult = { headers: string[]; rows: PreviewRow[]; csv: Csv }
 
 type ColumnRange = { start: number; end: number }
-
-export function csvRanges(source: string) {
-  const ranges: ColumnRange[] = []
-  parseLine(source, ranges)
-  return ranges
-}
 
 function parseLine(source: string, ranges?: ColumnRange[]): string[] {
   let start = 0
@@ -61,7 +55,7 @@ function parseLine(source: string, ranges?: ColumnRange[]): string[] {
   return values
 }
 
-function parseCsv(source: string): Csv {
+function parseCsv(source: string, sampleLimit = 0): Csv {
   if (typeof source !== "string" || new TextEncoder().encode(source).length > MAX_BYTES)
     throw Error("Choose a CSV file under 256 KB.")
   const withoutBom = source.replace(/^\ufeff/, "")
@@ -76,10 +70,14 @@ function parseCsv(source: string): Csv {
   if (new Set(headers).size !== headers.length) throw Error("Column names must be unique.")
   const rows = lines.slice(1).map((line, index) => {
     if (line.includes("\r")) throw Error("Use one physical line per record.")
-    try { return { line: String(index + 2), cells: parseLine(line) } }
-    catch (error) {
+    const number = String(index + 2)
+    const ranges: ColumnRange[] | undefined = index < sampleLimit ? [] : undefined
+    try {
+      const cells = parseLine(line, ranges)
+      return { line: number, cells, ...(ranges && { sample: { text: line, ranges } }) }
+    } catch (error) {
       const message = error instanceof Error ? error.message : "Check this row."
-      return { line: String(index + 2), cells: [], error: message }
+      return { line: number, cells: [], error: message, ...(ranges && { sample: { text: line } }) }
     }
   })
   return { headers, rows }
@@ -320,10 +318,10 @@ function validValue(field: AppField, value: string) {
 
 function parseFailureRow(error: string): PreviewRow { return { line: "1", key: "", values: [], mappedValues:[], mappings:[], steps:[], error } }
 
-function mapCsv(app: AppDesign, source: string, traceLimit = 0): MappingResult {
+function mapCsv(app: AppDesign, source: string, traceLimit = 0, sampleLimit = 0): MappingResult {
   checkPipeline(app)
   let parsed: Csv
-  try { parsed = parseCsv(source) }
+  try { parsed = parseCsv(source, sampleLimit) }
   catch (error) {
     const message = error instanceof Error ? error.message : "Couldn’t read this file. Check its CSV format."
     return { headers: [], rows: [parseFailureRow(message)], csv: { headers: [], rows: [] } }
@@ -341,8 +339,11 @@ function mapCsv(app: AppDesign, source: string, traceLimit = 0): MappingResult {
 }
 
 export function mappingPreview(app: AppDesign, csv: string) {
-  const mapped = mapCsv(app, csv, MAX_TEST_ROWS)
-  return { headers: mapped.headers, rows: mapped.rows }
+  const sampleLimit = typeof csv === "string" && new TextEncoder().encode(csv).length <= MAX_TEST_INPUT_BYTES ? MAX_TEST_ROWS : 0
+  const mapped = mapCsv(app, csv, MAX_TEST_ROWS, sampleLimit)
+  const header = sampleLimit && mapped.headers.length ? csv.replace(/^\ufeff/, "").split(/\r?\n/, 1)[0]! : ""
+  const samples = mapped.csv.rows.slice(0, sampleLimit).map(({sample}, index) => ({ ...sample!, row: mapped.rows[index]! }))
+  return { headers: mapped.headers, rows: mapped.rows, header, samples }
 }
 
 export function saveTestInput(app: AppDesign, source: string): { rows:number; bytes:number } {

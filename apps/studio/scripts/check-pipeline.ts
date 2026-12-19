@@ -3,7 +3,7 @@ import { mappingSamples } from "./studio-mapping.ts"
 import { makeDesign } from "./studio-project.ts"
 import { modelRole, type AppDesign } from "../exact/blueprint.ts"
 import { clearTestInput, defaultPipeline, feedColumns, mappingPreview, pipelineTrace, planFeed, planPipeline, saveTestInput } from "../exact/pipeline.ts"
-import { csvHeader, sampleOrder } from "../exact/receivables-import.ts"
+import { csvHeader, sampleCredit, sampleOrder } from "../exact/receivables-import.ts"
 import type { CellRow, WorkContext } from "../exact/work-items.ts"
 
 const records: AppDesign = {
@@ -120,7 +120,7 @@ const steppedCsv = [
   csvRow("step-2", "orig", "BLOCKED", "3", "true", "2026-03-05", "", ""),
   csvRow("step-3", "orig", "Acme", "3", "false", "2026-03-05", "", ""),
 ].join("\n")
-const sampleMap = mappingSamples(steppedRecords, steppedCsv)
+const sampleMap = mappingSamples(steppedRecords, mappingPreview(steppedRecords, steppedCsv))
 assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "name")?.quote, '"  North, Inc.  "')
 assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "name")?.value, "North, Inc.")
 assert.equal(sampleMap[0]?.source.fields.find(field => field.id === "score")?.linked, false)
@@ -130,11 +130,38 @@ const duplicate = structuredClone(records)
 Object.assign(duplicate.pipeline!.fields.find(field => field.field === "score")!, { column: "3", transform: "constant" })
 const repeat = '🍜 "North", Inc.'
 const duplicateSource = "\ufeff" + steppedCsv.split("\n")[0] + "\r\n" + csvRow("step-7", repeat, repeat, "3", "true", "2026-03-05", "", "")
-const repeated = mappingSamples(duplicate, duplicateSource)[0]!.source
+const repeated = mappingSamples(duplicate, mappingPreview(duplicate, duplicateSource))[0]!.source
 assert.equal(repeated.fields.find(field => field.id === "score")?.linked, false)
 assert.equal(repeated.fields.find(field => field.id === "name")?.quote, csvRow(repeat))
 assert.equal(repeated.lines[1]?.paragraphs.flatMap(p => p.chunks.filter(c => c.text === csvRow(repeat))).map(c => c.field).join(), "external_id,name")
-assert.equal(mappingSamples(duplicate, duplicateSource + '"')[0]?.source.fields.length, 0)
+const malformedSample = mappingSamples(duplicate, mappingPreview(duplicate, duplicateSource + '"'))[0]!
+assert.equal(malformedSample.source.fields.length, 0)
+assert.equal(malformedSample.source.missing.length, 0)
+assert(malformedSample.error)
+assert.match(malformedSample.source.original, /"$/)
+assert.equal(repeated.fields.find(field => field.id === "score")?.label, "Score · Constant")
+assert.equal(repeated.fields.find(field => field.id === "score")?.dataType, "Number")
+assert.equal(repeated.fields.find(field => field.id === "score")?.offset, 0)
+assert.equal(repeated.fields.find(field => field.id === "score")?.quote, "")
+assert.equal(repeated.fields.find(field => field.id === "score")?.value, "3")
+assert.equal(repeated.fields.find(field => field.id === "received_on")?.dataType, "Date")
+assert.equal(repeated.fields.find(field => field.id === "name")?.dataType, "Text")
+assert.equal(repeated.fields.find(field => field.id === "verified")?.dataType, "")
+assert.deepEqual(repeated.missing, [])
+const absent = mappingSamples(records,mappingPreview(records,"Source row,external_id,name,quantity,active\nrow-a,code,Name,,true\nrow-b,code,Name"))
+assert.deepEqual(absent[0]?.source.missing, [
+  { id: "received_on", label: "Received on", dataType: "Date" },
+  { id: "score", label: "Score", dataType: "Number" },
+  { id: "verified", label: "Verified · True or false", dataType: "" },
+])
+const blank = absent[0]?.source.fields.find(field => field.id === "quantity")
+assert(blank && !blank.linked && blank.quote === "" && blank.value === "" && blank.offset === 0)
+assert.equal(blank.label,"Quantity · Empty cell")
+assert.deepEqual(absent[1]?.source.missing.map(field => field.id),["quantity","active","received_on","score","verified"])
+assert(!absent[1]?.source.fields.some(field => field.id === "quantity"))
+assert.equal(mappingSamples(records,mappingPreview(records,"Source row\nrow-c"))[0]?.source.missing.length,7)
+assert.equal(mappingPreview(records,oversizedSample).samples.length,10)
+assert.equal(mappingPreview(records,source+"\n"+"x".repeat(12289)).samples.length,0)
 const steppedPreview = mappingPreview(steppedRecords, steppedCsv).rows
 assert.equal(steppedPreview[0]?.values.find(value => value.field === "name")?.value, "NORTH- INC.")
 assert.equal(steppedPreview[0]?.values.find(value => value.field === "external_id")?.value, "SUP-NORTH- INC.")
@@ -250,6 +277,16 @@ const receivablePlan = await planPipeline(receivables,
 assert.equal(receivablePlan[0]?.status, "Ready")
 assert.equal(receivablePlan[0]?.command?.action, "receivables.open_receivable")
 assert.equal(receivablePlan[0]?.command?.input.amount_minor, 4820000)
+assert.equal(csvHeader, "record,order,customer,account,currency,amount,reference,source,version,booked,observed")
+assert.equal(sampleOrder, "order,ORD-1045,Beacon Foods,Operating,USD,48200.00,,,,,")
+const statement = mappingSamples(receivables,mappingPreview(receivables,csvHeader+"\n"+sampleCredit))[0]!.source
+const typed = (id: string) => statement.fields.find(field => field.id === id)!
+assert.equal(typed("amount").dataType, "Money")
+assert.equal(typed("amount").quote, "20000.00")
+assert.equal(typed("booked").dataType, "Date")
+assert.equal(typed("observed").label, "Observed at (UTC)")
+assert.equal(typed("observed").quote, "2026-01-06T09:00:00Z")
+assert.equal(typed("reference").dataType, "Reference")
 const rebound=structuredClone(receivables)
 rebound.bindings.collector="closing_operator"
 for (const [duty,expected] of [["closing_operator","Ready"],["collector","Held"]] as const) {

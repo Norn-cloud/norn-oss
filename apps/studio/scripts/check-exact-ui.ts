@@ -210,18 +210,25 @@ async function checkPreview(url: string) {
     }))
     const titleFace = theme.family.split(",")[0]!.replaceAll('"', "")
     assert.ok(theme.faces.includes(titleFace), JSON.stringify(theme))
-    assert.ok(Math.abs(parseFloat(theme.size) - 21.6) < 0.1, JSON.stringify(theme))
+    assert.equal(theme.size, "17px", JSON.stringify(theme))
     const font = await page.evaluate(family => Array.from(document.styleSheets)
       .flatMap(sheet => Array.from(sheet.cssRules))
       .find(rule => rule instanceof CSSFontFaceRule &&
         rule.style.fontFamily.replaceAll('"', "") === family)?.cssText, titleFace)
     assert.match(font ?? "", /manrope(?:-[a-zA-Z0-9_]+)?\.woff2/i)
     const metric = await page.getByTestId("total").evaluate(el => ({
-      font: getComputedStyle(el).fontFamily, shadow: getComputedStyle(el.parentElement!).boxShadow,
+      font: getComputedStyle(el).fontFamily, size: getComputedStyle(el).fontSize,
+      shadow: getComputedStyle(el.parentElement!).boxShadow, border: getComputedStyle(el.parentElement!).borderTop,
     }))
     assert.equal(metric.font, theme.family)
-    assert.match(metric.shadow, /inset/)
-    assert.match(await page.getByTestId("review").evaluate(el => getComputedStyle(el).boxShadow), /inset/)
+    assert.equal(metric.size, "22px")
+    assert.equal(metric.shadow, "none")
+    assert.equal(metric.border, "1px solid rgb(225, 228, 233)")
+    const reviewStyle = await page.getByTestId("review").evaluate(el => {
+      const style = getComputedStyle(el)
+      return [style.boxShadow, style.backgroundColor, style.color]
+    })
+    assert.deepEqual(reviewStyle, ["none", "rgb(24, 24, 24)", "rgb(255, 255, 255)"])
     const currentPin = async (id: string, count: number) => {
       const pins = page.locator('[data-testid^="pin-"]').filter({ visible: true })
       assert.equal(await pins.count(), count)

@@ -2,7 +2,9 @@
 
 Use the [Exact components](exact/review.contract) and [typed projections](exact/review.ts) for any workspace that compares a source with proposed values. They share the [Forma theme](exact/app.forma), [SpaceRail](exact/registry.contract) and [presentation limits](exact/cardinality.ts). The calling app owns the authenticated reads, copy, colors, selection and commands. The components make no model calls or business writes.
 
-## Add to an app
+## Shared renderer maintenance
+
+Apps using an installed view reuse the signed-in workspace. The following steps are for maintainers of that renderer.
 
 From the repository root, install the Studio dependencies once with `(cd apps/studio && bun install --frozen-lockfile --ignore-scripts)`. Use a native Norn CLI on PATH. The staging command creates a new directory containing the reusable sources, navigation, marks, fonts, licenses and admitted strings. It refuses to overwrite an existing directory.
 
@@ -10,7 +12,7 @@ From the repository root, install the Studio dependencies once with `(cd apps/st
 bash apps/studio/scripts/stage-review.sh "$stage"
 ```
 
-Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, include `review.contract` alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
+Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, keep `controls.contract`, `review.contract`, `review.ts`, `app.forma` and the declared icon assets together alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
 
 ## Preserve the original
 
@@ -24,12 +26,15 @@ const source = reviewSource({
   kind: "text",
   segments: [{ text: "Send 12 crates", locator: "Message" }],
   fields: [{ id: "quantity", segment: 0, start: 5, end: 7, quote: "12",
-    label: "Crates", tone: "indigo" }],
+    label: "Crates", dataType: "Number", tone: "indigo" }],
+  missing: [{ id: "delivery", label: "Delivery date", dataType: "Date" }],
 })
 const choices = reviewChoices({ kind: "collection" }, authorizedCandidates)
 ```
 
-For email, set `kind: "email"` and supply the sender name and address. Audio and video require an authorized same-origin playback path and timed text segments. For a PDF or image, supply a same-origin page preview, the original path when available and unique rectangles in percentages of the displayed page. Include a rectangle only when a field has an exact location on that page. Unlocated or overlapping text fields remain readable without duplicate markers. Select a field to isolate it. With more than four linked fields, only the selected connection is drawn.
+For email, set `kind: "email"` and supply the sender name and address. Audio and video require an authorized same-origin playback path and timed text segments. For a PDF or image, supply a same-origin page preview, the original path when available and unique rectangles in percentages of the displayed page. Include a rectangle only when a field has an exact location on that page. Unlocated or overlapping text fields remain readable without duplicate markers. Select a field to isolate it. With more than six linked fields, only the selected connection is drawn.
+
+Use `missing` for expected fields without a supplied value or location. Each ID must be unique across both lists. A constant or a present but empty cell can have a displayed value without a marker. Keep data steps separate from the original mapping.
 
 When originals are unavailable, call `reviewSummary({ title, notice, readings, fields })`. Describe the limitation in the notice. Project only allowed labels and values. A reading adds a record description and a local icon. A summary carries no original text, link, coordinates or selectable provenance. A mapping definition, an action receipt and a field observation are different facts.
 
@@ -73,4 +78,4 @@ Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggl
 
 Derive `canPropose` from the authenticated actor's current grant. For read-only records, omit candidates and pass `reviewChoices({ kind: "collection" }, [])`. Keep suggestions separate from selections. Recheck the actor, grant, record, revision and choice on the server before submitting a typed action. A proposal still requires any separate approval.
 
-Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `ReviewComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.
+Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `IntentComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.

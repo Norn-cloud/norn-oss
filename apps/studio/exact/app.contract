@@ -890,7 +890,7 @@ component InstalledViews
                           if field.purposes != ""
                             text `Purposes · ${field.purposes}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if p.atLimit
-                text `Showing up to ${p.limit} rows. More may exist.` font="type.meta" color="ink.muted"
+                text (p.limit == 1 ? "Showing up to 1 row. More may exist." : `Showing up to ${p.limit} rows. More may exist.`) font="type.meta" color="ink.muted"
 
 component Operations
   props

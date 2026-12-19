@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test"
 import { uiLimits } from "../exact/cardinality.ts"
-import { reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+import { intentRuns, reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+
+test("message runs preserve the exact words around a choice, in either order", () => {
+  const text = "📆 Next weekend, time off?"
+  const intent = { role: "intent", start: text.indexOf("time off"), end: text.indexOf("?") } as const
+  const choice = { role: "choice", start: text.indexOf("Next"), end: text.indexOf(",") } as const
+  const runs = intentRuns(text, [intent, choice])
+  expect(runs.map((r) => r.text).join("")).toBe(text)
+  expect(runs.map((r) => (r.role === "choice" ? "Fri–Sat" : r.text)).join("")).toBe("📆 Fri–Sat, time off?")
+  expect(runs.find((r) => r.role === "intent")?.text).toBe("time off")
+  expect(intentRuns(text, [intent]).at(-1)).toMatchObject({ role: "choice", start: text.length, text: "" })
+  expect(() => intentRuns(text, [choice, { ...intent, role: "choice" }])).toThrow("Ambiguous insertion point")
+  for (const start of [-1, 1, 1.5, choice.start, intent.end])
+    expect(() => intentRuns(text, [choice, { ...intent, start }])).toThrow("Invalid message highlight")
+  expect(() => intentRuns(text, [{ ...intent, end: text.length + 1 }])).toThrow("Invalid message highlight")
+})
 
 const item = { id: "code", label: "Code", tone: "sky", segment: 0, start: 0, end: 3 } as const
 const input: ReviewInput = {
@@ -57,6 +72,23 @@ test("repeated segments, overlaps and incomplete locations cannot manufacture a 
   expect(() =>
     reviewSource({ ...input, segments: [{ text: "🌐", locator: "Note" }], fields: [{ ...item, end: 1 }] }),
   ).toThrow(/span/)
+})
+
+test("missing fields have no invented source or excerpt and distinct mentions get separate ports", () => {
+  const absent = { id: "amount", label: "Amount", dataType: "Money" as const }
+  const fields = [item, { ...item, id: "quantity", start: 10, end: 12, quote: "15" }]
+  const page = reviewSource({ ...input, fields, missing: [absent] })
+  expect(page.fields.map((field) => field.offset)).toEqual([-3.5, 3.5])
+  expect(page.missing).toEqual([absent])
+  const invalid = { ...absent, dataType: "private" as never }
+  expect(() => reviewSource({ ...input, missing: [invalid] })).toThrow(/field type/)
+  expect(() => reviewSource({ ...input, fields: [{ ...item, ...invalid }] })).toThrow(/field type/)
+  expect(() =>
+    reviewSummary({ title: "Record", notice: "No original", fields: [{ ...invalid, tone: "rose", value: "A24" }] }),
+  ).toThrow(/field type/)
+  expect(page.boxes).toEqual([])
+  expect(() => reviewSource({ ...input, missing: [{ ...absent, id: item.id }] })).toThrow(/duplicate/)
+  expect(() => reviewSource({ ...input, missing: [absent, absent] })).toThrow(/duplicate/)
 })
 
 test("page regions require unique fields, in-bounds coordinates and a local preview", () => {
