@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -93,23 +93,22 @@ pub(super) fn scan_sources(
     sources: &[PathBuf],
     budget: &mut InvocationBudget,
 ) -> Result<TopLevelScan, String> {
-    let mut combined = TopLevelScan {
-        files: Vec::new(),
-        subdirs: Vec::new(),
-    };
-    let mut paths = BTreeSet::new();
+    let mut files = BTreeMap::new();
     for source in sources {
         let mut scan = root.open_subdir_rel(source)?.scan_top_level(budget)?;
         let nested = super::fs_io::read_project_source_subdirs(&scan.subdirs, budget)?;
         scan.files.extend(nested);
         for mut file in scan.files {
             file.rel_path = source.join(file.rel_path);
-            if paths.insert(file.rel_path.clone()) {
-                combined.files.push(file);
-            }
+            files
+                .entry(display_posix_path(&file.rel_path))
+                .or_insert(file);
         }
     }
-    Ok(combined)
+    Ok(TopLevelScan {
+        files: files.into_values().collect(),
+        subdirs: Vec::new(),
+    })
 }
 
 pub(super) fn check_layout(

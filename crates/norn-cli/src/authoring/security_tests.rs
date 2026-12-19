@@ -168,6 +168,147 @@ fn project_receipt_survives_relocation_and_matches_cell_compilation() {
 }
 
 #[test]
+fn reversed_project_sources_preserve_receipt_and_shared_provenance() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let ws = TempWorkspace::new("source-order-provenance")?;
+        let alpha = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"alpha", version:"1.0.0", scope:["org","environment"], access:"alpha.read", timezone:"UTC" })
+export const Item = Norn.object(app, { name:"Item", implements:["ext.Auditable"], markings:["shared.secret"], properties:{ code:T.text({maxBytes:32}) } })
+export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
+        let beta = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"beta", version:"1.0.0", scope:["org","environment"], access:"beta.read", timezone:"UTC" })
+export const Record = Norn.object(app, { name:"Record", implements:["ext.Auditable","onlybeta.Marker"], markings:["shared.secret"], properties:{ code:T.text({maxBytes:32}) } })
+export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
+        ws.write("alpha/a.ts", alpha)?;
+        ws.write("beta/b.ts", beta)?;
+        let mut prior_compiled = None;
+        let mut prior_receipt = None;
+        for roots in [["alpha", "beta"], ["beta", "alpha"]] {
+            ws.write("norn.json", &manifest_json("demo", &roots, false))?;
+            let compiled = execute_compile(&CompileArgs {
+                path: ws.path().to_path_buf(),
+                ..Default::default()
+            });
+            assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+            assert_eq!(
+                prior_compiled.get_or_insert_with(|| compiled.stdout.clone()),
+                compiled.stdout.as_str()
+            );
+            let artifacts: Vec<serde_json::Value> = serde_json::from_str(&compiled.stdout)?;
+            let source_of = |id: &str| {
+                artifacts
+                    .iter()
+                    .find(|row| row["artifactId"] == id)
+                    .and_then(|row| row["provenance"]["sourcePath"].as_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("missing artifact {id}"))
+            };
+            for (id, expected) in [
+                ("alpha.markings.entity", "alpha/a.ts"),
+                ("alpha.Item.entity", "alpha/a.ts"),
+                ("beta.Record.entity", "beta/b.ts"),
+                ("ext.Auditable.entity", "alpha/a.ts"),
+                ("onlybeta.Marker.entity", "beta/b.ts"),
+            ] {
+                assert_eq!(source_of(id)?, expected, "{id} for {roots:?}");
+            }
+            let mut args = crate::CheckArgs::default();
+            args.artifact_input.foundation.foundation = true;
+            let checked = crate::run_check_args_confined(&args, ws.path());
+            assert_eq!(checked.exit_code, 0, "{checked:?}");
+            let report: serde_json::Value = serde_json::from_str(&checked.stdout)?;
+            let receipt = report["receiptSha256"].as_str().ok_or("missing receipt")?;
+            assert_eq!(
+                prior_receipt.get_or_insert_with(|| receipt.to_owned()),
+                receipt
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn typed_base_packs_preserve_receipt_across_relocation_and_source_order() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let alpha = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"alpha", version:"1.0.0", scope:["org","environment"], access:"alpha.read", timezone:"UTC" })
+export const Item = Norn.object(app, { name:"Item", implements:["ext.Auditable"], markings:["shared.secret"], properties:{ code:T.text({maxBytes:32}) } })
+export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
+        let beta = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"beta", version:"1.0.0", scope:["org","environment"], access:"beta.read", timezone:"UTC" })
+export const Record = Norn.object(app, { name:"Record", implements:["ext.Auditable","onlybeta.Marker"], markings:["shared.secret"], properties:{ code:T.text({maxBytes:32}) } })
+export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
+        let child = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace:"child", version:"1.0.0", scope:["org","environment"], access:"child.read", timezone:"UTC" })
+export const Entry = Norn.object(app, { name:"Entry", extends:"alpha.Item", properties:{ note:T.text({maxBytes:32}) } })
+export const access = Norn.access(app, { id:"read", roles:["viewer"] })"#;
+        let mut prior_receipt = None;
+        for (label, prefix) in [("first", "co"), ("relocated", "nested/deep/co")] {
+            let ws = TempWorkspace::new(label)?;
+            let app_rel = format!("{prefix}/app");
+            let ext_rel = format!("{prefix}/extbase");
+            for base_rel in [format!("{app_rel}/base"), ext_rel.clone()] {
+                ws.write(&format!("{base_rel}/alpha/a.ts"), alpha)?;
+                ws.write(&format!("{base_rel}/beta/b.ts"), beta)?;
+            }
+            let child_file = ws.write(&format!("{app_rel}/src/child.ts"), child)?;
+            let app_dir = ws.path().join(&app_rel);
+            let ext_dir = ws.path().join(&ext_rel);
+            for roots in [["alpha", "beta"], ["beta", "alpha"]] {
+                let base_manifest = manifest_json("base", &roots, false);
+                ws.write(&format!("{app_rel}/base/norn.json"), &base_manifest)?;
+                ws.write(&format!("{ext_rel}/norn.json"), &base_manifest)?;
+                let with_base_packs = json!({
+                    "format": "norn-project/1",
+                    "name": "app",
+                    "sources": ["src"],
+                    "basePacks": ["base"],
+                    "scope": {"orgId": "local", "environmentId": "dev"},
+                })
+                .to_string();
+                ws.write(&format!("{app_rel}/norn.json"), &with_base_packs)?;
+                let mut manifest_args = crate::CheckArgs::default();
+                manifest_args.artifact_input.foundation.foundation = true;
+                manifest_args.source_input.source = Some(app_dir.clone());
+                let manifest_run = crate::run_check_args_confined(&manifest_args, ws.path());
+                assert_eq!(manifest_run.exit_code, 0, "{manifest_run:?}");
+                let manifest_report: serde_json::Value =
+                    serde_json::from_str(&manifest_run.stdout)?;
+                let receipt = manifest_report["receiptSha256"]
+                    .as_str()
+                    .ok_or("missing receipt")?;
+                assert_eq!(
+                    prior_receipt.get_or_insert_with(|| receipt.to_owned()),
+                    receipt
+                );
+                ws.write(
+                    &format!("{app_rel}/norn.json"),
+                    &manifest_json("app", &["src"], false),
+                )?;
+                for source in [app_dir.clone(), child_file.clone()] {
+                    let mut cli_base_args = crate::CheckArgs::default();
+                    cli_base_args.artifact_input.foundation.foundation = true;
+                    cli_base_args.artifact_input.base = vec![ext_dir.clone()];
+                    cli_base_args.source_input.source = Some(source);
+                    let cli_base_run = crate::run_check_args_confined(&cli_base_args, ws.path());
+                    assert_eq!(cli_base_run.exit_code, 0, "{cli_base_run:?}");
+                    let cli_base_report: serde_json::Value =
+                        serde_json::from_str(&cli_base_run.stdout)?;
+                    let receipt = cli_base_report["receiptSha256"]
+                        .as_str()
+                        .ok_or("missing receipt")?;
+                    assert_eq!(
+                        prior_receipt.get_or_insert_with(|| receipt.to_owned()),
+                        receipt
+                    );
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn shared_imports_resolve_qualified_pins_before_lowering_actions() {
     crate::test_support::assert_hegel(1, |_tc| {
         let ws = TempWorkspace::new("connected-pins")?;
