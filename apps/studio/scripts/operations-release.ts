@@ -1,13 +1,22 @@
 import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import * as Schema from "effect/Schema"
+import { WorkPageSchema } from "../exact/studio-boundary.ts"
+import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import { hash } from "./screen-admission.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 
-type SnapshotPage = { source: string; page: WorkPage }
-type PageSet = Record<string, SnapshotPage>
+const PageSetSchema = Schema.Record(Schema.String,Schema.Struct({ source:Schema.String, page:WorkPageSchema }))
+type PageSet = Mutable<typeof PageSetSchema.Type>
+
+function assertPageSet(value: unknown): asserts value is PageSet {
+  try { decodeStrict(PageSetSchema,value) } catch { throw Error("Invalid stored application page") }
+}
+
 type VersionRow = {
   revision: number
   parent_revision: number | null
@@ -43,8 +52,6 @@ type ReleaseResult = { revision: string; hash: string; page?: WorkPage; pages: W
 
 const versionLimit = 2147483647
 const digestPattern = /^[a-f0-9]{64}$/
-const snapshotKeys = (set: PageSet) => Object.keys(set).sort()
-const serialize = (value: unknown) => JSON.stringify(value)
 const asRevision = (value: number | string) => {
   const parsed = typeof value === "number" ? value : Number(value)
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > versionLimit) throw Error("Invalid release revision")
@@ -61,7 +68,7 @@ function immutableBindings(page: WorkPage) {
 
 function comparePage(before: WorkPage, after: WorkPage) {
   if (before.id !== after.id || before.source !== after.source || before.definition !== after.definition ||
-      !digestPattern.test(after.definition) || serialize(immutableBindings(before)) !== serialize(immutableBindings(after)))
+      !digestPattern.test(after.definition) || !isDeepStrictEqual(immutableBindings(before),immutableBindings(after)))
     throw Error("Definitions and action bindings are fixed for this release")
   const changes = [
     ...(before.title === after.title ? [] : ["title"]),
@@ -123,18 +130,15 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       preview_digest,generation_hash,pages_json,created_at FROM operations_release ORDER BY revision DESC LIMIT 1`).get()
 
     function parseSnapshot(row: VersionRow): PageSet {
-      let raw: unknown
-      try { raw = JSON.parse(row.pages_json) } catch { throw Error("Invalid stored release") }
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid stored release")
-      const set = raw as PageSet
-      if (serialize(snapshotKeys(set)) !== serialize(ids)) throw Error("Installed applications changed")
+      let set: unknown
+      try { set = JSON.parse(row.pages_json) } catch { throw Error("Invalid stored release") }
       if (hash(set) !== row.generation_hash) throw Error("Release generation hash mismatch")
+      assertPageSet(set)
+      if (!isDeepStrictEqual(Object.keys(set).sort(),ids)) throw Error("Installed applications changed")
       for (const id of ids) {
-        const entry = set[id]
-        const adapter = byId.get(id)!
-        if (!entry || typeof entry.source !== "string" || !entry.page) throw Error("Invalid stored application page")
-        const current = admitWorkPage(appDir, adapter, entry.source).projection
-        if (serialize(current) !== serialize(entry.page)) throw Error("Published page dependencies changed")
+        const entry = set[id]!
+        const current = admitWorkPage(appDir,byId.get(id)!,entry.source).projection
+        if (!isDeepStrictEqual(current,entry.page)) throw Error("Published page dependencies changed")
       }
       return set
     }
@@ -153,7 +157,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       }
       const generationHash = hash(pages)
       const previewDigest = hash({ operation: "install", generationHash, revision: 1 })
-      put.run(1, null, "install", null, null, previewDigest, generationHash, serialize(pages), now())
+      put.run(1, null, "install", null, null, previewDigest, generationHash, JSON.stringify(pages), now())
     })
 
     function requireSource(path: string, id: string): string {
@@ -204,7 +208,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
         preview_digest,generation_hash,pages_json,created_at FROM operations_release WHERE revision=?`).get(targetRevision)
       if (!row) throw Error("Unknown rollback revision")
       const targetPages = parseSnapshot(row)
-      const changedPages = ids.filter(id => serialize(current.pages[id]?.page) !== serialize(targetPages[id]?.page))
+      const changedPages = ids.filter(id => !isDeepStrictEqual(current.pages[id]?.page,targetPages[id]?.page))
       const digest = hash({ operation: "rollback", targetRevision, expectedRevision: current.revision,
         currentHash: current.hash, targetHash: row.generation_hash })
       return { targetRevision: String(targetRevision), digest, expectedRevision: String(current.revision),
@@ -228,7 +232,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
         const revision = current.revision + 1
         const generationHash = hash(snapshot)
         put.run(revision, current.revision, operation, pageId, targetRevision, digest,
-          generationHash, serialize(snapshot), now())
+          generationHash, JSON.stringify(snapshot), now())
         cached = undefined
         return { revision: String(revision), hash: generationHash, pages: ids.map(id => structuredClone(snapshot[id]!.page)) }
       })

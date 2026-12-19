@@ -3,7 +3,9 @@ import { Database } from "bun:sqlite"
 import { chmodSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { adapters } from "../exact/operations.ts"
 import { decodeBlueprint } from "../exact/studio-schema.ts"
+import { openReleases } from "./operations-release.ts"
 import { makeDesign, type Editor, type Person } from "./studio-project.ts"
 import { readBlueprint } from "./studio-ontology.ts"
 import { compileProject, type Target } from "./studio-compile.ts"
@@ -40,11 +42,45 @@ function release(revision:number,blueprint:unknown,pages:unknown[],nativeVersion
   return {value,content:JSON.stringify(value),digest:hash(value)}
 }
 
+function checkStoredPages(home:string) {
+  const open=()=>openReleases(home,dir,adapters)
+  const initial=open()
+  const original=initial.snapshot()
+  initial.close()
+  const db=new Database(join(home,"operations-releases.sqlite"))
+  const row=db.query<{pages_json:string},[]>("SELECT pages_json FROM operations_release WHERE revision=1").get()!
+  const set=JSON.parse(row.pages_json)
+  const page=set.receivables.page
+  set.receivables.page=Object.fromEntries(Object.entries(page).reverse())
+  set.receivables.page.bindings=page.bindings.map((binding:object)=>Object.fromEntries(Object.entries(binding).reverse()))
+  const digest=hash(set)
+  assert.notEqual(digest,original.hash)
+  const update="UPDATE operations_release SET pages_json=?,generation_hash=? WHERE revision=1"
+  db.query(update).run(JSON.stringify(set),digest)
+  db.close()
+  const reopened=open()
+  try {
+    assert.deepEqual(reopened.snapshot(),{...original,hash:digest})
+    const source=set.receivables.source
+    assert.deepEqual(reopened.preview("receivables",source).changes,[])
+  } finally {reopened.close()}
+  set.receivables.page.bindings[0].roles=["unrelated"]
+  const changed=new Database(join(home,"operations-releases.sqlite"))
+  changed.query(update).run(JSON.stringify(set),digest)
+  changed.close()
+  assert.throws(open,/generation hash mismatch/)
+  const mismatched=new Database(join(home,"operations-releases.sqlite"))
+  mismatched.query(update).run(JSON.stringify(set),hash(set))
+  mismatched.close()
+  assert.throws(open,/dependencies changed/)
+}
+
 export async function checkStudioMigration() {
   const home=mkdtempSync(join(tmpdir(),"studio-migration-"))
   chmodSync(home,0o700)
   let store:ReturnType<typeof openStudioStore>|undefined
   try {
+    checkStoredPages(home)
     const old=legacyBlueprint()
     const upgraded=readBlueprint(old)
     assert.deepEqual(upgraded.objects.map(object=>object.source),["app_leave_requests","receivables"])
@@ -112,7 +148,7 @@ export async function checkStudioMigration() {
     tampered.query("UPDATE release SET content=? WHERE revision=2").run(pending.content.replace("Leave requests","Tampered requests"))
     tampered.close()
     assert.throws(()=>openStudioStore(home,dir,target,people,catalog),/changed on disk/)
-    console.log("Studio migration checks passed for legacy objects, duties, destinations, receipts, pending recovery and tamper detection.")
+    console.log("Studio migration checks passed for legacy objects, duties, destinations, stored pages, receipts, pending recovery and tamper detection.")
   } finally {
     store?.close()
     rmSync(home,{recursive:true,force:true})
