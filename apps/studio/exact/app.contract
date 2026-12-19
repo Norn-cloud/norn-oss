@@ -420,9 +420,9 @@ component App
                   button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
                     text (t.name == "operations" ? "@space.studio.label" : "@space.operations.label")
                 else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                  SpaceRail(sectionTabs=false, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(sectionTabs=false, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -1906,14 +1906,14 @@ component ObjectSpace
     selectObjectView = changeTab
   view
     column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
-      if loading
-        column class=Island flex=1 padding=24
-          LoadingRows(still=true)
-      else if unavailable
+      if unavailable
         column class=Island flex=1 justify-content="center" align-items="center" gap=12
           text "Object definitions unavailable in this workspace." font="type.row"
           button class=PillAction press=retry
             text "Try again"
+      else if loading
+        column class=Island flex=1 padding=24
+          LoadingRows(still=true)
       else if catalog.items.length == 0
         column class=Island flex=1 padding=26
           text "No visible object types" font="type.strong"

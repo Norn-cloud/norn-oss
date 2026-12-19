@@ -399,7 +399,7 @@ component App
     main display="flex" flex-direction="column" color-scheme=(dark ? "dark" : "light") width="100%" height="100%" background-color=tint color="ink.primary" font="type.row"
       row flex=1 min-height=0
         for workspace in book.spaces.filter(s => s.id == (book.mine ? "mine" : "ops")) key=workspace.id
-          SpaceRail(settings=preferences, accountName=(book.mine ? "Requester" : "Analyst"), narrow=compact, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspace.label, readOnly=false, items=book.pages, pins=book.pins, title="Norn", spaces=book.spaces, selected=section, destination=section, space=workspace.id, pick=go, switchSpace=swap)
+          SpaceRail(sectionTabs=false, settings=preferences, accountName=(book.mine ? "Requester" : "Analyst"), narrow=compact, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspace.label, readOnly=false, items=book.pages, pins=book.pins, title="Norn", spaces=book.spaces, selected=section, destination=section, space=workspace.id, pick=go, switchSpace=swap)
         if railOnly
           button flex=1 press=toggleRail aria-label="Close sidebar" background-color="rail.wash" border-width=0 display="flex" justify-content="flex-end" align-items="flex-start" padding=18 cursor="pointer" testId="close-rail"
             image glyph("close") color="space.caption" class=IconControl aria-hidden=true

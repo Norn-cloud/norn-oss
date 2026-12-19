@@ -38,7 +38,7 @@ component ReviewDirectory
     emptyLabel: string
     tid: string
   view
-    ReviewPagedList(title=title, placeholder=placeholder, query=query, matches=matches, active=active, update=update, select=select, busy=busy, accent=accent, emptyLabel=emptyLabel, tid=tid, turnPage=select)
+    ReviewPagedList(title=title, placeholder=placeholder, query=query, matches=matches, active=active, update=update, select=select, busy=busy, accent=accent, emptyLabel=emptyLabel, tid=tid, turnPage=select, searching=false)
 
 component ReviewPagedList
   props
@@ -54,10 +54,11 @@ component ReviewPagedList
     emptyLabel: string
     tid: string
     turnPage: action
+    searching: bool
   derive step = matches.limit
-  derive count = matches.hits.length
+  derive count = searching ? 0 : matches.hits.length
   derive start = match first(matches.hits.filter(item => item.id == active)) { case some(hit) => hit.pageStart, case none => 0 }
-  derive visible = matches.hits.slice(start, start + step)
+  derive visible = matches.hits.slice(start, searching ? start : start + step)
   action turn(position: number)
     if !busy and position >= 0 and position < count
       turnPage(match first(matches.hits.slice(position, position + 1)) { case some(item) => item.id, case none => active })
@@ -65,9 +66,9 @@ component ReviewPagedList
     column flex=1 min-width=0 min-height=0 gap=10
       row padding="0 6px" gap=6 align-items="center"
         text title flex=1 font="type.strong"
-        text count.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`${tid}-count`
+        text (searching ? "…" : count.toString()) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`${tid}-count`
       ReviewSearch(query=query, update=update, placeholder=placeholder, label=placeholder, busy=busy, tid=`${tid}-search`)
-      if count == 0
+      if !searching and count == 0
         column gap=8 padding="14px 6px"
           text (query.trim() == "" ? emptyLabel : t("No matches")) role="status" font="type.row" color="ink.muted"
           if query != ""
