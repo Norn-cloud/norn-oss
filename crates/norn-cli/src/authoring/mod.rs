@@ -761,14 +761,9 @@ pub(crate) fn installed_source_owner(
     boundary: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<Option<TrustedDir>, String> {
-    let path = root.display_path();
-    let Some(parent) = path.parent() else {
+    let Some((path, dir)) = root.project_parent(boundary)? else {
         return Ok(None);
     };
-    if !path.is_absolute() || boundary.is_some_and(|floor| !parent.starts_with(floor)) {
-        return Ok(None);
-    }
-    let dir = TrustedDir::open(parent)?;
     let owner = match find_norn_app_root_from_dir(&dir, boundary)? {
         None => return Ok(None),
         Some(AppRootMatch::SameAsStart) => dir,
@@ -793,42 +788,25 @@ fn resolve_check_source_scope(
     req: &CheckSourceRequest<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<(String, String, Option<NornAppManifest>), AuthoringFailure> {
-    let (manifest, default_scope) = match target {
-        PinnedSourceTarget::Directory(root_dir) => {
-            let manifest = if matches!(app_root, Some(AppRootMatch::SameAsStart)) {
-                read_norn_manifest_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?
-            } else {
-                None
-            };
-            let ancestor_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-                match app_root {
-                    Some(AppRootMatch::Ancestor(dir)) => {
-                        read_norn_scope_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
-                    }
-                    Some(AppRootMatch::SameAsStart) | None => None,
-                }
-            } else {
-                None
-            };
-            let scope = manifest
-                .as_ref()
-                .and_then(|app| app.org_id.as_deref().zip(app.environment_id.as_deref()))
-                .map(|(org, env)| (org.to_owned(), env.to_owned()))
-                .or(ancestor_scope);
-            (manifest, scope)
+    let manifest = match target {
+        PinnedSourceTarget::Directory(dir) if app_root.is_some() => {
+            read_norn_manifest_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
         }
-        PinnedSourceTarget::File { parent_dir, .. } => {
-            let inherited_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
-                match app_root {
-                    Some(matched) => read_norn_scope_from_dir(matched.as_dir(parent_dir), budget)
-                        .map_err(AuthoringFailure::Io)?,
-                    None => None,
-                }
-            } else {
-                None
-            };
-            (None, inherited_scope)
+        _ => None,
+    };
+    let default_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
+        match (app_root, manifest.as_ref()) {
+            (Some(AppRootMatch::SameAsStart), Some(app)) => {
+                app.org_id.clone().zip(app.environment_id.clone())
+            }
+            (Some(matched), _) => {
+                read_norn_scope_from_dir(matched.as_dir(project::start_dir(target)), budget)
+                    .map_err(AuthoringFailure::Io)?
+            }
+            (None, _) => None,
         }
+    } else {
+        None
     };
     let (resolved_org, resolved_env) = resolve_check_scope(
         req,

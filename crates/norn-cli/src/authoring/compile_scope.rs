@@ -1,6 +1,8 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use super::fs_io::{InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path};
+use super::fs_io::{
+    InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path, normalized,
+};
 use super::{
     AuthoringFailure, CompileArgs, CompileDirOptions, compile_directory_pinned,
     compile_single_file_pinned, read_norn_manifest_from_dir, read_norn_scope_from_dir,
@@ -96,29 +98,6 @@ pub(super) fn provenance_source_path(display: &str, root: Option<&Path>) -> Stri
     }
 }
 
-fn normalized(path: &Path) -> Vec<Component<'_>> {
-    let mut parts: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(parts.last(), Some(Component::Normal(_))) {
-                    parts.pop();
-                } else if !matches!(
-                    parts.last(),
-                    Some(Component::RootDir | Component::Prefix(_))
-                ) {
-                    parts.push(component);
-                }
-            }
-            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
-                parts.push(component);
-            }
-        }
-    }
-    parts
-}
-
 fn lexical_relative(path: &Path, root: &Path) -> String {
     let path_parts = normalized(path);
     let root_parts = normalized(root);
@@ -155,6 +134,29 @@ mod tests {
             },
             ..CompileArgs::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_project_lookup_rejects_replaced_directories() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let project = base.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let relative = super::lexical_relative(&project, &std::env::current_dir().unwrap());
+        let pinned = super::TrustedDir::open(Path::new(&relative)).unwrap();
+        assert_eq!(
+            pinned.project_parent(Some(&base)).unwrap().unwrap().0,
+            project
+        );
+        std::fs::rename(&project, base.join("prior")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        assert!(
+            pinned
+                .project_parent(Some(&base))
+                .unwrap_err()
+                .contains("project path changed")
+        );
     }
 
     #[test]

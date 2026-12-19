@@ -5,8 +5,8 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::fs_io::{
-    AppRootMatch, InvocationBudget, LoadedFile, PinnedSourceTarget, TrustedDir,
-    find_norn_app_root_from_dir, is_json_file, open_source_target_pinned,
+    AppRootMatch, InvocationBudget, LoadedFile, PinnedSourceTarget, TrustedDir, is_json_file,
+    open_source_target_pinned,
 };
 use super::{AuthoringFailure, CommandOutput, MAX_CHECK_CONTEXT_BYTES, base_packs};
 use crate::cache::{self, Entry, sha256_hex};
@@ -486,7 +486,7 @@ fn read_project_options(
     want_project_scope: bool,
     budget: &mut InvocationBudget,
 ) -> Result<ProjectCheckOptions, String> {
-    let Some(app_root) = find_norn_app_root_from_dir(start_dir, boundary_root)? else {
+    let Some(app_root) = super::project::project_root(start_dir, boundary_root, budget)? else {
         return Ok(ProjectCheckOptions::default());
     };
     let root_arc = match app_root {

@@ -17,6 +17,20 @@ pub(super) fn start_dir(target: &PinnedSourceTarget) -> &TrustedDir {
     }
 }
 
+pub(super) fn project_root(
+    start: &TrustedDir,
+    boundary: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<Option<AppRootMatch>, String> {
+    let Some(mut root) = find_norn_app_root_from_dir(start, boundary)? else {
+        return Ok(None);
+    };
+    while let Some(owner) = super::installed_source_owner(root.as_dir(start), boundary, budget)? {
+        root = AppRootMatch::Ancestor(owner);
+    }
+    Ok(Some(root))
+}
+
 pub(super) fn check_target(
     source: Option<&Path>,
     boundary: Option<&Path>,
@@ -32,9 +46,7 @@ pub(super) fn check_target(
         PinnedSourceTarget::Directory(TrustedDir::open(&cwd).map_err(AuthoringFailure::Io)?)
     };
     let start = start_dir(&target);
-    let Some(mut root) =
-        find_norn_app_root_from_dir(start, boundary).map_err(AuthoringFailure::Io)?
-    else {
+    let Some(root) = project_root(start, boundary, budget).map_err(AuthoringFailure::Io)? else {
         if source.is_none() {
             return Err(AuthoringFailure::Io(
                 "no norn.json project found. Specify --source <PATH> or --artifacts <PATH> for standalone input".to_owned()
@@ -42,13 +54,6 @@ pub(super) fn check_target(
         }
         return Ok((target, None));
     };
-    if source.is_none() {
-        while let Some(owner) = super::installed_source_owner(root.as_dir(start), boundary, budget)
-            .map_err(AuthoringFailure::Io)?
-        {
-            root = AppRootMatch::Ancestor(owner);
-        }
-    }
     check_layout(root.as_dir(start), budget)?;
     match (source, root) {
         (None, AppRootMatch::Ancestor(dir)) => Ok((

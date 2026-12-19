@@ -137,8 +137,7 @@ fn source_v2_kind_is_integrity_bound_and_only_source_v2_is_discovered() {
     );
 }
 
-#[test]
-fn installed_app_sources_join_the_project_graph_without_adopting_pack_scope() {
+fn editable_app() -> World {
     let app = world();
     write(
         &app.upstream,
@@ -183,6 +182,61 @@ export const child = Norn.missingChildSource()"#,
 import { demo, Item } from "../../packs/hr/authoring/catalog"
 export const Sample = Norn.object(demo,{name:"Sample",implements:["core.Process"],properties:{label:T.text({maxBytes:64})},links:{item:T.link(Item,"one")}})"#,
     );
+    app
+}
+
+#[test]
+fn explicit_installed_inputs_obey_the_consuming_scope_and_layout() {
+    let app = editable_app();
+    app.added();
+    let pack = app.project.join("packs/hr");
+    let file = pack.join("authoring/../authoring/catalog.ts");
+    let compile = |floor: &Path| {
+        crate::authoring::execute_compile_confined(
+            &crate::authoring::CompileArgs {
+                path: file.clone(),
+                ..Default::default()
+            },
+            floor,
+        )
+    };
+    for (floor, org) in [(&app.project, "local"), (&pack, "other")] {
+        let output = compile(floor);
+        assert_eq!(output.exit_code, 0, "{output:?}");
+        let definitions: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(
+            definitions
+                .pointer("/0/scope/orgId")
+                .and_then(serde_json::Value::as_str),
+            Some(org)
+        );
+    }
+    let mut args = crate::CheckArgs::default();
+    args.output.json = true;
+    for input in [&pack, &file] {
+        args.source_input.source = Some(input.clone());
+        let selected = crate::run_check_args_confined(&args, &app.project);
+        assert_eq!(selected.exit_code, 0, "{selected:?}");
+        says(&selected.stdout, "demo.Item.entity");
+        assert!(!selected.stdout.contains("demo.Sample.entity"));
+    }
+    app.local("build/out.json", "[]");
+    write(&app.project, "web/ui.ts", "import 'react-dom/client'");
+    for source in [Some(pack.clone()), Some(file.clone()), None] {
+        args.artifact_input.artifacts = source.is_none().then(|| pack.join("build/out.json"));
+        args.source_input.source = source;
+        let denied = crate::run_check_args_confined(&args, &app.project);
+        assert_eq!(denied.exit_code, 1, "{denied:?}");
+        says(&denied.stdout, "NORN-PROJECT-UI");
+        says(&denied.stdout, "web/ui.ts");
+    }
+    assert_eq!(compile(&pack).exit_code, 0);
+    assert_eq!(compile(&app.project).exit_code, 1);
+}
+
+#[test]
+fn installed_app_sources_join_the_project_graph_without_adopting_pack_scope() {
+    let app = editable_app();
     let root = app.added();
     let args = crate::CheckArgs {
         output: crate::CheckOutputArgs {

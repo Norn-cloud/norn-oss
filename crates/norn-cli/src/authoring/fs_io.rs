@@ -588,7 +588,64 @@ pub(crate) enum PinnedSourceTarget {
     },
 }
 
+pub(super) fn normalized(path: &Path) -> Vec<Component<'_>> {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last(), Some(Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
+            }
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
+                parts.push(component);
+            }
+        }
+    }
+    parts
+}
+
 impl TrustedDir {
+    pub(super) fn project_parent(
+        &self,
+        boundary: Option<&Path>,
+    ) -> Result<Option<(PathBuf, Self)>, String> {
+        let absolute = std::path::absolute(self.display_path())
+            .map_err(|error| format!("{}: {error}", self.display_path().display()))?;
+        let path: PathBuf = normalized(&absolute).into_iter().collect();
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        if boundary.is_some_and(|floor| !parent.starts_with(floor)) {
+            return Ok(None);
+        }
+        let dir = Self::open(parent)?;
+        #[cfg(unix)]
+        {
+            let identity = |current: &Self| {
+                rustix::fs::fstat(current.as_fd())
+                    .map(|stat| (stat.st_dev, stat.st_ino))
+                    .map_err(|error| format!("{}: {error}", current.display_path().display()))
+            };
+            let relative = path
+                .strip_prefix(parent)
+                .map_err(|error| error.to_string())?;
+            if identity(self)? != identity(&dir.open_subdir_rel(relative)?)? {
+                return Err(format!(
+                    "{}: project path changed while checking",
+                    path.display()
+                ));
+            }
+        }
+        Ok(Some((path, dir)))
+    }
+
     #[cfg(unix)]
     pub(crate) const fn from_fd(fd: std::os::fd::OwnedFd, display_path: PathBuf) -> Self {
         Self { fd, display_path }
@@ -1620,7 +1677,9 @@ pub(crate) fn find_norn_app_root_from_dir_with_limit(
         let next_display = current
             .display_path()
             .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
+            .filter(|dir| {
+                !dir.as_os_str().is_empty() && current.display_path().file_name().is_some()
+            })
             .map_or_else(|| current.display_path().join(".."), Path::to_path_buf);
         let next_dir = TrustedDir::from_fd(parent_fd, next_display);
         if check_norn_json_in_dir_unix(next_dir.as_fd(), next_dir.display_path())? {
