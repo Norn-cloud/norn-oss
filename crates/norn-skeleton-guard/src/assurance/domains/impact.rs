@@ -47,10 +47,11 @@ impl Impact {
         scopes: &BTreeMap<String, proofs::Scope>,
     ) {
         for path in changes {
-            if matches!(
-                path.as_str(),
-                CONTRACTS | INTERFACES | "verification/engine/PROMISES.md"
-            ) {
+            if path == "verification/engine/PROMISES.md" {
+                self.all(current, manifest);
+                continue;
+            }
+            if matches!(path.as_str(), CONTRACTS | INTERFACES) {
                 continue;
             }
             let owner = manifest.owner(path);
@@ -266,17 +267,36 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_promised_scope_requires_review_of_every_journey() -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let mut plan = Impact::default();
+        plan.sources(
+            &Names::from(["verification/engine/PROMISES.md".into()]),
+            &contracts,
+            &manifest,
+            &BTreeMap::new(),
+        );
+        assert!(plan.full_review);
+        assert_eq!(plan.reprove_domains.len(), contracts.layers.len());
+        assert_eq!(plan.recheck_links.len(), manifest.links.len());
+        assert_eq!(plan.recompose_features.len(), contracts.features.len());
+        Ok(())
+    }
+
+    #[test]
     fn actual_boundary_changes_recheck_the_two_ends_even_when_law_names_are_unchanged()
     -> Result<(), String> {
         let path = "crates/norn-cell/src/history.rs";
         let before = Some("pub fn read(row: u64) -> u64 { row }");
         assert!(super::private_change(
             path,
-            before,
-            Some("pub fn read(row: u64) -> u64 { row + 1 }")
+            Some("fn helper(row: u64) -> u64 { row }"),
+            Some("fn helper(row: u64) -> u64 { row + 1 }")
         ));
         for changed in [
             None,
+            Some("pub fn read(row: u64) -> u64 { row + 1 }"),
             Some("pub fn read(row: u64) -> Option<u64> { Some(row) }"),
             Some("pub fn"),
         ] {

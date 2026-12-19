@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Item, ItemImpl, Meta, Token, TraitItem, UseTree, Visibility, token};
+use syn::{Item, ItemImpl, Meta, Token, UseTree, Visibility};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Boundary {
@@ -299,26 +299,14 @@ fn externally_linked(attrs: &[syn::Attribute]) -> bool {
         .any(|attribute| external_marker(&attribute.meta))
 }
 
-fn empty_block() -> syn::Block {
-    syn::Block {
-        brace_token: token::Brace::default(),
-        stmts: Vec::new(),
-    }
-}
-
 fn implementation(item: &mut ItemImpl) {
     let trait_impl = item.trait_.is_some();
-    item.items.retain_mut(|member| {
-        if let syn::ImplItem::Fn(method) = member {
-            if trait_impl || externally_visible(&method.vis) {
-                method.block = empty_block();
-                true
-            } else {
-                false
-            }
-        } else {
-            true
-        }
+    item.items.retain(|member| {
+        let syn::ImplItem::Fn(method) = member else {
+            return true;
+        };
+        !crate::production_ast::has_cfg_test(&method.attrs)
+            && (trait_impl || externally_visible(&method.vis) || externally_linked(&method.attrs))
     });
 }
 
@@ -357,12 +345,9 @@ fn normalize(items: &mut Vec<Item>) -> Result<(), String> {
                 }
                 retained.push(item);
             }
-            Item::Fn(function) if externally_visible(&function.vis) => {
-                *function.block = empty_block();
-                retained.push(item);
-            }
-            Item::Fn(function) if externally_linked(&function.attrs) => {
-                *function.block = empty_block();
+            Item::Fn(function)
+                if externally_visible(&function.vis) || externally_linked(&function.attrs) =>
+            {
                 retained.push(item);
             }
             Item::Impl(value) => {
@@ -371,16 +356,7 @@ fn normalize(items: &mut Vec<Item>) -> Result<(), String> {
                     retained.push(item);
                 }
             }
-            Item::Trait(value) if externally_visible(&value.vis) => {
-                for member in &mut value.items {
-                    if let TraitItem::Fn(method) = member
-                        && method.default.is_some()
-                    {
-                        method.default = Some(empty_block());
-                    }
-                }
-                retained.push(item);
-            }
+            Item::Trait(value) if externally_visible(&value.vis) => retained.push(item),
             Item::Const(value) if externally_visible(&value.vis) => retained.push(item),
             Item::Enum(value) if externally_visible(&value.vis) => retained.push(item),
             Item::ExternCrate(value) if externally_visible(&value.vis) => retained.push(item),
@@ -427,12 +403,17 @@ mod tests {
     use super::boundary;
 
     #[test]
-    fn ignores_body_length_comments_and_whitespace() -> Result<(), String> {
-        let first = boundary("pub fn run(value: u8) -> u8 { value } pub fn next() {}")?;
-        let body = boundary(
-            "pub fn run(value: u8) -> u8 { value + 1; value + 2 }\n// moved\npub fn next() { assert!(true); }",
-        )?;
+    fn private_edits_are_local_but_exported_implementations_need_review() -> Result<(), String> {
+        let first = boundary("fn helper() { 1 } pub fn next() { helper(); }")?;
+        let body = boundary("fn helper() { 1 + 2 }\n// moved\npub fn next() { helper(); }")?;
         assert_eq!(first, body);
+        for prefix in ["pub", "pub(crate)", "pub(super)"] {
+            let old = boundary(&format!("{prefix} fn can_read() -> bool {{ false }}"))?;
+            let edit = boundary(&format!("{prefix} fn can_read() -> bool {{ true }}"))?;
+            let reformatted = boundary(&format!("{prefix} fn can_read() -> bool {{\n false\n}}"))?;
+            assert_ne!(old, edit);
+            assert_eq!(old, reformatted);
+        }
         Ok(())
     }
 
@@ -459,9 +440,8 @@ mod tests {
     #[test]
     fn tracks_trait_methods_and_cfg_but_ignores_private_function_body() -> Result<(), String> {
         let first = boundary("fn helper() { 1 } pub trait Read { fn read(&self, n: u8) { } }")?;
-        let body = boundary(
-            "fn helper() { 1 + 2 + 3 } pub trait Read { fn read(&self, n: u8) { panic!() } }",
-        )?;
+        let body =
+            boundary("fn helper() { 1 + 2 + 3 } pub trait Read { fn read(&self, n: u8) { } }")?;
         let method = boundary("fn helper() { 1 } pub trait Read { fn read(&self, n: u16) { } }")?;
         let cfg = boundary(
             "fn helper() { 1 } #[cfg(unix)] pub trait Read { fn read(&self, n: u8) { } }",
@@ -469,6 +449,12 @@ mod tests {
         assert_eq!(first, body);
         assert_ne!(first, method);
         assert_ne!(first, cfg);
+        let default = boundary("pub trait Read { fn read(&self, n: u8) { panic!() } }")?;
+        assert_ne!(first, default);
+        assert_ne!(
+            boundary("impl Read for Row { fn allowed(&self) -> bool { false } }")?,
+            boundary("impl Read for Row { fn allowed(&self) -> bool { true } }")?
+        );
         Ok(())
     }
 
@@ -483,7 +469,7 @@ mod tests {
         let signature = boundary(
             "#[unsafe(no_mangle)] fn exported(value: u16) { let _ = value; } struct Row; impl Row { pub fn read(&self, n: u8) { let _ = n; } fn private(&self) {} }",
         )?;
-        assert_eq!(first, body);
+        assert_ne!(first, body);
         assert_ne!(first, signature);
         let nested = boundary(
             "#[cfg_attr(all(), unsafe(no_mangle))] fn exported(value: u8) { let _ = value; }",
@@ -494,7 +480,7 @@ mod tests {
         let nested_signature = boundary(
             "#[cfg_attr(all(), unsafe(no_mangle))] fn exported(value: u16) { let _ = value; }",
         )?;
-        assert_eq!(nested, nested_body);
+        assert_ne!(nested, nested_body);
         assert_ne!(nested, nested_signature);
         Ok(())
     }
@@ -506,7 +492,7 @@ mod tests {
         let changed =
             boundary("fn helper() { crate::authority::authorize(); } pub fn read() { helper(); }")?;
         let local = boundary(
-            "fn helper() { crate::storage::load(); } pub fn read() { helper(); let n = 1 + 2; }",
+            "fn helper() { crate::storage::load(); let n = 1 + 2; } pub fn read() { helper(); }",
         )?;
         assert_ne!(first, changed);
         assert_eq!(first, local);
