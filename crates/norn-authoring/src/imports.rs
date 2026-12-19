@@ -135,13 +135,22 @@ fn ui_package(specifier: &str) -> bool {
     )
 }
 
-pub fn project_ui_dependency(source: &str) -> Result<Option<String>, &'static str> {
+pub fn project_ui_dependency(
+    file_name: &str,
+    source: &str,
+) -> Result<Option<String>, &'static str> {
     if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
         return Err("project source exceeds the UI scan byte limit");
     }
-    let (dependency, ambiguous) = scan_ui_syntax(source, "/input.ts")?;
+    let syntax = synthetic_virtual_file_name(file_name);
+    let (dependency, ambiguous) = scan_ui_syntax(source, syntax)?;
     if dependency.is_none() && ambiguous {
-        return scan_ui_syntax(source, "/input.tsx").map(|(found, _)| found);
+        let alternative = if syntax == "/input.tsx" {
+            "/input.ts"
+        } else {
+            "/input.tsx"
+        };
+        return scan_ui_syntax(source, alternative).map(|(found, _)| found);
     }
     Ok(dependency)
 }
@@ -420,7 +429,18 @@ mod tests {
             ("const app = <>text</>", Some(JSX_UI_MARKER)),
             ("import { rule } from '@norn/authoring/v2'", None),
         ] {
-            assert_eq!(project_ui_dependency(input).unwrap().as_deref(), expected);
+            assert_eq!(
+                project_ui_dependency("entry.ts", input).unwrap().as_deref(),
+                expected
+            );
+        }
+        for name in ["entry.tsx", "entry.TSX", "entry.jsx"] {
+            assert_eq!(
+                project_ui_dependency(name, "const app = <label>Allowed</label>; // explanation")
+                    .unwrap()
+                    .as_deref(),
+                Some(JSX_UI_MARKER)
+            );
         }
         assert!(!is_ui_dependency("reactish"));
         assert!(!is_ui_dependency("@norn/authoring/v2"));

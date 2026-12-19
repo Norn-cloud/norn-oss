@@ -57,11 +57,11 @@ const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment"
 pub(super) struct Registry {
     pub(super) objects: BTreeMap<String, ObjectDecl>,
     pub(super) base_objects: BTreeMap<String, ObjectDecl>,
-    pub(super) locals: Bindings,
+    pub(super) locals: LocalNames,
 }
 
 #[derive(Default)]
-pub(super) struct Bindings {
+pub(super) struct LocalNames {
     domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
     pub(super) refusals: BTreeMap<String, RefusalDecl>,

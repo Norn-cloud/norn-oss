@@ -341,6 +341,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
         .iter()
         .map(|(name, schema)| (name.0.clone(), schema.to_object_decl()))
         .collect();
+    let collect_schemas = components.len() > 1 || components.iter().any(|c| c.sources.len() > 1);
     let mut pending = Vec::new();
     let mut project_objects = BTreeMap::new();
     for component in components {
@@ -354,7 +355,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
                 }
             };
             let declarations = definitions(&scope, source, &mut diagnostics);
-            if components.len() == 1 {
+            if !collect_schemas {
                 session.lower(
                     &scope,
                     declarations,
@@ -372,7 +373,7 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
             session.lower(&scope, schema, true, &mut diagnostics);
             bodies.push((scope, body));
         }
-        if components.len() > 1 {
+        if collect_schemas {
             project_objects.extend(std::mem::take(&mut session.registry.objects));
             pending.push((std::mem::take(&mut session.registry.locals), bodies));
         }

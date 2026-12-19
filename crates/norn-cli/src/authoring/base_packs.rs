@@ -422,7 +422,7 @@ fn load_pinned_base_pack(
                     boundary_root: scope.boundary_root,
                     sources: crate::authoring::CompileSourceOptions {
                         allow_empty: false,
-                        provenance_root: None,
+                        provenance_root: parent_dir.display_path(),
                     },
                 };
                 let compiled = compile_single_file_pinned(
@@ -463,7 +463,7 @@ fn load_base_directory(
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
-                provenance_root: None,
+                provenance_root: root_dir.display_path(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)?;
@@ -482,7 +482,7 @@ fn load_base_directory(
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
-                provenance_root: None,
+                provenance_root: root_dir.display_path(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, None, &opts, budget)?;

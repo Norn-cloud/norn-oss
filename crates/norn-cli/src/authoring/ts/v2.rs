@@ -181,10 +181,10 @@ pub(super) fn compile(
 ) -> Result<Vec<Value>, AuthoringFailure> {
     let io = |err: norn_authoring::AuthoringError| AuthoringFailure::Io(err.to_string());
     let display = |vpath: &str| {
+        let relative = vpath.trim_start_matches('/');
         source_paths
-            .get(vpath)
-            .map_or_else(|| vpath.trim_start_matches('/'), String::as_str)
-            .to_owned()
+            .get(&format!("/{relative}"))
+            .map_or_else(|| relative.to_owned(), Clone::clone)
     };
     let Some(first) = roots.first() else {
         return Ok(Vec::new());
