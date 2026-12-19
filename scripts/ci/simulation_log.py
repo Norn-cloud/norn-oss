@@ -3,33 +3,67 @@ import re
 import sys
 from pathlib import Path
 
-RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|VOPR_ORIGINAL|VOPR_REDUCED|(?:HEGEL|VOPR|DPOR)_COVERAGE) (\{.*\})\s*$")
+RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|HEGEL_PREFIX|VOPR_ORIGINAL|VOPR_REDUCED|(?:HEGEL|VOPR|DPOR|SQL|BYTE)_COVERAGE) (.*)$")
+HOSTS = {
+    "memory", "disk", "restricted-memory", "restricted-disk", "callback",
+    "disk-fault", "restricted-fault", "callback-fault", "memory-fault", "network", "callback-network",
+}
+PROGRAMS = {"curated": 10, "four-actors": 256, "asymmetric": 1024}
+
+
+def require_heavy(records):
+    domains = [v for k, v in records if k == "DPOR_COVERAGE"]
+    if sorted(v["domain"] for v in domains) != sorted(PROGRAMS) or any(
+        v["counts"]["programs"] != PROGRAMS[v["domain"]]
+        or not 0 < v["counts"]["total_traces"] < v["counts"]["naive"]
+        for v in domains
+    ):
+        raise RuntimeError(f"incomplete DPOR coverage: {domains}")
+    cuts = [v for k, v in records if k == "SQL_COVERAGE"]
+    if sorted(v["journal"] for v in cuts) != ["delete", "wal"] or any(
+        not v["crash"] == v["io"] > 0 for v in cuts
+    ):
+        raise RuntimeError(f"incomplete statement interruption coverage: {cuts}")
+    fuzz = [v for k, v in records if k == "BYTE_COVERAGE"]
+    if len(fuzz) != 1 or not fuzz[0]["steps"] >= fuzz[0]["histories"] >= 2000:
+        raise RuntimeError(f"incomplete byte history coverage: {fuzz}")
 
 
 def capture(directory: Path, suite: str, seed: int) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     records = []
     failures = 0
+    errors = []
     with (directory / f"{suite}.log").open("w") as log:
         log.write(f"HEGEL_SEED={seed}\n")
-        for line in sys.stdin:
+        for number, line in enumerate(sys.stdin, start=1):
             sys.stdout.write(line)
             log.write(line)
             match = RECORD.search(line)
             if match is None:
                 continue
             tag, raw = match.groups()
-            value = json.loads(raw)
-            if tag.endswith("_COVERAGE"):
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError as error:
+                errors.append(f"{tag} line {number}: {error}")
+                continue
+            if not isinstance(value, dict):
+                errors.append(f"{tag} line {number}: expected an object")
+            elif tag.endswith("_COVERAGE"):
                 records.append((tag, value))
+            elif not isinstance(value.get("steps"), list) or not value["steps"]:
+                errors.append(f"{tag} line {number} has no replayable steps")
             else:
                 failures += 1
                 path = directory / f"{suite}-{failures:03}-{tag}.json"
                 path.write_text(raw + "\n")
-                if not value.get("steps"):
-                    raise ValueError(f"{path} has no replayable steps")
-    report = {"seed": seed, "records": records, "traces": failures}
+                if tag == "HEGEL_PREFIX":
+                    errors.append(f"{path} is an executed prefix that did not reproduce the reported failure")
+    report = {"seed": seed, "records": records, "traces": failures, "errors": errors}
     (directory / f"{suite}.json").write_text(json.dumps(report, indent=2) + "\n")
+    if errors:
+        raise ValueError("\n".join(errors))
     if failures:
         raise RuntimeError(f"{failures} replay traces saved in {directory}")
     if suite == "vopr":
@@ -41,12 +75,13 @@ def capture(directory: Path, suite: str, seed: int) -> None:
             raise RuntimeError("expected four VOPR lanes with 500 distinct histories each")
     elif suite in ("heavy", "historical"):
         hosts = [v for k, v in records if k == "HEGEL_COVERAGE"]
-        if len({v["host"] for v in hosts}) < 11 or any(v["cases"] < 2000 for v in hosts):
-            raise RuntimeError("missing Hegel host coverage or incomplete case budget")
+        if sorted(v["host"] for v in hosts) != sorted(HOSTS) or any(
+            not v["transitions"] >= v["cases"] >= 2000 or v["rejected"] != 0 or v["maxDepth"] < 16
+            for v in hosts
+        ):
+            raise RuntimeError("missing Hegel host coverage or incomplete depth or case budget")
         if suite == "heavy":
-            domains = {v["domain"] for k, v in records if k == "DPOR_COVERAGE"}
-            if not {"curated", "four-actors", "asymmetric"} <= domains:
-                raise RuntimeError(f"missing DPOR coverage: {domains}")
+            require_heavy(records)
     else:
         raise ValueError(f"unknown simulation suite {suite}")
 

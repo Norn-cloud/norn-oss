@@ -7,7 +7,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-capture = runpy.run_path(str(Path(__file__).with_name("simulation_log.py")))["capture"]
+script = runpy.run_path(str(Path(__file__).with_name("simulation_log.py")))
+capture = script["capture"]
 
 
 class SimulationLog(unittest.TestCase):
@@ -34,6 +35,32 @@ class SimulationLog(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.replay("heavy", [("HEGEL_TRACE", {"host": "disk", "steps": []})])
 
+    def test_nonreproducing_prefix_is_preserved_separately(self):
+        prefix = {"host": "disk", "steps": ["Clock"]}
+        with self.assertRaisesRegex(ValueError, "executed prefix"):
+            self.replay("heavy", [("HEGEL_PREFIX", prefix)])
+        self.assertEqual(json.loads((self.directory / "heavy-001-HEGEL_PREFIX.json").read_text()), prefix)
+        self.assertFalse(any(self.directory.glob("*-HEGEL_TRACE.json")))
+
+    def test_invalid_records_do_not_discard_later_evidence(self):
+        lines = (
+            'VOPR_ORIGINAL {"truncated":\n'
+            'HEGEL_COVERAGE 42\n'
+            'HEGEL_TRACE {"steps":[]}\n'
+            'VOPR_REDUCED {"seed":0,"full":true,"steps":["Fire"],"require_paths":false}\n'
+            'SQL_COVERAGE {"journal":"wal","crash":17,"io":17}\n'
+            'end of log\n'
+        )
+        with patch("sys.stdin", io.StringIO(lines)), redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+            capture(self.directory, "heavy", 7)
+        self.assertTrue((self.directory / "heavy.log").read_text().endswith(lines))
+        report = json.loads((self.directory / "heavy.json").read_text())
+        self.assertEqual(len(report["errors"]), 3)
+        self.assertEqual(report["traces"], 1)
+        self.assertEqual(report["records"][0][1]["io"], 17)
+        saved = self.directory / "heavy-001-VOPR_REDUCED.json"
+        self.assertEqual(json.loads(saved.read_text())["steps"], ["Fire"])
+
     def test_lane_identity_binds_the_campaign(self):
         def lane(index, seed=100):
             return "VOPR_COVERAGE", {
@@ -47,16 +74,37 @@ class SimulationLog(unittest.TestCase):
                 self.replay("vopr", invalid)
 
     def test_workspace_requires_hosts_and_schedule_domains(self):
-        hosts = [("HEGEL_COVERAGE", {"host": str(i), "cases": 2000}) for i in range(11)]
-        domains = [("DPOR_COVERAGE", {"domain": d}) for d in ("curated", "four-actors", "asymmetric")]
-        self.replay("heavy", hosts + domains)
+        hosts = [
+            ("HEGEL_COVERAGE", {"host": name, "cases": 2000, "transitions": 4000, "rejected": 0, "maxDepth": 22})
+            for name in sorted(script["HOSTS"])
+        ]
+        domains = [
+            ("DPOR_COVERAGE", {"domain": d, "counts": {"programs": n, "total_traces": n, "naive": n * 2}})
+            for d, n in script["PROGRAMS"].items()
+        ]
+        cuts = [("SQL_COVERAGE", {"journal": mode, "crash": 32, "io": 32}) for mode in ("wal", "delete")]
+        fuzz = [("BYTE_COVERAGE", {"histories": 2000, "steps": 4100})]
+        rows = hosts + domains + cuts + fuzz
+        self.replay("heavy", rows)
         self.replay("historical", hosts)
-        for invalid in [hosts[1:] + domains, hosts + domains[1:], hosts[1:] + [hosts[1]] + domains]:
+        for i in range(len(rows)):
+            missing = rows[:i] + rows[i + 1:]
+            for invalid in [missing, missing + [rows[i - 1]], rows + [rows[i]]]:
+                with self.assertRaises(RuntimeError):
+                    self.replay("heavy", invalid)
+        for change in ({"host": "unknown"}, {"cases": 1999}, {"rejected": 1}, {"transitions": 0}, {"maxDepth": 15}):
             with self.assertRaises(RuntimeError):
-                self.replay("heavy", invalid)
-        hosts[-1][1]["cases"] = 1999
-        with self.assertRaises(RuntimeError):
-            self.replay("historical", hosts)
+                self.replay("historical", hosts[1:] + [(hosts[0][0], {**hosts[0][1], **change})])
+        for record, change in (
+            (domains[0][1]["counts"], {"programs": 0}),
+            (domains[1][1]["counts"], {"total_traces": 0}),
+            (cuts[0][1], {"crash": 31}),
+            (cuts[1][1], {"crash": 0, "io": 0}),
+            (fuzz[0][1], {"histories": 1999}),
+            (fuzz[0][1], {"steps": 100}),
+        ):
+            with patch.dict(record, change), self.assertRaises(RuntimeError):
+                self.replay("heavy", rows)
 
 
 if __name__ == "__main__":

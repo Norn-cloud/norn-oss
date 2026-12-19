@@ -192,12 +192,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Run full-workspace high-budget property, Hegel, simulation, DST, and DPOR suites (lib, bin, and integration targets)
+        id: heavy
         if: matrix.suite == 'deep-property-dst'
         run: |
           set -euo pipefail
           bun scripts/ci/test-tiers.ts verify-parity
           bun scripts/ci/rust-nextest.ts all 2>&1 | python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" heavy "$HEGEL_SEED"
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
+        id: vopr
         if: matrix.suite == 'vopr'
         run: |
           set -euo pipefail
@@ -206,12 +208,14 @@ jobs:
             -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)' 2>&1 | \
             python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" vopr "$HEGEL_SEED"
       - name: Kill and reopen SQLite at every commit point
-        if: ${{ !cancelled() && matrix.suite == 'vopr' }}
+        id: recovery
+        if: ${{ !cancelled() && matrix.suite == 'vopr' && steps.vopr.outcome != 'skipped' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/simulation"
           python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"
       - name: Replay both historical host regressions at 2,000 cases each
+        id: historical
         if: matrix.suite == 'hegel-regression'
         env:
           HEGEL_SEED: "7957704884121269101"

@@ -1126,6 +1126,9 @@ const simulationCases = [
   ["cell_host::rollback_and_result_mutants_violate_the_model", "heavy"],
   ["cell_host::hegel_seed_replay_and_shrinking_match_executed_transitions", "heavy"],
   ["vopr::history::byte_histories_refine_durable_state", "heavy"],
+  ["vopr::history::every_transfer_statement_rolls_back_before_retry", "heavy"],
+  ["dpor_cell_interleavings::acyclic::every_three_node_dag_edit_agrees_with_a_topological_order", "heavy"],
+  ["dpor_cell_interleavings::acyclic::inherited_roles_and_new_nodes_match_the_topological_oracle_on_both_hosts", "heavy"],
   ["vopr::planted_faults_are_detected_by_their_own_oracle", "heavy"],
   ["dpor_cell_interleavings::equivalence::dpor_exhaustive_four_actor_multi_key_domain", "heavy"],
   ["dpor_cell_interleavings::equivalence::dpor_exhaustive_asymmetric_multi_step_multi_key_domain", "heavy"],
@@ -1157,40 +1160,66 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
   const job = isRecord(workflow) && isRecord(workflow.jobs) ? workflow.jobs[jobId] : undefined
   if (!isRecord(job) || !Array.isArray(job.steps)) return [`missing simulation job ${jobId}`]
   const errors: string[] = []
+  const nightly = jobId === "deep-property-dst"
   const steps = job.steps.filter(isRecord)
-  const runs = steps.flatMap(step => typeof step.run === "string" && step.if !== false
-    ? [step.run.replaceAll(/\\\s*\n\s*/g, " ").replaceAll(/\s+/g, " ")] : [])
-  const sweep = runs.filter(run => run.includes("-E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'"))
-  if (sweep.length !== 1 || !["set -euo pipefail", "--no-tests fail", "--run-ignored only",
-    "-p norn-cell --test suites", "scripts/ci/simulation_log.py"].every(flag => sweep[0]!.includes(flag))) {
-    errors.push(`${jobId} must select exactly the ignored VOPR sweep and fail on an empty selection`)
+  const check = (id: string, condition: string | undefined, commands: readonly string[]) => {
+    const matches = steps.filter(step => step.id === id)
+    const step = matches[0]
+    const run = typeof step?.run === "string" ? step.run.replaceAll(/\\\n[ \t]*/g, "").trim() : ""
+    if (matches.length !== 1 || !step || step.if !== condition || step["continue-on-error"] ||
+      !run.startsWith("set -euo pipefail\n") || !commands.every(command => run.includes(command)) ||
+      run.includes("|| true") || run.includes("--no-tests pass")) {
+      errors.push(jobId + " needs one active, fail-closed " + id + " step with retained evidence")
+    }
+    return step
   }
-  if (!isRecord(job.env) || String(job.env.HEGEL_TEST_CASES) !== "2000" || job.env.HEGEL_SEED !== "${{ github.run_id }}") {
-    errors.push(`${jobId} needs a per-run seed and 2,000 Hegel cases`)
+  const log = (id: string) => '| python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" ' + id + ' "$HEGEL_SEED"'
+  const nextest = ["cargo nextest --profile ci run --locked --no-tests fail", "--success-output immediate", "-p norn-cell --test suites"]
+  const heavy = check("heavy", nightly ? "matrix.suite == 'deep-property-dst'" : undefined, [
+    "bun scripts/ci/test-tiers.ts verify-parity",
+    "bun scripts/ci/rust-nextest.ts all 2>&1 " + log("heavy"),
+  ])
+  const sweep = check("vopr", nightly ? "matrix.suite == 'vopr'" : "${{ !cancelled() && steps.heavy.outcome != 'skipped' }}", [
+    ...nextest,
+    "--run-ignored only",
+    "-E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)' 2>&1 " + log("vopr"),
+  ])
+  const recovery = check("recovery", nightly
+    ? "${{ !cancelled() && matrix.suite == 'vopr' && steps.vopr.outcome != 'skipped' }}"
+    : "${{ !cancelled() && steps.vopr.outcome != 'skipped' }}", [
+    'python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"',
+  ])
+  if (heavy && sweep && recovery &&
+    !(steps.indexOf(heavy) < steps.indexOf(sweep) && steps.indexOf(sweep) < steps.indexOf(recovery))) {
+    errors.push(jobId + " simulation steps must run in dependency order")
   }
-  if (!runs.some(run => run.includes("python3 -B scripts/ci/crash_recovery.py"))) {
-    errors.push(`${jobId} must kill and reopen SQLite`)
+  if (!isRecord(job.env) || job.env.NORN_TEST_TIER !== "heavy" ||
+    String(job.env.HEGEL_TEST_CASES) !== "2000" || job.env.HEGEL_SEED !== "${{ github.run_id }}") {
+    errors.push(jobId + " needs a per-run seed and 2,000 Hegel cases")
   }
-  if (!runs.some(run => run.includes("bun scripts/ci/rust-nextest.ts all") && run.includes("simulation_log.py"))) {
-    errors.push(`${jobId} must retain heavy coverage and counterexamples`)
-  }
-  if (!steps.some(step => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@") &&
-    typeof step.if === "string" && step.if.includes("always()") && isRecord(step.with) &&
-    step.with.path === "${{ runner.temp }}/simulation" && step.with["if-no-files-found"] === "error")) {
-    errors.push(`${jobId} must upload simulation artifacts on failure`)
-  }
-  if (jobId === "deep-property-dst") {
+  if (nightly) {
     const matrix = isRecord(job.strategy) ? job.strategy.matrix : undefined
     const suites = isRecord(matrix) ? matrix.suite : undefined
     if (!Array.isArray(suites) || !["deep-property-dst", "vopr", "hegel-regression"].every(s => suites.includes(s))) {
       errors.push("nightly must schedule the heavy, VOPR and historical regression jobs")
     }
-    if (!steps.some(step => isRecord(step.env) && step.env.HEGEL_SEED === "7957704884121269101" &&
-      typeof step.run === "string" && step.run.includes("--no-tests fail") &&
-      step.run.includes("sqlite_and_durable_object_hosts_refine_the_cell_model") &&
-      step.run.includes("faulted_hosts_refine_the_cell_model"))) {
-      errors.push("nightly must retain both historical Hegel selectors")
+    const historical = check("historical", "matrix.suite == 'hegel-regression'", [
+      ...nextest,
+      "for test in sqlite_and_durable_object_hosts_refine_the_cell_model faulted_hosts_refine_the_cell_model",
+      '-E "test(=cell_host::$test)" || status=1',
+      'exit "$status"',
+      "} 2>&1 " + log("historical"),
+    ])
+    if (!isRecord(historical?.env) || historical.env.HEGEL_SEED !== "7957704884121269101") {
+      errors.push("nightly must retain the historical Hegel seed")
     }
+  }
+  const upload = steps.find(step => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@") &&
+    step.if === (nightly ? "always() && matrix.suite != 'ts-heavy'" : "always()") && isRecord(step.with) &&
+    step.with.path === "${{ runner.temp }}/simulation" && step.with["if-no-files-found"] === "error")
+  if (!upload || steps.slice(steps.indexOf(upload)).some(step =>
+    typeof step.id === "string" && ["heavy", "vopr", "historical", "recovery"].includes(step.id))) {
+    errors.push(jobId + " must upload simulation artifacts after all campaigns, including on failure")
   }
   return errors
 }

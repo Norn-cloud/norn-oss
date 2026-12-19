@@ -260,23 +260,43 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
   })
 
   test("simulation workflow parity rejects silent passes and missing evidence", async () => {
-    const source = await Bun.file(`${REPO}/.github/workflows/nightly.yml`).text()
-    assert.deepEqual(verifySimulationJob(source, "deep-property-dst"), [])
-    const mutations = [
-      ["--no-tests fail", "--no-tests pass"],
-      ["--run-ignored only", "--run-ignored all"],
-      ["test(/^vopr::vopr_nightly_2000_seed_sweep$/)", "test(/vopr/)"],
-      ["scripts/ci/crash_recovery.py", "missing.py"],
-      ["7957704884121269101", "1"],
-      ["hegel-regression", "disabled"],
-      ["${{ runner.temp }}/simulation", "${{ runner.temp }}/other"],
-    ] as const
-    await Effect.runPromise(checkProperty("every broken selector or artifact step fails parity", mutations, ([before, after]) =>
-      Effect.sync(() => {
-        const errors = verifySimulationJob(source.replace(before, after), "deep-property-dst")
-        assert.ok(errors.length > 0, before)
-      }),
-    ))
+    for (const [file, job] of [["nightly", "deep-property-dst"], ["release", "heavy-verify"]] as const) {
+      const source = await Bun.file(REPO + "/.github/workflows/" + file + ".yml").text()
+      assert.deepEqual(verifySimulationJob(source, job), [])
+      const mutations: [string, string][] = [
+        ["--no-tests fail", "--no-tests pass"],
+        ["--run-ignored only", "--run-ignored all"],
+        ["--success-output immediate", ""],
+        ["test(/^vopr::vopr_nightly_2000_seed_sweep$/)", "test(/vopr/)"],
+        ["scripts/ci/crash_recovery.py", "missing.py"],
+        ["steps.vopr.outcome != 'skipped'", "false"],
+        ["${{ runner.temp }}/simulation", "${{ runner.temp }}/other"],
+        ["id: vopr", "id: vopr\n        continue-on-error: true"],
+        ["set -euo pipefail\n          bun scripts/ci/test-tiers.ts", "set -eu\n          bun scripts/ci/test-tiers.ts"],
+        ['set -euo pipefail\n          mkdir -p "$RUNNER_TEMP/simulation"', 'set -eu\n          mkdir -p "$RUNNER_TEMP/simulation"'],
+      ]
+      if (file === "nightly") {
+        mutations.push(
+          ["7957704884121269101", "1"],
+          ["hegel-regression", "disabled"],
+          ["matrix.suite == 'vopr'", "${{ false }}"],
+          ["matrix.suite != 'ts-heavy'", "matrix.suite != 'vopr'"],
+          ['exit "$status"', "exit 0"],
+          ["set -euo pipefail\n          {\n            status=0", "set -eu\n          {\n            status=0"],
+          ['historical "$HEGEL_SEED"', 'heavy "$HEGEL_SEED"'],
+          ["--no-tests fail --success-output immediate", "--no-tests fail"],
+        )
+      } else {
+        mutations.push(["steps.heavy.outcome != 'skipped'", "false"], ["if: always()", "if: success()"])
+      }
+      await Effect.runPromise(checkProperty("every broken selector or artifact step fails parity", mutations, ([before, after]) =>
+        Effect.sync(() => {
+          assert.ok(source.includes(before), before)
+          const errors = verifySimulationJob(source.replace(before, after), job)
+          assert.ok(errors.length > 0, before)
+        }),
+      ))
+    }
   })
 
   test("package-scoped filters preserve complement parity for shards and arbitrary package subsets", () => {
