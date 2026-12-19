@@ -615,7 +615,7 @@ component App
                               text "Studio apps"
                       row flex=1 min-height=0 background-color=tint
                         if exploring
-                          ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.pin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
+                          ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
@@ -693,9 +693,9 @@ component App
                                   if !studioPages.map(p => p.id).includes(data)
                                     text "This page isn’t available in this workspace." font="type.row"
                                   else if data == "@route.flows"
-                                    Automation(expected=identity.pin, datasets=c.datasets)
+                                    Automation(expected=identity.workspacePin, datasets=c.datasets)
                                   else if data == "@route.connectors"
-                                    Connectors()
+                                    Connectors(expected=identity.workspacePin)
                                   else if inspectingData and (e.name == "studio" or e.params.page == data)
                                     Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
@@ -1440,11 +1440,12 @@ shape ConnectionResult
   removed: bool
 
 component Connectors
+  props
+    expected: string
   state query = ""
   state selected = ""
   state confirming = ""
-  state revision = 0
-  resource hub = connectorCatalog(revision) as shape Gateway else empty()
+  resource hub = connectorCatalog(expected) as shape Gateway else empty()
   resource needs = connectorRequirements(hub.pin, selected) when selected != "" and hub.pin != "" as shape ConnectionRequirement[] else empty()
   mutation change as shape ConnectionResult
   derive url = match change { case some(result) => result.url, case none => "" }
@@ -1460,10 +1461,10 @@ component Connectors
     confirming = ""
   action confirm(id: string)
     confirming = id
-  action refresh
+  action refreshHub
     selected = ""
     confirming = ""
-    revision = revision + 1
+    refresh hub
   action authorize
     openURL(url)
   action request(op: string, name: string, account: string)
@@ -1474,7 +1475,7 @@ component Connectors
     column gap=22
       row align-items="center" gap=14
         text "Connectors" role="heading" aria-level=1 font="type.stat" flex=1
-        button class=PillAction press=refresh disabled=pending(change)
+        button class=PillAction press=refreshHub disabled=pending(change)
           text "Refresh"
       row background-color="surface.well" border-radius=14 padding="0 14px" gap=10 align-items="center"
         image "symbol:search" font-size=16 color="ink.muted" aria-hidden=true
@@ -2162,7 +2163,7 @@ component ObjectSpace
                   text item.label font="type.strong"
                 view flex=1
                 OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-              ObjectBrowser(width=width, initial=item.id, definitions=catalog.items)
+              ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected)
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 column width=(width < 1260 ? 200 : 242) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
@@ -2608,6 +2609,7 @@ component OntologyMap
 
 component ObjectBrowser
   props
+    expected: string
     definitions: ObjectType[]
     width: number
     initial: string
@@ -2617,7 +2619,7 @@ component ObjectBrowser
   state focus = ""
   state fromType = ""
   state cursors: string[] = []
-  resource pages = objects(kind == "" ? initial : kind, pin, after, focus) as shape Collection[] else empty()
+  resource pages = objects(kind == "" ? initial : kind, pin == "" ? expected : pin, after, focus) as shape Collection[] else empty()
   action choose(id: string, scope: string)
     kind = id
     pin = scope

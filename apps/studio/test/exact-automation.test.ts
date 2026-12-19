@@ -11,7 +11,7 @@ const definition = (id: string) => ({ id, kind: "flow", lifecycle: "active", ver
 
 test("automation catalog follows opaque cursors through subsequent pages", async () => {
   const requested: string[] = []
-  const expected = JSON.stringify(["reader", "org_demo"])
+  const expected = pin
   const send = async (path:string) => {
     requested.push(path)
     if (path === "/api/me") return me()
@@ -35,7 +35,7 @@ test("automation catalog follows opaque cursors through subsequent pages", async
 })
 
 test("automation catalog fails closed when the server repeats the active cursor", async () => {
-  const expected = JSON.stringify(["reader", "org_demo"])
+  const expected = pin
   await expect(automationCatalog(async path => {
     if (path === "/api/me") return me()
     const url = new URL(path, "https://studio.test")

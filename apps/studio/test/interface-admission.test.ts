@@ -3,6 +3,9 @@ import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { choice, studioModule, workspaceNavigation, type Applet } from "../exact/navigation.ts"
+import { automationCatalog } from "../exact/automation.ts"
+import { connectors } from "../exact/connectors.ts"
+import { installedObjects } from "../exact/objects.ts"
 import { installedStudio } from "../exact/studio-access.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
@@ -129,6 +132,13 @@ test("installed Studio only advertises successful workspace reads and keeps the 
     if (path !== "/api/me") hosts++
     return Response.json(actor)
   },"stale","Ontology",spaces)).rejects.toThrow("Workspace changed")
+  const changed = async (path:string) => {
+    if (path !== "/api/me") hosts++
+    return Response.json({...actor,sessionBinding:{...actor.sessionBinding,revision:"e".repeat(64)}})
+  }
+  await expect(connectors(changed,pin)).rejects.toThrow("Workspace changed")
+  await expect(automationCatalog(changed,pin,"")).rejects.toThrow("Workspace changed")
+  await expect(installedObjects(changed,"ops.Order",pin)).rejects.toThrow("Workspace changed")
   expect(hosts).toBe(0)
 })
 

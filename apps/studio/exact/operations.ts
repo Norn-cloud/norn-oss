@@ -44,6 +44,10 @@ async function readProfile(send: Send) {
   let data: unknown
   const profile = await signInProfile(async (path,init) => {
     const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
+    if (response.status === 403) {
+      const account = await send(path,init)
+      if (account.ok && (await account.clone().json()).organization === null) return account
+    }
     if (response.ok) data = await response.clone().json()
     return response
   })

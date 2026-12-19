@@ -251,8 +251,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
-  if (name === "connectorCatalog" && args.length === 1)
-    return preview ? {enabled:false,linked:false,scope:"",pin:"",apps:[]} : connectors(send)
+  if (name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
+    return preview ? {enabled:false,linked:false,scope:"",pin:"",apps:[]} : connectors(send,args[0])
   if (!preview && name === "connectorRequirements" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string")
     return requirements(send,args[0],args[1])
   if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
@@ -357,6 +357,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       },
     })
     if (exactHost() !== "web") throw Error("A Studio web session is required")
+    if (!args[1]) throw Error("Missing Studio scope")
     return installedObjects(send, args[0], args[1], after, focus, shell.recordSections).then(page => [colorPage(page)])
   }
   if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
