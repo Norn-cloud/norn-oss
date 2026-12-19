@@ -7,6 +7,7 @@
     "crates/norn-cell/src/marking_evidence.rs",
     "crates/norn-cell/src/search/visibility_core.rs",
     "crates/norn-cert/src/cert_core.rs",
+    "crates/norn-checker/src/decision/frontier_core.rs",
     "crates/norn-checker/src/feature_reachability/rank_core.rs",
     "crates/norn-checker/src/obligations/frame_core.rs",
     "crates/norn-checker/src/obligations/translation_text_core.rs",

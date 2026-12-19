@@ -1,7 +1,9 @@
 version = 1
 
 [proof_inputs]
+simulation = ["verification/assurance/Frontier.lean"]
 checker = [
+  "verification/assurance/RankBridge.lean",
   "verification/assurance/Reachability.lean",
   "verification/assurance/Shortest.lean",
 ]
@@ -43,6 +45,7 @@ commit = [
 
 [owners]
 "crates/norn-api/src" = "delivery"
+"crates/norn-api/src/actions/v2/native/capacity.rs" = "simulation"
 "crates/norn-api/src/authz.rs" = "authority"
 "crates/norn-api/src/policy.rs" = "authority"
 "crates/norn-api/src/principal.rs" = "authority"
@@ -82,6 +85,8 @@ commit = [
 "crates/norn-cell-wasm/src" = "ui"
 "crates/norn-cert/src" = "checker"
 "crates/norn-checker/src" = "checker"
+"crates/norn-checker/src/decision" = "simulation"
+"crates/norn-checker/src/decision.rs" = "simulation"
 "crates/norn-checker/src/engine_release.rs" = "evolution"
 "crates/norn-checker-wasm/src" = "checker"
 "crates/norn-cli/src" = "delivery"

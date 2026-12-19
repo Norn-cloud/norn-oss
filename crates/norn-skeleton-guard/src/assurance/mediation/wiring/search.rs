@@ -138,8 +138,13 @@ impl<'ast> Visit<'ast> for CorpusFilterLoop {
                     .clone()
                     .any(|stmt| stmt_contains_ident(stmt, "candidate"));
                 let insert = later.clone().any(latest_write);
-                let prior_insert = node.body.stmts.iter().take(guard).any(latest_write);
-                self.found |= candidate && insert && !prior_insert;
+                let early_access = node
+                    .body
+                    .stmts
+                    .iter()
+                    .take(guard)
+                    .any(|stmt| stmt_contains_ident(stmt, "latest"));
+                self.found |= candidate && insert && !early_access;
             }
         }
         visit::visit_expr_for_loop(self, node);
@@ -189,10 +194,14 @@ struct CorpusResolution {
 
 impl<'ast> Visit<'ast> for CorpusResolution {
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if node.sig.ident == "build_corpus"
-            && matches!(node.block.stmts.last(), Some(syn::Stmt::Expr(expr, None)) if is_authorized_resolve(expr))
-        {
-            self.found = true;
+        if node.sig.ident == "build_corpus" {
+            self.found |= match node.block.stmts.last() {
+                Some(syn::Stmt::Expr(syn::Expr::Return(result), _)) => {
+                    result.expr.as_deref().is_some_and(is_authorized_resolve)
+                }
+                Some(syn::Stmt::Expr(expr, None)) => is_authorized_resolve(expr),
+                _ => false,
+            };
         }
         visit::visit_item_fn(self, node);
     }
@@ -340,6 +349,9 @@ mod tests {
         assert!(!rejected(
             "fn f() { for entry in &meta.docs { latest.insert(key, old); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
         ));
+        assert!(!rejected(
+            "fn f() { for entry in &meta.docs { let borrowed = &mut latest; borrowed.insert(key, old); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
+        ));
         assert!(rejected(
             "fn f() { for entry in &meta.docs { metrics.insert(key, value); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
         ));
@@ -373,6 +385,26 @@ mod tests {
         let mut flow = CorpusFlow { found: false };
         flow.visit_file(&valid);
         assert!(flow.found);
+        for (tail, expected) in [
+            (
+                "return AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query);",
+                true,
+            ),
+            (
+                "return AuthorizedCorpus::resolve(&metas, &filters, tombstones, query, visibility);",
+                false,
+            ),
+            (
+                "AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query); return fallback;",
+                false,
+            ),
+        ] {
+            let mut explicit = CorpusResolution { found: false };
+            explicit.visit_file(&parsed(&format!(
+                "fn build_corpus() -> AuthorizedCorpus {{ {tail} }}"
+            )));
+            assert_eq!(explicit.found, expected);
+        }
         let swapped = parsed(
             "fn build_corpus() -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, query, visibility) } fn query_hybrid() { let corpus = build_corpus(&segments, &filters, tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); }",
         );

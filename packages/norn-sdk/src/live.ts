@@ -149,7 +149,7 @@ export class LiveClient {
   }
 
   close(): void {
-    this.#generation += 1
+    this.#generation += 1n
     this.#pending = false
     this.#failures = 0
     this.#authRetries = 0

@@ -12,6 +12,7 @@ POLICY = ROOT / "crates/norn-checker/src/proof_policy.json"
 FLAGS = ["--crate-type=lib", "--edition=2024", "--no-cheating", "--num-threads", "1",
          "-Zcrate-attr=verus::untrusted"]
 CHECKER = "crates/norn-cert/src/cert_core.rs"
+FRONTIER = "crates/norn-checker/src/decision/frontier_core.rs"
 RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
@@ -34,6 +35,10 @@ CONTROLS = [
      "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
     ("accept-unrooted-rank", "feature-completeness", RANK, "validate_target",
      "Some(rank) => rank > 0 && has_predecessor", "Some(rank) => rank > 0"),
+    ("ignore-path-coverage", "execution-refinement", FRONTIER, "dominates",
+     "&& candidate.covered_paths >= other.covered_paths", "&& true"),
+    ("discard-efficient-plan", "feature-completeness", FRONTIER, "is_nondominated",
+     "\n    true", "\n    false"),
     ("consume-twice", "execution-refinement", CLAIMS, "decide",
      "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
      "KeyState::Consumed) => {\n            Ok(version)"),

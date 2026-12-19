@@ -2,9 +2,11 @@ import Composition
 import Domains
 import StorageLink
 import VersionScan
-import Shortest
+import RankBridge
+import Counterexamples
 import CashProof
 import Booking
+import Frontier
 import Subscription
 import Delivery
 
@@ -30,6 +32,47 @@ example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
     cert.rank y = k ∧ ∀ n a b, initial a → terminal b → PathLength step n a b → k ≤ n :=
   returned_terminal_witness_is_shortest cert bounds start finish path minimum
 
+example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
+    (a : RankAnalysis Nat states initial terminal step) (y : Nat) :
+    a.rank y ≠ none ↔ ∃ x, initial x ∧ Relation.TransGen step x y :=
+  a.positive_is_path y
+
+example (states initial terminal : Nat → Prop) (step : Nat → Nat → Prop)
+    (a : RankAnalysis Nat states initial terminal step) (y : Nat)
+    (finish : terminal y) (member : a.rank y ≠ none)
+    (minimum : ∀ t, terminal t → a.positive t → a.distance y ≤ a.distance t) :
+    ∃ x, initial x ∧ PathLength step (a.distance y) x y ∧
+      ∀ n u v, initial u → terminal v → PathLength step n u v → a.distance y ≤ n :=
+  a.terminal_rank_gives_shortest_witness y finish member minimum
+
+end
+
+section
+open Norn.Assurance.Counterexamples
+example : ¬ admissionFault.AdmissionSoundness := malformed_admission_breaks_soundness
+example : ¬ executionFault.ExecutionRefinement := lost_write_breaks_execution_refinement
+example : ¬ privacyFault.ObserverNoninterference := balance_disclosure_breaks_noninterference
+example : ¬ featureFault.FeatureCompleteness := missing_client_breaks_feature_completeness
+example : ¬ progressFault.AcceptedProgress := lost_delivery_breaks_fair_progress
+end
+
+section
+open Norn.Assurance.Capacity
+
+example (submitted : List Objective) (chosen : Objective) :
+    chosen ∈ frontier submitted ↔
+      chosen ∈ submitted ∧ ∀ other, other ∈ submitted → ¬ dominates other chosen :=
+  mem_frontier_iff submitted chosen
+
+example (submitted : List Objective) (lost : Objective)
+    (h : lost ∈ submitted) (drop : lost ∉ frontier submitted) :
+    ∃ winner, winner ∈ frontier submitted ∧ dominates winner lost :=
+  excluded_has_returned_dominator submitted lost h drop
+
+example (submitted : List Objective) (first : Objective) (i : Nat)
+    (h : first ∈ submitted) (tied : {first with index := i} ∈ submitted) :
+    first ∈ frontier submitted ↔ {first with index := i} ∈ frontier submitted :=
+  tied_scores_preserve_membership submitted first i h tied
 end
 
 section
@@ -213,6 +256,15 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Persistence.stale_handoff_is_refused
 #print axioms Norn.Assurance.Persistence.authorized_publication_then_revocation
 #print axioms Norn.Assurance.Persistence.dropping_marking_check_changes_result
+#print axioms Norn.Assurance.Capacity.coverage_bounded_by_total
+#print axioms Norn.Assurance.Capacity.dominates_irrefl
+#print axioms Norn.Assurance.Capacity.dominates_trans
+#print axioms Norn.Assurance.Capacity.dominates_decreases_potential
+#print axioms Norn.Assurance.Capacity.mem_frontier_iff
+#print axioms Norn.Assurance.Capacity.tied_scores_preserve_membership
+#print axioms Norn.Assurance.Capacity.frontier_cover
+#print axioms Norn.Assurance.Capacity.returned_is_nondominated
+#print axioms Norn.Assurance.Capacity.excluded_has_returned_dominator
 #print axioms Norn.Assurance.Probes.prepend_equal_probe
 #print axioms Norn.Assurance.Probes.version_scan_exact_cost
 #print axioms Norn.Assurance.Probes.unqueried_response_is_irrelevant
@@ -233,6 +285,19 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Graph.unreachable_is_exact_complement
 #print axioms Norn.Assurance.Graph.path_length_bounds_rank
 #print axioms Norn.Assurance.Graph.returned_terminal_witness_is_shortest
+#print axioms Norn.Assurance.Graph.RankAnalysis.ranked_edge
+#print axioms Norn.Assurance.Graph.RankAnalysis.initial_edge
+#print axioms Norn.Assurance.Graph.RankAnalysis.positive_edge
+#print axioms Norn.Assurance.Graph.RankAnalysis.ranked_predecessor
+#print axioms Norn.Assurance.Graph.RankAnalysis.positive_is_path
+#print axioms Norn.Assurance.Graph.RankAnalysis.no_terminal_path_is_exact
+#print axioms Norn.Assurance.Graph.RankAnalysis.positive_has_path_of_rank
+#print axioms Norn.Assurance.Graph.RankAnalysis.terminal_rank_gives_shortest_witness
+#print axioms Norn.Assurance.Counterexamples.malformed_admission_breaks_soundness
+#print axioms Norn.Assurance.Counterexamples.lost_write_breaks_execution_refinement
+#print axioms Norn.Assurance.Counterexamples.balance_disclosure_breaks_noninterference
+#print axioms Norn.Assurance.Counterexamples.missing_client_breaks_feature_completeness
+#print axioms Norn.Assurance.Counterexamples.lost_delivery_breaks_fair_progress
 #print axioms Norn.Assurance.Cash.absent_grant_fails_closed
 #print axioms Norn.Assurance.Cash.unmodified_treasury_refuses_release
 #print axioms Norn.Assurance.Cash.band_correct

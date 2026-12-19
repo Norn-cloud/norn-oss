@@ -106,9 +106,9 @@ gap = "Role-specific interaction, rendering, local storage and offline reconcili
 [layers.simulation]
 requires = ["execution"]
 laws = ["branch-isolation", "pinned-replay", "proposal-revalidation", "objective-recomputation", "optimality-certificate"]
-sources = ["crates/norn-mc/src/model.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
-units = []
-gap = "External models, forecast fidelity, arbitrary solver claims and merge safety"
+sources = ["crates/norn-checker/src/decision.rs", "crates/norn-api/src/actions/v2/native/capacity.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-ir/src/v2/decision.rs", "crates/norn-mc/src/model.rs", "crates/norn-mc/src/liveness.rs", "crates/norn-cell/src/compute.rs", "crates/norn-cell/src/fork_evidence.rs", "crates/norn-cell/src/function_receipt.rs", "crates/norn-kernel/src/connector_function.rs"]
+units = ["crates/norn-checker/src/decision/frontier_core.rs"]
+gap = "Feasibility and score construction, forecast fidelity, arbitrary solver claims, application and merge safety"
 
 [layers.evolution]
 requires = []
@@ -236,7 +236,7 @@ forbid = "Duplicate consumption, stale authority, partial effects, or unapproved
 profiles = ["cell", "hosted"]
 layers = ["delivery", "external", "derived"]
 entries = [
-  "POST /v2/actions/{actionId}/capability CellAuthz Reads", "POST /v2/actions/{actionId}/apply-capacity CellAuthz Commits",
+  "POST /v2/actions/{actionId}/capability CellAuthz Reads",
   "POST /v2/actions/{actionId}/accept-review CellAuthz Commits", "POST /v2/actions/{actionId}/review CellAuthz Reads",
   "POST /v2/actions/{actionId}/preflight CellAuthz Reads", "POST /v2/actions/{actionId}/definitions CellAuthz Reads",
   "POST /v2/actions/{actionId}/snapshot CellAuthz Reads", "POST /v2/actions/{actionId} CellAuthz Commits",
@@ -258,7 +258,25 @@ success = "Return a decision or view result computed only from the authorized pr
 forbid = "Hidden rows or fields affecting results, counts, errors, or pagination"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
-entries = ["GET /v1/views/{viewId} CellAuthz Reads", "POST /v1/views/{viewId}/decision CellAuthz Reads"]
+entries = ["GET /v1/views/{viewId} CellAuthz Reads"]
+
+[features.capacity-plan]
+role = "Authorized planner"
+when = "An admitted view and an authorized observation window support the submitted capacity goal"
+success = "Return all and only nondominated feasible alternatives for the submitted goal, or the applicable blocker"
+forbid = "Leaking a protected observation, erasing a tied alternative or claiming a global optimum"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "authority", "simulation"]
+entries = ["POST /v1/views/{viewId}/decision CellAuthz Reads"]
+
+[features.capacity-application]
+role = "Authorized actor applying a capacity proposal"
+when = "A live host accepts the same goal, action binding, input and selected alternative at the certified snapshot"
+success = "Commit the authorized first action once or recover its original receipt"
+forbid = "Committing a stale decision, a dominated choice, a different input or duplicate effects"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "external", "derived", "simulation"]
+entries = ["POST /v2/actions/{actionId}/apply-capacity CellAuthz Commits"]
 
 [features.labels]
 role = "Authorized tenant reader"

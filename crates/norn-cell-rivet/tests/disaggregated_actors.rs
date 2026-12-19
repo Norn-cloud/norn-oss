@@ -1056,6 +1056,7 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
 }
 
 async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     use serde_json::json;
     let path = request.uri().path().to_owned();
     if path == "/metadata" {
@@ -1076,9 +1077,17 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
     );
     if let Some((_, id)) = path.split_once("/v1/objects/doc.Note/") {
         let id = norn_api::runtime::percent_decode_path(id).unwrap();
+        let token = request.headers()["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let claims: serde_json::Value =
+            serde_json::from_slice(&B64.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
+        let role = claims["norn"]["role"].as_str().unwrap();
         return axum::Json(
             json!({"objectType":"doc.Note","id":id,"scope":"org_acme/prod",
-            "version":if id=="stale"{2}else{1},"withheld":id=="secret","withheldProperties":[],
+            "version":if id=="stale"{2}else{1},"withheld":id=="secret" || role=="member","withheldProperties":[],
             "values":{"title":"alpha","body":"ledger","status":"active"}}),
         );
     }
@@ -1180,13 +1189,16 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             expected
         );
     }
-    assert_governed_search(&headers).await?;
+    assert_governed_search(&headers, &issue).await?;
     let outcome = assert_cell_push_fencing(client, headers).await;
     server.abort();
     outcome
 }
 
-async fn assert_governed_search(headers: &HeaderMap) -> Result<()> {
+async fn assert_governed_search(
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
+) -> Result<()> {
     let docs = ["inv:01", "stale", "secret", "mismatch"]
         .into_iter()
         .enumerate()
@@ -1211,9 +1223,27 @@ async fn assert_governed_search(headers: &HeaderMap) -> Result<()> {
         top_k: 5,
         include_snippets: true,
     };
-    let result = search.governed_query(&query, headers).await?;
+    let mut authorized = headers.clone();
+    authorized.insert("authorization", issue("viewer").parse()?);
+    let result = search.governed_query(&query, &authorized).await?;
     assert_eq!(result.total_hits, 1);
+    assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
+    assert!(
+        result.hits[0]
+            .snippet
+            .as_ref()
+            .is_some_and(|snippet| !snippet.is_empty())
+    );
+
+    let mut role_changed = authorized.clone();
+    role_changed.insert("authorization", issue("member").parse()?);
+    let revoked = search.governed_query(&query, &role_changed).await?;
+    assert_eq!(revoked.total_hits, 0);
+    assert_eq!(revoked.hits.len(), 0);
+    let restored = search.governed_query(&query, &authorized).await?;
+    assert_eq!(restored, result);
+
     assert!(matches!(
         search
             .governed_query(
@@ -1222,7 +1252,7 @@ async fn assert_governed_search(headers: &HeaderMap) -> Result<()> {
                     vector: Some(vec![1.0]),
                     ..query
                 },
-                headers
+                &authorized
             )
             .await,
         Err(norn_cell::search::SearchError::PinMismatch(_))

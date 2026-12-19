@@ -63,6 +63,7 @@ pub(super) struct Network {
     domains: BTreeMap<String, Domain>,
     pub(super) links: BTreeMap<String, Link>,
     pub(super) feature_links: BTreeMap<String, Names>,
+    feature_evidence_sha256: Digests,
     pub(super) impact: Option<impact::Impact>,
 }
 
@@ -339,6 +340,7 @@ impl Network {
                 ("Changed public boundaries", &plan.boundary_changes),
                 ("Reprove domains", &plan.reprove_domains),
                 ("Check handoffs", &plan.recheck_links),
+                ("Refresh feature evidence", &plan.refresh_feature_evidence),
                 ("Recompose features", &plan.recompose_features),
             ] {
                 writeln!(out, "{action} ({}) {}", names.len(), display(names))?;
@@ -366,10 +368,34 @@ impl Network {
             .collect::<Result<Vec<_>, _>>()?;
         let links = links(manifest, &semantics)?;
         let domains = keys(root, contracts, scopes, paths, &links)?;
+        let mut feature_evidence_sha256 = Digests::new();
+        for (id, feature) in &contracts.features {
+            let closure = contracts.closure(feature)?;
+            let inputs: BTreeMap<_, _> = domains
+                .iter()
+                .filter(|(name, _)| closure.contains(*name))
+                .map(|(name, domain)| {
+                    (
+                        name,
+                        (&domain.implementation_sha256, &domain.contract_sha256),
+                    )
+                })
+                .collect();
+            let profiles: BTreeMap<_, _> = contracts
+                .profiles
+                .iter()
+                .filter(|(name, _)| feature.profiles.contains(*name))
+                .collect();
+            feature_evidence_sha256.insert(
+                id.clone(),
+                fingerprint(&(id, feature, profiles, &contracts.observers, inputs))?,
+            );
+        }
         Ok(Self {
             domains,
             links,
             feature_links,
+            feature_evidence_sha256,
             impact,
         })
     }

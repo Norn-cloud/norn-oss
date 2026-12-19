@@ -334,7 +334,28 @@ impl<'ast> Visit<'ast> for LatestAuthorizedGrant {
     }
 }
 
+fn binds_disclosed_record(file: &syn::File) -> bool {
+    let Some(block) = body(file, "read_object") else {
+        return false;
+    };
+    let expected = syn::parse_str::<syn::Expr>(
+        "Ok((row.object_type == ty && row.id == id && row.scope == scope.key() && row.version.is_some() && !row.withheld && row.withheld_properties.is_empty() && row.masked.is_empty()).then_some(row))",
+    );
+    expected.is_ok_and(|expected| {
+        matches!(block.stmts.last(), Some(syn::Stmt::Expr(actual, None)) if *actual == expected)
+    })
+}
+
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    let access = parse(root, "crates/norn-cell-rivet/src/access.rs")?;
+    if !binds_disclosed_record(&access) {
+        fail(
+            findings,
+            "actor authorized record",
+            "a governed search row must match its requested identity, scope and version and contain no withheld or masked fields",
+        );
+    }
+
     let actor = parse(root, "crates/norn-cell-rivet/src/search_actor.rs")?;
     let governed = body(&actor, "governed_query");
     let mut grants = LatestAuthorizedGrant { found: false };
@@ -363,9 +384,32 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 mod tests {
     use super::super::parsed;
     use super::{
-        LatestAuthorizedGrant, LatestVisibilityCalls, Visit, body,
+        LatestAuthorizedGrant, LatestVisibilityCalls, Visit, binds_disclosed_record, body,
         query_vector_refusal_precedes_manifest,
     };
+
+    #[test]
+    fn governed_reads_require_the_exact_unmasked_record() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        let accepts = |text: &str| binds_disclosed_record(&parsed(text));
+        assert!(accepts(source));
+        for (old, new) in [
+            ("row.object_type == ty", "row.object_type != ty"),
+            ("row.id == id", "row.id != id"),
+            ("row.scope == scope.key()", "row.scope != scope.key()"),
+            ("row.version.is_some()", "row.version.is_none()"),
+            ("!row.withheld", "row.withheld"),
+            ("row.withheld_properties.is_empty()", "true"),
+            ("row.masked.is_empty()", "true"),
+        ] {
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "the mutation site must exist");
+            assert!(!accepts(&mutant), "accepted row disclosure fault: {old}");
+        }
+        let substituted = source.replace("row.id == id", "row.id == other");
+        assert_ne!(source, substituted);
+        assert!(!accepts(&substituted));
+    }
 
     #[test]
     fn actor_grant_must_follow_current_row_and_index_agreement() {

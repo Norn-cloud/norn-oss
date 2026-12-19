@@ -26,13 +26,15 @@ fn path_name(path: &syn::Path) -> String {
 fn relevant_path(path: &syn::Path) -> bool {
     path.segments.first().is_some_and(|segment| {
         let first = segment.ident.to_string();
-        first == "crate" || first == "super" || first.starts_with("norn_")
+        matches!(first.as_str(), "crate" | "self" | "super") || first.starts_with("norn_")
     })
 }
 
 fn relevant_name(path: &str) -> bool {
     path == "crate"
         || path.starts_with("crate::")
+        || path == "self"
+        || path.starts_with("self::")
         || path == "super"
         || path.starts_with("super::")
         || path.starts_with("norn_")
@@ -98,6 +100,7 @@ impl<'ast> Visit<'ast> for Imports {
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         if !crate::production_ast::has_cfg_test(&item.attrs)
             && (relevant_path_prefix(&item.tree, "crate")
+                || relevant_path_prefix(&item.tree, "self")
                 || relevant_path_prefix(&item.tree, "super")
                 || relevant_path_prefix(&item.tree, "norn_"))
         {
@@ -388,7 +391,8 @@ fn normalize(items: &mut Vec<Item>) -> Result<(), String> {
 }
 
 pub(super) fn boundary(source: &str) -> Result<Boundary, String> {
-    let mut file = syn::parse_file(source).map_err(|error| error.to_string())?;
+    let mut file = crate::assurance::production::production_source(source)
+        .map_err(|error| error.to_string())?;
     let mut dependencies = FunctionDependencies::default();
     dependencies.visit_file(&file);
     normalize(&mut file.items)?;
@@ -496,6 +500,29 @@ mod tests {
         )?;
         assert_ne!(first, changed);
         assert_eq!(first, local);
+        Ok(())
+    }
+
+    #[test]
+    fn private_relative_paths_and_nested_test_items_have_distinct_impact() -> Result<(), String> {
+        for helper in ["self::DOMAIN::read();", "use self::DOMAIN as d; d::read();"] {
+            let source = format!("fn helper() {{ {helper} }}");
+            assert_ne!(
+                boundary(&source.replace("DOMAIN", "storage"))?,
+                boundary(&source.replace("DOMAIN", "authority"))?
+            );
+        }
+        for item in [
+            "fn shadow() { crate::DOMAIN::read(); }",
+            "mod m { fn test() { crate::DOMAIN::read(); } }",
+            "crate::DOMAIN::read();",
+        ] {
+            let source = format!("fn helper() {{ #[cfg(test)] {item} }}");
+            assert_eq!(
+                boundary(&source.replace("DOMAIN", "storage"))?,
+                boundary(&source.replace("DOMAIN", "authority"))?
+            );
+        }
         Ok(())
     }
 

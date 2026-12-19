@@ -51,10 +51,12 @@ def manifest(sources, version):
 def check_locality(sources, version, modules):
     cases = {
         "Booking": {"Booking", "Audit"},
+        "Frontier": {"Frontier", "Audit"},
         "StorageLink": {"StorageLink", "Delivery", "Audit"},
         "Probes": {"Probes", "VersionScanSource", "VersionScan", "Audit"},
         "Subscription": {"Subscription", "Delivery", "Audit"},
-        "Reachability": {"Reachability", "Shortest", "Audit"},
+        "Reachability": {"Reachability", "Shortest", "RankBridge", "Audit"},
+        "CashProof": {"CashProof", "Counterexamples", "Audit"},
     }
     for edited, expected in cases.items():
         updated = manifest({**sources, edited: sources[edited] + b"\n"}, version)

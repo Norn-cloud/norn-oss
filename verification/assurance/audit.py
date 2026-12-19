@@ -14,9 +14,10 @@ def lean_code(text):
     depth = 0
     while pos < len(text):
         if text.startswith("/-", pos):
+            if depth == 0:
+                code.append(" ")
             depth += 1
             pos += 2
-            code.append(" ")
         elif depth and text.startswith("-/", pos):
             depth -= 1
             pos += 2
@@ -53,6 +54,13 @@ targets = {
     "feature-completeness": ("feature_completeness", "FeatureCompleteness"),
     "progress": ("accepted_progress", "AcceptedProgress"),
 }
+challenges = {
+    "admission-soundness": ("admissionFault", "malformed_admission_breaks_soundness"),
+    "execution-refinement": ("executionFault", "lost_write_breaks_execution_refinement"),
+    "information-flow": ("privacyFault", "balance_disclosure_breaks_noninterference"),
+    "feature-completeness": ("featureFault", "missing_client_breaks_feature_completeness"),
+    "progress": ("progressFault", "lost_delivery_breaks_fair_progress"),
+}
 if policy["minimum"] != "unbounded-composition" or {k: v["theorem"] for k, v in policy["laws"].items()} != {k: v[0] for k, v in targets.items()}:
     raise SystemExit("proof policy and required goals disagree")
 
@@ -66,6 +74,10 @@ for theorem, goal in [*targets.values(), ("compose_engine", "Guarantees")]:
     line = f"example (m : Engine) : {rules} m → m.{goal} := {theorem}"
     if expected.splitlines().count(line) != 1:
         raise SystemExit("missing independent type check for " + theorem)
+for law, (variant, negative) in challenges.items():
+    expected_goal = f"example : ¬ {variant}.{targets[law][1]} := {negative}"
+    if expected.splitlines().count(expected_goal) != 1:
+        raise SystemExit("missing negative goal for " + law)
 swapped = pathlib.Path(build_path).with_name("Swapped.lean")
 substitutions = ["import Composition", "open Norn.Assurance"]
 goals = list(targets.values())
@@ -145,7 +157,8 @@ result = {
     "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
     "source_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
     "implementation_correspondence": "unknown",
-    "required_laws": {k: {"theorem": v[0], "goal": v[1], "rejected_substitution": True} for k, v in targets.items()},
+    "required_laws": {k: {"theorem": v[0], "goal": v[1], "rejected_substitution": True,
+                           "counterexample": challenges[k][1]} for k, v in targets.items()},
     "artifact_set_file_sha256": pathlib.Path(build_path).with_name("input.sha256").read_text(),
     "missing_declarations": missing,
     "unexpected_axioms": unexpected,

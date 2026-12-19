@@ -16,6 +16,10 @@
 
 **When a domain changes.** A new storage layout must still return classification evidence for the same object, scope and version on every read. Review the [handoffs](interfaces.toml) if that promise changes. Each implementation must fulfill its part before another domain can rely on it. A private reservation proof belongs to commit. A proof about storage and delivery after revocation belongs to both the storage-to-authority and authority-to-delivery handoffs. The [binding list](interfaces.toml) determines which domains must be rechecked.
 
+**Try to break each promise.** The [five faulty engines](../assurance/Counterexamples.lean) admit a malformed program, acknowledge a lost write, reveal a protected balance comparison, remove all client actions or drop delivery under a fair schedule. Each one must be proved to violate the corresponding public promise. Replacing a promise with an always-true condition would make its counterexample impossible to prove.
+
 **Check the allowed leak.** The treasury fixture has no band release grant. A [test-only policy](../assurance/treasury-release.json) and matching actor grant let a cashier learn the variance band. An exact match discloses the expected balance to anyone who knows the submitted count. A refusal for a major difference also reveals a comparison. Decide whether those disclosures are acceptable before granting this in an application.
+
+**Ask what is optimal.** The capacity planner compares feasible submitted alternatives on cost, changes, uncovered demand, worst shortfall and path coverage. Equally good options keep their distinct indices. An omitted plan could beat every submitted one. Probe optimality assumes independent responses. Two paths to the same stable key can make a second probe redundant.
 
 **Current scope.** The model depends on explicit step rules. A passing model proof still leaves those rules to be established for the shipped implementation. The implementation controls exercise particular decisions. Whole-engine correspondence remains open.

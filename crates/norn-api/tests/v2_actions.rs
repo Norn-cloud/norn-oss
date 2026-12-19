@@ -943,9 +943,35 @@ mod confidential_outcome {
         .unwrap();
         let visible_values = visible.values.as_ref().unwrap();
         assert_amount(&visible_values["counted"], "950.00");
-        assert_amount(&visible_values["variance"], "-50.00");
+        assert_eq!(visible_values["variance"].as_str(), Some("•••"));
         assert_eq!(visible_values["band"].as_str(), Some("minor"));
-        assert!(!visible.masked.contains_key("variance"));
+        assert!(
+            visible
+                .masked
+                .get("variance")
+                .is_some_and(|mask| mask.revealable)
+        );
+
+        let revealed = with_actor(Some(&supervisor), || {
+            norn_api::privacy::reveal(
+                &host,
+                &query,
+                Some("supervisor"),
+                ("treasury.CashCount", "count-1"),
+                &norn_api::privacy::NornRevealRequest {
+                    property: "variance".into(),
+                    purpose: Some("review completed cash count".into()),
+                    idempotency_key: "supervisor-variance".into(),
+                },
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        assert_amount(&revealed.value, "-50.00");
+        assert_eq!(revealed.receipt.actor, "supervisor");
+        assert_eq!(revealed.receipt.property, "variance");
+        assert_eq!(revealed.receipt.markings, ["treasury.blind_count"]);
+        assert!(revealed.receipt.commit_seq > 0);
 
         let outsider = LocalActor::new("outsider", vec!["outsider".into()]);
         let refused = with_actor(Some(&outsider), || {

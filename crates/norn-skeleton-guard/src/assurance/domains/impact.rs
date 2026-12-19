@@ -19,12 +19,77 @@ fn private_change(path: &str, before: Option<&str>, after: Option<&str>) -> bool
     matches!((surface::boundary(before), surface::boundary(after)), (Ok(old), Ok(new)) if old == new)
 }
 
+fn lean_contract(source: &str) -> Option<String> {
+    if source.contains('\r')
+        || source.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("--")
+                || trimmed.contains("/-")
+                || trimmed.contains("-/")
+                || trimmed.starts_with("macro ")
+                || trimmed.starts_with("macro_rules ")
+                || trimmed.starts_with("syntax ")
+                || trimmed.starts_with("elab ")
+        })
+    {
+        return None;
+    }
+    let mut lines = source.split_terminator('\n').peekable();
+    let mut result = Vec::new();
+    let mut stripped = false;
+    while let Some(mut line) = lines.next() {
+        result.push(line);
+        if !line.starts_with("theorem ") {
+            continue;
+        }
+        while !line.trim_end().ends_with(":= by") {
+            let Some(continuation) = lines.next_if(|next| next.starts_with(' ')) else {
+                break;
+            };
+            result.push(continuation);
+            line = continuation;
+        }
+        if !line.trim_end().ends_with(":= by") {
+            continue;
+        }
+        let mut body = false;
+        while let Some(tactic) = lines.next_if(|next| next.is_empty() || next.starts_with("  ")) {
+            body |= !tactic.is_empty();
+        }
+        if !body
+            || lines
+                .peek()
+                .is_some_and(|next| next.starts_with([' ', '\t']))
+        {
+            return None;
+        }
+        result.push("  <proof-body>");
+        stripped = true;
+    }
+    stripped.then(|| {
+        let mut normalized = result.join("\n");
+        if source.ends_with('\n') {
+            normalized.push('\n');
+        }
+        normalized
+    })
+}
+
+fn private_lean_change(before: Option<&str>, after: Option<&str>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    before != after
+        && matches!((lean_contract(before), lean_contract(after)), (Some(old), Some(new)) if old == new)
+}
+
 #[derive(Serialize, Default)]
 pub(in crate::assurance) struct Impact {
     pub(in crate::assurance) base: String,
     pub(in crate::assurance) boundary_changes: Names,
     pub(in crate::assurance) reprove_domains: Names,
     pub(in crate::assurance) recheck_links: Names,
+    pub(in crate::assurance) refresh_feature_evidence: Names,
     pub(in crate::assurance) recompose_features: Names,
     pub(in crate::assurance) outside_ownership: Names,
     pub(in crate::assurance) full_review: bool,
@@ -35,6 +100,8 @@ impl Impact {
         self.full_review = true;
         self.reprove_domains.extend(current.layers.keys().cloned());
         self.recheck_links.extend(manifest.links.keys().cloned());
+        self.refresh_feature_evidence
+            .extend(current.features.keys().cloned());
         self.recompose_features
             .extend(current.features.keys().cloned());
     }
@@ -132,13 +199,60 @@ impl Impact {
                 self.boundary(path, owner, current)?;
             }
         }
+        for path in changes {
+            if Path::new(path).extension().is_none_or(|ext| ext != "lean") {
+                continue;
+            }
+            let owners: Names = old
+                .proof_inputs
+                .iter()
+                .chain(&current.proof_inputs)
+                .filter(|(_, paths)| paths.contains(path))
+                .map(|(owner, _)| owner.clone())
+                .collect();
+            if owners.is_empty() {
+                continue;
+            }
+            let binding_changed = owners
+                .iter()
+                .any(|owner| old.proof_inputs.get(owner) != current.proof_inputs.get(owner));
+            let private = !binding_changed
+                && private_lean_change(
+                    base_blob(root, &self.base, path)?.as_deref(),
+                    std::fs::read_to_string(root.join(path)).ok().as_deref(),
+                );
+            if private {
+                continue;
+            }
+            for owner in owners {
+                if current.links.contains_key(&owner) || old.links.contains_key(&owner) {
+                    if let Ok((provider, consumer)) = super::endpoints(&owner) {
+                        self.boundary(path, provider, current)?;
+                        self.boundary(path, consumer, current)?;
+                    }
+                } else {
+                    self.boundary(path, &owner, current)?;
+                }
+            }
+        }
         Ok(())
     }
 
     fn ownership(&mut self, old: &Manifest, current: &Manifest) -> Result<(), String> {
-        for (prefix, owner) in old.owners.iter().chain(&current.owners) {
+        let prefixes: Names = old
+            .owners
+            .keys()
+            .chain(current.owners.keys())
+            .cloned()
+            .collect();
+        for prefix in &prefixes {
             if old.owners.get(prefix) != current.owners.get(prefix) {
-                self.boundary(prefix, owner, current)?;
+                for owner in [old.owner(prefix), current.owner(prefix)]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.boundary(prefix, owner, current)?;
+                }
             }
         }
         Ok(())
@@ -239,6 +353,9 @@ impl Impact {
             if changed || touches_link || !public.is_disjoint(&closure) {
                 self.recompose_features.insert(id.clone());
             }
+            if self.recompose_features.contains(id) || !self.reprove_domains.is_disjoint(&closure) {
+                self.refresh_feature_evidence.insert(id.clone());
+            }
         }
         if fingerprint(&(&old.profiles, &old.observers, &old.mediation))?
             != fingerprint(&(&current.profiles, &current.observers, &current.mediation))?
@@ -302,6 +419,8 @@ mod tests {
         plan.contracts(&contracts, &contracts, &manifest)?;
         assert_eq!(plan.reprove_domains, Names::from(["durable".into()]));
         assert!(plan.recheck_links.is_empty() && plan.recompose_features.is_empty());
+        assert!(plan.refresh_feature_evidence.contains("action"));
+        assert!(!plan.refresh_feature_evidence.contains("health"));
         assert!(!plan.full_review);
         plan.sources(
             &Names::from(["crates/norn-cell/src2/backend.rs".into()]),
@@ -351,8 +470,11 @@ mod tests {
             &domain,
             &BTreeMap::new(),
         );
+        plan.contracts(&contracts, &contracts, &domain)?;
         assert_eq!(plan.reprove_domains, Names::from(["commit".into()]));
-        assert!(plan.recheck_links.is_empty());
+        assert!(plan.recheck_links.is_empty() && plan.recompose_features.is_empty());
+        assert!(plan.refresh_feature_evidence.contains("action"));
+        assert!(!plan.refresh_feature_evidence.contains("health"));
         assert!(!plan.full_review);
 
         let mut unknown = Manifest::parse(INTERFACES)?;
@@ -378,6 +500,23 @@ mod tests {
         assert!(plan.recheck_links.contains("durable->authority"));
         assert!(plan.reprove_domains.contains("durable"));
         assert!(plan.reprove_domains.contains("authority"));
+        Ok(())
+    }
+
+    #[test]
+    fn adding_and_removing_a_file_override_rechecks_both_effective_domains() -> Result<(), String> {
+        let inherited = Manifest::parse(INTERFACES)?;
+        let mut assigned = Manifest::parse(INTERFACES)?;
+        let path = "crates/norn-cell/src/history.rs";
+        assigned.owners.insert(path.into(), "authority".into());
+        for (before, after) in [(&inherited, &assigned), (&assigned, &inherited)] {
+            let mut plan = Impact::default();
+            plan.ownership(before, after)?;
+            assert_eq!(plan.boundary_changes, Names::from([path.into()]));
+            assert!(plan.recheck_links.contains("commit->durable"));
+            assert!(plan.recheck_links.contains("authority->delivery"));
+            assert!(!plan.recheck_links.contains("source->checker"));
+        }
         Ok(())
     }
 
@@ -494,6 +633,65 @@ mod tests {
         assert!(!plan.full_review);
         assert_eq!(plan.outside_ownership, Names::new());
         assert!(manifest.links.contains_key("source->checker"));
+        Ok(())
+    }
+
+    #[test]
+    fn lean_proof_body_changes_stay_local_but_statement_and_definition_changes_do_not() {
+        let before = "theorem local : 1 = 1 := by\n  rfl\n\ndef helper : Nat := 1\n";
+        let proof = "theorem local : 1 = 1 := by\n  decide\n\ndef helper : Nat := 1\n";
+        let statement = "theorem local : 0 = 1 := by\n  rfl\n\ndef helper : Nat := 1\n";
+        let definition = "theorem local : 1 = 1 := by\n  rfl\n\ndef helper : Nat := 2\n";
+        assert!(super::private_lean_change(Some(before), Some(proof)));
+        assert!(!super::private_lean_change(Some(before), Some(statement)));
+        assert!(!super::private_lean_change(Some(before), Some(definition)));
+        assert!(!super::private_lean_change(Some(before), None));
+        assert!(!super::private_lean_change(
+            Some(before),
+            Some("-- review\ntheorem local : 1 = 1 := by\n  rfl\n\ndef helper : Nat := 1\n")
+        ));
+        assert!(!super::private_lean_change(
+            Some(before),
+            Some(
+                r#"theorem local : 1 = 1 := by
+  rfl
+
+macro "doit" : command => `(theorem ok : True := by trivial)
+
+def helper : Nat := 1
+"#
+            )
+        ));
+        let preserved = "theorem fact : True := trivial\n\ntheorem other\n    : True :=\n  trivial\n\ntheorem local : 1 = 1 := by\n  rfl\n\ndef helper : Nat := 1\n";
+        let preserved_proof = "theorem fact : True := trivial\n\ntheorem other\n    : True :=\n  trivial\n\ntheorem local : 1 = 1 := by\n  decide\n\ndef helper : Nat := 1\n";
+        assert!(super::private_lean_change(
+            Some(preserved),
+            Some(preserved_proof)
+        ));
+    }
+
+    #[test]
+    fn changed_lean_contract_rechecks_only_its_assigned_adjacent_links() -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let mut plan = Impact::default();
+        let path = "verification/assurance/StorageLink.lean";
+        for (id, inputs) in &manifest.proof_inputs {
+            if inputs.contains(path) {
+                for owner in id.split("->") {
+                    plan.boundary(path, owner, &manifest)?;
+                }
+            }
+        }
+        plan.contracts(&contracts, &contracts, &manifest)?;
+        assert!(
+            plan.boundary_changes
+                .contains("verification/assurance/StorageLink.lean")
+        );
+        assert!(plan.recheck_links.contains("durable->authority"));
+        assert!(plan.recheck_links.contains("authority->delivery"));
+        assert!(!plan.recheck_links.contains("source->checker"));
+        assert!(!plan.full_review);
         Ok(())
     }
 }

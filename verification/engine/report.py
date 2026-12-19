@@ -102,22 +102,47 @@ def check_network(review, layers, interfaces):
         public = [name, sorted(layer["laws"]), sorted(layer["requires"]), incident]
         require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units]),
                                   "contract_sha256": fingerprint(public)}, f"stale domain keys at {name}")
+    spec = review["contracts"]
+    keys = {}
+    for name, feature in spec["features"].items():
+        profiles = {key: spec["profiles"][key] for key in feature["profiles"]}
+        inputs = {domain: [domains[domain]["implementation_sha256"], domains[domain]["contract_sha256"]]
+                  for domain in impact.feature_domains(feature, layers)}
+        keys[name] = fingerprint([name, feature, profiles, spec["observers"], inputs])
+    require(network["feature_evidence_sha256"] == keys, "feature evidence bound to wrong domain or contract")
     return network
 
 
 def check_locality(contracts, interfaces, features):
     cases = {
         "Booking": ({"commit"}, set()),
+        "Frontier": ({"simulation"}, set()),
         "Shortest": ({"checker"}, set()),
         "StorageLink": ({"durable", "authority", "delivery"}, {"durable->authority", "authority->delivery"}),
         "Subscription": ({"authority", "delivery"}, {"authority->delivery"}),
     }
     for module, (domains, links) in cases.items():
-        touched = {f"verification/assurance/{module}.lean"}
-        impacted = impact.incremental({"boundary_changes": []}, contracts, interfaces, contracts,
-                                      interfaces, set(), features, touched)
+        path = f"verification/assurance/{module}.lean"
+        source = (ROOT / path).read_text()
+        body, changes = re.subn(r"(?m)(^theorem [^\n]+(?:\n [^\n]*)*? := by\n)", r"\1  skip\n", source, count=1)
+        require(changes == 1, f"{module}: missing locality fixture")
+        def edited(after, public):
+            plan = {"boundary_changes": [path] if public else [], "base": "fixture"}
+            return impact.incremental(plan, contracts, interfaces, contracts, interfaces, set(), features, {path},
+                                      lambda _base, _path: (source, after))
         affected = {feature for feature, edges in features.items() if links.intersection(edges)}
-        require(impacted == (domains, links, affected), f"{module}: incorrect proof impact")
+        private = edited(body, False)
+        require(private == (domains, links, affected), f"{module}: incorrect private proof impact")
+        if module == "Booking":
+            refreshed = impact.refresh_features(contracts, private[0], private[2])
+            require("action" in refreshed and "health" not in refreshed and not private[2],
+                    "private commit proof must refresh dependent evidence without changing feature proofs")
+        weakened = source.replace("theorem ", "theorem replaced_", 1)
+        reject(lambda: edited(weakened, False), f"{module}: declaration treated as private")
+        adjacent = {edge for edge in interfaces["links"] if domains.intersection(edge.split("->"))}
+        endpoints = {endpoint for edge in adjacent for endpoint in edge.split("->")}
+        dependent = {feature for feature, edges in features.items() if adjacent.intersection(edges)}
+        require(edited(weakened, True) == (endpoints, adjacent, dependent), f"{module}: missed public change")
 
 
 def check_journeys(engine):
@@ -171,6 +196,7 @@ def check_units(binding, scopes, reports):
 
 def check_lean(lean, policy):
     require(lean["status"] == "passed" and lean["implementation_correspondence"] == "unknown"
+            and lean["axiom_parser_fixtures"] == "passed" and not lean["errors"] and not lean["warnings"]
             and not lean["proof_holes"] and not lean["unexpected_axioms"]
             and not lean["missing_declarations"] and not lean["custom_axiom_declarations"], "unsafe model replay")
     require(lean["required_laws"].keys() == policy["laws"].keys()
@@ -200,12 +226,26 @@ def check_lean(lean, policy):
     require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
             lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
             "stale version scan or omitted control")
+    challenges = {
+        "admission-soundness": ("AdmissionSoundness", "malformed_admission_breaks_soundness"),
+        "execution-refinement": ("ExecutionRefinement", "lost_write_breaks_execution_refinement"),
+        "information-flow": ("ObserverNoninterference", "balance_disclosure_breaks_noninterference"),
+        "feature-completeness": ("FeatureCompleteness", "missing_client_breaks_feature_completeness"),
+        "progress": ("AcceptedProgress", "lost_delivery_breaks_fair_progress"),
+    }
     for law, definition in policy["laws"].items():
         checked = lean["required_laws"][law]
+        goal, fault = challenges[law]
+        counterexample = "Norn.Assurance.Counterexamples." + fault
+        require(checked["goal"] == goal and checked["counterexample"] == fault
+                and counterexample in lean["checked_declarations"] and counterexample in lean["dependencies"],
+                f"missing counterexample to {law}")
         target = "Norn.Assurance." + definition["theorem"]
         require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
                 and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
     for declaration in (
+        "Capacity.mem_frontier_iff", "Capacity.tied_scores_preserve_membership",
+        "Capacity.frontier_cover", "Capacity.returned_is_nondominated", "Capacity.excluded_has_returned_dominator",
         "Booking.resolution_conserves_initial_hold", "Booking.run_within_capacity",
         "Booking.partial_post_stays_pending", "Booking.partial_void_stays_pending",
         "Booking.terminal_stays_terminal", "Booking.terminal_step_unchanged", "Booking.expiry_finishes_fair_run", "Booking.nonvacuous_fair_expiry",
@@ -220,6 +260,8 @@ def check_lean(lean, policy):
         "Persistence.fresh_authority_remains_available_after_revocation",
         "Graph.terminal_verdict_iff_nonempty_path", "Graph.negative_verdict_iff_no_nonempty_path",
         "Graph.unreachable_is_exact_complement", "Graph.returned_terminal_witness_is_shortest",
+        "Graph.RankAnalysis.positive_is_path", "Graph.RankAnalysis.no_terminal_path_is_exact",
+        "Graph.RankAnalysis.positive_has_path_of_rank", "Graph.RankAnalysis.terminal_rank_gives_shortest_witness",
         "Subscription.every_history_isolated", "Subscription.availability_after_any_history",
         "Subscription.reauthorization_after_revocation_is_fresh",
         "Subscription.reauthorization_after_disconnect_is_fresh",
@@ -275,6 +317,10 @@ def combine(folder, revision, base, expected):
     reject(lambda: impact.check_impact({**network, "impact": None}, contracts, interfaces, base),
            "omitted impact analysis")
     plan = network["impact"]
+    stale = dict(network["feature_evidence_sha256"])
+    stale["action"] = stale["health"]
+    reject(lambda: check_network({**engine["review"], "network": {**network, "feature_evidence_sha256": stale}},
+                                 layers, interfaces), "feature evidence from the wrong implementation")
     changed = list(plan["recheck_links"])
     changed = changed[1:] if changed else [next(iter(network["links"]))]
     bad_plan = {**network, "impact": {**plan, "recheck_links": changed}}
@@ -304,6 +350,9 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
     reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
            "omitted cost control")
+    for name in policy["laws"]:
+        tampered = {**lean["required_laws"], name: {**lean["required_laws"][name], "counterexample": "unrelated"}}
+        reject(lambda: check_lean({**lean, "required_laws": tampered}, policy), f"substituted fault for {name}")
     reject(lambda: check_lean({**lean, "modules": {}}, policy), "missing proof dependencies")
     reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
     reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
@@ -320,13 +369,28 @@ def combine(folder, revision, base, expected):
         "format": "norn/assurance-replay@1", "binding": engine["binding"], "inputs_sha256": digests,
         "proof_minimum": policy["minimum"], "claims": claims, "units": units,
         "domain_impact": network["impact"],
+        "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"],
+        "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "checked_contract_composition": controls["handoff"],
         "declared_lifecycle": {
             "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
             "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],
+            "incoming_rank_model": "checked-proof",
+            "assumption": "incoming lists contain all and only declared edges, initial sources contribute zero",
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
+        },
+        "declared_capacity_frontier": {
+            "membership": units["crates/norn-checker/src/decision/frontier_core.rs"],
+            "scope": "scored feasible entries only, at most 256 alternatives in a submitted goal",
+            "lower_is_better": ["cost", "changes", "uncovered", "worst_shortfall"],
+            "higher_is_better": ["covered_paths"],
+            "tie_policy": "keep every nondominated index",
+            "model_ties_and_returned_dominator_for_each_excluded_entry": "checked-proof",
+            "model_scope": "arbitrary lists of scored alternatives, natural-number coordinates",
+            "binding": "structural",
+            "score_correspondence": "unknown", "global_optimum": "unknown", "application": "unknown",
         },
         "accepted_reservation": {
             "conservation_and_fair_expiry_in_model": "checked-proof",
