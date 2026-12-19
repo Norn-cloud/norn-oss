@@ -166,7 +166,7 @@ bun -e '
         const live = "https://studio.example.invalid"
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
         writeFileSync(tmp, app.split(live).join(origin))
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts") {
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts"))
       } else {
         copyFileSync(source, tmp)
@@ -207,7 +207,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract app.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts installed-views.ts objects.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then

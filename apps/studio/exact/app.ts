@@ -3,6 +3,7 @@ import { overview as defaultOverview, shell, explorer, hostBindings, limits, sam
 import { signIn, signInProfile } from "./dashboard.ts"
 import { choice, workspaceNavigation } from "./navigation.ts"
 import { assertHostBinding } from "./bindings.ts"
+import { installedViews } from "./installed-views.ts"
 import { openDrawer, purchasingRead, scopedPath } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
@@ -304,6 +305,9 @@ export function answer(name: string, args: readonly unknown[]) {
     return installedObjects(send, args[0], args[1], after, focus, shell.recordSections).then(page => [colorPage(page)])
   }
   if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
+  if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
+      typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
+    return installedViews(send, args[0], args[1], args[2])
   if (name === "saved" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string") {
     if (exactHost() !== "web") throw Error("A Studio web session is required")
     return savedDashboard(send, args[0], args[1])
