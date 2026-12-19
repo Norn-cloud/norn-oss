@@ -82,10 +82,26 @@ pub fn classify_law_honesty_with_evidence(
     proofs: &BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
 ) -> Vec<LawReceiptEntry> {
     let mut entries = Vec::new();
+    let laws = crate::v2_ext::v2_laws(artifacts);
+    let mut law_counts = BTreeMap::<(String, String), usize>::new();
+    let mut artifact_digests = BTreeMap::new();
+    if !proofs.is_empty() {
+        let mut relevant_artifacts = BTreeSet::new();
+        for law in &laws {
+            let law_key = (law.artifact_id.clone(), law.law_id.clone());
+            if proofs.contains_key(&law_key) {
+                let count = law_counts.entry(law_key).or_default();
+                *count = count.saturating_add(1);
+                relevant_artifacts.insert(law.artifact_id.clone());
+            }
+        }
+        artifact_digests =
+            crate::grades::exact_unique_artifact_digests(artifacts, &relevant_artifacts);
+    }
     let mut checked = v2_commit_checked(artifacts);
-    for law in crate::v2_ext::v2_laws(artifacts) {
+    for law in laws {
         let checked = checked.remove(&(law.artifact_id.clone(), law.law_id.clone()));
-        let (enforcement, mut proof, reason) = match (law.refusal, checked) {
+        let (enforcement, proof, reason) = match (law.refusal, checked) {
             (Some(refusal), _) => (
                 LawEnforcementStatus::DeclaredOnly,
                 LawProofStatus::Unknown,
@@ -103,13 +119,19 @@ pub fn classify_law_honesty_with_evidence(
             ),
         };
         let mut evidence_digest = None;
+        let law_key = (law.artifact_id.clone(), law.law_id.clone());
+        let exact_digest = artifact_digests
+            .get(&law.artifact_id)
+            .and_then(Option::as_deref);
         if proof != LawProofStatus::Unknown
-            && let Some((recorded_proof, digest)) =
-                proofs.get(&(law.artifact_id.clone(), law.law_id.clone()))
-            && digest.as_deref().is_some_and(crate::grades::valid_digest)
+            && law_counts.get(&law_key) == Some(&1)
+            && let Some(exact_digest) = exact_digest
+            && let Some((LawProofStatus::Structural, Some(digest))) = proofs.get(&law_key)
+            && crate::grades::valid_digest(digest)
+            && digest.strip_prefix("sha256:").unwrap_or(digest)
+                == exact_digest.strip_prefix("sha256:").unwrap_or(exact_digest)
         {
-            proof = *recorded_proof;
-            evidence_digest.clone_from(digest);
+            evidence_digest = Some(digest.clone());
         }
         entries.push(LawReceiptEntry {
             artifact_id: law.artifact_id,
@@ -143,4 +165,116 @@ pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(Str
         }
     }
     checked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LawProofStatus, classify_law_honesty_with_evidence};
+    use norn_ir::ArtifactEnvelope;
+    use std::collections::BTreeMap;
+
+    fn fixture() -> (Vec<ArtifactEnvelope>, String, String, String) {
+        let artifacts: Vec<ArtifactEnvelope> =
+            serde_json::from_str(include_str!("../tests/fixtures/v2/treasury.json")).unwrap();
+        let law = crate::v2_ext::v2_laws(&artifacts)
+            .into_iter()
+            .find(|law| law.refusal.is_none())
+            .unwrap();
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact.artifact_id == law.artifact_id)
+            .unwrap();
+        let digest = crate::obligations::exact_artifact_digest(artifact).unwrap();
+        (artifacts, law.artifact_id, law.law_id, digest)
+    }
+
+    #[test]
+    fn only_exact_unique_structural_evidence_is_attached() {
+        let (artifacts, artifact_id, law_id, digest) = fixture();
+        let proofs = BTreeMap::from([(
+            (artifact_id.clone(), law_id.clone()),
+            (LawProofStatus::Structural, Some(digest.clone())),
+        )]);
+        let receipt = classify_law_honesty_with_evidence(&artifacts, &proofs)
+            .into_iter()
+            .find(|entry| entry.artifact_id == artifact_id && entry.law_id == law_id)
+            .unwrap();
+        assert_eq!(receipt.proof, LawProofStatus::Structural);
+        assert_eq!(receipt.evidence_digest.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            receipt.to_json_value()["proof"],
+            serde_json::json!("structural")
+        );
+        assert_eq!(
+            receipt.to_json_value()["evidenceDigest"],
+            serde_json::json!(digest)
+        );
+    }
+
+    #[test]
+    fn stale_or_fabricated_checked_proofs_cannot_be_promoted() {
+        let (artifacts, artifact_id, law_id, digest) = fixture();
+        for supplied_digest in [
+            Some(format!("sha256:{}", "0".repeat(64))),
+            Some(digest),
+            Some(format!("sha256:{}", "f".repeat(64))),
+            None,
+        ] {
+            let proofs = BTreeMap::from([(
+                (artifact_id.clone(), law_id.clone()),
+                (LawProofStatus::CheckedProof, supplied_digest),
+            )]);
+            let receipt = classify_law_honesty_with_evidence(&artifacts, &proofs)
+                .into_iter()
+                .find(|entry| entry.artifact_id == artifact_id && entry.law_id == law_id)
+                .unwrap();
+            assert_eq!(receipt.proof, LawProofStatus::Structural);
+            assert_eq!(receipt.evidence_digest, None);
+            assert_ne!(receipt.to_json_value()["proof"], "checked-proof");
+        }
+    }
+
+    #[test]
+    fn stale_structural_digest_is_not_attached() {
+        let (artifacts, artifact_id, law_id, _) = fixture();
+        let proofs = BTreeMap::from([(
+            (artifact_id.clone(), law_id.clone()),
+            (
+                LawProofStatus::Structural,
+                Some(format!("sha256:{}", "0".repeat(64))),
+            ),
+        )]);
+        let receipt = classify_law_honesty_with_evidence(&artifacts, &proofs)
+            .into_iter()
+            .find(|entry| entry.artifact_id == artifact_id && entry.law_id == law_id)
+            .unwrap();
+        assert_eq!(receipt.proof, LawProofStatus::Structural);
+        assert_eq!(receipt.evidence_digest, None);
+    }
+
+    #[test]
+    fn duplicate_artifact_cannot_receive_evidence_credit() {
+        let (mut artifacts, artifact_id, law_id, digest) = fixture();
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact.artifact_id == artifact_id)
+            .unwrap()
+            .clone();
+        artifacts.push(artifact);
+        let proofs = BTreeMap::from([(
+            (artifact_id.clone(), law_id.clone()),
+            (LawProofStatus::Structural, Some(digest)),
+        )]);
+        let receipts: Vec<_> = classify_law_honesty_with_evidence(&artifacts, &proofs)
+            .into_iter()
+            .filter(|entry| entry.artifact_id == artifact_id && entry.law_id == law_id)
+            .collect();
+        assert_eq!(receipts.len(), 2);
+        assert!(receipts.iter().all(|entry| entry.evidence_digest.is_none()));
+        assert!(
+            receipts
+                .iter()
+                .all(|entry| entry.proof != LawProofStatus::CheckedProof)
+        );
+    }
 }

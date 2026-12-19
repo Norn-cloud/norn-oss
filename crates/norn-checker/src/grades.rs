@@ -119,6 +119,23 @@ pub(crate) fn valid_digest(digest: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub(crate) fn exact_unique_artifact_digests(
+    artifacts: &[ArtifactEnvelope],
+    relevant: &BTreeSet<String>,
+) -> BTreeMap<String, Option<String>> {
+    let mut digests = BTreeMap::new();
+    for artifact in artifacts
+        .iter()
+        .filter(|artifact| relevant.contains(&artifact.artifact_id))
+    {
+        digests
+            .entry(artifact.artifact_id.clone())
+            .and_modify(|digest| *digest = None)
+            .or_insert_with(|| crate::obligations::exact_artifact_digest(artifact).ok());
+    }
+    digests
+}
+
 fn declared_laws(artifacts: &[ArtifactEnvelope]) -> BTreeMap<(String, String), bool> {
     let mut laws = BTreeMap::new();
     for law in crate::v2_ext::v2_laws(artifacts) {
@@ -176,20 +193,13 @@ pub fn grade_rules_with_solver(
     }
     let relevant = candidates
         .keys()
-        .map(|(id, _)| *id)
+        .map(|(id, _)| (*id).to_owned())
         .collect::<BTreeSet<_>>();
-    let mut digests = BTreeMap::new();
-    if derive {
-        for artifact in artifacts
-            .iter()
-            .filter(|a| relevant.contains(a.artifact_id.as_str()))
-        {
-            digests
-                .entry(artifact.artifact_id.as_str())
-                .and_modify(|digest| *digest = None)
-                .or_insert_with(|| crate::obligations::exact_artifact_digest(artifact).ok());
-        }
-    }
+    let digests = if derive {
+        exact_unique_artifact_digests(artifacts, &relevant)
+    } else {
+        BTreeMap::new()
+    };
     let grades = declared_laws(artifacts)
         .into_iter()
         .map(|((artifact_id, member), admitted)| {
