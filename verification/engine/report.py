@@ -384,6 +384,10 @@ def check_controls(controls, units):
     require(set(BRIDGES) == {"grid", "search"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
     require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
+    disclosure = units["crates/norn-api/src/privacy/row_visibility.rs"]
+    require("disclose" in disclosure["executable_contracts"]
+            and "public_rows_are_exactly_the_permitted_history" in disclosure["theorem_statements"],
+            "unbound disclosure transition or history theorem")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)
@@ -496,6 +500,14 @@ def combine(folder, revision, base, expected):
         "model_modules": lean["modules"], "generated_clients": clients,
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "checked_contract_composition": controls["handoffs"],
+        "row_disclosure": {
+            "decision_contract": units["crates/norn-api/src/privacy/row_visibility.rs"],
+            "history_theorem": "public_rows_are_exactly_the_permitted_history",
+            "scope": "ordered sequences of authority, quarantine, identity, value and optional classification inputs",
+            "withheld": ["object type", "object ID", "scope"],
+            "open": ["mapping from SQL rows", "iterator behavior", "field masking", "wire encoding", "timing"],
+            "whole_journey": "unknown",
+        },
         "declared_lifecycle": {
             "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
             "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],

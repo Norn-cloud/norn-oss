@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 mod indexed_grid;
 mod snapshot;
 
@@ -19,7 +21,7 @@ use crate::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page,
         },
-        row_visibility::{Grant, Presentation, compose, decide, grant},
+        row_visibility::{Disclosure, Grant, compose, disclose, grant},
     },
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -253,24 +255,22 @@ pub fn get_object_page<E: SqlEngine>(
         let visible = grid_visibility_cached(host, access, &actor, batch, &mut visibility_cache);
         let checked = held_marked_disclosed(host, access, &actor, visible, &mut snapshot)?;
         for observed in checked.rows {
-            let (row, markings) = match observed {
+            let (identity, values, markings) = match observed {
                 ObservedRow::Quarantined => {
                     quarantine_count = quarantine_count.saturating_add(1);
                     continue;
                 }
-                ObservedRow::Listed { markings: None, .. } => continue,
-                ObservedRow::Listed {
-                    row,
-                    markings: Some(marks),
-                } => (row, marks),
+                ObservedRow::Withheld(_) => continue,
+                ObservedRow::Projected(identity, values, markings) => (identity, values, markings),
             };
-            let last_seen = row.id.clone();
+            let last_seen = identity.id.clone();
             records.push(project_object(
                 host,
                 &actor,
                 &checked.catalog,
+                identity,
+                values,
                 &markings,
-                row,
             ));
             if records.len() == limit {
                 return Ok(project_object_page(
@@ -322,14 +322,12 @@ pub fn get_object<E: SqlEngine>(
 ) -> Result<DisclosedObject, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
-    let ObservedRow::Listed {
-        row,
-        markings: Some(markings),
-    } = observed
-    else {
+    let ObservedRow::Projected(identity, values, markings) = observed else {
         return Err(not_found());
     };
-    Ok(project_object(host, &actor, &catalog, &markings, row))
+    Ok(project_object(
+        host, &actor, &catalog, identity, values, &markings,
+    ))
 }
 
 pub const MAX_QUERY_SCAN: usize = 10_000;
@@ -364,13 +362,30 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
-pub(crate) enum ObservedRow {
-    Quarantined,
-    Listed {
-        row: ObjectRecord,
-        markings: Option<std::collections::BTreeMap<String, Vec<String>>>,
-    },
+pub(crate) struct RowIdentity {
+    pub(crate) object_type: String,
+    pub(crate) id: String,
+    pub(crate) scope: String,
 }
+
+pub(crate) struct RowValues {
+    pub(crate) version: u64,
+    pub(crate) values: BTreeMap<String, norn_ir::RuntimeValue>,
+}
+
+impl RowIdentity {
+    pub(crate) fn with_values(self, data: RowValues) -> ObjectRecord {
+        ObjectRecord {
+            object_type: self.object_type,
+            id: self.id,
+            scope: self.scope,
+            version: data.version,
+            values: data.values,
+        }
+    }
+}
+
+pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, BTreeMap<String, Vec<String>>>;
 
 pub(crate) struct RowDisclosures {
     pub(crate) rows: Vec<ObservedRow>,
@@ -407,22 +422,24 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
             .zip(held)
             .zip(markings)
             .zip(disclosed)
-            .filter_map(|((((values, mut row), held), marks), occurrence)| {
-                match decide(grant(occurrence, values), marks.is_some(), held) {
-                    Presentation::Omit => None,
-                    Presentation::CountQuarantine => Some(ObservedRow::Quarantined),
-                    Presentation::Withhold => {
-                        row.values.clear();
-                        Some(ObservedRow::Listed {
-                            row,
-                            markings: None,
-                        })
-                    }
-                    Presentation::Project => Some(ObservedRow::Listed {
-                        row,
-                        markings: marks,
-                    }),
-                }
+            .filter_map(|((((values, row), held), marks), occurrence)| {
+                let norn_cell::ObjectRecord {
+                    object_type,
+                    id,
+                    scope,
+                    version,
+                    values: row_values,
+                } = row;
+                let identity = RowIdentity {
+                    object_type,
+                    id,
+                    scope,
+                };
+                let row_values = RowValues {
+                    version,
+                    values: row_values,
+                };
+                disclose(grant(occurrence, values), held, identity, row_values, marks)
             })
             .collect();
         Ok(RowDisclosures { rows, catalog })
@@ -579,10 +596,11 @@ fn scan_listed_where<E: SqlEngine>(
                         scan.quarantined = scan.quarantined.saturating_add(1);
                     }
                 }
-                ObservedRow::Listed { row, markings } => {
-                    let listed =
-                        project_listed_row(host, actor, &checked.catalog, markings.as_ref(), row);
-                    if object_query::matches(filter, listed.comparable_values()) {
+                ObservedRow::Withheld(_) | ObservedRow::Projected(..) => {
+                    if let Some(listed) =
+                        project_listed_row(host, actor, &checked.catalog, observed)
+                        && object_query::matches(filter, listed.comparable_values())
+                    {
                         scan.listed.push(listed);
                     }
                 }
@@ -772,10 +790,9 @@ pub fn get_queried_object<E: SqlEngine>(
 ) -> Result<DisclosedQueriedObject, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
-    let ObservedRow::Listed { row, markings } = observed else {
-        return Err(not_found());
-    };
-    Ok(project_listed_row(host, &actor, &catalog, markings.as_ref(), row).to_queried())
+    project_listed_row(host, &actor, &catalog, observed)
+        .map(|listed| listed.to_queried())
+        .ok_or_else(not_found)
 }
 
 pub(crate) fn observed_object<E: SqlEngine>(

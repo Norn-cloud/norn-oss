@@ -605,15 +605,11 @@ fn scan_view_rows<E: SqlEngine>(
         let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
         let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
         for observed in checked.rows {
-            let ObservedRow::Listed {
-                row,
-                markings: Some(markings),
-            } = observed
-            else {
+            let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;
             };
-            row_keys.push((row.id, row.version));
-            rows.push((row.values, Some(markings)));
+            row_keys.push((identity.id, values.version));
+            rows.push((values.values, Some(markings)));
             if rows.len() > max {
                 return Ok(ViewScan {
                     rows,

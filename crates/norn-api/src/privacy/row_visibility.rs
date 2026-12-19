@@ -22,6 +22,173 @@ pub(crate) enum Presentation {
     Project,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Disclosure<I, V, M> {
+    Quarantined,
+    Withheld(I),
+    Projected(I, V, M),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    type Candidate<I, V, M> = (Grant, bool, I, V, Option<M>);
+
+    pub(crate) closed spec fn released<I, V, M>(
+        access: Grant, held: bool, identity: I, value: V, markings: Option<M>,
+    ) -> Option<Disclosure<I, V, M>> {
+        match markings {
+            None => None,
+            Some(m) => match access {
+                Grant::Hidden => None,
+                Grant::Population => if held { None } else { Some(Disclosure::Withheld(identity)) },
+                Grant::Values => if held { Some(Disclosure::Quarantined) } else {
+                    Some(Disclosure::Projected(identity, value, m))
+                },
+            },
+        }
+    }
+
+    #[verifier::verify]
+    pub(crate) proof fn release_cases<I, V, M>(
+        occurrence: bool, values: bool, evidence: bool, held: bool,
+        identity: I, value: V, markings: M,
+    )
+        ensures released(authority(occurrence, values), held, identity, value,
+                if evidence { Some(markings) } else { None }) ==
+            if !occurrence || !evidence || (!values && held) {
+                None
+            } else if held {
+                Some(Disclosure::Quarantined)
+            } else if !values {
+                Some(Disclosure::Withheld(identity))
+            } else {
+                Some(Disclosure::Projected(identity, value, markings))
+            },
+    {}
+
+    spec fn absent<I, V, M>(row: Candidate<I, V, M>) -> bool {
+        row.4.is_none() || row.0 == Grant::Hidden || (row.1 && row.0 != Grant::Values)
+    }
+
+    spec fn same_disclosure<I, V, M>(left: Candidate<I, V, M>, right: Candidate<I, V, M>) -> bool {
+        if left.1 || right.1 {
+            left.1 == right.1
+        } else {
+            left.0 == right.0 && left.2 == right.2
+                && (left.0 == Grant::Values ==> left.3 == right.3 && left.4 == right.4)
+        }
+    }
+
+    spec fn same_public_history<I, V, M>(
+        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,
+    ) -> bool
+        decreases left.len() + right.len(),
+    {
+        if left.len() > 0 && absent(left[0]) {
+            same_public_history(left.drop_first(), right)
+        } else if right.len() > 0 && absent(right[0]) {
+            same_public_history(left, right.drop_first())
+        } else if left.len() == 0 || right.len() == 0 {
+            left.len() == right.len()
+        } else {
+            same_disclosure(left[0], right[0])
+                && same_public_history(left.drop_first(), right.drop_first())
+        }
+    }
+
+    spec fn payload<I, V, M>(row: Candidate<I, V, M>) -> Option<Disclosure<I, V, M>> {
+        released(row.0, row.1, row.2, row.3, row.4)
+    }
+
+    spec fn public_rows<I, V, M>(rows: Seq<Candidate<I, V, M>>) -> Seq<Disclosure<I, V, M>>
+        decreases rows.len(),
+    {
+        if rows.len() == 0 {
+            Seq::empty()
+        } else {
+            let tail = public_rows(rows.drop_first());
+            match payload(rows[0]) {
+                None => tail,
+                Some(row) => seq![row] + tail,
+            }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn public_head<I, V, M>(rows: Seq<Candidate<I, V, M>>)
+        requires rows.len() > 0,
+        ensures
+            absent(rows[0]) ==> public_rows(rows) == public_rows(rows.drop_first()),
+            !absent(rows[0]) ==> payload(rows[0]).is_some()
+                && public_rows(rows).len() > 0
+                && public_rows(rows)[0] == payload(rows[0]).unwrap()
+                && public_rows(rows).drop_first() == public_rows(rows.drop_first())
+                && public_rows(rows) == seq![payload(rows[0]).unwrap()] + public_rows(rows.drop_first()),
+    {
+        let row = rows[0];
+        let tail = public_rows(rows.drop_first());
+        assert(payload(row).is_none() == absent(row));
+        if let Some(head) = payload(row) {
+            assert(public_rows(rows) == seq![head] + tail);
+            assert(public_rows(rows).drop_first() =~= tail);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn same_visible_payload<I, V, M>(left: Candidate<I, V, M>, right: Candidate<I, V, M>)
+        requires !absent(left), !absent(right),
+        ensures (payload(left) == payload(right)) <==> same_disclosure(left, right),
+    {}
+
+    #[verifier::verify]
+    proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(
+        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,
+    )
+        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),
+        decreases left.len() + right.len(),
+    {
+        if left.len() > 0 { public_head(left); }
+        if right.len() > 0 { public_head(right); }
+        if left.len() > 0 && absent(left[0]) {
+            public_rows_are_exactly_the_permitted_history(left.drop_first(), right);
+        } else if right.len() > 0 && absent(right[0]) {
+            public_rows_are_exactly_the_permitted_history(left, right.drop_first());
+        } else if left.len() > 0 && right.len() > 0 {
+            same_visible_payload(left[0], right[0]);
+            public_rows_are_exactly_the_permitted_history(left.drop_first(), right.drop_first());
+            if public_rows(left) == public_rows(right) {
+                assert(payload(left[0]).unwrap() == payload(right[0]).unwrap());
+                assert(public_rows(left.drop_first()) == public_rows(right.drop_first()));
+            }
+            if same_public_history(left, right) {
+                assert(same_disclosure(left[0], right[0]));
+                assert(payload(left[0]) == payload(right[0]));
+                assert(same_public_history(left.drop_first(), right.drop_first()));
+                assert(public_rows(left.drop_first()) == public_rows(right.drop_first()));
+                assert(public_rows(left) == public_rows(right));
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == released(access, held, identity, value, markings),
+))]
+pub(crate) fn disclose<I, V, M>(
+    access: Grant,
+    held: bool,
+    identity: I,
+    value: V,
+    markings: Option<M>,
+) -> Option<Disclosure<I, V, M>> {
+    match (decide(access, markings.is_some(), held), markings) {
+        (Presentation::CountQuarantine, _) => Some(Disclosure::Quarantined),
+        (Presentation::Withhold, _) => Some(Disclosure::Withheld(identity)),
+        (Presentation::Project, Some(m)) => Some(Disclosure::Projected(identity, value, m)),
+        _ => None,
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn authority(occurrence: bool, values: bool) -> Grant {

@@ -1,112 +1,203 @@
-use super::{body, call_name, fail, is_ident, method_on, parse};
+use super::{body, fail, parse};
 use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
-fn variant(path: &syn::Path, scope: &str, name: &str) -> bool {
-    path.segments.iter().map(|s| &s.ident).eq([scope, name])
-}
-
-fn some(expr: &syn::Expr) -> Option<&syn::Expr> {
-    let syn::Expr::Call(call) = expr else {
-        return None;
-    };
-    (is_ident(&call.func, "Some") && call.args.len() == 1)
-        .then(|| call.args.first())
-        .flatten()
-}
-
-fn listed(expr: &syn::Expr, markings: &str) -> bool {
-    let Some(syn::Expr::Struct(record)) = some(expr) else {
+fn same_body(file: &syn::File, name: &'static str, expected: &str) -> bool {
+    let Some(actual) = body(file, name) else {
         return false;
     };
-    let field = |key: &str, expected: &str| {
-        record.fields.iter().any(|f| {
-            matches!(&f.member, syn::Member::Named(name) if name == key)
-                && is_ident(&f.expr, expected)
+    syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| wanted == *actual)
+}
+
+fn same_item(file: &syn::File, expected: &str, name: &str) -> bool {
+    let Ok(expected) = syn::parse_file(expected) else {
+        return false;
+    };
+    let Some(wanted) = expected.items.first() else {
+        return false;
+    };
+    let mut actual = file.items.iter().filter(|item| {
+        matches!(item, syn::Item::Struct(item) if item.ident == name)
+            || matches!(item, syn::Item::Type(item) if item.ident == name)
+    });
+    matches!((actual.next(), actual.next()), (Some(actual), None) if actual == wanted)
+}
+
+fn row_identity(file: &syn::File) -> bool {
+    same_item(
+        file,
+        "pub(crate) struct RowIdentity { pub(crate) object_type: String, pub(crate) id: String, pub(crate) scope: String, }",
+        "RowIdentity",
+    )
+}
+
+fn row_values(file: &syn::File) -> bool {
+    same_item(
+        file,
+        "pub(crate) struct RowValues { pub(crate) version: u64, pub(crate) values: BTreeMap<String, norn_ir::RuntimeValue>, }",
+        "RowValues",
+    )
+}
+
+fn observed_alias(file: &syn::File) -> bool {
+    same_item(
+        file,
+        "pub(crate) type ObservedRow = Disclosure<RowIdentity, RowValues, BTreeMap<String, Vec<String>>>;",
+        "ObservedRow",
+    )
+}
+
+fn with_values(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "with_values",
+        "{ ObjectRecord { object_type: self.object_type, id: self.id, scope: self.scope, version: data.version, values: data.values, } }",
+    )
+}
+
+fn held_rows(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "held_marked_disclosed",
+        r#"{
+        locked_store(host, access, start, |store, reader| {
+            let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
+            let held = reader
+                .observations_quarantined_batch(MAIN_WORLD, &records)
+                .map_err(Refusal::host)?;
+            let catalog = host.marking_catalog(reader)?;
+            let markings = reader
+                .effective_markings_batch(MAIN_WORLD, &records)
+                .map_err(Refusal::host)?;
+            let disclosed = disclosed_batch(host, store, actor, &catalog, &records);
+            if [held.len(), markings.len(), disclosed.len()]
+                .into_iter()
+                .any(|n| n != seen.len())
+            {
+                return Err(Refusal::host(norn_cell::CellError::OutOfRange(
+                    "grid metadata batch",
+                )));
+            }
+            let rows = seen
+                .into_iter()
+                .zip(held)
+                .zip(markings)
+                .zip(disclosed)
+                .filter_map(|((((values, row), held), marks), occurrence)| {
+                    let norn_cell::ObjectRecord {
+                        object_type,
+                        id,
+                        scope,
+                        version,
+                        values: row_values,
+                    } = row;
+                    let identity = RowIdentity {
+                        object_type,
+                        id,
+                        scope,
+                    };
+                    let row_values = RowValues {
+                        version,
+                        values: row_values,
+                    };
+                    disclose(grant(occurrence, values), held, identity, row_values, marks)
+                })
+                .collect();
+            Ok(RowDisclosures { rows, catalog })
         })
-    };
-    variant(&record.path, "ObservedRow", "Listed")
-        && record.fields.len() == 2
-        && record.rest.is_none()
-        && field("row", "row")
-        && field("markings", markings)
+    }"#,
+    )
 }
 
-fn withheld(expr: &syn::Expr) -> bool {
-    let syn::Expr::Block(block) = expr else {
-        return false;
-    };
-    let [
-        syn::Stmt::Expr(syn::Expr::MethodCall(clear), Some(_)),
-        syn::Stmt::Expr(result, None),
-    ] = block.block.stmts.as_slice()
-    else {
-        return false;
-    };
-    clear.method == "clear"
-        && clear.args.is_empty()
-        && matches!(clear.receiver.as_ref(), syn::Expr::Field(field) if is_ident(&field.base, "row")
-            && matches!(&field.member, syn::Member::Named(name) if name == "values"))
-        && listed(result, "None")
+fn queried_withheld(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "to_queried",
+        r"{
+        let inner = match self {
+            Self::Withheld(identity) => NornQueriedRecord {
+                object_type: identity.object_type.clone(),
+                id: identity.id.clone(),
+                scope: identity.scope.clone(),
+                version: None,
+                values: None,
+                withheld: true,
+                withheld_properties: Vec::new(),
+                masked: BTreeMap::new(),
+            },
+            Self::Projected { row, projected } => NornQueriedRecord {
+                object_type: row.object_type.clone(),
+                id: row.id.clone(),
+                scope: row.scope.clone(),
+                version: Some(row.version),
+                values: Some(row.values.clone()),
+                withheld: false,
+                withheld_properties: projected.withheld.clone(),
+                masked: projected.masked.clone(),
+            },
+        };
+        DisclosedQueriedObject { inner }
+    }",
+    )
 }
 
-fn is_grant_input(expr: &syn::Expr) -> bool {
-    let syn::Expr::Call(grant) = expr else {
+fn projected_reader(file: &syn::File, name: &'static str, expected: &str) -> bool {
+    let Ok(wanted) = syn::parse_str::<syn::Stmt>(expected) else {
         return false;
     };
-    call_name(grant).as_deref() == Some("grant")
-        && grant.args.len() == 2
-        && grant
-            .args
-            .first()
-            .is_some_and(|arg| is_ident(arg, "occurrence"))
-        && grant
-            .args
-            .iter()
-            .nth(1)
-            .is_some_and(|arg| is_ident(arg, "values"))
+    body(file, name).is_some_and(|block| block.stmts.contains(&wanted))
 }
 
-fn decision_match(node: &syn::ExprMatch) -> bool {
-    let syn::Expr::Call(decide) = node.expr.as_ref() else {
-        return false;
-    };
-    if call_name(decide).as_deref() != Some("decide")
-        || decide.args.len() != 3
-        || !decide.args.first().is_some_and(is_grant_input)
-        || !decide
-            .args
-            .iter()
-            .nth(1)
-            .is_some_and(|arg| method_on(arg, "is_some", "marks"))
-        || !decide
-            .args
-            .iter()
-            .nth(2)
-            .is_some_and(|arg| is_ident(arg, "held"))
-    {
-        return false;
-    }
-    let arm = |name| {
-        node.arms.iter().find_map(|arm| {
-            let syn::Pat::Path(path) = &arm.pat else {
-                return None;
-            };
-            (variant(&path.path, "Presentation", name) && arm.guard.is_none())
-                .then_some(arm.body.as_ref())
-        })
-    };
-    node.arms.len() == 4
-        && arm("Omit").is_some_and(|expr| is_ident(expr, "None"))
-        && matches!(arm("CountQuarantine").and_then(some), Some(syn::Expr::Path(p))
-            if variant(&p.path,"ObservedRow", "Quarantined"))
-        && arm("Withhold").is_some_and(withheld)
-        && arm("Project").is_some_and(|expr| listed(expr, "marks"))
-}
-
-struct AuthorizationMatch {
+struct ProjectedScan {
     found: bool,
+}
+
+impl<'ast> Visit<'ast> for ProjectedScan {
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        let expected = r"for observed in checked.rows {
+            let ObservedRow::Projected(identity, values, markings) = observed else {
+                continue;
+            };
+            row_keys.push((identity.id, values.version));
+            rows.push((values.values, Some(markings)));
+            if rows.len() > max {
+                return Ok(ViewScan {
+                    rows,
+                    row_keys,
+                    exhausted: false,
+                    version: start.map_or(0, |(version, _)| version),
+                    revision: revision.flatten(),
+                });
+            }
+        }";
+        self.found |=
+            syn::parse_str::<syn::ExprForLoop>(expected).is_ok_and(|wanted| wanted == *node);
+        visit::visit_expr_for_loop(self, node);
+    }
+}
+
+fn projected_scan(file: &syn::File) -> bool {
+    let Some(block) = body(file, "scan_view_rows") else {
+        return false;
+    };
+    let mut scan = ProjectedScan { found: false };
+    scan.visit_block(block);
+    scan.found
+}
+
+fn queried_reader(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "get_queried_object",
+        r"{
+        let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
+        let (observed, catalog) = observed_object(host, access, &actor, object_type, id)?;
+        project_listed_row(host, &actor, &catalog, observed)
+            .map(|listed| listed.to_queried())
+            .ok_or_else(not_found)
+    }",
+    )
 }
 
 fn authorized_sources(block: &syn::Block) -> bool {
@@ -130,75 +221,6 @@ fn authorized_sources(block: &syn::Block) -> bool {
     syn::parse_str::<syn::Block>(contract).is_ok_and(|expected| block == &expected)
 }
 
-fn checked_rows(expr: &syn::Expr) -> bool {
-    let syn::Expr::MethodCall(collect) = expr else {
-        return false;
-    };
-    if collect.method != "collect" || !collect.args.is_empty() {
-        return false;
-    }
-    let syn::Expr::MethodCall(filter) = collect.receiver.as_ref() else {
-        return false;
-    };
-    if filter.method != "filter_map" || filter.args.len() != 1 {
-        return false;
-    }
-    let Some(syn::Expr::Closure(closure)) = filter.args.first() else {
-        return false;
-    };
-    let syn::Expr::Block(block) = closure.body.as_ref() else {
-        return false;
-    };
-    matches!(block.block.stmts.last(), Some(syn::Stmt::Expr(syn::Expr::Match(decision), None))
-        if decision_match(decision))
-}
-
-fn returned_rows(expr: &syn::Expr) -> bool {
-    let syn::Expr::Call(call) = expr else {
-        return false;
-    };
-    if call_name(call).as_deref() != Some("Ok") || call.args.len() != 1 {
-        return false;
-    }
-    let Some(syn::Expr::Struct(record)) = call.args.first() else {
-        return false;
-    };
-    let row_field = record.fields.iter().any(|field| {
-        matches!(&field.member, syn::Member::Named(name) if name == "rows")
-            && is_ident(&field.expr, "rows")
-    });
-    let catalog_field = record.fields.iter().any(|field| {
-        matches!(&field.member, syn::Member::Named(name) if name == "catalog")
-            && is_ident(&field.expr, "catalog")
-    });
-    record
-        .path
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "RowDisclosures")
-        && record.fields.len() == 2
-        && record.rest.is_none()
-        && row_field
-        && catalog_field
-}
-
-impl<'ast> Visit<'ast> for AuthorizationMatch {
-    fn visit_block(&mut self, node: &'ast syn::Block) {
-        self.found |= node.stmts.windows(2).any(|window| {
-            let [syn::Stmt::Local(local), syn::Stmt::Expr(output, None)] = window else {
-                return false;
-            };
-            matches!(&local.pat, syn::Pat::Ident(binding) if binding.ident == "rows")
-                && local
-                    .init
-                    .as_ref()
-                    .is_some_and(|init| checked_rows(&init.expr))
-                && returned_rows(output)
-        });
-        visit::visit_block(self, node);
-    }
-}
-
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let routes = parse(root, "crates/norn-api/src/object_routes.rs")?;
     if !body(&routes, "grid_visibility_cached").is_some_and(authorized_sources) {
@@ -208,15 +230,49 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "each returned row must intersect row and source population and value grants",
         );
     }
-    let mut decisions = AuthorizationMatch { found: false };
-    if let Some(disclosures) = body(&routes, "held_marked_disclosed") {
-        decisions.visit_block(disclosures);
-    }
-    if !decisions.found {
+    if !row_identity(&routes)
+        || !row_values(&routes)
+        || !observed_alias(&routes)
+        || !with_values(&routes)
+        || !held_rows(&routes)
+    {
         fail(
             findings,
-            "row disclosure",
-            "the row decision must handle omit, quarantine, withhold and project outcomes",
+            "typed row disclosure",
+            "withheld results must carry only identity while projected results bind identity, values and markings",
+        );
+    }
+    let project = parse(root, "crates/norn-api/src/privacy/disclosure.rs")?;
+    if !queried_withheld(&project) {
+        fail(
+            findings,
+            "withheld row serialization",
+            "withheld rows must serialize without version, values, masking or field marking data",
+        );
+    }
+    let privacy = parse(root, "crates/norn-api/src/privacy.rs")?;
+    let view = parse(root, "crates/norn-api/src/view_routes.rs")?;
+    if !projected_reader(
+        &routes,
+        "get_object",
+        "let ObservedRow::Projected(identity, values, markings) = observed else { return Err(not_found()); };",
+    ) || !projected_reader(
+        &privacy,
+        "reveal",
+        "let crate::object_routes::ObservedRow::Projected(identity, values, markings) = observed else { return Err(crate::object_routes::not_found()); };",
+    ) || !projected_scan(&view)
+    {
+        fail(
+            findings,
+            "projected row consumers",
+            "value reads, reveal and aggregate inputs must accept only projected rows",
+        );
+    }
+    if !queried_reader(&routes) {
+        fail(
+            findings,
+            "withheld row query",
+            "query reads must carry the typed disclosure into the sealed serializer",
         );
     }
     Ok(())
@@ -225,7 +281,10 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{AuthorizationMatch, Visit, authorized_sources, body};
+    use super::{
+        authorized_sources, body, held_rows, observed_alias, projected_reader, projected_scan,
+        queried_reader, queried_withheld, row_identity, row_values, with_values,
+    };
 
     #[test]
     fn grid_permission_is_bound_to_the_actual_row_and_sources() {
@@ -254,45 +313,86 @@ mod tests {
     }
 
     #[test]
-    fn row_disclosure_handles_each_decision() {
+    fn typed_handoff_binds_the_actual_batch_and_result() {
         let source = include_str!("../../../../../../crates/norn-api/src/object_routes.rs");
-        let file = parsed(source);
-        let mut visitor = AuthorizationMatch { found: false };
-        if let Some(disclosures) = body(&file, "held_marked_disclosed") {
-            visitor.visit_block(disclosures);
-        }
-        assert!(visitor.found);
+        let routes = parsed(source);
+        assert!(row_identity(&routes));
+        assert!(row_values(&routes));
+        assert!(observed_alias(&routes));
+        assert!(with_values(&routes));
+        assert!(held_rows(&routes));
         for (old, new) in [
-            ("row.values.clear();", ""),
-            ("markings: marks,", "markings: None,"),
-            ("Some(ObservedRow::Quarantined)", "None"),
             ("grant(occurrence, values)", "grant(values, occurrence)"),
+            (
+                "let row_values = RowValues {",
+                "let row_values = OtherValues {",
+            ),
+            (".zip(disclosed)", ".zip(markings)"),
+            (
+                "disclose(grant(occurrence, values), held, identity, row_values, marks)",
+                "disclose(grant(occurrence, values), held, row_values, identity, marks)",
+            ),
+            (
+                "if [held.len(), markings.len(), disclosed.len()]",
+                "if [held.len(), markings.len()]",
+            ),
+            (
+                "Ok(RowDisclosures { rows, catalog })",
+                "Ok(RowDisclosures { rows: Vec::new(), catalog })",
+            ),
         ] {
-            let mutant = source.replace(old, new);
-            assert_ne!(mutant, source);
-            let mut gate = AuthorizationMatch { found: false };
-            gate.visit_block(body(&parsed(&mutant), "held_marked_disclosed").unwrap());
-            assert!(!gate.found);
+            assert!(!held_rows(&parsed(&source.replace(old, new))), "{old}");
         }
-        let file = parsed(
-            "fn f() { rows.into_iter().filter_map(|row| { match decide(grant(a, b), evidence, held) { Presentation::Project => Some(row) } }); }",
-        );
-        let mut visitor = AuthorizationMatch { found: false };
-        visitor.visit_file(&file);
-        assert!(!visitor.found);
-        let discarded = parsed(
-            "fn f() { rows.into_iter().filter_map(|row| { let _ = match decide(grant(a, b), evidence, held) { Presentation::Omit => None, Presentation::CountQuarantine => Some(row), Presentation::Withhold => Some(row), Presentation::Project => Some(row) }; Some(row) }); }",
-        );
-        let mut visitor = AuthorizationMatch { found: false };
-        visitor.visit_file(&discarded);
-        assert!(!visitor.found);
-        let decoy = source.replace(
-            "        Ok(RowDisclosures { rows, catalog })",
-            "        let rows = records.into_iter().collect();\n        Ok(RowDisclosures { rows, catalog })",
-        );
-        assert_ne!(decoy, source);
-        let mut visitor = AuthorizationMatch { found: false };
-        visitor.visit_block(body(&parsed(&decoy), "held_marked_disclosed").unwrap());
-        assert!(!visitor.found);
+        assert!(!row_identity(&parsed(
+            &source.replace("pub(crate) id: String", "id: String")
+        )));
+        assert!(!row_values(&parsed(
+            &source.replace("version: u64", "version: u32")
+        )));
+        assert!(!observed_alias(&parsed(
+            &source.replace("Disclosure<RowIdentity", "Disclosure<RowValues")
+        )));
+    }
+
+    #[test]
+    fn withheld_rows_serialize_only_identity() {
+        let source = include_str!("../../../../../../crates/norn-api/src/privacy/disclosure.rs");
+        assert!(queried_withheld(&parsed(source)));
+        for (old, new) in [
+            ("version: None,", "version: Some(identity.version),"),
+            ("values: None,", "values: Some(identity.values),"),
+            ("withheld: true,", "withheld: false,"),
+            ("masked: BTreeMap::new(),", "masked: identity.masked,"),
+        ] {
+            assert!(
+                !queried_withheld(&parsed(&source.replace(old, new))),
+                "{old}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_value_consumers_require_projected_rows() {
+        let routes = parsed(include_str!(
+            "../../../../../../crates/norn-api/src/object_routes.rs"
+        ));
+        let privacy = parsed(include_str!(
+            "../../../../../../crates/norn-api/src/privacy.rs"
+        ));
+        let view = parsed(include_str!(
+            "../../../../../../crates/norn-api/src/view_routes.rs"
+        ));
+        assert!(projected_reader(
+            &routes,
+            "get_object",
+            "let ObservedRow::Projected(identity, values, markings) = observed else { return Err(not_found()); };",
+        ));
+        assert!(projected_reader(
+            &privacy,
+            "reveal",
+            "let crate::object_routes::ObservedRow::Projected(identity, values, markings) = observed else { return Err(crate::object_routes::not_found()); };",
+        ));
+        assert!(projected_scan(&view));
+        assert!(queried_reader(&routes));
     }
 }

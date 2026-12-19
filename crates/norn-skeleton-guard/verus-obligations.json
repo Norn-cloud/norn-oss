@@ -2,9 +2,11 @@
   "crates/norn-api/src/privacy/row_visibility.rs": {
     "compose": "r => ensures\n    r == composed_authority(row, source),",
     "decide": "r => ensures\n    permits(access, evidence, held, r),",
+    "disclose": "r => ensures\n    r == released(access, held, identity, value, markings),",
     "grant": "r => ensures\n    r == authority(occurrence, values),",
     "proof:authorized_rows_are_available": "proof fn authorized_rows_are_available(outcome: Presentation)\n        requires permits(authority(true, true), true, false, outcome),\n        ensures outcome == Presentation::Project,",
     "proof:lost_or_stale_evidence_hides_counts_and_values": "proof fn lost_or_stale_evidence_hides_counts_and_values(\n        grant: Grant, held: bool, outcome: Presentation,\n    )\n        requires permits(grant, false, held, outcome),\n        ensures outcome == Presentation::Omit,",
+    "proof:public_rows_are_exactly_the_permitted_history": "proof fn public_rows_are_exactly_the_permitted_history<I, V, M>(\n        left: Seq<Candidate<I, V, M>>, right: Seq<Candidate<I, V, M>>,\n    )\n        ensures (public_rows(left) == public_rows(right)) <==> same_public_history(left, right),\n        decreases left.len() + right.len(),",
     "proof:revocation_removes_projection": "proof fn revocation_removes_projection(\n        occurrence: bool, held: bool, evidence: bool, outcome: Presentation,\n    )\n        requires permits(authority(occurrence, false), evidence, held, outcome),\n        ensures outcome != Presentation::Project, outcome != Presentation::CountQuarantine,"
   },
   "crates/norn-authz/src/scope_core.rs": {

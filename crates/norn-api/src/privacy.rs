@@ -380,13 +380,10 @@ pub fn reveal<E: SqlEngine>(
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
     let (observed, catalog) =
         crate::object_routes::observed_object(host, access, &actor, object_type, id)?;
-    let crate::object_routes::ObservedRow::Listed {
-        row,
-        markings: Some(markings),
-    } = observed
-    else {
+    let crate::object_routes::ObservedRow::Projected(identity, values, markings) = observed else {
         return Err(crate::object_routes::not_found());
     };
+    let row = identity.with_values(values);
     let ids = markings
         .get(&request.property)
         .filter(|ids| !ids.is_empty())

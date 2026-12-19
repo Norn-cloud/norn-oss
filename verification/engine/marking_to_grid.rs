@@ -8,7 +8,7 @@ use self::marking_evidence::{
     same_revision,
 };
 use self::row_visibility::{
-    Grant, Presentation, compose, composition_is_complete, decide, grant, observable_cases,
+    Disclosure, Grant, compose, composition_is_complete, disclose, grant, release_cases,
 };
 use vstd::prelude::*;
 
@@ -61,24 +61,22 @@ verus! {
     }
 
     #[verifier::verify]
-    pub(crate) fn exact_grid_observations(
+    pub(crate) fn exact_grid_observations<I, V, M>(
         requested: i64, stored: i64, count: usize, slots: &[(i64, bool)],
         row_population: bool, row_values: bool, source_population: bool, source_values: bool,
-        occurrence: bool, held: bool,
-    ) -> (result: Presentation)
-        ensures
-            (result == Presentation::Project) <==>
-                current(requested, stored, count, slots@) && occurrence && row_population
-                    && source_population && row_values && source_values && !held,
-            (result == Presentation::CountQuarantine) <==>
-                current(requested, stored, count, slots@) && occurrence && row_population
-                    && source_population && row_values && source_values && held,
-            (result == Presentation::Withhold) <==>
-                current(requested, stored, count, slots@) && occurrence && row_population
-                    && source_population && !(row_values && source_values) && !held,
-            (result == Presentation::Omit) <==>
-                !current(requested, stored, count, slots@) || !occurrence
-                    || !row_population || !source_population || (!(row_values && source_values) && held),
+        occurrence: bool, held: bool, identity: I, value: V, markings: M,
+    ) -> (result: Option<Disclosure<I, V, M>>)
+        ensures result ==
+            if !current(requested, stored, count, slots@) || !occurrence || !row_population
+                || !source_population || (!(row_values && source_values) && held) {
+                None
+            } else if held {
+                Some(Disclosure::Quarantined)
+            } else if !(row_values && source_values) {
+                Some(Disclosure::Withheld(identity))
+            } else {
+                Some(Disclosure::Projected(identity, value, markings))
+            },
     {
         proof {
             composition_is_complete(row_population, row_values, source_population, source_values);
@@ -86,16 +84,16 @@ verus! {
         let row = grant(row_population, row_values);
         let source = grant(source_population, source_values);
         let values = match compose(row, source) {
-            Grant::Hidden => return Presentation::Omit,
+            Grant::Hidden => return None,
             Grant::Population => false,
             Grant::Values => true,
         };
         let evidence = read_all(requested, stored, count, slots);
-        let result = decide(grant(occurrence, values), evidence, held);
         proof {
             complete_read_iff_exact_revision_and_count(requested, count as int, slots@);
-            observable_cases(occurrence, values, evidence, held, result);
+            release_cases(occurrence, values, evidence, held, identity, value, markings);
         }
-        result
+        disclose(grant(occurrence, values), held, identity, value,
+            if evidence { Some(markings) } else { None })
     }
 }

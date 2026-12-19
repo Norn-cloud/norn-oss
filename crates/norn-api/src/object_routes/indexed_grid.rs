@@ -237,14 +237,8 @@ fn disclose<E: SqlEngine>(
     let checked = held_marked_disclosed(host, access, actor, visible, start)?;
     let mut out = Vec::new();
     for observed in checked.rows {
-        if let ObservedRow::Listed { row, markings } = observed {
-            out.push(project_listed_row(
-                host,
-                actor,
-                &checked.catalog,
-                markings.as_ref(),
-                row,
-            ));
+        if let Some(listed) = project_listed_row(host, actor, &checked.catalog, observed) {
+            out.push(listed);
         }
     }
     Ok(out)

@@ -193,6 +193,10 @@ struct Contact {
 }
 
 fn contact() -> Contact {
+    contact_at_revision(None)
+}
+
+fn contact_at_revision(update: Option<&str>) -> Contact {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::FactWriteRow;
     use serde_json::{Value, json};
@@ -245,19 +249,23 @@ fn contact() -> Contact {
         1,
     )
     .expect("install");
-    store
-        .commit(&norn_cell::CommitBatch {
-            world: norn_cell::MAIN_WORLD.into(),
-            scope: "example/dev".into(),
-            logical_time: 2,
-            writes: vec![FactWriteRow::Put {
-                object_type: "marking.Contact".into(),
-                key: "contact-1".into(),
-                values: BTreeMap::from([("email".into(), "secret@example.test".into())]),
-            }],
-            ..Default::default()
-        })
-        .expect("write");
+    for (logical_time, email) in
+        std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
+    {
+        store
+            .commit(&norn_cell::CommitBatch {
+                world: norn_cell::MAIN_WORLD.into(),
+                scope: "example/dev".into(),
+                logical_time,
+                writes: vec![FactWriteRow::Put {
+                    object_type: "marking.Contact".into(),
+                    key: "contact-1".into(),
+                    values: BTreeMap::from([("email".into(), email.into())]),
+                }],
+                ..Default::default()
+            })
+            .expect("write contact");
+    }
     let reveal = Arc::new(AtomicBool::new(true));
     let values = Arc::new(AtomicBool::new(true));
     let host = DevHost::from_store(store, scope(), |_| BTreeMap::new())
@@ -344,7 +352,9 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
     let actor = Some("viewer");
     let ty = "marking.Contact";
     let key = "contact-1";
-    let point = |id| get_queried_object(&c.host, &query, actor, ty, id, &Mapping);
+    let point_for =
+        |contact: &Contact, id| get_queried_object(&contact.host, &query, actor, ty, id, &Mapping);
+    let point = |id| point_for(&c, id);
     let page = || get_object_page(&c.host, &query, actor, ty, None, 10, &Mapping).expect("page");
     let grid = || {
         get_object_query(
@@ -357,12 +367,38 @@ fn missing_and_stale_classification_are_invisible_to_each_object_reader() {
         )
         .expect("grid")
     };
+    let readable = point(key).expect("authorized values");
+    assert!(readable.version.is_some() && readable.values.is_some());
+    assert!(readable.masked.contains_key("email"));
     assert_eq!(page().records.len(), 1);
-    assert_eq!(grid().total.as_ref().map(|t| t.count), Some(1));
+    assert_eq!(grid().total.as_ref().map(|total| total.count), Some(1));
+    assert_eq!(grid().records.first(), Some(readable.as_inner()));
+    assert!(
+        !serde_json::to_string(&readable)
+            .expect("full view")
+            .contains("secret@example.test")
+    );
+    let revised = contact_at_revision(Some("changed@example.test"));
+    assert_ne!(
+        readable.version,
+        point_for(&revised, key).expect("revised values").version
+    );
     c.values.store(false, Ordering::SeqCst);
+    revised.values.store(false, Ordering::SeqCst);
     let withheld = point(key).expect("authorized population");
-    assert!(withheld.withheld && withheld.values.is_none() && withheld.version.is_none());
+    let revised_withheld = point_for(&revised, key).expect("revised population");
+    let public = serde_json::json!({
+        "objectType": ty, "id": key, "scope": "example/dev",
+        "version": null, "values": null, "withheld": true, "withheldProperties": []
+    });
+    for response in [&withheld, &revised_withheld] {
+        assert_eq!(
+            serde_json::to_value(response).expect("withheld view"),
+            public
+        );
+    }
     assert_eq!(grid().records.first(), Some(withheld.as_inner()));
+    assert_eq!(grid().total.as_ref().map(|total| total.count), Some(1));
     assert_eq!(page().records.len(), 0);
     let absent = serde_json::to_value(point("absent").expect_err("missing")).expect("refusal");
     let engine = NativeEngine::open(

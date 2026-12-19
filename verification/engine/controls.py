@@ -25,7 +25,7 @@ FUEL = "crates/norn-core/src/fuel_core.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
 SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
 SEARCH_FAULTS = {
-    "search-withheld-row": ("_ => Access::Denied,", "Presentation::Withhold => Access::Full, _ => Access::Denied,"),
+    "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
     "search-quarantined-row": ("row.occurrence, row.held,", "row.occurrence, false,"),
     "search-stale-index": ("visibility_core::projected_fields_valid(&row.field_evidence)", "true"),
     "search-hidden-predicate": ("include_document(access, row.predicate_visible,", "include_document(access, true,"),
@@ -72,6 +72,13 @@ CONTROLS = [
     ("return-revoked-value", "information-flow", VISIBILITY, "decide",
      "(Grant::Population, false) => Presentation::Withhold",
      "(Grant::Population, false) => Presentation::Project"),
+    ("return-payload-to-population", "information-flow", VISIBILITY, "disclose",
+     "(Presentation::Withhold, _) => Some(Disclosure::Withheld(identity)),",
+     "(Presentation::Withhold, Some(m)) => Some(Disclosure::Projected(identity, value, m)),"),
+    ("erase-authorized-payload", "feature-completeness", VISIBILITY, "disclose",
+     "Some(Disclosure::Projected(identity, value, m))", "Some(Disclosure::Withheld(identity))"),
+    ("expose-held-identity", "information-flow", VISIBILITY, "disclose",
+     "Some(Disclosure::Quarantined)", "Some(Disclosure::Withheld(identity))"),
     ("accept-new-sparse-row", "information-flow", STORE, "legacy_sparse_allowed",
      "&& commit_seq <= adopted_through", "&& commit_seq <= current_seq"),
     ("substitute-snapshot", "information-flow", STORE, "bind_snapshot",
@@ -108,7 +115,7 @@ def sha(data):
 
 
 def mutate(source, function, before, after):
-    matches = list(re.finditer(rf"\bfn {re.escape(function)}\(", source))
+    matches = list(re.finditer(rf"\bfn {re.escape(function)}(?:<[^>\n]+>)?\(", source))
     if len(matches) != 1 or before == after:
         raise ValueError(f"{function}: expected one executable function and a nontrivial change")
     start = matches[0].start()
@@ -131,12 +138,24 @@ def verify(file, work):
     return result.returncode, summaries, output
 
 
+def fails_postcondition(output, file, lines):
+    errors = re.findall(r"(?ms)^error(?:\[[^\]\n]*\])?: (.*?)(?=^(?:note|warning|error)(?:\[[^\]\n]*\])?: |\Z)", output)
+    errors = [error for error in errors if not error.startswith("aborting due to ")]
+    if not errors:
+        return False
+    for error in errors:
+        if not error.startswith("postcondition not satisfied\n"):
+            return False
+        location = re.search(rf"(?m)^\s*-->\s+(?:.*[/\\])?{re.escape(file.name)}:(\d+):\d+", error)
+        if not location or int(location[1]) not in lines:
+            return False
+    return True
+
+
 def require_rejection(work, name, file, lines):
     status, summaries, output = verify(file, work)
-    locations = re.findall(rf"{re.escape(file.name)}:(\d+):\d+", output)
     if (status != 1 or len(summaries) != 1 or int(summaries[0][1]) == 0
-            or "postcondition not satisfied" not in output
-            or not any(int(line) in lines for line in locations)):
+            or not fails_postcondition(output, file, lines)):
         raise ValueError(f"{name}: expected the named contract to reject this change\n{output}")
     print(f"rejected {name} in {file.name}", file=sys.stderr)
 
@@ -144,7 +163,7 @@ def require_rejection(work, name, file, lines):
 BRIDGES = {
     "grid": (BRIDGE, "durable->authority", "exact_grid_observations", HANDOFF_FAULTS,
              (STORE, VISIBILITY, BRIDGE),
-             "snapshot, row, source and disclosure decisions for arbitrary slot sequences"),
+             "versioned snapshot and authority to the exact permitted identity or typed payload for arbitrary slot sequences"),
     "search": (SEARCH_BRIDGE, "authority->derived", "include_row", SEARCH_FAULTS,
                (STORE, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
                "grid presentation, current field evidence and authorized search eligibility for arbitrary row sequences"),
@@ -156,11 +175,14 @@ def bridge_material(key):
     source = (ROOT / path).read_text()
     inputs = {file: sha((ROOT / file).read_bytes()) for file in files}
     mutants = {}
-    contract, boundary, implementation = source.partition("fn " + theorem + "(")
+    declaration, = re.finditer(rf"\bfn {re.escape(theorem)}(?:<[^>\n]+>)?\(", source)
+    start = source.index("\n    {", declaration.end())
+    end = source.index("\n    }", start)
+    contract, implementation, suffix = source[:start], source[start:end], source[end:]
     for name, (old, new) in faults.items():
-        if not boundary or implementation.count(old) != 1:
+        if implementation.count(old) != 1:
             raise ValueError(f"{name}: missing or ambiguous handoff control")
-        mutants[name] = contract + boundary + implementation.replace(old, new)
+        mutants[name] = contract + implementation.replace(old, new) + suffix
     return {
         "link": edge, "theorem": theorem, "scope": scope, "inputs_sha256": inputs,
         "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},

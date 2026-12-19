@@ -103,11 +103,6 @@ fn is_ident(expr: &syn::Expr, expected: &str) -> bool {
     matches!(expr, syn::Expr::Path(path) if path.path.is_ident(expected))
 }
 
-fn method_on(expr: &syn::Expr, method: &str, receiver: &str) -> bool {
-    matches!(expr, syn::Expr::MethodCall(call)
-        if call.method == method && is_ident(call.receiver.as_ref(), receiver))
-}
-
 struct SomeBinding {
     wanted: &'static str,
     found: bool,

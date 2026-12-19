@@ -24,7 +24,7 @@ pub(crate) enum FieldDecision {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    closed spec fn field_decision(restricted: bool, matches_current: bool) -> FieldDecision {
+    pub(crate) closed spec fn field_decision(restricted: bool, matches_current: bool) -> FieldDecision {
         if restricted {
             FieldDecision::Exclude
         } else if matches_current {
@@ -227,7 +227,7 @@ verus! {
         field_result_matches_visible_projection(right);
     }
 
-    spec fn permitted(access: Access, predicate_visible: bool, fieldwise: bool) -> bool {
+    pub(crate) closed spec fn permitted(access: Access, predicate_visible: bool, fieldwise: bool) -> bool {
         predicate_visible && match access {
             Access::Denied => false,
             Access::Limited => fieldwise,

@@ -5,7 +5,7 @@ mod grid;
 #[path = "../../crates/norn-cell/src/search/visibility_core.rs"]
 mod visibility_core;
 
-use grid::row_visibility::Presentation;
+use grid::row_visibility::Disclosure;
 use grid::{current, exact_grid_observations};
 use visibility_core::{Access, include_document};
 use vstd::prelude::*;
@@ -45,9 +45,10 @@ verus! {
             row.requested, row.stored, row.slot_count, &row.slots,
             row.row_population, row.row_values, row.source_population, row.source_values,
             row.occurrence, row.held,
+            row.identity, row.stored, row.slot_count,
         );
         let access = match presented {
-            Presentation::Project => if row.restricted { Access::Limited } else { Access::Full },
+            Some(Disclosure::Projected(_, _, _)) => if row.restricted { Access::Limited } else { Access::Full },
             _ => Access::Denied,
         };
         visibility_core::projected_fields_valid(&row.field_evidence)
