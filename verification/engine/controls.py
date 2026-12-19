@@ -31,6 +31,14 @@ CONTROLS = [
      "(Grant::Population, false) => Presentation::Project"),
     ("accept-new-sparse-row", "information-flow", STORE, "legacy_sparse_allowed",
      "&& commit_seq <= adopted_through", "&& commit_seq <= current_seq"),
+    ("substitute-snapshot", "information-flow", STORE, "bind_snapshot",
+     "expected > 0 && recorded == expected", "expected > 0"),
+    ("accept-another-version", "information-flow", STORE, "accept_slot",
+     "if version != self.version", "if false"),
+    ("accept-excess-slots", "information-flow", STORE, "accept_slot",
+     "None => None,", "None => Some(self),"),
+    ("accept-missing-slots", "information-flow", STORE, "is_complete",
+     "self.remaining == 0", "true"),
     ("ignore-hidden-filter", "information-flow", SEARCH, "include_document",
      "if !predicate_visible {", "if false {"),
     ("rank-hidden-field", "information-flow", SEARCH, "include_document",
@@ -51,7 +59,8 @@ def mutate(source, function, before, after):
     if len(matches) != 1 or before == after:
         raise ValueError(f"{function}: expected one executable function and a nontrivial change")
     start = matches[0].start()
-    end = source.index("\n}", start)
+    indent = re.match(r"[ \t]*", source[source.rfind("\n", 0, start) + 1:start]).group()
+    end = source.index("\n" + indent + "}", start)
     body = source[start:end]
     if body.count(before) != 1:
         raise ValueError(f"{function}: mutation site changed")

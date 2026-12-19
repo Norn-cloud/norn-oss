@@ -12,6 +12,7 @@ use super::{HostReader, decode_row, query_projected, to_i64, to_u64};
 use crate::codec::{DecodeContext, ValueOwner};
 use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params, params_ref};
 use crate::error::CellError;
+use crate::marking_evidence::Snapshot;
 use crate::system::{
     FACT_VALUES, MARKING_ADOPTION_META, MARKING_CURRENT, MARKING_OCCURRENCE, MARKING_SNAPSHOT,
     MARKING_VERSION, META, VERSIONS, marking_subject,
@@ -294,9 +295,9 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             let Ok(expected_slots) = usize::try_from(expected_slots) else {
                 return Ok(None);
             };
-            if marked_v != v_sql {
+            let Some(snapshot) = Snapshot::bind_snapshot(v_sql, marked_v, expected_slots) else {
                 return Ok(None);
-            }
+            };
             let rows = match marking_subject(self.conn, world, object_type, id)? {
                 Some(subj) if current => self.conn.query_ref(
                     &format!("SELECT \"property\", \"version\", \"markings\" FROM \"{MARKING_CURRENT}\" WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"subject\" = ?3 ORDER BY \"property\""),
@@ -310,8 +311,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             };
             self.decode_marking_slots_with_occurrence(
                 object_type,
-                v_sql,
-                expected_slots,
+                snapshot,
                 rows.into_iter().map(SqlRow),
             )
         })
@@ -329,49 +329,33 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             .map(|(props, _)| props))
     }
 
-    pub(super) fn decode_marking_slots(
+    pub(super) fn decode_marking_slots_with_occurrence(
         &self,
         object_type: &str,
-        version: i64,
-        expected_slots: usize,
-        rows: impl Iterator<Item = SqlRow>,
-    ) -> Result<Option<EffectiveMarkings>, CellError> {
-        Ok(self
-            .decode_marking_slots_with_occurrence(object_type, version, expected_slots, rows)?
-            .map(|(props, _)| props))
-    }
-
-    fn decode_marking_slots_with_occurrence(
-        &self,
-        object_type: &str,
-        version: i64,
-        expected_slots: usize,
+        mut snapshot: Snapshot,
         rows: impl Iterator<Item = SqlRow>,
     ) -> Result<Option<(EffectiveMarkings, BTreeSet<String>)>, CellError> {
         let declared = self.model.effective_property_markings(object_type)?;
         let mut result: EffectiveMarkings =
             declared.keys().cloned().map(|p| (p, Vec::new())).collect();
         let mut occ = BTreeSet::new();
-        let mut nonempty = 0_usize;
         for row in rows {
             let property: String = row.get(0)?;
-            if row.get::<i64>(1)? != version {
-                return Ok(None);
-            }
             if property != MARKING_OCCURRENCE && !declared.contains_key(&property) {
                 return Ok(None);
             }
             let markings: Vec<String> = serde_json::from_str(&row.get::<String>(2)?)?;
-            if !markings.is_empty() {
-                nonempty = nonempty.saturating_add(1);
-            }
+            let Some(next) = snapshot.accept_slot(row.get::<i64>(1)?, !markings.is_empty()) else {
+                return Ok(None);
+            };
+            snapshot = next;
             if property == MARKING_OCCURRENCE {
                 occ.extend(markings);
             } else {
                 result.insert(property, markings);
             }
         }
-        Ok((nonempty == expected_slots).then_some((result, occ)))
+        Ok(snapshot.is_complete().then_some((result, occ)))
     }
 
     pub fn fact_occurrence_markings(

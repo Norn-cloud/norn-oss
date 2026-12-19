@@ -539,3 +539,62 @@ fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
     .expect("corrupt");
     assert!(HostStore::open(&path, m1, StoreOptions::default()).is_err());
 }
+
+#[test]
+fn point_and_batch_reads_require_the_complete_marking_revision() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let m = contact_model("email", &[CONTACT]);
+    let mut store = open(&path, &m);
+    store.bind("scope", SCOPE).expect("scope");
+    write(
+        &mut store,
+        1,
+        vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
+    );
+    let reader = store.read();
+    let record = reader
+        .object(MAIN_WORLD, CONTACT_TYPE, "contact")
+        .expect("read")
+        .expect("row");
+    let check = |available: bool| {
+        let point = reader
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", None)
+            .expect("point");
+        let batch = reader
+            .effective_markings_batch(MAIN_WORLD, &[&record])
+            .expect("batch");
+        assert_eq!(point.is_some(), available);
+        assert_eq!(batch, vec![point]);
+    };
+    check(true);
+    let eng = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+    for (sql, valid) in [
+        (
+            "UPDATE _norn_marking_snapshot SET nonempty_slots=0 WHERE is_current=1",
+            false,
+        ),
+        (
+            "UPDATE _norn_marking_snapshot SET nonempty_slots=2 WHERE is_current=1",
+            false,
+        ),
+        (
+            "UPDATE _norn_marking_snapshot SET nonempty_slots=1 WHERE is_current=1",
+            true,
+        ),
+        ("UPDATE _norn_marking_current SET version=version+1", false),
+        ("UPDATE _norn_marking_current SET version=version-1", true),
+        (
+            "UPDATE _norn_marking_snapshot SET version=version+1 WHERE is_current=1",
+            false,
+        ),
+    ] {
+        eng.execute(sql, &[]).expect("change evidence");
+        check(valid);
+    }
+    let historical = reader
+        .effective_markings(MAIN_WORLD, CONTACT_TYPE, "contact", Some(1))
+        .expect("history")
+        .expect("preserved snapshot");
+    assert_eq!(historical["email"], [CONTACT]);
+}

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
+use crate::marking_evidence::Snapshot;
 use crate::system::{FACT_VALUES, MARKING_CURRENT, MARKING_SNAPSHOT, MARKING_SUBJECT, VERSIONS};
 
 impl<E: SqlEngine> HostReader<'_, E> {
@@ -15,17 +16,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         records: &[&ObjectRecord],
     ) -> Result<Vec<Option<EffectiveMarkings>>, CellError> {
-        if world != crate::MAIN_WORLD {
-            return records
-                .iter()
-                .map(|row| self.effective_markings_for_record(world, row))
-                .collect();
-        }
-        read_batched(
-            records,
-            &mut |chunk| self.current_marking_chunk(chunk),
-            &mut |row| self.effective_markings_for_record(world, row),
-        )
+        self.conn.read_snapshot(|| {
+            if world != crate::MAIN_WORLD {
+                return records
+                    .iter()
+                    .map(|row| self.effective_markings_for_record(world, row))
+                    .collect();
+            }
+            read_batched(
+                records,
+                &mut |chunk| self.current_marking_chunk(chunk),
+                &mut |row| self.effective_markings_for_record(world, row),
+            )
+        })
     }
 
     fn effective_markings_for_record(
@@ -91,17 +94,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let Ok(expected_slots) = usize::try_from(row.get::<i64>(6)?) else {
             return Ok(None);
         };
-        if marked_version != version {
+        let Some(snapshot) = Snapshot::bind_snapshot(version, marked_version, expected_slots)
+        else {
             return Ok(None);
-        }
+        };
         let has_slots = row.get::<Option<String>>(0)?.is_some();
-        self.decode_marking_slots(
-            object_type,
-            version,
-            expected_slots,
-            rows.into_iter()
-                .take(if has_slots { usize::MAX } else { 0 }),
-        )
+        Ok(self
+            .decode_marking_slots_with_occurrence(
+                object_type,
+                snapshot,
+                rows.into_iter()
+                    .take(if has_slots { usize::MAX } else { 0 }),
+            )?
+            .map(|(properties, _)| properties))
     }
 }
 
