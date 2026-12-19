@@ -7,7 +7,9 @@ use marking_evidence::{
     Slot, Snapshot, complete_read, complete_read_iff_exact_revision_and_count, occupied, read_head,
     same_revision,
 };
-use row_visibility::{Presentation, decide, grant, observable_cases};
+use row_visibility::{
+    Grant, Presentation, compose, composition_is_complete, decide, grant, observable_cases,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -61,18 +63,31 @@ verus! {
     #[verifier::verify]
     fn exact_grid_observations(
         requested: i64, stored: i64, count: usize, slots: &[(i64, bool)],
-        occurrence: bool, values: bool, held: bool,
+        row_population: bool, row_values: bool, source_population: bool, source_values: bool,
+        occurrence: bool, held: bool,
     ) -> (result: Presentation)
         ensures
             (result == Presentation::Project) <==>
-                current(requested, stored, count, slots@) && occurrence && values && !held,
+                current(requested, stored, count, slots@) && occurrence && row_population
+                    && source_population && row_values && source_values && !held,
             (result == Presentation::CountQuarantine) <==>
-                current(requested, stored, count, slots@) && occurrence && values && held,
+                current(requested, stored, count, slots@) && occurrence && row_population
+                    && source_population && row_values && source_values && held,
             (result == Presentation::Withhold) <==>
-                current(requested, stored, count, slots@) && occurrence && !values && !held,
+                current(requested, stored, count, slots@) && occurrence && row_population
+                    && source_population && !(row_values && source_values) && !held,
             (result == Presentation::Omit) <==>
-                !current(requested, stored, count, slots@) || !occurrence || (!values && held),
+                !current(requested, stored, count, slots@) || !occurrence
+                    || !row_population || !source_population || (!(row_values && source_values) && held),
     {
+        proof {
+            composition_is_complete(row_population, row_values, source_population, source_values);
+        }
+        let values = match compose(row_population, row_values, source_population, source_values) {
+            Grant::Hidden => return Presentation::Omit,
+            Grant::Population => false,
+            Grant::Values => true,
+        };
         let evidence = read_all(requested, stored, count, slots);
         let result = decide(grant(occurrence, values), evidence, held);
         proof {

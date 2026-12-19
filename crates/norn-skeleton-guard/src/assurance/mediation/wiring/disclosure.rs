@@ -109,6 +109,27 @@ struct AuthorizationMatch {
     found: bool,
 }
 
+fn authorized_sources(block: &syn::Block) -> bool {
+    let contract = "{
+        rows.into_iter()
+            .filter_map(|(row, sources)| {
+                let (pop, vals) = cache.decide(host, access, actor, &row);
+                if !pop { return None; }
+                let source_pop = question_sources_permitted(host, access, actor, &sources, Population);
+                if !source_pop { return None; }
+                let source_values =
+                    vals && question_sources_permitted(host, access, actor, &sources, Values);
+                match compose(pop, vals, source_pop, source_values) {
+                    Grant::Hidden => None,
+                    Grant::Population => Some((false, row)),
+                    Grant::Values => Some((true, row)),
+                }
+            })
+            .collect()
+    }";
+    syn::parse_str::<syn::Block>(contract).is_ok_and(|expected| block == &expected)
+}
+
 fn checked_rows(expr: &syn::Expr) -> bool {
     let syn::Expr::MethodCall(collect) = expr else {
         return false;
@@ -180,6 +201,13 @@ impl<'ast> Visit<'ast> for AuthorizationMatch {
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let routes = parse(root, "crates/norn-api/src/object_routes.rs")?;
+    if !body(&routes, "grid_visibility_cached").is_some_and(authorized_sources) {
+        fail(
+            findings,
+            "grid source grant",
+            "each returned row must intersect row and source population and value grants",
+        );
+    }
     let mut decisions = AuthorizationMatch { found: false };
     if let Some(disclosures) = body(&routes, "held_marked_disclosed") {
         decisions.visit_block(disclosures);
@@ -197,7 +225,33 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{AuthorizationMatch, Visit, body};
+    use super::{AuthorizationMatch, Visit, authorized_sources, body};
+
+    #[test]
+    fn grid_permission_is_bound_to_the_actual_row_and_sources() {
+        let source = include_str!("../../../../../../crates/norn-api/src/object_routes.rs");
+        let matches =
+            |s: &str| body(&parsed(s), "grid_visibility_cached").is_some_and(authorized_sources);
+        assert!(matches(source));
+        for (old, new) in [
+            ("actor, &sources, Population", "actor, &sources, Values"),
+            ("actor, &sources, Values", "actor, &[], Values"),
+            (
+                "compose(pop, vals, source_pop, source_values)",
+                "compose(pop, vals, true, true)",
+            ),
+            (
+                "Grant::Population => Some((false, row))",
+                "Grant::Population => Some((true, row))",
+            ),
+            (
+                "Grant::Hidden => None",
+                "Grant::Hidden => Some((false, row))",
+            ),
+        ] {
+            assert!(!matches(&source.replace(old, new)), "{old}");
+        }
+    }
 
     #[test]
     fn row_disclosure_handles_each_decision() {

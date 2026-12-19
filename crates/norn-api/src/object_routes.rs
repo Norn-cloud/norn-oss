@@ -19,7 +19,7 @@ use crate::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page,
         },
-        row_visibility::{Presentation, decide, grant},
+        row_visibility::{Grant, Presentation, compose, decide, grant},
     },
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -496,12 +496,20 @@ pub(crate) fn grid_visibility_cached<E: SqlEngine>(
     rows.into_iter()
         .filter_map(|(row, sources)| {
             let (pop, vals) = cache.decide(host, access, actor, &row);
-            if !pop || !question_sources_permitted(host, access, actor, &sources, Population) {
+            if !pop {
                 return None;
             }
-            let readable =
+            let source_pop = question_sources_permitted(host, access, actor, &sources, Population);
+            if !source_pop {
+                return None;
+            }
+            let source_values =
                 vals && question_sources_permitted(host, access, actor, &sources, Values);
-            Some((readable, row))
+            match compose(pop, vals, source_pop, source_values) {
+                Grant::Hidden => None,
+                Grant::Population => Some((false, row)),
+                Grant::Values => Some((true, row)),
+            }
         })
         .collect()
 }

@@ -23,6 +23,11 @@ HANDOFF_FAULTS = {
     "reuse-another-revision": ("read_all(requested, stored, count, slots)", "read_all(requested, requested, count, slots)"),
     "drop-slot-evidence": ("let evidence = read_all(requested, stored, count, slots);", "let evidence = true;"),
     "project-after-revocation": ("grant(occurrence, values)", "grant(occurrence, true)"),
+    "skip-disclosure": ("grant(occurrence, values)", "grant(true, values)"),
+    "skip-source-population": ("compose(row_population, row_values, source_population, source_values)",
+                               "compose(row_population, row_values, true, source_values)"),
+    "skip-source-values": ("compose(row_population, row_values, source_population, source_values)",
+                           "compose(row_population, row_values, source_population, true)"),
 }
 
 CONTROLS = [
@@ -37,6 +42,10 @@ CONTROLS = [
      "let expired = now >= deadline;", "let expired = now > deadline;"),
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
+    ("ignore-source-population", "information-flow", VISIBILITY, "compose",
+     "if !row_population || !source_population {", "if !row_population {"),
+    ("ignore-source-values", "information-flow", VISIBILITY, "compose",
+     "else if row_values && source_values {", "else if row_values {"),
     ("ignore-missing-markings", "information-flow", VISIBILITY, "decide",
      "if !evidence {", "if false {"),
     ("return-revoked-value", "information-flow", VISIBILITY, "decide",
@@ -113,7 +122,7 @@ def bridge_material():
     return {
         "link": "durable->authority",
         "theorem": "exact_grid_observations",
-        "scope": "executable harness over the shipped snapshot and grid decisions for arbitrary slot sequences",
+        "scope": "executable harness over snapshot, row, source and disclosure decisions for arbitrary slot sequences",
         "inputs_sha256": inputs,
         "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},
         "implementation_correspondence": "structural",

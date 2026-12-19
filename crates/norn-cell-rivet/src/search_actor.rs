@@ -514,13 +514,6 @@ impl SearchActorService {
         headers: &http::HeaderMap,
     ) -> Result<SearchResponse, SearchError> {
         let _reader = self.coordination.gate.read().await;
-        let Some(loaded) = self.load_manifest().await? else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        };
-        let manifest = &loaded.manifest;
         if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
             && query.vector.is_some()
         {
@@ -528,6 +521,13 @@ impl SearchActorService {
                 "no field provenance for governed embeddings".to_owned(),
             ));
         }
+        let Some(loaded) = self.load_manifest().await? else {
+            return Ok(SearchResponse {
+                hits: Vec::new(),
+                total_hits: 0,
+            });
+        };
+        let manifest = &loaded.manifest;
         if manifest.world != norn_cell::MAIN_WORLD {
             return Err(SearchError::InvalidSegment(
                 "unsupported search world".to_owned(),

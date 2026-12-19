@@ -28,6 +28,19 @@ verus! {
         if !occurrence { Grant::Hidden } else if values { Grant::Values } else { Grant::Population }
     }
 
+    pub(crate) closed spec fn composed_authority(
+        row_population: bool, row_values: bool,
+        source_population: bool, source_values: bool,
+    ) -> Grant {
+        if !row_population || !source_population {
+            Grant::Hidden
+        } else if row_values && source_values {
+            Grant::Values
+        } else {
+            Grant::Population
+        }
+    }
+
     pub(crate) closed spec fn permits(grant: Grant, evidence: bool, held: bool, outcome: Presentation) -> bool {
         match outcome {
             Presentation::Omit => !evidence || grant == Grant::Hidden
@@ -37,6 +50,22 @@ verus! {
             Presentation::Project => evidence && !held && grant == Grant::Values,
         }
     }
+
+    #[verifier::verify]
+    pub(crate) proof fn composition_is_complete(
+        row_population: bool, row_values: bool,
+        source_population: bool, source_values: bool,
+    )
+        ensures
+            (composed_authority(row_population, row_values, source_population, source_values) == Grant::Hidden)
+                <==> (!row_population || !source_population),
+            (composed_authority(row_population, row_values, source_population, source_values) == Grant::Values)
+                <==> (row_population && row_values && source_population && source_values),
+            (composed_authority(row_population, row_values, source_population, source_values) == Grant::Population)
+                <==> (row_population && source_population && !(row_values && source_values)),
+            composed_authority(row_population, row_values, source_population, source_values)
+                == authority(row_population && source_population, row_values && source_values),
+    {}
 
     #[verifier::verify]
     pub(crate) proof fn observable_cases(
@@ -94,6 +123,25 @@ pub(crate) const fn grant(occurrence: bool, values: bool) -> Grant {
     if !occurrence {
         Grant::Hidden
     } else if values {
+        Grant::Values
+    } else {
+        Grant::Population
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == composed_authority(row_population, row_values, source_population, source_values),
+    r == authority(row_population && source_population, row_values && source_values),
+))]
+pub(crate) const fn compose(
+    row_population: bool,
+    row_values: bool,
+    source_population: bool,
+    source_values: bool,
+) -> Grant {
+    if !row_population || !source_population {
+        Grant::Hidden
+    } else if row_values && source_values {
         Grant::Values
     } else {
         Grant::Population

@@ -150,6 +150,68 @@ impl<'ast> Visit<'ast> for LatestVisibilityCalls {
     }
 }
 
+fn is_query_vector_rejection(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::If(branch), None) = stmt else {
+        return false;
+    };
+    let syn::Expr::Binary(condition) = branch.cond.as_ref() else {
+        return false;
+    };
+    if !matches!(condition.op, syn::BinOp::And(_)) {
+        return false;
+    }
+    let matches_query_mode = matches!(condition.left.as_ref(), syn::Expr::Macro(macro_call)
+        if macro_call.mac.path.is_ident("matches")
+            && macro_call.mac.tokens.to_string().replace(' ', "")
+                == "query.mode,SearchMode::Vector|SearchMode::HybridRrf");
+    let vector_present = matches!(condition.right.as_ref(), syn::Expr::MethodCall(check)
+        if check.method == "is_some" && check.args.is_empty()
+            && matches!(check.receiver.as_ref(), syn::Expr::Field(field)
+                if matches!(field.base.as_ref(), syn::Expr::Path(path) if path.path.is_ident("query"))
+                    && matches!(&field.member, syn::Member::Named(name) if name == "vector")));
+    let refusal = matches!(branch.then_branch.stmts.as_slice(), [syn::Stmt::Expr(
+        syn::Expr::Return(result), _)]
+        if matches!(result.expr.as_deref(), Some(syn::Expr::Call(error))
+            if matches!(error.func.as_ref(), syn::Expr::Path(path)
+                if path.path.segments.last().is_some_and(|segment| segment.ident == "Err"))
+                && error.args.len() == 1
+                && matches!(error.args.first(), Some(syn::Expr::Call(mismatch))
+                    if mismatch.args.len() == 1
+                        && matches!(mismatch.func.as_ref(), syn::Expr::Path(path)
+                            if path.path.segments.iter().map(|segment| &segment.ident)
+                                .eq(["SearchError", "PinMismatch"])))))
+        && branch.else_branch.is_none();
+    matches_query_mode && vector_present && refusal
+}
+
+struct ManifestLoads {
+    count: usize,
+}
+
+impl<'ast> Visit<'ast> for ManifestLoads {
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if node.method == "load_manifest" && node.args.is_empty() {
+            self.count = self.count.saturating_add(1);
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+}
+
+fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
+    let mut loads = ManifestLoads { count: 0 };
+    let mut refusal = None;
+    for (index, stmt) in block.stmts.iter().enumerate() {
+        loads.visit_stmt(stmt);
+        if is_query_vector_rejection(stmt) {
+            refusal = Some(index);
+        }
+        if loads.count > 0 {
+            return refusal.is_some_and(|position| position < index);
+        }
+    }
+    false
+}
+
 fn simple_some_binding(local: &syn::Local, wanted: &str) -> bool {
     matches!(&local.pat, syn::Pat::TupleStruct(pattern)
         if pattern.path.segments.last().is_some_and(|segment| segment.ident == "Some")
@@ -283,7 +345,10 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     }
     if !grants.found
         || visibility_calls.count != 1
-        || governed.is_none_or(|governed| !has_call(governed, "query_against_manifest"))
+        || governed.is_none_or(|governed| {
+            !has_call(governed, "query_against_manifest")
+                || !query_vector_refusal_precedes_manifest(governed)
+        })
     {
         fail(
             findings,
@@ -297,7 +362,10 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{LatestAuthorizedGrant, LatestVisibilityCalls, Visit, body};
+    use super::{
+        LatestAuthorizedGrant, LatestVisibilityCalls, Visit, body,
+        query_vector_refusal_precedes_manifest,
+    };
 
     #[test]
     fn actor_grant_must_follow_current_row_and_index_agreement() {
@@ -312,6 +380,33 @@ mod tests {
             gate.found && calls.count == 1
         };
         assert!(accepted(source));
+        let file = parsed(source);
+        let query = body(&file, "governed_query").expect("governed_query");
+        assert!(query_vector_refusal_precedes_manifest(query));
+        let mutation = source.replace(
+            "        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
+            "        let Some(loaded) = self.load_manifest().await? else { return Ok(SearchResponse { hits: Vec::new(), total_hits: 0 }); };\n        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
+        );
+        assert_ne!(source, mutation);
+        let file = parsed(&mutation);
+        let query = body(&file, "governed_query").expect("governed_query");
+        assert!(!query_vector_refusal_precedes_manifest(query));
+        for mutation in [
+            source.replace(
+                "SearchMode::Vector | SearchMode::HybridRrf",
+                "SearchMode::Vector",
+            ),
+            source.replace(
+                "SearchMode::Vector | SearchMode::HybridRrf",
+                "SearchMode::HybridRrf",
+            ),
+            source.replace("&& query.vector.is_some()", "&& true"),
+        ] {
+            assert_ne!(source, mutation);
+            let file = parsed(&mutation);
+            let query = body(&file, "governed_query").expect("governed_query");
+            assert!(!query_vector_refusal_precedes_manifest(query));
+        }
         for (from, to) in [
             (
                 "row.version == Some(live.version)\n                &&",
