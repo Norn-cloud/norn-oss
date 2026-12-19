@@ -13,6 +13,13 @@ use norn_testkit::dpor::{DporExplorer, DporReport, DporStep, Footprint};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+#[path = "dpor_cell_interleavings/acyclic.rs"]
+mod acyclic;
+#[path = "dpor_cell_interleavings/equivalence.rs"]
+mod equivalence;
+#[path = "dpor_cell_interleavings/oracle_defects.rs"]
+mod oracle_defects;
+
 type MemHost = MemoryCell<FactEvent, JsonObject, JsonObject>;
 type SqlHost = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type Commit = CellCommit<FactEvent, JsonObject, JsonObject>;
@@ -240,6 +247,52 @@ fn dpor_link_cardinality_to_one_and_from_one_interleavings() {
         assert_eq!(t.links[w], vec![sx.clone()]);
         assert_eq!(t.links[1 - w], Vec::<FactKey>::new());
     });
+}
+
+pub(super) fn acyclic_commit_regression() {
+    let mut suite = Suite::new();
+    some(suite.0.first_mut().and_then(|ty| ty.links.first_mut())).acyclic = true;
+    let [a, b, c] = ["a", "b", "c"].map(|id| fk(ITEM, id));
+    let mut cycle = link_add(&a, PARENT, &b);
+    cycle.links.extend(link_add(&b, PARENT, &c).links);
+    cycle.links.extend(link_add(&c, PARENT, &a).links);
+    let mut reverse = link_add(&b, PARENT, &a);
+    reverse.links.push(LinkWrite {
+        key: LinkKey::new(a.clone(), PARENT, b.clone()),
+        expected: FactVersion(1),
+        mutation: LinkMutation::Remove,
+    });
+    let (mut mem, mut sql) = suite.hosts();
+    let mut commit = |request: Commit, expected| {
+        assert_eq!(tag(&mem.commit(request.clone())), expected);
+        assert_eq!(tag(&sql.commit(request)), expected);
+    };
+    for key in [&a, &b, &c] {
+        commit(put(key, 0, 1), Tag::Ok);
+    }
+    commit(cycle.clone(), Tag::Cycle);
+    commit(link_add(&a, PARENT, &a), Tag::Cycle);
+    commit(link_add(&a, PARENT, &b), Tag::Ok);
+    commit(link_add(&b, PARENT, &a), Tag::Cycle);
+    commit(reverse, Tag::Ok);
+    for (source, expected) in [(a.clone(), Vec::new()), (b.clone(), vec![a.clone()])] {
+        let actual = some(ok(sql.read_link_targets(&source, PARENT, 3, 4096)));
+        assert_eq!(
+            some(ok(mem.read_link_targets(&source, PARENT, 3, 4096))),
+            actual
+        );
+        assert_eq!(
+            actual.into_iter().map(|t| t.key.target).collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let (mut mem, mut sql) = Suite::new().hosts();
+    for key in [&a, &b, &c] {
+        ok(mem.commit(put(key, 0, 1)));
+        ok(sql.commit(put(key, 0, 1)));
+    }
+    ok(mem.commit(cycle.clone()));
+    ok(sql.commit(cycle));
 }
 
 #[test]

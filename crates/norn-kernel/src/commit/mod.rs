@@ -1,3 +1,4 @@
+mod acyclic;
 #[allow(
     dead_code,
     reason = "Verus-verified overlay core retained for nightly proofs"
@@ -502,6 +503,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
             });
         }
     }
+    let mut acyclic = acyclic::AcyclicRoles::default();
     for (link, key, source_type, decl) in resolved_adds {
         let Some(owner) = model.link_owner(&source_type, &key.link) else {
             continue;
@@ -564,8 +566,11 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
                 });
             }
         }
+        if decl.acyclic {
+            acyclic.include(owner, key);
+        }
     }
-    Ok(())
+    acyclic.check(model, view, &post_changes, resolve_type)
 }
 
 fn check_object_invariants<E, C, T, X>(
