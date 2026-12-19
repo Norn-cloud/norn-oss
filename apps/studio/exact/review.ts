@@ -62,6 +62,31 @@ function boundary(text: string, offset: number) {
   )
 }
 
+export type IntentHighlight = { role: "intent" | "choice"; start: number; end: number }
+
+export function intentRuns(value: string, highlights: readonly IntentHighlight[]) {
+  const runs: { id: string; role: IntentHighlight["role"] | "text"; start: number; end: number; text: string }[] = []
+  let cursor = 0
+  let slot = false
+  function push(end: number, role: IntentHighlight["role"] | "text") {
+    runs.push({ id: String(cursor), role, start: cursor, end, text: value.slice(cursor, end) })
+    cursor = end
+  }
+  for (const { role, start, end } of [...highlights].sort((a, b) => a.start - b.start)) {
+    if (!boundary(value, start) || !boundary(value, end) || start < cursor || end <= start)
+      throw Error("Invalid message highlight")
+    if (role === "choice") {
+      if (slot) throw Error("Ambiguous insertion point")
+      slot = true
+    } else if (role !== "intent") throw Error("Unknown message highlight")
+    if (start > cursor) push(start, "text")
+    push(end, role)
+  }
+  if (cursor < value.length) push(value.length, "text")
+  if (!slot) push(value.length, "choice")
+  return runs
+}
+
 function projectBox(box: ReviewBox, quote: string) {
   const { id, left, top, width, height } = box
   if (

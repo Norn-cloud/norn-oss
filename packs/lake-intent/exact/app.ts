@@ -1,4 +1,6 @@
 import { choice, navigation } from "./navigation.ts"
+import { draftIntent } from "./draft.ts"
+import { intentRuns, reviewChoices } from "./review.ts"
 
 const spaces = [
   choice("Operations", "layers", "indigo", "Ops", "ops"),
@@ -7,51 +9,48 @@ const spaces = [
 const view = (id: string, label: string, icon: string, tone: string) => choice(label, icon, tone, label, id)
 const work = navigation(
   {
+    id: "lake",
+    label: "Data lake",
+    icon: "document",
+    tone: "emerald",
+    pages: [
+      view("all", "All sources", "layers", "indigo"),
+      view("incoming", "Messages", "mail", "violet"),
+      view("receipts", "All documents", "document", "emerald"),
+      view("pdfs", "PDFs", "document", "rose"),
+      view("images", "Images", "image", "sky"),
+      view("pending", "Needs review", "review", "gold"),
+      view("proposals", "Proposed matches", "checkmark", "emerald"),
+    ],
+  },
+  {
     id: "mapper",
     label: "Reconciliation",
     icon: "layers",
     tone: "indigo",
     pages: [
-      view("all", "Inbox", "mail", "indigo"),
-      view("incoming", "Messages", "mail", "violet"),
-      view("pending", "Needs review", "calendar", "gold"),
+      view("match", "New match", "compose", "indigo"),
+      view("drafts", "My messages", "mail", "violet"),
     ],
-  },
-  {
-    id: "lake",
-    label: "Documents",
-    icon: "document",
-    tone: "emerald",
-    pages: [
-      view("receipts", "All documents", "document", "emerald"),
-      view("pdfs", "PDFs", "document", "rose"),
-      view("images", "Images", "layers", "sky"),
-    ],
-  },
-  {
-    id: "collections",
-    label: "Matches",
-    icon: "checkmark",
-    tone: "gold",
-    pages: [view("proposals", "Proposed matches", "checkmark", "emerald")],
   },
 )
 const personal = navigation(
   {
-    id: "purchasing",
+    id: "requests",
     label: "My requests",
-    icon: "person",
+    icon: "compose",
     tone: "emerald",
     pages: [
-      view("requests", "All requests", "person", "emerald"),
+      view("write", "New request", "compose", "indigo"),
+      view("requests", "All requests", "inbox", "emerald"),
       view("leave", "Time off", "calendar", "violet"),
-      view("support", "Get help", "layers", "indigo"),
+      view("support", "Get help", "help", "indigo"),
     ],
   },
   {
-    id: "flows",
+    id: "history",
     label: "History",
-    icon: "clock",
+    icon: "document",
     tone: "indigo",
     pages: [view("sent", "Submitted", "checkmark", "emerald")],
   },
@@ -59,6 +58,15 @@ const personal = navigation(
 
 type Row = { id: string; title: string; channel: string; done: boolean; section: string }
 const isPersonal = (section: string) => personal.pages.some((page) => page.id === section)
+function example(id: string, label: string, icon: string, tone: string, mine: boolean) {
+  return { id, label, icon: "symbol:" + icon, tone, runs: intentRuns(label, draftIntent(label, mine).highlights) }
+}
+const requests = [
+  example("leave", "I want to take time off next weekend", "calendar", "violet", true),
+  example("help", "I can’t sign in", "lock", "indigo", true),
+]
+const messages = [example("match", "I sent Ahmed 5k for site expenses", "mail", "indigo", false)]
+
 function directory(section: string, rows: Row[]) {
   const mine = isPersonal(section)
   const nav = mine ? personal : work
@@ -67,9 +75,14 @@ function directory(section: string, rows: Row[]) {
   const list = rows.filter((row) => {
     if (mine !== (row.section === "requests" || row.section === "leave" || row.section === "support")) return false
     switch (section) {
+      case "write":
+      case "match":
+        return false
       case "requests":
       case "all":
         return true
+      case "drafts":
+        return row.channel === "Draft"
       case "pending":
         return !row.done
       case "proposals":
@@ -108,29 +121,19 @@ function directory(section: string, rows: Row[]) {
             : "symbol:layers"
     return { ...r, subtitle, tone, icon }
   })
-  return { spaces, ...nav, mine, title: selected.label, rows: display }
+  const examples = section === "write" ? requests : section === "match" ? messages : []
+  return { spaces, ...nav, mine, inspect: selected.owner === "lake", title: selected.label, examples, rows: display }
 }
 export const grants = "net.fetch http://127.0.0.1:8793"
 export async function answer(name: string, args: readonly unknown[]) {
   if (name === "hint") {
-    const text = String(args[0]).toLowerCase().trim().slice(-750)
-    const records = args[1] as { phrase: string; title: string }[]
-    if (text.length < 3) return { label: "", completion: "" }
-    const matches = records.flatMap((r) => {
-      if ((" " + text + " ").includes(" " + r.phrase + " ")) return [{ label: r.title, completion: "" }]
-      for (let i = Math.max(0, text.length - r.phrase.length); i <= text.length - 3; i++) {
-        if (i > 0 && text.charAt(i - 1) !== " ") continue
-        const end = text.slice(i)
-        if (r.phrase.startsWith(end)) return [{ label: r.title, completion: r.phrase.slice(end.length) }]
-      }
-      return []
-    })
-    const best = matches[0]
-    if (!best || matches.some((v) => v.label !== best.label)) return { label: "", completion: "" }
-    return best
+    const value = String(args[0])
+    const { options, highlights, ...hint } = draftIntent(value, args[1] === true)
+    const source = options.length ? ({ kind: "fixed", size: 2 } as const) : ({ kind: "collection" } as const)
+    return { ...hint, runs: intentRuns(value, highlights), choices: reviewChoices(source, options) }
   }
-  if (name === "desk" && !args[0]) return {}
-  if (name === "advice" && (!args[0] || !args[1])) return {}
+  // Blank composers have no record selection. Keystrokes and choices are local.
+  if (name === "queue" && (args[0] === "write" || args[0] === "match")) return directory(args[0], [])
   if (!["desk", "change", "advice", "queue"].includes(name)) throw Error("Unknown request")
   const body =
     name === "desk" ? [args[0]] : name === "queue" ? [isPersonal(String(args[0])) ? "mine" : "ops"] : args

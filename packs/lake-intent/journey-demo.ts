@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { cell } from "./cell.ts"
 import { journey } from "./journey.ts"
+import { draftIntent } from "./draft.ts"
 
 await cell(async (...args) => {
   let calls = 0
@@ -26,6 +27,9 @@ await cell(async (...args) => {
       open.choices.items.map((o) => o.id),
       ["east", "west"],
     )
+    assert.match(open.note, /name and amount/i)
+    assert.ok(open.choices.items.every((o) => o.detail === ""))
+    assert.match(email.choices.items[0]!.detail, /site/)
     assert.equal(open.selected, "")
     assert.deepEqual(
       open.source.lines[0]!.highlights.map((h) => h.quote),
@@ -138,6 +142,43 @@ await cell(async (...args) => {
     const misdirected = await app.detail(await compose("time off next weekend"))
     assert.equal(misdirected.choices.items.length, 0)
     await assert.rejects(confirm(misdirected, "2026-12-25"), /Choose/)
+    const text = "I want to take time off next weekend"
+    const initial = app.queue("mine")
+    const message = "  🗓 " + text + " please"
+    const suggestion = draftIntent(message, true)
+    const marked = (body: string) =>
+      draftIntent(body, true).highlights.map(({ role, start, end }) => [role, body.slice(start, end)])
+    assert.deepEqual(marked(message), [["intent", "time off"], ["choice", "next weekend"]])
+    assert.deepEqual(marked("Next weekend?"), [["choice", "Next weekend"]])
+    assert.deepEqual(marked("Time off"), [["intent", "Time off"]])
+    assert.deepEqual(marked("I can’t sign in"), [["intent", "can’t sign in"]])
+    assert.deepEqual(marked("time off next weekend or next weekend"), [["intent", "time off"]])
+    assert.deepEqual(marked("I paid for time off next weekend"), [])
+    assert.deepEqual(draftIntent(text, false).highlights, [])
+    assert.deepEqual(suggestion.options.map((o) => o.id), ["2026-12-18", "2026-12-25"])
+    assert.equal(draftIntent("tim", true).completion, "time off")
+    assert.equal(draftIntent("time off next we", true).completion, "time off next weekend")
+    assert.equal(draftIntent("I can’t si", true).completion, "I can’t sign in")
+    assert.equal(draftIntent(text, false).canSave, false)
+    const send = (date: string, body = text) => app.change("request", "mine", date, body)
+    await assert.rejects(app.change("request", "ops", "2026-12-25", text), /Unavailable space/)
+    await assert.rejects(send("2026-12-22"), /Choose/)
+    await assert.rejects(send("2026-12-25", text + " or next weekend"), /Choose/)
+    await assert.rejects(send("2026-12-25", text + " and I paid Ahmed"), /Choose/)
+    await assert.rejects(send("2026-12-25", "I can’t sign in"), /Choose/)
+    await assert.rejects(send("2026-12-25", text.padEnd(751)), /Choose/)
+    assert.deepEqual(app.queue("mine"), initial)
+    const submitted = await app.detail(await send("2026-12-25"))
+    assert.equal(submitted.source.original, text)
+    assert.match(submitted.done, /25 Dec.*26 Dec.*Awaiting approval/)
+    assert.ok(submitted.receipt)
+    assert.equal((await app.detail(await send("2026-12-25"))).receipt, submitted.receipt)
+    await assert.rejects(send("2026-12-18"), /Already submitted/)
+    assert.equal(app.queue("mine").length, initial.length + 1)
+    assert.equal(app.queue("ops").some((r) => r.id === submitted.ref), false)
+    const ticket = await app.detail(await send("routine", "I can’t sign in"))
+    assert.ok(ticket.receipt)
+    assert.match(ticket.done, /Routine ticket/)
     if (process.argv.includes("--media")) {
       for (const id of ["pdf", "image"]) {
         const doc = await app.detail(id)

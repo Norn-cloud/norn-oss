@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { createHttpTransport, type NornTransport } from "../../../tools/norn-ts/src/client/http.ts"
-import { classify, type Inference, type Tasks } from "./decide.ts"
+import { classify, type Inference } from "./decide.ts"
+import type { Tasks } from "./phrases.ts"
 import { resolver, scopedReader, sha, type Observation, type Scope, type Target } from "./resolve.ts"
 import { propose } from "./review.ts"
 

@@ -12,6 +12,24 @@ bash apps/studio/scripts/stage-review.sh "$stage"
 
 Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, include `review.contract` alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
 
+## Icons and depth
+
+Use `PinMark` for 22 px illustrated app icons. Use `image glyph("search") class=IconSmall` for a utility or `image iconSource(item.icon) class=IconControl` for a supplied symbol or local asset. Both helpers live in [the registry](exact/registry.contract). The [staging script](scripts/stage-icons.ts) takes the declared outlines from Lucide’s official sprite and ships its license. Exact tints them with the current text color.
+
+Give every utility icon a square size from the registry. `IconMicro` (10 px) is for disclosure marks, `IconSmall` (12 px) for inline hints, `IconControl` (14 px) for navigation, and `IconAction` (16 px) and `IconLarge` (20 px) for emphasis. Set the hit area on the containing button. A font size alone lets the host scale a dynamic symbol to a fractional size.
+
+Use color and focus borders for selection and keyboard focus. The `shadow.control` and `shadow.action` tokens default to `none`. Use `shadow.panel` for dialogs and `shadow.overlay` for transient panels such as date suggestions.
+
+## Write a message
+
+Use one column for writing, clarification and confirmation. Reserve the source list and `EvidenceMap` for inspection, with an explicit link to the same observation. Keep unsent text separate per space. Clear the current choice on edit, navigation, identity change or a new interpretation.
+
+Import `IntentComposer`, `IntentSuggestion` and `IntentOptions` from `review.contract`. The [request composer](../../packs/lake-intent/exact/app.contract) shows both in use.
+
+- Keep the original text as `value`. Call `intentRuns(value, highlights)` in [review.ts](exact/review.ts) for both the examples and the editor. Each highlight has an inclusive `start` and exclusive `end` in UTF-16 units of that exact text. Use `intent` for recognized words and `choice` for the phrase the reader can clarify. The projection rejects overlapping spans, split surrogate pairs and multiple replacement sites. Keep the question visible even if the host cannot paint text decorations.
+- While clarification is needed, show one prompt with `IntentOptions`. Project with `reviewChoices`. Use a fixed set for declared alternatives and a collection for retrieved records. An optional week has seven days and a readable date range in the option detail.
+- After an explicit pick, the selected label replaces the choice span. With no choice span it follows the original text. The edit action restores the original text. Keep `enabled` false for an unresolved or stale interpretation. Only the submit action may dispatch a command. Recompute the permitted choices in the current scope on the server.
+
 ## Preserve the original
 
 Pass only authorized text and fields. Each span references a segment, with zero-based UTF-16 offsets and an exclusive end. The optional quote checks that the original still matches. One ID identifies one occurrence. Repeated mentions need separate IDs. Use the same color for the same ontology property across screens.
@@ -73,4 +91,4 @@ Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggl
 
 Derive `canPropose` from the authenticated actor's current grant. For read-only records, omit candidates and pass `reviewChoices({ kind: "collection" }, [])`. Keep suggestions separate from selections. Recheck the actor, grant, record, revision and choice on the server before submitting a typed action. A proposal still requires any separate approval.
 
-Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `ReviewComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.
+Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.

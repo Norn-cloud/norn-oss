@@ -7,16 +7,22 @@ export async function checkInbox() {
     return element
   }
   const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve))
-  async function ready(id: string) {
+  async function until(label: string, condition: () => boolean) {
     const end = performance.now() + 5000
-    while (!find(id) && performance.now() < end) await frame()
+    while (!condition()) {
+      if (performance.now() >= end) throw Error("Timed out waiting for " + label)
+      await frame()
+    }
+  }
+  async function ready(id: string) {
+    await until(id, () => Boolean(find(id)?.getClientRects().length))
     await frame()
     await frame()
     return get(id)
   }
   const click = async (id: string) => (await ready(id)).click()
   function input(id: string, value: string) {
-    const element = get(id) as HTMLInputElement
+    const element = get(id) as HTMLInputElement | HTMLTextAreaElement
     element.value = value
     element.dispatchEvent(new Event("input", { bubbles: true }))
   }
@@ -41,7 +47,65 @@ export async function checkInbox() {
     }
     checked.push(label)
   }
-  await ready("heading")
+  const singleColumn = () => {
+    if (find("find") || find("toggle-list") || document.getElementById("mapping-panel"))
+      throw Error("The composer opened a source inspector")
+  }
+  const draft = "I want to take time off next weekend"
+  const message = () => (get("composer") as HTMLTextAreaElement).value
+  const canSend = () => !(get("confirm") as HTMLButtonElement).disabled
+  await ready("composer")
+  singleColumn()
+  const checkControls = () => {
+    for (const id of ["intent-composer", "confirm", "pin-mine-requests", "page-mine-write"]) {
+      if (getComputedStyle(get(id)).boxShadow !== "none") throw Error("Raised control " + id)
+    }
+    for (const id of ["confirm", "preferences-mine", "page-mine-write"]) {
+      const icon = get(id).querySelector("img[data-symbol-path]")
+      if (!icon) throw Error("Missing utility icon " + id)
+      const { width, height } = icon.getBoundingClientRect()
+      if (width !== height || !Number.isInteger(width) || width < 12 || width > 16)
+        throw Error("Unexpected utility icon size " + id)
+      const area = get(id).getBoundingClientRect()
+      if (area.width < 24 || area.height < 24) throw Error("Small target " + id)
+    }
+  }
+  checkControls()
+  input("composer", "tim")
+  await click("complete")
+  await until("date completion", () => find("hint")?.innerText === "time off next weekend")
+  await click("complete")
+  await ready("choice-2026-12-18")
+  if (message() !== "time off next weekend" || canSend()) throw Error("Completions must leave a draft")
+  input("composer", draft)
+  await ready("choice-2026-12-25")
+  const { decorations, decorationStyles } = get("composer").dataset
+  const marks = JSON.parse(decorations ?? "{}")
+  const styles = JSON.parse(decorationStyles ?? "{}")
+  if (marks.value !== draft || marks.spans?.length !== 2) throw Error("Missing draft highlights")
+  for (const [name, phrase] of [["requestPhrase", "time off"], ["choicePhrase", "next weekend"]] as const) {
+    const span = marks.spans.find((run: { name: string }) => run.name === name)
+    if (!span || draft.slice(span.start, span.end) !== phrase || !styles[name]?.includes("background-color:"))
+      throw Error("Incorrect highlight for " + phrase)
+  }
+  await click("choice-2026-12-25")
+  const selection = await ready("revise-choice")
+  checkControls()
+  if (selection.querySelector('[data-testid^="request-phrase-"]')?.textContent !== "time off")
+    throw Error("Date selection lost the request highlight")
+  if (!selection.innerText.includes("25 Dec") || !canSend() || find("intent-options") || find("result"))
+    throw Error("Expected an editable date and an explicit send button")
+  await click("revise-choice")
+  await ready("composer")
+  if (message() !== draft || canSend()) throw Error("Edit must restore the words and clear the choice")
+  input("composer", "I can’t sign in")
+  await ready("choice-routine")
+  if (canSend() || find("choice-2026-12-25")) throw Error("The previous date leaked into support")
+  input("composer", draft)
+  await ready("choice-2026-12-25")
+  singleColumn()
+  checked.push("flat controls, utility icons, phrase highlights, local completion, date, correction and priority")
+  await click("space-mine-ops")
   const mail = await ready("chunk-amount")
   if (mail.innerText !== "5k" || !get("field-amount").innerText.includes("5,000"))
     throw Error("Source and presented amounts must remain distinct")
@@ -81,18 +145,26 @@ export async function checkInbox() {
   await click("marks")
   await checkPDF("hide and show")
   await click("space-ops-mine")
-  await ready("chunk-dates")
-  if (find("item-pdf") || find("choice-east")) throw Error("Mixed workspaces")
-  if (!(get("confirm") as HTMLButtonElement).disabled) throw Error("Choice required")
-  await click("choice-2026-12-25")
-  if (
-    (get("confirm") as HTMLButtonElement).disabled ||
-    get("choice-2026-12-25").getAttribute("aria-pressed") !== "true"
-  )
-    throw Error("Choice did not enable explicit submission")
-  checked.push("request selection only")
+  await ready("choice-2026-12-25")
+  singleColumn()
+  if (message() !== draft || canSend() || find("item-pdf") || find("choice-east")) throw Error("Mixed workspaces")
   await click("space-mine-ops")
   await checkPDF("return to Operations")
+  await click("pin-ops-mapper")
+  await ready("composer")
+  singleColumn()
+  if (message() !== "" || canSend()) throw Error("A personal draft leaked into Operations")
+  const payment = "Sent Ahmed 5k"
+  input("composer", payment)
+  await until("find match", canSend)
+  await click("space-ops-mine")
+  await ready("choice-2026-12-25")
+  if (message() !== draft || canSend()) throw Error("Personal draft changed")
+  await click("space-mine-ops")
+  await ready("composer")
+  if (message() !== payment || !canSend()) throw Error("Payment draft changed")
+  singleColumn()
+  checked.push("distinct drafts across spaces")
   return { width: innerWidth, height: innerHeight, checked }
 }
 

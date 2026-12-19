@@ -7,6 +7,9 @@ Use the [review components](apps/studio/REVIEW.md) for searchable queues, source
 comparisons, explicit decisions and drafts. Use a summary when the original
 is unavailable. A missing location cannot support a source highlight.
 
+Keep depth in illustrated app marks and floating overlays. Use flat controls, a clear focus indicator
+and [Lucide utility icons](apps/studio/REVIEW.md#icons-and-depth) for navigation and actions.
+
 Keep spaces, pinned apps and declared destinations in the shell. Put records in the page.
 Choose a presentation from the [binding cardinality](apps/studio/exact/cardinality.ts)
 before fetching data. An empty page and a page with three records are both collections.

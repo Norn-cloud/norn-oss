@@ -18,4 +18,5 @@ for family in geist geist-mono manrope; do
 done
 cp "$studio/public/favicon-48.png" assets/norn.png
 cp "$studio"/exact/marks/*.svg assets/
+bun "$studio/scripts/stage-icons.ts" "$PWD/assets"
 bun "$studio/scripts/exact-strings.ts" "$PWD"

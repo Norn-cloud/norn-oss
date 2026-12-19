@@ -1,37 +1,7 @@
-import { maxDecisionUnits, suggest, weekends, type Tasks } from "./adapter/decide.ts"
+import { maxDecisionUnits, suggest, weekends } from "./adapter/phrases.ts"
+import { occurredOn, tasks } from "./draft.ts"
 import { resolver, scopedReader, sha, type Observation, type Target } from "./adapter/resolve.ts"
 
-export const tasks = {
-  intent: {
-    question: "What is the sender trying to do?",
-    choices: {
-      leave: { description: "Request time off", phrases: ["time off", "take leave", "vacation"] },
-      transfer: { description: "Report a transfer", phrases: ["sent", "transferred", "paid"] },
-      help: {
-        description: "Get help with access",
-        phrases: ["can't sign in", "locked out", "cannot log in"],
-      },
-    },
-  },
-  priority: {
-    question: "What impact is reported?",
-    choices: {
-      urgent: {
-        description: "Service interruption affecting many people",
-        phrases: ["all customers", "everyone is blocked"],
-      },
-      routine: { description: "Non-urgent or informational", phrases: ["no rush", "for reference"] },
-    },
-  },
-  queue: {
-    question: "Who should review this?",
-    choices: {
-      accounts: { description: "Account support", phrases: ["sign in", "log in", "locked out"] },
-      people: { description: "Employee services", phrases: ["time off", "take leave"] },
-      payments: { description: "Payments support", phrases: ["transfer", "sent", "paid"] },
-    },
-  },
-} satisfies Tasks
 export const scope = { org: "org_demo", environment: "dev", tenant: "example", actor: "reviewer_1" }
 export const transfers: Target[] = ["east", "west"].map((id) => ({
   id,
@@ -43,7 +13,6 @@ export const transfers: Target[] = ["east", "west"].map((id) => ({
     { field: "amount", values: ["5000"], exclusive: true, required: true },
   ],
 }))
-export const occurredOn = "2026-12-17T20:00:00.000Z"
 export function message(text: string): Observation {
   return {
     source: "message",

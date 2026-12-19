@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import { propose, retain, evidenceInput } from "./adapter/review.ts"
 import { cell } from "./cell.ts"
-import { scope, tasks, message, preview, transfers } from "./inbox.ts"
-import { clef, suggest, classify } from "./adapter/decide.ts"
+import { scope, message, preview, transfers } from "./inbox.ts"
+import { tasks } from "./draft.ts"
+import { clef, classify } from "./adapter/decide.ts"
+import { suggest } from "./adapter/phrases.ts"
 import { resolver, scopedReader } from "./adapter/resolve.ts"
 
 const sample = message("I sent Ahmed 5k for site expenses")

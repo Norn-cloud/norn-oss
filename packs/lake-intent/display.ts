@@ -1,3 +1,4 @@
+import { phrasePattern } from "./adapter/phrases.ts"
 import type { Observation } from "./adapter/resolve.ts"
 import type { Media } from "./media-samples.ts"
 
@@ -44,15 +45,8 @@ export function mentions(source: Observation, anchors: Anchor[]): Mention[] {
 }
 
 export function phrase(source: Observation, field: string, text: string | undefined): Anchor[] {
-  if (!text) return []
-  const words = text.match(/[\p{L}\p{M}\p{N}]+/gu)
-  if (!words?.length) return []
-  const pattern = new RegExp(
-    String.raw`(?<![\p{L}\p{M}\p{N}])` +
-      words.join(String.raw`[^\p{L}\p{M}\p{N}\n\r]{1,8}`) +
-      String.raw`(?![\p{L}\p{M}\p{N}])`,
-    "iu",
-  )
+  const pattern = phrasePattern(text)
+  if (!pattern) return []
   for (const [segment, line] of source.segments.entries()) {
     const match = pattern.exec(line.text)
     if (match) return [{ field, segment, start: match.index, end: match.index + match[0].length }]

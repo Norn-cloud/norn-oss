@@ -76,7 +76,7 @@ const messages = {
   "Select a field to locate it in the source.": "اختر حقلاً لمعرفة موضعه في المصدر.",
   "Select again to show all matches.": "اختر الحقل مرة أخرى لإظهار كل التطابقات.",
   "Spaces": "المساحات",
-  "Views and spaces": "العروض والمساحات",
+  "Search": "بحث",
   "Find a view or space": "ابحث عن عرض أو مساحة",
   "Results": "النتائج",
   "No matching views or spaces": "لا توجد عروض أو مساحات مطابقة",

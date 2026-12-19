@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test"
 import { uiLimits } from "../exact/cardinality.ts"
-import { reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+import { intentRuns, reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+
+test("message runs preserve the exact words around a choice, in either order", () => {
+  const text = "📆 Next weekend, time off?"
+  const intent = { role: "intent", start: text.indexOf("time off"), end: text.indexOf("?") } as const
+  const choice = { role: "choice", start: text.indexOf("Next"), end: text.indexOf(",") } as const
+  const runs = intentRuns(text, [intent, choice])
+  expect(runs.map(r => r.text).join("")).toBe(text)
+  expect(runs.map(r => r.role === "choice" ? "Fri–Sat" : r.text).join("")).toBe("📆 Fri–Sat, time off?")
+  expect(runs.find(r => r.role === "intent")?.text).toBe("time off")
+  expect(intentRuns(text, [intent]).at(-1)).toMatchObject({ role: "choice", start: text.length, text: "" })
+  expect(() => intentRuns(text, [choice, { ...intent, role: "choice" }])).toThrow("Ambiguous insertion point")
+  for (const start of [-1, 1, 1.5, choice.start, intent.end])
+    expect(() => intentRuns(text, [choice, { ...intent, start }])).toThrow("Invalid message highlight")
+  expect(() => intentRuns(text, [{ ...intent, end: text.length + 1 }])).toThrow("Invalid message highlight")
+})
 
 const item = { id: "code", label: "Code", tone: "sky", segment: 0, start: 0, end: 3 } as const
 const input: ReviewInput = {

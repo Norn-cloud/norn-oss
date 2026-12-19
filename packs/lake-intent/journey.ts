@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite"
 import { reviewChoices, reviewSource, type ReviewTone, type ReviewInput } from "../../apps/studio/exact/review.ts"
 import { cell } from "./cell.ts"
-import { message, scope, tasks, transfers } from "./inbox.ts"
+import { message, scope, transfers } from "./inbox.ts"
+import { draftIntent, maxMessageUnits, requestOptions, tasks } from "./draft.ts"
 import { inferenceDigest, schema, scopedInbox } from "./adapter/scoped.ts"
 import { eligible, resolver, scopedReader, sha, type Observation } from "./adapter/resolve.ts"
 import { retain } from "./adapter/review.ts"
-import { suggest, weekends, type Inference } from "./adapter/decide.ts"
+import type { Inference } from "./adapter/decide.ts"
+import { suggest, weekends } from "./adapter/phrases.ts"
 import { submitRequest } from "./requests.ts"
 import { mail, previewBoxes, folder, requester, mentions, phrase } from "./display.ts"
 import { mediaSample, type Media } from "./media-samples.ts"
@@ -20,7 +22,6 @@ const files = { pdf: "Expense receipt", image: "Payment image", audio: "Voice no
 type Item = { title: string; channel: string; source: Observation; uri?: string; remote: boolean; media?: Media }
 type Advice = { intent: string; priority: string; suggestion: string; team: string; status: string }
 type Plan = Awaited<ReturnType<ReturnType<typeof scopedInbox>["inspect"]>>
-type Option = { id: string; title: string; detail: string; chip: string }
 const choices: Record<string, string> = {
   transfer: "Transfer",
   help: "Access issue",
@@ -31,40 +32,24 @@ const choices: Record<string, string> = {
   payments: "Payments",
   people: "People",
 }
-const stamp = (d: string) =>
-  new Date(d).toLocaleDateString("en-GB", { month: "short", day: "numeric", timeZone: "UTC" })
-function optionsFor(kind: string, plan: Plan, source: Observation): Option[] {
-  if (kind === "transfer" && (plan.reason === "review" || plan.reason === "ambiguous"))
-    return plan.options.filter(eligible).map((o) => ({
+function optionsFor(kind: string, plan: Plan, source: Observation) {
+  if (kind === "transfer" && (plan.reason === "review" || plan.reason === "ambiguous")) {
+    const matches = plan.options.filter(eligible)
+    // The question already explains the evidence shared by multiple candidates.
+    const shared = matches.length > 1 ? "" : "Name and amount match"
+    return matches.map((o) => ({
       id: o.id,
       title: o.label,
-      detail: o.hits.some((h) => h.field === "site")
-        ? "Recipient, amount and site match."
-        : "Recipient and amount match. Check the site.",
-      chip: o.hits.length + " fields",
+      detail: o.hits.some((h) => h.field === "site") ? "Name, amount and site match" : shared,
+      chip: "",
+      week: [],
     }))
-  if (kind === "leave" && source.segments.some((s) => /\bnext weekend\b/i.test(s.text)))
-    return weekends(source.occurredOn, "Africa/Cairo", 5).map((w, i) => ({
-      id: w.start,
-      title: i ? "Following weekend" : "This weekend",
-      detail: "Fri " + stamp(w.start) + " – Sat " + stamp(w.end),
-      chip: "2 days",
-    }))
-  if (kind === "help")
-    return [
-      { id: "urgent", title: "Urgent", detail: "Many people cannot use the service", chip: "Account support" },
-      { id: "routine", title: "Routine", detail: "A non-urgent access question", chip: "Account support" },
-    ]
-  return []
-}
-function calendar(start: string) {
-  const first = Date.parse(start + "T00:00:00Z")
-  return ["M", "T", "W", "T", "F", "S", "S"].map((day, i) => ({
-    id: String(i),
-    day,
-    value: String(new Date(first + (i - 4) * 86400000).getUTCDate()),
-    marked: i === 4 || i === 5,
-  }))
+  }
+  return requestOptions(
+    kind,
+    source.segments.map((s) => s.text).join("\n"),
+    source.occurredOn,
+  )
 }
 const tones: Record<string, ReviewTone> = {
   name: "violet",
@@ -114,7 +99,11 @@ function documentKind(channel: string): ReviewInput["kind"] {
 }
 
 type Connection = Parameters<Parameters<typeof cell>[0]>
-export async function journey([request, transport, connection]: Connection, run?: Inference) {
+export async function journey(
+  [request, transport, connection]: Connection,
+  run?: Inference,
+  loadSample: typeof mediaSample = mediaSample,
+) {
   const db = new Database(":memory:")
   db.run("PRAGMA foreign_keys=ON")
   db.exec(schema)
@@ -195,7 +184,7 @@ export async function journey([request, transport, connection]: Connection, run?
       if (!loading.has(ref))
         loading.set(
           ref,
-          mediaSample(kind)
+          loadSample(kind)
             .then((data) => add(ref, { title: files[kind], channel: kind.toUpperCase(), remote: true, ...data }))
             .finally(() => loading.delete(ref)),
         )
@@ -255,10 +244,7 @@ export async function journey([request, transport, connection]: Connection, run?
       !ambiguous &&
       plan.reason === "conflict" &&
       fields.filter((f) => f.field === "site").length > 1
-    const options = (wrongSpace ? [] : optionsFor(kind, plan, source)).map((o) => ({
-      ...o,
-      week: kind === "leave" ? calendar(o.id) : [],
-    }))
+    const options = wrongSpace ? [] : optionsFor(kind, plan, source)
     const prompt = wrongSpace
       ? personal
         ? "Open Operations to match a payment"
@@ -286,17 +272,10 @@ export async function journey([request, transport, connection]: Connection, run?
               : personal
                 ? "Try “time off next weekend” or describe a sign-in problem."
                 : "No reliable match. Edit the message to add more detail."
-            : kind === "leave"
-              ? "Thursday, 17 December 2026 · Cairo"
-              : kind === "help"
-                ? "Confirm the impact so support can prioritize your request."
-                : options.length > 1
-                  ? "Several records match the name and amount. Choose the site to continue."
-                  : "Compare the fields above before proposing a match."
+            : kind === "transfer" && options.length > 1
+              ? "The name and amount match more than one transfer."
+              : ""
     const result = outcomes.get(ref)
-    const hints = Object.entries(tasks.intent.choices).flatMap(([key, v]) =>
-      v.phrases.map((phrase) => ({ phrase, title: choices[key]! })),
-    )
     const format = documentKind(item.channel)
     const sourceTitle = {
       pdf: "PDF · Page 1",
@@ -330,7 +309,6 @@ export async function journey([request, transport, connection]: Connection, run?
         }) + " · Cairo",
     })
     return {
-      hints,
       source: presentation,
       ref,
       title: item.title,
@@ -360,10 +338,20 @@ export async function journey([request, transport, connection]: Connection, run?
       time: source.occurredOn.slice(0, 10),
     }
   }
-  async function change(verb: string, ref: string, pin: string, value: string) {
+  async function change(verb: string, ref: string, pin: string, value: string): Promise<string> {
+    if (verb === "request") {
+      if (ref !== "mine") throw Error("Unavailable space")
+      const draft = draftIntent(value, true)
+      if (!draft.options.some((option) => option.id === pin)) throw Error("Choose an option")
+      const id = await change("compose", ref, "", value)
+      const pending = await detail(id)
+      if (!pending.personal || pending.kind !== draft.kind || pending.source.original !== value.trim())
+        throw Error("Stale")
+      return change("confirm", id, pending.revision, pin)
+    }
     if (verb === "compose") {
       const text = value.trim()
-      if (!text || text.length > 750) throw Error("Message unavailable")
+      if (!text || value.length > maxMessageUnits) throw Error("Message unavailable")
       if (ref !== "ops" && ref !== "mine") throw Error("Unavailable space")
       const id = "note-" + ref + "-" + sha(text).slice(0, 32)
       if (items.has(id)) {

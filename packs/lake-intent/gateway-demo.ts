@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { classify, type Inference } from "./adapter/decide.ts"
 import { configuredGateway, gateway } from "./adapter/gateway.ts"
 import { resolver, scopedReader, sha } from "./adapter/resolve.ts"
-import { message, scope, tasks, transfers } from "./inbox.ts"
+import { message, scope, transfers } from "./inbox.ts"
+import { tasks } from "./draft.ts"
 
 type Sample = {
   kind: string
