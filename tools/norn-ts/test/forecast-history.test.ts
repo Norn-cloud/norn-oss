@@ -172,7 +172,7 @@ test("live certificates score each origin once and preserve what was known befor
   })
   assert.equal(published, 1)
   stop()
-  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  await new Promise<void>(resolve => { setTimeout(resolve, 0) })
   assert.equal(reads, 0)
   assert.equal(published, 1)
 
