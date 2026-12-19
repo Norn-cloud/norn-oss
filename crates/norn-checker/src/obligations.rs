@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub mod agreement;
@@ -26,7 +26,7 @@ pub mod translation;
 )]
 mod translation_text_core;
 
-pub const GENERATOR_PROFILE: &str = "norn.application-obligations/9";
+pub const GENERATOR_PROFILE: &str = "norn.application-obligations/10";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {
@@ -111,13 +111,9 @@ impl Challenge {
 }
 
 impl ApprovedContract {
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "public compatibility signature"
-    )]
     pub fn approve(
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
+        source: &DefinitionSource,
+        registry: &BTreeSet<PropertyTypeName>,
         semantics: Value,
         assumptions: Value,
         assurance: Value,
@@ -125,22 +121,43 @@ impl ApprovedContract {
         if semantics.is_null() || assumptions.is_null() || assurance.is_null() {
             return Err(ChallengeError::MissingProfile);
         }
-        Ok(Self {
-            body: json!({
-                "generatorProfile": GENERATOR_PROFILE,
-                "lawStatements": [],
-                "writerStatements": [],
-                "openBoundaries": [],
-                "obligations": [],
-            }),
-        })
+        let context = crate::EntityArtifactSetContext {
+            base: &source.base,
+            registry,
+            tenant: None,
+        };
+        if crate::check_artifact_set(&source.artifacts, &context)
+            .iter()
+            .any(crate::Diagnostic::is_error)
+        {
+            return Err(ChallengeError::NotAdmitted);
+        }
+        let mut body = crate::v2_ext::intent::challenge(&source.artifacts, &source.base)?;
+        body["registry"] =
+            serde_json::to_value(registry).map_err(|_| ChallengeError::LossyInput)?;
+        body["semantics"] = semantics;
+        body["assumptions"] = assumptions;
+        body["assurance"] = assurance;
+        Ok(Self { body })
     }
 
     pub fn challenge(
         &self,
-        _source: &DefinitionSource,
-        _registry: &BTreeSet<PropertyTypeName>,
+        source: &DefinitionSource,
+        registry: &BTreeSet<PropertyTypeName>,
     ) -> Result<Challenge, ChallengeError> {
+        let current = crate::receipt::ArtifactSetRef::of(&source.artifacts, &source.base)
+            .map_err(|_| ChallengeError::LossyInput)?;
+        if self
+            .body
+            .pointer("/intent/artifactSetSha256")
+            .and_then(Value::as_str)
+            != Some(current.sha256.as_str())
+            || self.body.get("registry")
+                != Some(&serde_json::to_value(registry).map_err(|_| ChallengeError::LossyInput)?)
+        {
+            return Err(ChallengeError::LawChanged);
+        }
         let bytes = norn_canonical::canonical_json_exact_of(&self.body)
             .map_err(|_err| ChallengeError::LossyInput)?;
         Ok(Challenge {

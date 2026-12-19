@@ -43,6 +43,7 @@ pub(super) enum Builder {
     Access,
     NoOverlap,
     View,
+    Intent(super::dx_intent::Form),
     Lexicon,
 }
 
@@ -322,6 +323,9 @@ impl Scope {
             "access" => Some(Builder::Access),
             "noOverlap" => Some(Builder::NoOverlap),
             "view" => Some(Builder::View),
+            "goal" => Some(Builder::Intent(super::dx_intent::Form::Goal)),
+            "objective" => Some(Builder::Intent(super::dx_intent::Form::Objective)),
+            "constraint" => Some(Builder::Intent(super::dx_intent::Form::Constraint)),
             "lexicon" => Some(Builder::Lexicon),
             _ => None,
         }

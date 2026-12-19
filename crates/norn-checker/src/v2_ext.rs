@@ -5,6 +5,7 @@ pub mod coverage;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
+pub(crate) mod intent;
 pub mod law_flow;
 mod obligations;
 pub(crate) use obligations::laws;
@@ -39,6 +40,8 @@ pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
 pub mod codes {
     pub const CORE_ADMIT: &str = "v2.core.admit";
+    pub const INTENT_BINDING: &str = "law.model.unknown_binding";
+    pub const INTENT_UNPROVED: &str = "law.model.closure_refused";
     pub const MATCH_NON_EXHAUSTIVE: &str = "v2.match.non_exhaustive";
     pub const MATCH_OVERLAP: &str = "v2.match.overlap";
     pub const IFC_FLOW: &str = "v2.ifc.flow";
@@ -117,7 +120,13 @@ pub(crate) fn check_scoped(
     let has_v2 = candidate_payloads
         .iter()
         .any(|(artifact, payload)| is_v2_candidate(artifact, payload));
-    if !has_v2 && !has_connector {
+    if !has_v2
+        && !has_connector
+        && !base.iter().any(|artifact| {
+            artifact.kind() == norn_ir::ArtifactKind::Policy
+                && at(&payload_json(artifact), EXT).get("intents").is_some()
+        })
+    {
         return Vec::new();
     }
     let mut declared: Vec<(&ArtifactEnvelope, Value)> =
@@ -170,6 +179,7 @@ pub(crate) fn check_scoped(
         }
     }
     coverage::check(&declared, &world, &mut out);
+    intent::check(&declared, candidate_start, &mut out);
     if has_connector {
         let pool: Vec<&ArtifactEnvelope> = declared.iter().map(|(a, _)| *a).collect();
         let candidates: Vec<(&ArtifactEnvelope, Value)> = declared

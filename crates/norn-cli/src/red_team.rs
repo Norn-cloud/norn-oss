@@ -118,6 +118,25 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(Value::as_bool) == Some(true);
     if !admitted {
+        let relevant = value
+            .pointer("/diagnostics/diagnostics")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|entry| {
+                    matches!(
+                        entry.get("code").and_then(Value::as_str),
+                        Some(
+                            "v2.mc.law_violation"
+                                | "law.model.closure_refused"
+                                | "law.model.unknown_binding"
+                        )
+                    )
+                })
+            });
+        if relevant {
+            value["obligations"] = obligation_summary(artifacts_json, context_json);
+            return Ok((value.to_string(), false));
+        }
         return Ok((report, false));
     }
     let _advisory = crate::cache::stage("checker_advisory");
@@ -133,6 +152,15 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     Ok((enriched, true))
 }
 
+fn obligation_summary(artifacts: &str, context: &str) -> Value {
+    norn_checker_wasm::analyze_obligations_json(artifacts, context)
+        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
+        .unwrap_or_else(|error|serde_json::json!({
+            "format":norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT,"status":"unavailable","reason":error,
+            "totalGoals":0,"byKind":{},"goals":[],"truncated":false
+        }))
+}
+
 fn run_advisory_analyses(
     artifacts_json: &str,
     context_json: &str,
@@ -141,23 +169,7 @@ fn run_advisory_analyses(
         serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: AdvisoryContext = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
     let (verification, obligations, cardinality_res) = std::thread::scope(|scope| {
-        let obligations_task = scope.spawn(|| {
-            match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json)
-                .and_then(|json| {
-                    serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
-                }) {
-                Ok(summary) => summary,
-                Err(error) => serde_json::json!({
-                    "format": norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT,
-                    "status": "unavailable",
-                    "reason": error,
-                    "totalGoals": 0,
-                    "byKind": {},
-                    "goals": [],
-                    "truncated": false,
-                }),
-            }
-        });
+        let obligations_task = scope.spawn(|| obligation_summary(artifacts_json, context_json));
         let cardinality_task = scope.spawn(|| {
             norn_checker_wasm::analyze_cardinality_json(artifacts_json, context_json)
                 .map_err(|e| e.to_string())
@@ -434,6 +446,7 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 
 #[cfg(test)]
 mod tests {
+    mod intent;
     use super::{check_with_red_team, enforce_strict_anchoring};
     use crate::authoring::CommandOutput;
     use crate::test_support::{flag, rx};

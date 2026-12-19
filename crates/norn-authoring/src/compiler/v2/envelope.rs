@@ -33,6 +33,7 @@ struct Module<'a> {
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
     views: Vec<&'a norn_ir::v2::view::ViewIrV2>,
+    intents: Vec<&'a norn_ir::v2::intent::Intent>,
     lexicons: Vec<&'a LexiconDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
@@ -159,6 +160,7 @@ impl<'a> Module<'a> {
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
                 (Payload::NoOverlap(law), _) => module.overlaps.push(law),
                 (Payload::View(view), _) => module.views.push(view),
+                (Payload::Intent(intent), _) => module.intents.push(intent),
                 (Payload::Lexicon(lexicon), _) => module.lexicons.push(lexicon),
                 (Payload::Rule(rule), _) => module
                     .carried
@@ -564,6 +566,17 @@ impl<'a> Module<'a> {
             let mut extension = json!({ "declared": access.is_some() });
             if let Some(access) = access {
                 set(&mut extension, "access", json!(access));
+            }
+            let intents: Vec<_> = self
+                .intents
+                .iter()
+                .copied()
+                .filter(|intent| {
+                    carriers.get(namespace_of(intent.id())).copied() == Some(policy_id)
+                })
+                .collect();
+            if !intents.is_empty() {
+                set(&mut extension, "intents", json!(intents));
             }
             for (namespace, carrier) in &carriers {
                 if *carrier == policy_id {

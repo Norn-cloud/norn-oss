@@ -1,0 +1,316 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::intent::Intent;
+use serde_json::{Value, json};
+
+use crate::law_honesty::LawProofStatus;
+use crate::obligations::prove::ProofReport;
+use crate::obligations::{ChallengeError, GENERATOR_PROFILE, exact_commitment};
+use crate::receipt::ArtifactSetRef;
+use crate::v2_ext::payload_json;
+
+use super::{Assessment, Graph, Subject};
+
+const LIMIT: usize = 4096;
+
+pub(crate) fn record_proofs(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    report: &mut ProofReport,
+) {
+    let pool: Vec<_> = base
+        .iter()
+        .chain(artifacts)
+        .map(|a| (a, payload_json(a)))
+        .collect();
+    let graph = Graph::build(&pool, base.len());
+    let assessments = graph.assess(&graph.required(), true);
+    if !assessments
+        .values()
+        .any(|result| result.status == super::EXHAUSTIVE)
+    {
+        return;
+    }
+    let Ok(pins) = ArtifactSetRef::of(artifacts, base) else {
+        return;
+    };
+    for subject in graph.subjects.values() {
+        let Some(result) = assessments.get(subject.name) else {
+            continue;
+        };
+        if result.status != super::EXHAUSTIVE || !subject.candidate {
+            continue;
+        }
+        let Ok(bytes) = norn_canonical::canonical_json_exact_of(&result.evidence) else {
+            continue;
+        };
+        for law in subject.laws.keys() {
+            if let Ok(digest) = exact_commitment(
+                b"norn.row-induction/1",
+                &[
+                    GENERATOR_PROFILE.as_bytes(),
+                    pins.sha256.as_bytes(),
+                    subject.artifact.as_bytes(),
+                    law.as_bytes(),
+                    &bytes,
+                ],
+            ) {
+                report.record_law_proof(
+                    subject.artifact,
+                    law,
+                    LawProofStatus::ExhaustiveFinite,
+                    Some(digest),
+                );
+            }
+        }
+    }
+}
+
+impl Graph<'_> {
+    pub(super) fn record(
+        &self,
+        item: &Intent,
+        assessments: &BTreeMap<&str, Assessment>,
+    ) -> Result<Value, String> {
+        let schema = self.validate_links(item)?;
+        let owner = item.goal().and_then(|goal| self.scope_owner(goal));
+        let record = match item {
+            Intent::Goal {
+                id,
+                name,
+                scope_owner,
+                priority_tier,
+                parent,
+            } => {
+                let bound = self
+                    .declarations
+                    .values()
+                    .any(|entry| entry.intent.goal() == Some(id.as_str()));
+                json!({
+                    "objectType":item.object_type(), "values":{
+                        "id":id, "name":name, "priority_tier":priority_tier,
+                        "scope_owner":scope_owner, "status":"proposed"
+                    },
+                    "links":{"parent":parent},
+                    "status": if bound { "linked" } else { "missing_constraint_or_objective" }
+                })
+            }
+            Intent::Constraint {
+                id,
+                goal,
+                name,
+                priority_tier,
+                law,
+                rationale,
+            } => {
+                let target = self.laws.get(law).copied().flatten();
+                let subject = target.and_then(|key| self.subjects.get(key));
+                json!({
+                    "objectType":item.object_type(), "values":{
+                        "id":id, "name":name, "priority_tier":priority_tier, "predicate_expr":law,
+                        "scope_owner":owner, "source_artifact_id":subject.map(|s|s.artifact),
+                        "non_compensatory":true, "rationale":rationale,
+                        "lower_bound":null,"upper_bound":null,"unit_code":null,"metric_expr":null
+                    },
+                    "links":{"goal":goal}, "law":law, "on":target,
+                    "status":target.and_then(|key| assessments.get(key)).map_or("unknown",|a|a.law_status(law))
+                })
+            }
+            Intent::Objective {
+                id,
+                name,
+                goal,
+                priority_tier,
+                view,
+                column,
+                unit_code,
+                direction,
+                target_value,
+                lower_bound,
+                upper_bound,
+            } => {
+                let metric = self.views.get(view).copied().flatten();
+                json!({
+                    "objectType":item.object_type(), "values":{
+                        "id":id, "name":name, "priority_tier":priority_tier, "scope_owner":owner,
+                        "metric_expr":format!("{view}.{column}"), "direction":direction, "unit_code":unit_code,
+                        "target_value":target_value, "lower_bound":lower_bound,"upper_bound":upper_bound,
+                        "weight":null, "epsilon_tolerance":null
+                    },
+                    "links":{"goal":goal}, "view":view, "column":column,
+                    "on":metric.and_then(|v|v.get("from")), "groupBy":metric.and_then(|v|v.get("groupBy")),
+                    "status":"unmeasured"
+                })
+            }
+        };
+        let values = record
+            .get("values")
+            .and_then(Value::as_object)
+            .ok_or("missing intent fields")?;
+        for (key, value) in values {
+            let field = schema
+                .property(key)
+                .ok_or_else(|| format!("{} requires field {key}", item.object_type()))?;
+            if !(field.nullable && value.is_null()) && field.check_value(value).is_err() {
+                return Err(format!(
+                    "invalid {}.{key} for the installed ontology",
+                    item.object_type()
+                ));
+            }
+        }
+        if schema
+            .properties
+            .iter()
+            .any(|field| !field.nullable && !values.contains_key(field.id.as_str()))
+        {
+            return Err(format!("missing required field of {}", item.object_type()));
+        }
+        Ok(record)
+    }
+}
+
+#[derive(Default)]
+struct Statements {
+    writers: Vec<Value>,
+    laws: Vec<Value>,
+    boundaries: Vec<String>,
+    goals: Vec<Value>,
+    objects: Vec<Value>,
+}
+
+impl Statements {
+    fn add(
+        &mut self,
+        subject: &Subject<'_>,
+        assessment: Option<&Assessment>,
+        linked: &BTreeSet<&str>,
+    ) -> Result<(), ChallengeError> {
+        let start = self.writers.len();
+        for (action, writer) in &subject.writers {
+            self.writers.push(json!({
+                "identity":{"kind":"artifact","artifactId":writer.artifact}, "action":action,
+                "objectType":subject.name, "creates":writer.creates
+            }));
+        }
+        let first = self.boundaries.len();
+        self.boundaries.extend(subject.boundaries.iter().cloned());
+        let status = assessment.map_or("no_row_law", |a| a.status);
+        for law in subject.laws.keys() {
+            let count = subject
+                .writers
+                .len()
+                .saturating_add(subject.boundaries.len())
+                .saturating_add(1);
+            if self.goals.len().saturating_add(count) > LIMIT {
+                return Err(ChallengeError::Limit);
+            }
+            let index = self.laws.len();
+            self.laws.push(
+                json!({"artifactId":subject.artifact, "lawId":law, "objectType":subject.name}),
+            );
+            let non_vacuity = if status == super::EXHAUSTIVE {
+                status
+            } else {
+                "unknown"
+            };
+            self.goals
+                .push(json!({"law":index,"goal":{"kind":"non_vacuity"},"assessment":non_vacuity}));
+            for (writer, (action, decl)) in subject.writers.iter().enumerate() {
+                let outcome = assessment.map_or("unknown", |a| {
+                    if a.status == super::EXHAUSTIVE
+                        || a.evidence
+                            .pointer("/witness/action")
+                            .and_then(Value::as_str)
+                            == Some(*action)
+                    {
+                        a.law_status(law)
+                    } else {
+                        "unknown"
+                    }
+                });
+                let kind = if decl.creates {
+                    "initialization"
+                } else {
+                    "preservation"
+                };
+                self.goals.push(json!({"law":index,"goal":{"kind":kind,"writer":start.saturating_add(writer)},"assessment":outcome}));
+            }
+            for boundary in first..self.boundaries.len() {
+                self.goals.push(json!({"law":index,"goal":{"kind":"open_boundary","boundary":boundary},"assessment":"unknown"}));
+            }
+        }
+        let unlinked = subject
+            .laws
+            .keys()
+            .filter(|law| !linked.contains(law.as_str()))
+            .collect::<Vec<_>>();
+        self.objects.push(json!({
+            "objectType":subject.name, "artifactId":subject.artifact, "status":status,
+            "laws":subject.laws.keys().collect::<Vec<_>>(), "unlinkedLaws":unlinked,
+            "writers":subject.writers.keys().collect::<Vec<_>>(), "readPins":subject.reads,
+            "boundaries":subject.boundaries, "analysis":assessment.map(|a|&a.evidence),
+        }));
+        Ok(())
+    }
+}
+
+pub(crate) fn challenge(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<Value, ChallengeError> {
+    let pool: Vec<_> = base
+        .iter()
+        .chain(artifacts)
+        .map(|a| (a, payload_json(a)))
+        .collect();
+    let graph = Graph::build(&pool, base.len());
+    let required = graph.required();
+    let assessments = graph.assess(&required, true);
+    let linked: BTreeSet<_> = graph
+        .declarations
+        .values()
+        .filter_map(|decl| {
+            if let Intent::Constraint { law, .. } = &decl.intent {
+                Some(law.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut statements = Statements::default();
+    for subject in graph.subjects.values() {
+        if subject.candidate || required.contains(subject.name) {
+            statements.add(subject, assessments.get(subject.name), &linked)?;
+        }
+    }
+    let records = graph
+        .declarations
+        .values()
+        .map(|decl| {
+            graph.record(&decl.intent, &assessments).unwrap_or_else(
+                |reason| json!({"declaration":decl.intent,"status":"unresolved","reason":reason}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let issues: Vec<_> = graph
+        .invalid
+        .iter()
+        .map(|issue| {
+            json!({
+                "artifactId":issue.owner,"pointer":issue.pointer,"reason":issue.reason
+            })
+        })
+        .collect();
+    let pins = ArtifactSetRef::of(artifacts, base).map_err(|_| ChallengeError::LossyInput)?;
+    Ok(json!({
+        "generatorProfile":GENERATOR_PROFILE,
+        "lawStatements":statements.laws, "writerStatements":statements.writers,
+        "openBoundaries":statements.boundaries, "obligations":statements.goals,
+        "intent":{
+            "format":"norn/intent@1", "artifactSetSha256":pins.sha256,
+            "scope":"declared_v2_row_writes_before_commit", "records":records, "issues":issues,
+            "objects":statements.objects
+        }
+    }))
+}

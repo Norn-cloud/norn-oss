@@ -28,6 +28,52 @@ For projects using `relationshipReachability` in `norn.json`, pin release checks
 
 Creating a link can disclose the identity or existence of a record. The cell checks the lineage of the decision and both endpoints at commit, including marked identity fields. This also applies when the compiler infers a link from a pin. Permission to reveal a value does not authorize declassification of a relationship. Keep the markings intact. When a workflow only needs to compare private evidence, pin the authorized records and check the subject and scope without adding a public association. Test the actual commit and a denied read.
 
+## Link business intent to executable laws
+
+Start with the [typed journal](../../tools/norn-ts/examples/journal-intent.ts). Keep the object, its laws, actions, views and intent as separate declarations. Refer to the bindings directly. Every action already declares the objects it produces, consumes or pins. The checker reads the compiled assignments to distinguish a pin used for inspection from a pin that the action changes.
+
+```mermaid
+flowchart LR
+    Balance["Constraint · postingBalance"] -->|goal| Close["Goal · reliableBooks"]
+    Balance -->|law| Equal["Law · balanced"]
+    Equal -->|on| Voucher
+    Draft["Law · matchingDraft"] -->|on| Voucher
+    Create["Action · create"] -->|produces| Voucher
+    Post["Action · post"] -->|writes through pin| Voucher
+    Pending["View · pending"] -->|from| Voucher
+    Backlog["Objective · backlog"] -->|view and column rows| Pending
+    Backlog -->|goal| Close
+```
+
+- `Norn.goal` names the intended outcome, owner and priority. A parent links a more specific goal to an existing one.
+- `Norn.constraint` makes preservation of a row law mandatory for admission. A goal can have several constraints. A reward or a good metric cannot compensate for a failed constraint.
+- `Norn.objective` selects a numeric aggregate, its unit and the direction of improvement. The checker validates the reference and any declared bounds. Its status stays `unmeasured` until someone evaluates the metric against authorized data.
+- `Norn.law` remains the single executable predicate. Declare supporting laws on the same row. The checker considers them together, including laws with no direct goal link.
+
+Run the example with a CLI that supports these declarations.
+
+```sh
+norn check --source tools/norn-ts/examples/journal-intent.ts --foundation --org org_demo --env dev --format json
+```
+
+The domain policy carries the bindings. The read-only `obligations.intent.records` projection uses the installed [goals ontology](../../registry/packs/goals/goals.ts). It checks the stored field contracts and goal links. Checking a project creates no live records. `obligations.intent.objects` gives the reverse index of laws, actual writers, read pins and uncovered paths for each subject. The evidence includes a digest of the candidate and its base. Changing a writer or an assumption requires a fresh check.
+
+### Read a gap in the journal
+
+The amounts range from zero to three. Of 32 possible rows, eight satisfy both laws. The checker considers all four create inputs and all eight legal starting rows for posting, including refusals. It checks the proposed state before the commit guard. Each writer must also have a legal result reachable from creation in the model.
+
+| Change to the example | What the checker can establish |
+| --- | --- |
+| Keep both laws | `exhaustive-finite` for the declared single-row transitions. |
+| Remove `matchingDraft` | `induction_gap`. An unbalanced draft satisfies the posting law and would violate it on posting. The constructor writes equal amounts. The checker can suggest a supporting equality after checking every writer with that equality. |
+| Keep both laws and write a constant zero credit | `counterexample`. A create input of one violates the draft law. Copying the input amount to credit repairs every violating proposal and preserves every legal result. |
+| Accept debit and credit as separate inputs | A refusal on unequal inputs is a candidate when it rejects exactly the bad proposals. |
+| Expand the amount range beyond the analysis budget | `unknown` with the limiting field or resource. A hard constraint remains refused. |
+
+A witness describes a proposal in the row model. A shortest sequence from creation is included when available, up to 12 steps. A separate story can demonstrate that path under real permissions. Neither the sequence nor a successful story discharges a universal obligation. Review any suggested change for business meaning and rerun the assembled project. The checker never changes policy or source on its own.
+
+The finite analysis covers plain booleans, closed enums, bounded integers and fixed-scale decimals. It uses the Core evaluator with limits of 16 values per field, eight fields and 256 combinations per row or input, 32 laws and 32 writers per subject, 4,096 joint cases per subject and 4,000,000 evaluation fuel units for the project. Checks cover constructors and direct single-row updates. Inheritance, cross-row effects, classified fields and external writers can make a result unknown. The evidence does not establish permission reachability, multi-row conservation, correctness of old data or a formal proof of the engine. A `checked-proof` receipt is a separate evidence grade.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).

@@ -14,6 +14,7 @@ import {
 } from "./brand.ts"
 import { Define, collaborative, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
+import { constraint, goal, objective } from "./intent.ts"
 import { lexicon } from "./lexicon.ts"
 import { view } from "./view.ts"
 
@@ -194,6 +195,9 @@ export const Norn = {
     ...spec,
   }),
   law,
+  goal,
+  objective,
+  constraint,
   bounded: (lo: number, hi: number): DerivationBound => ({ kind: "bounded", lo, hi }),
   nonNegative: (): DerivationBound => ({ kind: "non_negative" }),
   affine: <const Id extends QualifiedId, const C extends Bindings = NoBindings, const Pr extends Bindings = NoBindings, const Pi extends Bindings = NoBindings>(spec: {

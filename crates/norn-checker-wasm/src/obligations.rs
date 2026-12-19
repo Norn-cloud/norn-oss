@@ -92,7 +92,10 @@ pub fn analyze_obligations_json(
         }
     };
 
-    Ok(summarize_challenge_body(challenge.body()))
+    Ok(summarize_challenge_body(
+        challenge.body(),
+        challenge.sha256(),
+    ))
 }
 
 fn describe_parse_limit(artifacts_json: &str, base_json: &str) -> String {
@@ -129,7 +132,7 @@ fn unavailable_summary(reason: &str) -> String {
     }))
 }
 
-fn summarize_challenge_body(body: &Value) -> String {
+fn summarize_challenge_body(body: &Value, digest: &str) -> String {
     let laws: &[Value] = body
         .get("lawStatements")
         .and_then(Value::as_array)
@@ -168,7 +171,9 @@ fn summarize_challenge_body(body: &Value) -> String {
     crate::abi_json(json!({
         "format": OBLIGATIONS_SUMMARY_FORMAT,
         "generatorProfile": GENERATOR_PROFILE,
-        "status": "generated_unproved",
+        "status": if total_goals == 0 { "generated_unproved" } else { "analyzed" },
+        "challengeSha256":digest,
+        "intent":body.get("intent"),
         "totalGoals": total_goals,
         "byKind": by_kind,
         "goals": goals,
@@ -212,7 +217,7 @@ fn resolve_subject(raw: &Value, laws: &[Value]) -> String {
         .and_then(|idx| usize::try_from(idx).ok())
         && let Some(artifact_id) = laws
             .get(law_idx)
-            .and_then(|entry| entry.get("artifactId"))
+            .and_then(|entry| entry.get("lawId").or_else(|| entry.get("artifactId")))
             .and_then(Value::as_str)
     {
         return artifact_id.to_owned();

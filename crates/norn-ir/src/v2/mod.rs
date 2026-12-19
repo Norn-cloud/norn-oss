@@ -6,6 +6,7 @@ pub mod decision;
 pub mod idx;
 pub mod ingress;
 pub mod integrity;
+pub mod intent;
 pub mod label;
 pub mod matching;
 pub mod owa;

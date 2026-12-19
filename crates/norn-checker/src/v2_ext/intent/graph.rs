@@ -1,0 +1,239 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::intent::Intent;
+use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use serde_json::Value;
+
+use super::{Subject, Writer};
+use crate::v2_ext::{EXT, SLOT, array, at, law_flow, laws};
+
+pub(super) struct Declaration<'a> {
+    pub owner: &'a str,
+    pub pointer: String,
+    pub intent: Intent,
+}
+
+pub(super) struct Invalid<'a> {
+    pub owner: &'a str,
+    pub pointer: String,
+    pub reason: String,
+}
+
+#[derive(Default)]
+pub(super) struct Graph<'a> {
+    pub subjects: BTreeMap<&'a str, Subject<'a>>,
+    pub declarations: BTreeMap<String, Declaration<'a>>,
+    pub invalid: Vec<Invalid<'a>>,
+    pub registry: BTreeMap<&'a str, Option<&'a Value>>,
+    pub laws: BTreeMap<String, Option<&'a str>>,
+    pub views: BTreeMap<&'a str, Option<&'a Value>>,
+}
+
+fn string<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
+    at(value, path).as_str()
+}
+
+impl<'a> Graph<'a> {
+    pub fn build(pool: &'a [(&'a ArtifactEnvelope, Value)], start: usize) -> Self {
+        let mut graph = Self::default();
+        for (index, (artifact, payload)) in pool.iter().enumerate() {
+            let ext = at(payload, EXT);
+            if let Some(raw) = ext.get("intents") {
+                graph.declarations(artifact, raw);
+            }
+            if artifact.kind() == ArtifactKind::Entity
+                && let Some(name) = string(payload, "/objectType/name")
+            {
+                if index < start && name.starts_with("goals.") {
+                    graph
+                        .registry
+                        .entry(name)
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(payload));
+                }
+                if ext.get("object").is_some()
+                    || !array(at(payload, "/objectType/invariants")).is_empty()
+                {
+                    graph.entity(name, artifact, payload, index >= start);
+                }
+            }
+        }
+        for (index, (artifact, payload)) in pool.iter().enumerate() {
+            if artifact.kind() == ArtifactKind::Action {
+                graph.action(artifact, payload, index >= start);
+            }
+            if let Some(parent) = string(payload, "/objectType/extends")
+                && let Some(subject) = graph.subjects.get_mut(parent)
+            {
+                subject
+                    .boundaries
+                    .insert(format!("inherited writes through {}", artifact.artifact_id));
+            }
+            if artifact.kind() == ArtifactKind::Connector {
+                for mapping in array(at(payload, "/mappings")) {
+                    if let Some(kind) = string(mapping, "/targetObjectKind")
+                        && let Some(subject) = graph.subjects.get_mut(kind)
+                    {
+                        subject
+                            .boundaries
+                            .insert(format!("connector {}", artifact.artifact_id));
+                    }
+                }
+            }
+        }
+        graph
+    }
+
+    fn declarations(&mut self, artifact: &'a ArtifactEnvelope, raw: &Value) {
+        let owner = artifact.artifact_id.as_str();
+        let pointer = format!("{SLOT}/intents");
+        if artifact.kind() != ArtifactKind::Policy || !raw.is_array() {
+            self.invalid.push(Invalid {
+                owner,
+                pointer,
+                reason: "intents must be an array on the domain policy".to_owned(),
+            });
+            return;
+        }
+        if self.declarations.len().saturating_add(array(raw).len()) > super::MAX_DECLARATIONS {
+            self.invalid.push(Invalid {
+                owner,
+                pointer,
+                reason: format!(
+                    "more than {} goal, constraint and objective declarations",
+                    super::MAX_DECLARATIONS
+                ),
+            });
+            return;
+        }
+        for (index, item) in array(raw).iter().enumerate() {
+            let pointer = format!("{pointer}/{index}");
+            match serde_json::from_value::<Intent>(item.clone()) {
+                Ok(intent) if !self.declarations.contains_key(intent.id()) => {
+                    self.declarations.insert(
+                        intent.id().to_owned(),
+                        Declaration {
+                            owner,
+                            pointer,
+                            intent,
+                        },
+                    );
+                }
+                Ok(intent) => self.invalid.push(Invalid {
+                    owner,
+                    pointer,
+                    reason: format!("ambiguous intent {}", intent.id()),
+                }),
+                Err(why) => self.invalid.push(Invalid {
+                    owner,
+                    pointer,
+                    reason: why.to_string(),
+                }),
+            }
+        }
+    }
+
+    fn entity(
+        &mut self,
+        name: &'a str,
+        artifact: &'a ArtifactEnvelope,
+        payload: &'a Value,
+        candidate: bool,
+    ) {
+        let mut subject = Subject {
+            name,
+            artifact: &artifact.artifact_id,
+            payload,
+            candidate,
+            laws: BTreeMap::new(),
+            writers: BTreeMap::new(),
+            reads: BTreeSet::new(),
+            boundaries: BTreeSet::new(),
+        };
+        if self.subjects.contains_key(name) {
+            subject
+                .boundaries
+                .insert(format!("ambiguous version of {name}"));
+        }
+        for (_, rule) in laws(payload) {
+            if let Some(id) = string(&rule, "/ruleId")
+                && string(&rule, "/slice/0/objectType") == Some(name)
+            {
+                self.laws
+                    .entry(id.to_owned())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(name));
+                subject.laws.insert(id.to_owned(), rule);
+            } else {
+                subject
+                    .boundaries
+                    .insert("unresolved law trigger".to_owned());
+            }
+        }
+        for view in array(at(at(payload, EXT), "/views")) {
+            if let Some(id) = string(view, "/viewId")
+                && string(view, "/from") == Some(name)
+            {
+                self.views
+                    .entry(id)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(view));
+            }
+        }
+        self.subjects.insert(name, subject);
+    }
+
+    fn action(&mut self, artifact: &'a ArtifactEnvelope, payload: &'a Value, candidate: bool) {
+        let action = at(at(payload, EXT), "/action");
+        let id = string(action, "/contract/actionId").unwrap_or(&artifact.artifact_id);
+        let written = law_flow::written(action);
+        let mut targets = BTreeSet::new();
+        for binding in array(at(action, "/contract/bindings")) {
+            if let (Some(alias), Some(object)) =
+                (string(binding, "/name"), string(binding, "/objectType"))
+            {
+                if written.contains(&(alias, object)) {
+                    targets.insert(object);
+                } else if let Some(subject) = self.subjects.get_mut(object) {
+                    subject.reads.insert(id);
+                }
+            }
+        }
+        targets.extend(written.iter().map(|(_, kind)| *kind));
+        targets.extend(
+            array(at(action, "/ownedRows"))
+                .iter()
+                .filter_map(|row| string(row, "/childType")),
+        );
+        targets.extend(
+            array(at(payload, "/writes")).iter().filter_map(|write| {
+                string(write, "/entityKind").or_else(|| string(write, "/type"))
+            }),
+        );
+        if let Some(kind) = string(payload, "/effect/type") {
+            targets.insert(kind);
+        }
+        for target in targets {
+            if let Some(subject) = self.subjects.get_mut(target) {
+                subject.candidate |= candidate;
+                let creates = array(at(action, "/contract/bindings"))
+                    .iter()
+                    .any(|binding| {
+                        string(binding, "/mode") == Some("produce")
+                            && string(binding, "/objectType") == Some(target)
+                    });
+                let writer = Writer {
+                    action,
+                    artifact: &artifact.artifact_id,
+                    creates,
+                };
+                if subject.writers.insert(id, writer).is_some() {
+                    subject.boundaries.insert(format!("ambiguous writer {id}"));
+                }
+                if string(payload, "/actionId") != Some(id) {
+                    subject.boundaries.insert(format!("external writer {id}"));
+                }
+            }
+        }
+    }
+}

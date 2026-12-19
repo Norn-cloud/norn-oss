@@ -344,7 +344,23 @@ fn unavailable(value: &Value) -> Option<Value> {
 
 fn obligations_summary(value: &Value) -> Value {
     unavailable(value).unwrap_or_else(|| {
+        let mut rows = BTreeMap::<&str,usize>::new();
+        let mut gaps = Vec::new();
+        for object in value.pointer("/intent/objects").and_then(Value::as_array).into_iter().flatten() {
+            let status = object.get("status").and_then(Value::as_str).unwrap_or("unknown");
+            let count = rows.entry(status).or_default();
+            *count = count.saturating_add(1);
+            if matches!(status,"induction_gap"|"counterexample"|"unknown") && gaps.len() < 5 {
+                gaps.push(json!({
+                    "on":object.get("objectType"),"status":status,
+                    "reason":object.pointer("/analysis/reason"),"suggestion":object.pointer("/analysis/suggestion")
+                }));
+            }
+        }
         json!({
+            "rowModels":rows,
+            "intentRecords":value.pointer("/intent/records").and_then(Value::as_array).map_or(0,Vec::len),
+            "gaps":gaps,
             "status": value.get("status").cloned().unwrap_or(Value::Null),
             "totalGoals": value.get("totalGoals").cloned().unwrap_or(Value::Null),
             "byKind": value.get("byKind").cloned().unwrap_or_else(|| json!({})),
@@ -603,6 +619,46 @@ fn structural_duplicates_line(summary: &Value) -> String {
     })
 }
 
+fn gap_line(gap: &Value) -> String {
+    let subject = gap.get("on").and_then(Value::as_str).unwrap_or("unknown");
+    let status = gap
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let term = |key| {
+        gap.get("suggestion")
+            .and_then(|fix| fix.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    };
+    let detail = match term("kind") {
+        "invariant" => format!(
+            "consider requiring {} == {} on every row",
+            term("left"),
+            term("right")
+        ),
+        "refusal" => format!(
+            "consider refusing {} when {} != {}",
+            term("action"),
+            term("left"),
+            term("right")
+        ),
+        "assignment" => format!(
+            "consider writing {}.{} from {} in {}",
+            term("binding"),
+            term("field"),
+            term("from"),
+            term("action")
+        ),
+        _ => gap
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("inspect the witness with --format json")
+            .to_owned(),
+    };
+    format!("  {subject} ({status}) {detail}")
+}
+
 fn summary_lines(summaries: &Summaries) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(summary) = &summaries.admission.obligations {
@@ -626,6 +682,26 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
                 counts_line(summary.get("byKind"))
             )
         }));
+        if let Some(rows) = summary.get("rowModels").and_then(Value::as_object)
+            && !rows.is_empty()
+        {
+            lines.push(format!(
+                "intent: {} declarations, row models{}",
+                summary
+                    .get("intentRecords")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                counts_line(summary.get("rowModels"))
+            ));
+            for gap in summary
+                .get("gaps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                lines.push(gap_line(gap));
+            }
+        }
     }
     if let Some(summary) = &summaries.review.red_team {
         lines.push(count_summary_line(

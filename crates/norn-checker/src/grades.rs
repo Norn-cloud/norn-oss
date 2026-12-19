@@ -140,7 +140,12 @@ pub fn grade_rules_with_solver(
                 | LawProofStatus::Unknown => Grade::Unknown,
             },
             agreement: "not-modelled",
-            reason: "graded from Ring-0 proof evidence".to_owned(),
+            reason: if ev.proof == LawProofStatus::ExhaustiveFinite {
+                "exhaustive finite evidence for the declared model"
+            } else {
+                "graded from Ring-0 proof evidence"
+            }
+            .to_owned(),
             evidence_digest: Some(ev.digest.clone()),
         })
         .collect();

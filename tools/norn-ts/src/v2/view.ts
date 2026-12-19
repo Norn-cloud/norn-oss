@@ -28,6 +28,10 @@ type KeysOf<D, V> = {
   string
 type Scalar = boolean | number | Decimal | CalendarDate | string
 
+export type NumericAggregate<D> =
+  | Aggregate<"count", never>
+  | Aggregate<"sum" | "min" | "max", KeysOf<D, number | Decimal>>
+
 export type ViewColumn<D> =
   | ((row: ObjectView<D>) => unknown)
   | Aggregate<"count", never>

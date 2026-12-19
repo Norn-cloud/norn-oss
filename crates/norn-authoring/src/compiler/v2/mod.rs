@@ -8,6 +8,7 @@ mod dx_abac;
 mod dx_action;
 mod dx_catalog;
 mod dx_effects;
+mod dx_intent;
 mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
@@ -87,6 +88,7 @@ pub enum DefinitionKind {
     Access,
     NoOverlap,
     View,
+    Intent,
     Lexicon,
 }
 
@@ -104,6 +106,7 @@ pub enum Payload {
     Access(AccessDecl),
     NoOverlap(NoOverlapDecl),
     View(Box<norn_ir::v2::view::ViewIrV2>),
+    Intent(Box<norn_ir::v2::intent::Intent>),
     Lexicon(Box<LexiconDecl>),
 }
 
@@ -171,6 +174,7 @@ impl Output {
                 | Payload::Setting(_)
                 | Payload::Access(_)
                 | Payload::NoOverlap(_)
+                | Payload::Intent(_)
                 | Payload::Lexicon(_) => {}
             }
         }
@@ -372,6 +376,7 @@ impl Session {
                         | Payload::Access(_)
                         | Payload::NoOverlap(_)
                         | Payload::View(_)
+                        | Payload::Intent(_)
                         | Payload::Lexicon(_) => Vec::new(),
                     },
                     payload,
@@ -402,6 +407,7 @@ impl Session {
                 );
                 continue;
             }
+            self.registry.references.insert(&binding, &declared);
             if let Payload::ActionDecl(action) = &declared.payload {
                 self.access.push((action.access.clone(), call));
             } else if let Payload::Object(object) = &declared.payload
@@ -502,6 +508,7 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Ledger
         | Builder::Access
         | Builder::NoOverlap
+        | Builder::Intent(_)
         | Builder::View => true,
         Builder::Law | Builder::Lexicon => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,

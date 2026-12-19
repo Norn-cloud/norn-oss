@@ -9,6 +9,27 @@ const at = (path: string) => JSON.stringify(join(import.meta.dir, "..", path))
 
 const suites = [
   {
+    prelude: [
+      `import { Agg, Norn } from ${at("src/v2/index.ts")}`,
+      `import { book, balanced, pending, post, reliableBooks } from ${at("examples/journal-intent.ts")}`,
+      'const constraint = { id: "c", name: "Match totals", goal: reliableBooks, priorityTier: "legal_normative", rationale: "Balance" } as const',
+      'const objective = { id: "o", name: "Backlog", goal: reliableBooks, priorityTier: "operational_target", view: pending, unitCode: "rows" } as const',
+      'const metrics = { ...pending, select: { high: Agg.max("debit"), flag: Agg.min("posted") } } as const',
+      'Norn.objective(book, { ...objective, view: metrics, column: "high", direction: "maximize" })',
+      'Norn.constraint(book, { ...constraint, law: balanced })',
+      'Norn.objective(book, { ...objective, column: "rows", direction: "satisfy_band", lowerBound: 0, upperBound: 5 })',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "An action cannot occupy a law slot.", source: 'Norn.constraint(book, { ...constraint, law: post })' },
+      { name: "An objective cannot count a grouping field.", source: 'Norn.objective(book, { ...objective, column: "posted", direction: "minimize" })' },
+      { name: "A boolean aggregate cannot be used as a numeric target.", source: 'Norn.objective(book, { ...objective, view: metrics, column: "flag", direction: "minimize" })' },
+      { name: "A declared threshold needs a value.", source: 'Norn.objective(book, { ...objective, column: "rows", direction: "achieve_threshold" })' },
+      { name: "Hard constraints cannot use a tradeable priority.", source: 'Norn.constraint(book, { ...constraint, law: balanced, priorityTier: "strategic_mission" })' },
+      { name: "External strings cannot stand in for goal bindings.", source: 'Norn.constraint(book, { ...constraint, goal: "book.other", law: balanced })' },
+    ],
+  },
+  {
     prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,

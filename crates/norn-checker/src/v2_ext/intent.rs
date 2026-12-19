@@ -1,0 +1,226 @@
+mod finite;
+mod graph;
+mod program;
+mod repair;
+mod report;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::TurnFuel;
+use norn_ir::ArtifactEnvelope;
+use norn_ir::v2::intent::Intent;
+use serde_json::{Value, json};
+
+use crate::entity_instance::EffectiveObjectType;
+
+use super::{EXT, Site, array, at, codes};
+use crate::Diagnostic;
+use graph::Graph;
+pub(crate) use report::{challenge, record_proofs};
+
+const PROJECT_FUEL: u64 = 4_000_000;
+const MAX_DECLARATIONS: usize = 256;
+const MAX_GOAL_DEPTH: usize = 64;
+const EXHAUSTIVE: &str = "exhaustive-finite";
+
+struct Writer<'a> {
+    artifact: &'a str,
+    action: &'a Value,
+    creates: bool,
+}
+
+struct Subject<'a> {
+    name: &'a str,
+    artifact: &'a str,
+    payload: &'a Value,
+    candidate: bool,
+    laws: BTreeMap<String, Value>,
+    writers: BTreeMap<&'a str, Writer<'a>>,
+    reads: BTreeSet<&'a str>,
+    boundaries: BTreeSet<String>,
+}
+
+struct Assessment {
+    status: &'static str,
+    evidence: Value,
+}
+
+impl Assessment {
+    fn law_status(&self, law: &str) -> &'static str {
+        if let Some(violations) = at(&self.evidence, "/witness/violatedLaws").as_array()
+            && !violations.iter().any(|id| id.as_str() == Some(law))
+        {
+            return "blocked_by_joint_laws";
+        }
+        self.status
+    }
+
+    fn reason(&self) -> String {
+        if let Some(reason) = at(&self.evidence, "/reason").as_str() {
+            return reason.to_owned();
+        }
+        let action = at(&self.evidence, "/witness/action")
+            .as_str()
+            .unwrap_or("a writer");
+        let laws = array(at(&self.evidence, "/witness/violatedLaws"))
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{} on {action} for {laws}", self.status)
+    }
+}
+
+impl<'a> Graph<'a> {
+    fn assess(&self, required: &BTreeSet<&str>, all: bool) -> BTreeMap<&'a str, Assessment> {
+        let mut fuel = TurnFuel::new(PROJECT_FUEL);
+        let mut results = BTreeMap::new();
+        for mandatory in [true, false] {
+            for subject in self.subjects.values() {
+                if subject.laws.is_empty()
+                    || required.contains(subject.name) != mandatory
+                    || !(mandatory || all && subject.candidate)
+                {
+                    continue;
+                }
+                let assessment =
+                    finite::analyze(subject, &mut fuel).unwrap_or_else(|reason| Assessment {
+                        status: "unknown",
+                        evidence: json!({"reason":reason}),
+                    });
+                results.insert(subject.name, assessment);
+            }
+        }
+        results
+    }
+
+    fn required(&self) -> BTreeSet<&'a str> {
+        self.declarations
+            .values()
+            .filter_map(|decl| {
+                if let Intent::Constraint { law, .. } = &decl.intent {
+                    self.laws.get(law).copied().flatten()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn scope_owner(&self, goal: &str) -> Option<&str> {
+        if let Intent::Goal { scope_owner, .. } = &self.declarations.get(goal)?.intent {
+            Some(scope_owner)
+        } else {
+            None
+        }
+    }
+
+    fn validate_links(&self, item: &Intent) -> Result<EffectiveObjectType, String> {
+        item.validate()?;
+        let kind = item.object_type();
+        let base = self.registry.get(kind).copied().flatten().ok_or_else(|| {
+            format!("{kind} needs one installed definition from the goals ontology. Include --foundation")
+        })?;
+        let relation = if matches!(item, Intent::Goal { .. }) {
+            "parent"
+        } else {
+            "goal"
+        };
+        if !array(at(base, "/objectType/links")).iter().any(|link| {
+            at(link, "/id").as_str() == Some(relation)
+                && at(link, "/target").as_str() == Some("goals.Goal")
+                && at(link, "/cardinality/to").as_str() == Some("one")
+                && (relation == "parent"
+                    || at(link, "/cardinality/required").as_bool() == Some(true))
+        }) {
+            return Err(format!("missing {kind}.{relation} link to goals.Goal"));
+        }
+        let mut visited = BTreeSet::from([item.id()]);
+        let mut next = item.goal();
+        while let Some(parent) = next {
+            if visited.len() > MAX_GOAL_DEPTH {
+                return Err(format!("more than {MAX_GOAL_DEPTH} parent goals"));
+            }
+            if !visited.insert(parent) {
+                return Err("cyclic goal ancestry".to_owned());
+            }
+            if self.scope_owner(parent).is_none() {
+                return Err(format!("unknown goal {parent}"));
+            }
+            next = self
+                .declarations
+                .get(parent)
+                .and_then(|decl| decl.intent.goal());
+        }
+        if let Intent::Constraint { law, .. } = item
+            && self.laws.get(law).copied().flatten().is_none()
+        {
+            return Err(format!("{law} must resolve to one attached integrity law"));
+        }
+        if let Intent::Objective { view, column, .. } = item {
+            let Some(Some(metric)) = self.views.get(view) else {
+                return Err(format!("unknown or ambiguous view {view}"));
+            };
+            let numeric = array(at(metric, "/select")).iter().any(|col| {
+                at(col, "/name").as_str() == Some(column.as_str())
+                    && at(col, "/value/kind").as_str() == Some("aggregate")
+                    && matches!(at(col, "/ty/kind").as_str(), Some("int" | "decimal"))
+            });
+            if !numeric {
+                return Err(format!("missing numeric aggregate {view}.{column}"));
+            }
+        }
+        let def = serde_json::from_value(at(base, "/objectType").clone())
+            .map_err(|why| format!("invalid {kind} definition. {why}"))?;
+        EffectiveObjectType::standalone(&def)
+            .map_err(|why| format!("{kind} requires {}", why.feature))
+    }
+}
+
+pub(super) fn check(pool: &[(&ArtifactEnvelope, Value)], start: usize, out: &mut Vec<Diagnostic>) {
+    if !pool
+        .iter()
+        .any(|(_, payload)| at(payload, EXT).get("intents").is_some())
+    {
+        return;
+    }
+    let graph = Graph::build(pool, start);
+    for invalid in &graph.invalid {
+        Site {
+            artifact: invalid.owner,
+            out,
+        }
+        .push(
+            codes::INTENT_BINDING,
+            &invalid.pointer,
+            invalid.reason.clone(),
+        );
+    }
+    let assessments = graph.assess(&graph.required(), false);
+    for (id, decl) in &graph.declarations {
+        let mut site = Site {
+            artifact: decl.owner,
+            out,
+        };
+        if let Err(why) = graph.record(&decl.intent, &assessments) {
+            site.push(codes::INTENT_BINDING, &decl.pointer, format!("{id}: {why}"));
+            continue;
+        }
+        if let Intent::Constraint { law, .. } = &decl.intent {
+            let result = graph
+                .laws
+                .get(law)
+                .copied()
+                .flatten()
+                .and_then(|name| assessments.get(name));
+            if !result.is_some_and(|item| item.status == EXHAUSTIVE) {
+                let reason = result.map_or_else(|| "no evidence".to_owned(), Assessment::reason);
+                site.push(
+                    codes::INTENT_UNPROVED,
+                    &decl.pointer,
+                    format!("{id} requires {law}: {reason}"),
+                );
+            }
+        }
+    }
+}

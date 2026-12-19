@@ -85,7 +85,7 @@ pub fn classify_law_honesty_with_evidence(
     let mut checked = v2_commit_checked(artifacts);
     for law in crate::v2_ext::v2_laws(artifacts) {
         let checked = checked.remove(&(law.artifact_id.clone(), law.law_id.clone()));
-        let (enforcement, mut proof, reason) = match (law.refusal, checked) {
+        let (enforcement, mut proof, mut reason) = match (law.refusal, checked) {
             (Some(refusal), _) => (
                 LawEnforcementStatus::DeclaredOnly,
                 LawProofStatus::Unknown,
@@ -107,6 +107,9 @@ pub fn classify_law_honesty_with_evidence(
             proofs.get(&(law.artifact_id.clone(), law.law_id.clone()))
         {
             proof = *recorded_proof;
+            if proof == LawProofStatus::ExhaustiveFinite {
+                reason = "exhaustive finite preservation over declared row writers before the commit guard".to_owned();
+            }
             evidence_digest.clone_from(digest);
         }
         entries.push(LawReceiptEntry {

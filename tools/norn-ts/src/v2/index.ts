@@ -60,6 +60,7 @@ export type {
   WriteShape,
 } from "./define.ts"
 export type { AffineAction, DerivationBound, Expr, LawDefinition, Native, Operand, RuleDefinition, SliceEntry, TypeSpec, UnknownPolicy } from "./builders.ts"
+export type { ConstraintDef, GoalDef, HardTier, ObjectiveDef, PriorityTier } from "./intent.ts"
 export { Agg } from "./view.ts"
 export type { AggFn, Aggregate, OrderKey, ViewColumn, ViewDef, ViewLimit } from "./view.ts"
 export type {
