@@ -223,18 +223,10 @@ impl Router {
             self.client
                 .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
         else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor is unavailable",
-            );
+            return actor_unavailable("the actor is unavailable");
         };
         let Ok(answered) = handle.fetch(&forwarded, parts.method, headers, body).await else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor did not answer",
-            );
+            return actor_unavailable("the actor did not answer");
         };
         let status = answered.status();
         let out = response_headers(answered.headers());
@@ -242,11 +234,7 @@ impl Router {
             Body::empty()
         } else {
             let Ok(bytes) = answered.bytes().await else {
-                return json_refusal(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "host.unavailable",
-                    "the actor response body was interrupted",
-                );
+                return actor_unavailable("the actor response body was interrupted");
             };
             Body::from(bytes)
         };
@@ -442,6 +430,10 @@ pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+}
+
+fn actor_unavailable(message: &str) -> Response {
+    json_refusal(StatusCode::SERVICE_UNAVAILABLE, "host.unavailable", message)
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {
