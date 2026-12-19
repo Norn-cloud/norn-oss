@@ -965,7 +965,8 @@ mod tests {
     use crate::policy::{PolicyEngine, with_actor};
 
     #[test]
-    fn reveal_never_drops_duplicate_or_non_ascii_version_headers() {
+    fn reveal_never_drops_duplicate_or_non_ascii_version_headers()
+    -> Result<(), http::header::InvalidHeaderValue> {
         for path in ["/v1/objects/T/one/reveal", "/v1/objects/T/one:reveal"] {
             let mut headers = HeaderMap::new();
             let pin = HeaderValue::from_static("\"1\"");
@@ -973,10 +974,11 @@ mod tests {
             assert!(validate_reveal_headers("POST", path, &headers).is_ok());
             headers.append("if-match", pin);
             assert!(validate_reveal_headers("POST", path, &headers).is_err());
-            headers.insert("if-match", HeaderValue::from_bytes(b"\xff").unwrap());
+            headers.insert("if-match", HeaderValue::from_bytes(b"\xff")?);
             assert!(validate_reveal_headers("POST", path, &headers).is_err());
             assert!(validate_reveal_headers("POST", "/v2/actions/submit", &headers).is_ok());
         }
+        Ok(())
     }
 
     #[test]

@@ -19,17 +19,15 @@ const DEMO_QUERY: &str = "orgId=org_demo&environmentId=dev";
 const VAULT_OBJECT_PATH: &str = "/v1/objects/treasury.Vault/v1";
 const REVEAL_SLASH_PATH: &str = "/v1/objects/treasury.Vault/v1/reveal";
 const REVEAL_COLON_PATH: &str = "/v1/objects/treasury.Vault/v1:reveal";
-const VERSION_MISMATCH_CODE: &str = "object.version_mismatch";
+const PATHS: [&str; 2] = [REVEAL_SLASH_PATH, REVEAL_COLON_PATH];
 const INITIAL_BALANCE: i64 = 743;
 const UPDATED_BALANCE: i64 = 619;
-const INITIAL_BALANCE_TEXT: &str = "743";
-const UPDATED_BALANCE_TEXT: &str = "619";
 type Headers<'a> = &'a [(&'a str, &'a str)];
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const NO_HEADERS: Headers<'static> = &[];
 const IF_MATCH_1: Headers<'static> = &[("If-Match", "\"1\"")];
 const IF_MATCH_2: Headers<'static> = &[("If-Match", "\"2\"")];
-const IF_MATCH_99: Headers<'static> = &[("If-Match", "\"99\"")];
 
 fn auditor() -> LocalActor {
     LocalActor::new("auditor@demo", vec!["auditor".to_owned()])
@@ -46,78 +44,77 @@ struct VaultCell {
 }
 
 impl VaultCell {
-    fn seeded() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("reveal_expected_version.sqlite");
-        let scope = demo_scope();
-        let docs: Vec<Box<RawValue>> =
-            serde_json::from_str(include_str!("fixtures/v2_confidential_treasury.json")).unwrap();
-        let engine = NativeEngine::open(&db_path, StoreOptions::default()).unwrap();
-        drop(
-            CellRuntime::open_engine(
-                engine,
-                scope.clone(),
-                DEFAULT_LOCAL_CLOCK_MS,
-                &LocalCellPacks {
-                    base_artifacts: &[],
-                    app_artifacts: &docs,
-                },
-                None,
-            )
-            .unwrap(),
-        );
+    fn seeded() -> Test<Self> {
+        let dir = tempfile::tempdir()?;
         let cell = Self {
+            db_path: dir.path().join("vault.sqlite"),
+            scope: demo_scope(),
             _dir: dir,
-            db_path,
-            scope,
         };
-        cell.put_vault(INITIAL_BALANCE, DEFAULT_LOCAL_CLOCK_MS.saturating_add(10));
-        cell
+        let docs = serde_json::from_str::<Vec<Box<RawValue>>>(include_str!(
+            "fixtures/v2_confidential_treasury.json"
+        ))?;
+        drop(cell.runtime(&docs)?);
+        cell.put_vault(INITIAL_BALANCE, 10)?;
+        Ok(cell)
     }
 
-    fn reopen_store(&self) -> HostStore<NativeEngine> {
-        let engine = NativeEngine::open(&self.db_path, StoreOptions::default()).unwrap();
-        let active = HostStore::read_active_definitions(&engine)
-            .unwrap()
-            .expect("provisioned definitions");
-        let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set).unwrap();
-        let model =
-            norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash).unwrap();
-        HostStore::from_engine(engine, model).unwrap()
+    fn engine(&self) -> Test<NativeEngine> {
+        Ok(NativeEngine::open(&self.db_path, StoreOptions::default())?)
     }
 
-    fn put_vault(&self, balance: i64, logical_time: u64) {
-        let store = self.reopen_store();
+    fn reopen_store(&self) -> Test<HostStore<NativeEngine>> {
+        let engine = self.engine()?;
+        let active = HostStore::read_active_definitions(&engine)?
+            .ok_or("missing provisioned definitions")?;
+        let retained = norn_api::kernel_set::retained_artifacts(&active.canonical_set)?;
+        let model = norn_api::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
+        Ok(HostStore::from_engine(engine, model)?)
+    }
+
+    fn put_vault(&self, balance: i64, tick: u64) -> Test {
         let rows = vec![put_row(
             "treasury.Vault",
             "v1",
             [("label", "main".into()), ("balance", balance.into())],
         )];
-        drop(commit_owned(store, &writes(self.scope.key(), logical_time, rows)).unwrap());
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        drop(commit_owned(
+            self.reopen_store()?,
+            &writes(self.scope.key(), time, rows),
+        )?);
+        Ok(())
     }
 
-    fn open_runtime(&self) -> CellRuntime<NativeEngine> {
-        let engine = NativeEngine::open(&self.db_path, StoreOptions::default()).unwrap();
+    fn runtime(&self, app_artifacts: &[Box<RawValue>]) -> Test<CellRuntime<NativeEngine>> {
         CellRuntime::open_engine(
-            engine,
+            self.engine()?,
             self.scope.clone(),
             DEFAULT_LOCAL_CLOCK_MS,
-            &LocalCellPacks::default(),
+            &LocalCellPacks {
+                base_artifacts: &[],
+                app_artifacts,
+            },
             None,
         )
-        .unwrap()
+        .map_err(|error| format!("{error:?}").into())
     }
 
-    fn reveal_receipt_keys(&self) -> BTreeSet<String> {
-        let store = self.reopen_store();
-        store
+    fn assert_reveal_keys(&self, keys: &[&str]) -> Test {
+        let stored: BTreeSet<_> = self
+            .reopen_store()?
             .read()
-            .receipts_after(0, 256)
-            .unwrap()
+            .receipts_after(0, 256)?
             .into_iter()
             .filter_map(|receipt| receipt.body.idempotency_key)
             .filter(|key| key.starts_with("reveal:"))
-            .collect()
+            .collect();
+        let wanted = keys
+            .iter()
+            .map(|key| format!("reveal:auditor@demo:{key}"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(stored, wanted);
+        Ok(())
     }
 }
 
@@ -150,486 +147,329 @@ fn dispatch(
     runtime.dispatch(&req, actor)
 }
 
-fn reveal_body(key: &str, expected_version: Option<Value>) -> String {
-    let mut doc = json!({
-        "property": "balance",
-        "purpose": "audit",
-        "idempotencyKey": key,
-    });
-    if let Some(version) = expected_version {
-        doc.as_object_mut()
-            .unwrap()
-            .insert("expectedVersion".to_owned(), version);
+fn reveal_body(key: &str, version: Option<u64>) -> String {
+    let mut body = serde_json::Map::from_iter([
+        ("property".to_owned(), json!("balance")),
+        ("purpose".to_owned(), json!("audit")),
+        ("idempotencyKey".to_owned(), json!(key)),
+    ]);
+    if let Some(version) = version {
+        body.insert("expectedVersion".to_owned(), json!(version));
     }
-    doc.to_string()
+    Value::Object(body).to_string()
 }
 
-fn expect_json(resp: &HttpResponse, status: u16) -> Value {
-    assert_eq!(
-        resp.status, status,
-        "expected HTTP {status}, got {}: {}",
-        resp.status, resp.body
-    );
-    serde_json::from_str(&resp.body).unwrap()
+fn expect_json(resp: &HttpResponse, status: u16) -> Test<Value> {
+    assert_eq!(resp.status, status, "unexpected response: {}", resp.body);
+    Ok(serde_json::from_str(&resp.body)?)
 }
 
 fn assert_revealed(
     runtime: &CellRuntime<NativeEngine>,
     path: &str,
-    actor: &LocalActor,
     headers: Headers<'_>,
     body: &str,
     expected: (i64, u64, bool),
-) -> Value {
+) -> Test<(u64, String)> {
     let (value, version, replayed) = expected;
-    let before = runtime.head_commit_seq().unwrap();
-    let resp = dispatch(runtime, "POST", path, Some(actor), headers, body);
-    let doc = expect_json(&resp, 200);
-    assert_eq!(doc["value"], json!(value));
-    assert_eq!(doc["receipt"]["actor"], json!(actor.user_id));
-    assert_eq!(doc["receipt"]["objectType"], json!("treasury.Vault"));
-    assert_eq!(doc["receipt"]["id"], json!("v1"));
-    assert_eq!(doc["receipt"]["property"], json!("balance"));
-    assert_eq!(doc["receipt"]["version"], json!(version));
-    assert_eq!(doc["receipt"]["markings"], json!(["treasury.balance"]));
-    assert_eq!(doc["receipt"]["replayed"], json!(replayed));
-    let expected_seq = if replayed {
+    let before = runtime.head_commit_seq().ok_or("missing head")?;
+    let actor = auditor();
+    let resp = dispatch(runtime, "POST", path, Some(&actor), headers, body);
+    let doc = expect_json(&resp, 200)?;
+    assert_eq!(doc.get("value"), Some(&json!(value)));
+    let receipt = doc.get("receipt").ok_or("no receipt")?;
+    for (name, expected) in [
+        ("actor", json!(actor.user_id)),
+        ("objectType", json!("treasury.Vault")),
+        ("id", json!("v1")),
+        ("property", json!("balance")),
+        ("version", json!(version)),
+        ("markings", json!(["treasury.balance"])),
+        ("replayed", json!(replayed)),
+    ] {
+        assert_eq!(receipt.get(name), Some(&expected), "{name}");
+    }
+    let head = if replayed {
         before
     } else {
         before.saturating_add(1)
     };
-    assert_eq!(runtime.head_commit_seq().unwrap(), expected_seq);
-    doc
+    assert_eq!(runtime.head_commit_seq(), Some(head));
+    let seq = receipt
+        .get("commitSeq")
+        .and_then(Value::as_u64)
+        .ok_or("missing commit sequence")?;
+    let hash = receipt
+        .get("receiptHash")
+        .and_then(Value::as_str)
+        .ok_or("missing receipt hash")?;
+    assert!(!hash.is_empty());
+    Ok((seq, hash.to_owned()))
 }
 
-fn assert_refused_without_receipt(
+fn assert_refused(
     runtime: &CellRuntime<NativeEngine>,
     path: &str,
     actor: Option<&LocalActor>,
     headers: Headers<'_>,
     body: &str,
     expected: (u16, &str),
-) {
+) -> Test {
     let (status, code) = expected;
-    let before = runtime.head_commit_seq().unwrap();
+    let before = runtime.head_commit_seq().ok_or("missing head")?;
     let resp = dispatch(runtime, "POST", path, actor, headers, body);
-    let doc = expect_json(&resp, status);
-    assert_eq!(doc["code"], code, "unexpected refusal body: {}", resp.body);
+    let doc = expect_json(&resp, status)?;
+    assert_eq!(doc.get("code").and_then(Value::as_str), Some(code));
     if status == 412 {
-        assert_eq!(doc["category"], "precondition");
+        assert_eq!(doc.get("category"), Some(&json!("precondition")));
     }
-    assert!(
-        doc.get("value").is_none(),
-        "refusal disclosed value: {}",
-        resp.body
-    );
-    assert!(
-        doc.get("receipt").is_none(),
-        "refusal carried receipt: {}",
-        resp.body
-    );
-    assert!(
-        !resp.body.contains(INITIAL_BALANCE_TEXT),
-        "initial secret leaked: {}",
-        resp.body
-    );
-    assert!(
-        !resp.body.contains(UPDATED_BALANCE_TEXT),
-        "updated secret leaked: {}",
-        resp.body
-    );
-    assert_eq!(runtime.head_commit_seq().unwrap(), before);
-}
-
-fn assert_refused_cases(
-    runtime: &CellRuntime<NativeEngine>,
-    actor: Option<&LocalActor>,
-    cases: &[(&str, &str, Headers<'_>, Option<Value>)],
-    expected: (u16, &str),
-) {
-    for (path, key, headers, expected_version) in cases {
-        assert_refused_without_receipt(
-            runtime,
-            path,
-            actor,
-            headers,
-            &reveal_body(key, expected_version.clone()),
-            expected,
-        );
+    for field in ["value", "receipt", "version", "currentVersion"] {
+        assert!(doc.get(field).is_none(), "unexpected {field}");
     }
-}
-
-fn assert_same_receipt(replayed: &Value, original: &Value) {
-    assert_eq!(
-        replayed["receipt"]["commitSeq"],
-        original["receipt"]["commitSeq"]
-    );
-    assert_eq!(
-        replayed["receipt"]["receiptHash"],
-        original["receipt"]["receiptHash"]
-    );
-}
-
-fn expected_auditor_keys(keys: &[&str]) -> BTreeSet<String> {
-    keys.iter()
-        .map(|key| format!("reveal:auditor@demo:{key}"))
-        .collect()
+    for balance in [INITIAL_BALANCE, UPDATED_BALANCE] {
+        assert!(!resp.body.contains(&balance.to_string()));
+    }
+    assert_eq!(runtime.head_commit_seq(), Some(before));
+    Ok(())
 }
 
 #[test]
-fn reveal_accepts_current_version_replay_and_headerless_requests() {
-    let cell = VaultCell::seeded();
-    let runtime = cell.open_runtime();
-    let aud = auditor();
-    let op = operator();
-
-    for (actor, revealable) in [(&op, false), (&aud, true)] {
+fn reveal_accepts_current_version_replay_and_headerless_requests() -> Test {
+    let cell = VaultCell::seeded()?;
+    let runtime = cell.runtime(&[])?;
+    for (actor, allowed) in [(operator(), false), (auditor(), true)] {
         let doc = expect_json(
             &dispatch(
                 &runtime,
                 "GET",
                 VAULT_OBJECT_PATH,
-                Some(actor),
+                Some(&actor),
                 NO_HEADERS,
                 "",
             ),
             200,
+        )?;
+        assert_eq!(doc.get("version"), Some(&json!(1)));
+        assert_eq!(doc.pointer("/values/balance"), Some(&Value::Null));
+        assert_eq!(
+            doc.pointer("/masked/balance/revealable"),
+            Some(&json!(allowed))
         );
-        assert_eq!(doc["version"], json!(1));
-        assert_eq!(doc["values"]["balance"], Value::Null);
-        assert_eq!(doc["masked"]["balance"]["revealable"], json!(revealable));
     }
-
-    let first = assert_revealed(
-        &runtime,
-        REVEAL_SLASH_PATH,
-        &aud,
-        IF_MATCH_1,
-        &reveal_body("v1-etag", None),
-        (INITIAL_BALANCE, 1, false),
-    );
-    for (path, headers, expected_version) in [
-        (REVEAL_SLASH_PATH, IF_MATCH_1, None),
-        (REVEAL_COLON_PATH, NO_HEADERS, Some(json!(1))),
-        (REVEAL_SLASH_PATH, IF_MATCH_1, Some(json!(1))),
-        (REVEAL_COLON_PATH, NO_HEADERS, None),
+    for (key, headers, version) in [
+        ("header", IF_MATCH_1, None),
+        ("body", NO_HEADERS, Some(1)),
+        ("both", IF_MATCH_1, Some(1)),
+        ("legacy", NO_HEADERS, None),
     ] {
-        let replayed = assert_revealed(
-            &runtime,
-            path,
-            &aud,
-            headers,
-            &reveal_body("v1-etag", expected_version),
-            (INITIAL_BALANCE, 1, true),
-        );
-        assert_same_receipt(&replayed, &first);
-    }
-
-    for (path, key, headers, expected_version) in [
-        (REVEAL_COLON_PATH, "v1-json", NO_HEADERS, Some(json!(1))),
-        (REVEAL_SLASH_PATH, "v1-both", IF_MATCH_1, Some(json!(1))),
-        (REVEAL_COLON_PATH, "v1-headerless", NO_HEADERS, None),
-    ] {
-        assert_revealed(
-            &runtime,
-            path,
-            &aud,
-            headers,
-            &reveal_body(key, expected_version),
-            (INITIAL_BALANCE, 1, false),
-        );
-    }
-
-    assert_eq!(
-        cell.reveal_receipt_keys(),
-        expected_auditor_keys(&["v1-etag", "v1-json", "v1-both", "v1-headerless"])
-    );
-}
-
-#[test]
-fn reveal_rejects_malformed_null_duplicate_and_disagreeing_version_constraints() {
-    let cell = VaultCell::seeded();
-    let runtime = cell.open_runtime();
-    let aud = auditor();
-
-    let bad_if_match = [
-        ("weak", "W/\"1\""),
-        ("overflow", "\"18446744073709551616\""),
-        ("signed", "\"+1\""),
-        ("wildcard", "*"),
-        ("unquoted", "1"),
-        ("zero", "\"0\""),
-        ("leading-zero", "\"01\""),
-        ("negative", "\"-1\""),
-        ("non-digit", "\"abc\""),
-        ("empty-quoted", "\"\""),
-        ("empty-raw", ""),
-        ("multi-tag", "\"1\", \"2\""),
-    ];
-    for (idx, (label, header_val)) in bad_if_match.iter().enumerate() {
-        let path = if idx.is_multiple_of(2) {
-            REVEAL_SLASH_PATH
-        } else {
-            REVEAL_COLON_PATH
-        };
-        assert_refused_without_receipt(
-            &runtime,
-            path,
-            Some(&aud),
-            &[("If-Match", header_val)],
-            &reveal_body(&format!("bad-hdr-{label}"), None),
-            (400, codes::INVALID_REQUEST),
-        );
-    }
-
-    let bad_json_versions = [
-        ("null", Value::Null),
-        ("zero", json!(0)),
-        ("negative", json!(-1)),
-        ("string", json!("1")),
-        ("float", json!(1.5)),
-        ("bool", json!(true)),
-    ];
-    for (idx, (label, version)) in bad_json_versions.into_iter().enumerate() {
-        let path = if idx.is_multiple_of(2) {
-            REVEAL_COLON_PATH
-        } else {
-            REVEAL_SLASH_PATH
-        };
-        assert_refused_without_receipt(
-            &runtime,
-            path,
-            Some(&aud),
-            NO_HEADERS,
-            &reveal_body(&format!("bad-json-{label}"), Some(version)),
-            (400, codes::INVALID_REQUEST),
-        );
-    }
-
-    for pin in ["1, \"expectedVersion\":1", "18446744073709551616"] {
-        let body = format!(
-            r#"{{"property":"balance","idempotencyKey":"invalid","expectedVersion":{pin}}}"#
-        );
-        assert_refused_without_receipt(
+        let first = assert_revealed(
             &runtime,
             REVEAL_SLASH_PATH,
-            Some(&aud),
-            NO_HEADERS,
-            &body,
-            (400, codes::INVALID_REQUEST),
-        );
-    }
-    let dup_same: Headers<'_> = &[("If-Match", "\"1\""), ("If-Match", "\"1\"")];
-    let dup_diff: Headers<'_> = &[("If-Match", "\"1\""), ("If-Match", "\"2\"")];
-    assert_refused_cases(
-        &runtime,
-        Some(&aud),
-        &[
-            (REVEAL_SLASH_PATH, "dup-same", dup_same, None),
-            (REVEAL_COLON_PATH, "dup-diff", dup_diff, None),
-            (
-                REVEAL_SLASH_PATH,
-                "disagree-1-2",
-                IF_MATCH_1,
-                Some(json!(2)),
-            ),
-            (
+            headers,
+            &reveal_body(key, version),
+            (INITIAL_BALANCE, 1, false),
+        )?;
+        for (retry_headers, retry_version) in [
+            (IF_MATCH_1, None),
+            (NO_HEADERS, Some(1)),
+            (IF_MATCH_1, Some(1)),
+            (NO_HEADERS, None),
+        ] {
+            let again = assert_revealed(
+                &runtime,
                 REVEAL_COLON_PATH,
-                "disagree-2-1",
-                IF_MATCH_2,
-                Some(json!(1)),
-            ),
-        ],
-        (400, codes::INVALID_REQUEST),
-    );
-    assert!(cell.reveal_receipt_keys().is_empty());
+                retry_headers,
+                &reveal_body(key, retry_version),
+                (INITIAL_BALANCE, 1, true),
+            )?;
+            assert_eq!(again, first);
+        }
+    }
+    drop(runtime);
+    cell.assert_reveal_keys(&["header", "body", "both", "legacy"])
 }
 
 #[test]
-fn reveal_returns_412_for_stale_version_before_and_after_update() {
-    let cell = VaultCell::seeded();
-    let aud = auditor();
+fn reveal_refuses_malformed_duplicate_and_disagreeing_pins() -> Test {
+    let cell = VaultCell::seeded()?;
+    let runtime = cell.runtime(&[])?;
+    let actor = auditor();
+    for path in PATHS {
+        let invalid = |headers: Headers<'_>, body: &str| {
+            assert_refused(
+                &runtime,
+                path,
+                Some(&actor),
+                headers,
+                body,
+                (400, codes::INVALID_REQUEST),
+            )
+        };
+        let body = reveal_body("malformed", None);
+        for tag in [
+            "W/\"1\"",
+            "*",
+            "1",
+            "\"0\"",
+            "\"01\"",
+            "\"-1\"",
+            "\"+1\"",
+            "\"abc\"",
+            "\"\"",
+            "",
+            "\"1\", \"2\"",
+            "\"18446744073709551616\"",
+        ] {
+            invalid(&[("If-Match", tag)], &body)?;
+        }
+        for pin in [
+            "null",
+            "0",
+            "-1",
+            "\"1\"",
+            "1.5",
+            "true",
+            "1, \"expectedVersion\":1",
+            "18446744073709551616",
+        ] {
+            let invalid_body = format!(
+                r#"{{"property":"balance","idempotencyKey":"invalid","expectedVersion":{pin}}}"#
+            );
+            invalid(NO_HEADERS, &invalid_body)?;
+        }
+        for tag in ["\"1\"", "\"2\""] {
+            invalid(&[("If-Match", "\"1\""), ("if-match", tag)], &body)?;
+        }
+        invalid(IF_MATCH_1, &reveal_body("disagree", Some(2)))?;
+        invalid(IF_MATCH_2, &reveal_body("disagree", Some(1)))?;
+    }
+    drop(runtime);
+    cell.assert_reveal_keys(&[])
+}
 
-    let runtime = cell.open_runtime();
+#[test]
+fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test {
+    let cell = VaultCell::seeded()?;
+    let actor = auditor();
+    let runtime = cell.runtime(&[])?;
+    let stale = (412, codes::OBJECT_VERSION_MISMATCH);
+    for path in PATHS {
+        assert_refused(
+            &runtime,
+            path,
+            Some(&actor),
+            IF_MATCH_2,
+            &reveal_body("future", None),
+            stale,
+        )?;
+    }
     assert_revealed(
         &runtime,
         REVEAL_SLASH_PATH,
-        &aud,
         IF_MATCH_1,
-        &reveal_body("v1-before-update", None),
+        &reveal_body("first", None),
         (INITIAL_BALANCE, 1, false),
-    );
-    assert_refused_cases(
-        &runtime,
-        Some(&aud),
-        &[
-            (REVEAL_SLASH_PATH, "stale-v1-hdr", IF_MATCH_2, None),
-            (
-                REVEAL_COLON_PATH,
-                "stale-v1-json",
-                NO_HEADERS,
-                Some(json!(2)),
-            ),
-            (
-                REVEAL_SLASH_PATH,
-                "stale-v1-both",
-                IF_MATCH_2,
-                Some(json!(2)),
-            ),
-        ],
-        (412, VERSION_MISMATCH_CODE),
-    );
+    )?;
     drop(runtime);
-
-    cell.put_vault(UPDATED_BALANCE, DEFAULT_LOCAL_CLOCK_MS.saturating_add(20));
-    let runtime = cell.open_runtime();
-    let updated_doc = expect_json(
-        &dispatch(
-            &runtime,
-            "GET",
-            VAULT_OBJECT_PATH,
-            Some(&aud),
-            NO_HEADERS,
-            "",
-        ),
-        200,
-    );
-    assert_eq!(updated_doc["version"], json!(2));
-    assert_eq!(updated_doc["values"]["balance"], Value::Null);
-
-    assert_refused_cases(
-        &runtime,
-        Some(&aud),
-        &[
-            (REVEAL_SLASH_PATH, "stale-v2-hdr", IF_MATCH_1, None),
-            (
-                REVEAL_COLON_PATH,
-                "stale-v2-json",
-                NO_HEADERS,
-                Some(json!(1)),
-            ),
-            (
-                REVEAL_SLASH_PATH,
-                "stale-v2-both",
-                IF_MATCH_1,
-                Some(json!(1)),
-            ),
-            (REVEAL_COLON_PATH, "v1-before-update", IF_MATCH_1, None),
-        ],
-        (412, VERSION_MISMATCH_CODE),
-    );
-
-    let v2_first = assert_revealed(
-        &runtime,
-        REVEAL_SLASH_PATH,
-        &aud,
-        IF_MATCH_2,
-        &reveal_body("v2-etag", None),
-        (UPDATED_BALANCE, 2, false),
-    );
-    let v2_replay = assert_revealed(
-        &runtime,
-        REVEAL_COLON_PATH,
-        &aud,
-        IF_MATCH_2,
-        &reveal_body("v2-etag", Some(json!(2))),
-        (UPDATED_BALANCE, 2, true),
-    );
-    assert_same_receipt(&v2_replay, &v2_first);
-
-    for (path, key, expected_version) in [
-        (REVEAL_COLON_PATH, "v2-json", Some(json!(2))),
-        (REVEAL_SLASH_PATH, "v2-headerless", None),
-    ] {
-        assert_revealed(
+    cell.put_vault(UPDATED_BALANCE, 20)?;
+    let runtime = cell.runtime(&[])?;
+    for path in PATHS {
+        for (headers, version) in [
+            (IF_MATCH_1, None),
+            (NO_HEADERS, Some(1)),
+            (IF_MATCH_1, Some(1)),
+        ] {
+            for key in ["second", "first"] {
+                assert_refused(
+                    &runtime,
+                    path,
+                    Some(&actor),
+                    headers,
+                    &reveal_body(key, version),
+                    stale,
+                )?;
+            }
+        }
+        assert_refused(
             &runtime,
             path,
-            &aud,
-            NO_HEADERS,
-            &reveal_body(key, expected_version),
-            (UPDATED_BALANCE, 2, false),
-        );
+            Some(&actor),
+            IF_MATCH_2,
+            &reveal_body("first", Some(2)),
+            (409, "reveal.idempotency_conflict"),
+        )?;
     }
-    assert_eq!(
-        cell.reveal_receipt_keys(),
-        expected_auditor_keys(&["v1-before-update", "v2-etag", "v2-json", "v2-headerless"])
-    );
+    let first = assert_revealed(
+        &runtime,
+        REVEAL_SLASH_PATH,
+        IF_MATCH_2,
+        &reveal_body("second", Some(2)),
+        (UPDATED_BALANCE, 2, false),
+    )?;
+    drop(runtime);
+    let reopened = cell.runtime(&[])?;
+    let again = assert_revealed(
+        &reopened,
+        REVEAL_COLON_PATH,
+        NO_HEADERS,
+        &reveal_body("second", Some(2)),
+        (UPDATED_BALANCE, 2, true),
+    )?;
+    assert_eq!(first, again);
+    drop(reopened);
+    cell.assert_reveal_keys(&["first", "second"])
 }
 
 #[test]
-fn reveal_keeps_403_for_unauthorized_callers_regardless_of_version_freshness() {
-    let cell = VaultCell::seeded();
+fn version_checks_never_disclose_the_state_of_an_inaccessible_row_or_field() -> Test {
+    let cell = VaultCell::seeded()?;
     let op = operator();
-
-    let runtime = cell.open_runtime();
-    let read_doc = expect_json(
-        &dispatch(
-            &runtime,
-            "GET",
-            VAULT_OBJECT_PATH,
-            Some(&op),
-            NO_HEADERS,
-            "",
-        ),
-        200,
-    );
-    assert_eq!(read_doc["version"], json!(1));
-
-    assert_refused_cases(
-        &runtime,
-        Some(&op),
-        &[
-            (REVEAL_SLASH_PATH, "op-v1-none", NO_HEADERS, None),
-            (REVEAL_SLASH_PATH, "op-v1-match-hdr", IF_MATCH_1, None),
-            (
-                REVEAL_COLON_PATH,
-                "op-v1-match-json",
-                NO_HEADERS,
-                Some(json!(1)),
-            ),
-            (REVEAL_SLASH_PATH, "op-v1-stale-hdr", IF_MATCH_99, None),
-            (
-                REVEAL_COLON_PATH,
-                "op-v1-stale-json",
-                NO_HEADERS,
-                Some(json!(99)),
-            ),
-            (
-                REVEAL_SLASH_PATH,
-                "op-v1-stale-both",
-                IF_MATCH_99,
-                Some(json!(99)),
-            ),
-        ],
-        (403, codes::AUTHZ_DENIED),
-    );
-    assert_refused_cases(
-        &runtime,
-        None,
-        &[
-            (REVEAL_SLASH_PATH, "anon-v1-match", IF_MATCH_1, None),
-            (REVEAL_COLON_PATH, "anon-v1-stale", IF_MATCH_99, None),
-        ],
-        (403, codes::AUTHZ_DENIED),
-    );
-    drop(runtime);
-
-    cell.put_vault(UPDATED_BALANCE, DEFAULT_LOCAL_CLOCK_MS.saturating_add(20));
-    let runtime = cell.open_runtime();
-    assert_refused_cases(
-        &runtime,
-        Some(&op),
-        &[
-            (REVEAL_SLASH_PATH, "op-v2-stale-hdr", IF_MATCH_1, None),
-            (
-                REVEAL_COLON_PATH,
-                "op-v2-stale-json",
-                NO_HEADERS,
-                Some(json!(1)),
-            ),
-            (REVEAL_SLASH_PATH, "op-v2-match-hdr", IF_MATCH_2, None),
-        ],
-        (403, codes::AUTHZ_DENIED),
-    );
-    assert!(cell.reveal_receipt_keys().is_empty());
+    let aud = auditor();
+    for current in [1, 2] {
+        if current == 2 {
+            cell.put_vault(UPDATED_BALANCE, 20)?;
+        }
+        let runtime = cell.runtime(&[])?;
+        for path in PATHS {
+            for (headers, version) in [
+                (NO_HEADERS, None),
+                (IF_MATCH_1, None),
+                (NO_HEADERS, Some(2)),
+                (IF_MATCH_2, Some(2)),
+            ] {
+                let body = reveal_body("denied", version);
+                for actor in [None, Some(&op)] {
+                    assert_refused(
+                        &runtime,
+                        path,
+                        actor,
+                        headers,
+                        &body,
+                        (403, codes::AUTHZ_DENIED),
+                    )?;
+                }
+                let absent = (404, codes::OBJECT_NOT_FOUND);
+                assert_refused(
+                    &runtime,
+                    &path.replace(
+                        "/v1/objects/treasury.Vault/v1",
+                        "/v1/objects/treasury.Vault/missing",
+                    ),
+                    Some(&aud),
+                    headers,
+                    &body,
+                    absent,
+                )?;
+                assert_refused(
+                    &runtime,
+                    path,
+                    Some(&aud),
+                    headers,
+                    &body.replace("balance", "label"),
+                    absent,
+                )?;
+            }
+        }
+    }
+    cell.assert_reveal_keys(&[])
 }
