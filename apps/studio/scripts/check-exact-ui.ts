@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
+import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
 
 const dist = process.argv[2]!
@@ -476,6 +477,40 @@ async function checkPreview(url: string) {
       assert.ok(Math.max(...offsets)<1,"Detached type diagram endpoint")
     }
     await checkDiagram(4)
+    async function exercise(purpose: "panel" | "choice", requested: string) {
+      const panel = purpose === "panel"
+      const group = panel ? "object-view" : "graph-group"
+      const prefix = panel ? "object-panel-" : "graph-layout-"
+      const key = panel ? "object-subject-" : "graph-subject-"
+      const content = page.locator(`[data-testid^="${prefix}"]:visible`)
+      const subject = async () => (await page.locator(`[data-testid^="${key}"]:visible`).getAttribute("data-testid"))!.slice(key.length)
+      const before = await content.innerText()
+      const original = await subject()
+      await page.getByTestId(group + "-" + requested).click()
+      await page.getByTestId(prefix + requested).waitFor()
+      if (requested === "Records") await page.getByTestId("record-count").waitFor()
+      const track = page.getByTestId(group)
+      await track.scrollIntoViewIfNeeded()
+      admitInteraction(join(import.meta.dir,"../exact"),{
+        ...await track.evaluate(measureControl), purpose, requested,
+        displayed:(await content.getAttribute("data-testid"))!.slice(prefix.length),
+        subject:original, displayed_subject:await subject(), before, after:await content.innerText(),
+      })
+    }
+    for (const width of [622,1440]) {
+      await page.setViewportSize({width,height:1000})
+      for (const tab of ["Fields","Records","Lineage","Relationships"]) await exercise("panel",tab)
+      const relation = width < 1200 ? button("Holding → Owned by → Party") : page.getByTestId("neighbor-out-canon.Party")
+      await relation.click()
+      assert.equal(await page.getByTestId("object-title").innerText(),"Party")
+      await exercise("panel","Records")
+      assert.equal(await page.getByTestId("record-count").innerText(),"3")
+      await page.getByTestId("open-directory").click()
+      await page.getByTestId("object-type-canon.Holding").click()
+      await page.getByTestId("object-subject-canon.Holding").waitFor()
+      assert.equal(await page.getByTestId("record-count").innerText(),"2")
+      await exercise("panel","Relationships")
+    }
     assert.equal(await page.getByTestId("object-view-Lineage").innerText(),"Mappings")
     await page.getByTestId("source-dataset-Shopify-InventoryLevel").click()
     assert.match(await page.getByTestId("mapping-detail").innerText(),/Shopify/)
@@ -537,7 +572,9 @@ async function checkPreview(url: string) {
     assert.equal(new URL(page.url()).pathname, ontologyPath)
     await page.getByTestId("node-canon.Holding").waitFor()
     for (const grouping of ["By links","By source","By links"]) {
-      await page.getByRole("radio", {name:grouping,exact:true}).click()
+      const option = page.getByRole("radio", {name:grouping,exact:true})
+      if (await option.getAttribute("aria-checked") !== "true")
+        await exercise("choice", grouping === "By links" ? "Links" : "Source")
       const geometry = await page.evaluate(() => {
         const nodes = [...document.querySelectorAll('button[data-testid^="node-"]')].map(n => n.firstElementChild!.getBoundingClientRect())
         const paths = [...document.querySelectorAll<SVGPathElement>("svg path[d]")].filter(p => /^M[\d.]+ [\d.]+ [QC]/.test(p.getAttribute("d")!))

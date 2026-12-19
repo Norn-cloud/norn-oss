@@ -2,6 +2,7 @@ import { admitAgents, projectAgents } from "./agent-admission.ts"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Limits } from "../exact/cardinality.ts"
+import { admitSegments } from "./control-admission.ts"
 import { admitShell, renderRoutes, shellDefinition } from "./shell-admission.ts"
 import { admitExplorer } from "./explorer-admission.ts"
 import { admitBindings } from "./binding-admission.ts"
@@ -24,7 +25,8 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
   const agents = admitAgents(dir,bindings.projection)
   const rendered = renderRoutes(renderPanels(template,panels.projection),shell.projection)
   const {contract,faces,remote} = projectAgents(rendered,agents.projection,preview)
-  const decisions = {shell,explorer,bindings,panels,agents}
+  const controls = admitSegments(dir)
+  const decisions = {shell,explorer,bindings,panels,agents,controls}
   const evidence = Object.fromEntries(Object.entries(decisions).map(([name,{policy,receipt,laws}]) =>
     [name,{policy,receipt,laws}]))
   const pages = shell.projection.spaces.flatMap(s => workspaceNavigation(shell.projection.spaces,s.id,false,{}).pages

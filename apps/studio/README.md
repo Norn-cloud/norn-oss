@@ -224,7 +224,12 @@ operations, preferences and screen changes. Run
 `norn check --source packs/studio-ui --foundation --strict-anchoring --forbid-structural-duplicates`
 from the repository root to check them together. Studio also checks the pack
 automatically before generating the Exact contract and on preview activation.
-The pack contains 75 runtime-enforced invariants. Its proof grade is structural.
+The pack enforces 112 structural invariants, including 15 [control rules](../../packs/studio-ui/exact/controls.norn.ts).
+Studio checks segment radii, padding and target sizes before accepting a theme.
+Browser scenarios supply interaction evidence from the rendered controls. They
+check which panel opened, whether the subject was preserved, and whether every
+choice was reachable. These scenarios sample the tested viewports. A successful
+theme check alone gives no evidence about clicks in a running browser.
 
 The v2 Studio definitions share one domain. Compile the entire `exact/` source
 directory in the pack. Each revision implements `canon.Catalog`. The adapter

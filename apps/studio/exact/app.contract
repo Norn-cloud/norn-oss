@@ -1,6 +1,6 @@
 use Designer from "./designer.contract"
 use EntryOption, WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
-use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, PanelControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 
@@ -2084,6 +2084,10 @@ component ObjectSpace
     remember: action
   state mode = ""
   state tab = "Relationships"
+  state directory = false
+  derive single = width < 1110 or tab == "Records"
+  action toggleDirectory
+    directory = !directory
   state traceTarget = ""
   state sourceId = ""
   state term = ""
@@ -2099,16 +2103,19 @@ component ObjectSpace
   action find(value: string)
     term = value
   action chooseMode(value: string)
+    directory = false
     mode = value
   action searchNodes(value: string)
     filter = value
   action focusType(id: string)
+    directory = false
     traceTarget = ""
     sourceId = ""
     if map and active != id
       term = ""
     remember(id)
   action inspect(id: string)
+    directory = false
     sourceId = ""
     traceTarget = ""
     remember(id)
@@ -2125,6 +2132,7 @@ component ObjectSpace
     traceTarget = target
     tab = "Lineage"
   action changeTab(value: string)
+    directory = false
     sourceId = ""
     traceTarget = ""
     tab = value
@@ -2164,93 +2172,96 @@ component ObjectSpace
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
                 OntologyMap(catalog=catalog, chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
-            else if tab == "Records"
-              row class=Island padding="12px 14px" align-items="center" gap=12 flex-wrap="wrap"
-                OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
-                button class=RailView press=changeTab("Relationships") aria-label="Back to object types" height=36
-                  image "symbol:back" font-size=14 aria-hidden=true
+            else if tab == "Records" and !directory
+              row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
+                button class=RailView press=toggleDirectory aria-label="Browse object types" testId="open-directory" min-height=(width < 640 ? 44 : 34) min-width=0 max-width="100%"
+                  image "symbol:back" font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
-                  text item.label font="type.strong"
+                  text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
-                OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-              ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected)
+                PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+              column flex=1 min-width=0 min-height=0 testId="object-panel-Records"
+                ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected)
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
-                column width=(width < 1260 ? 200 : 242) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
-                  column padding="12px 14px 10px" gap=10
-                    OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
-                    row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
-                      image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
-                      input value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
-                      text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
-                  scroll flex=1 min-height=0
-                    column padding="0 10px 12px" gap=3
-                      if results.length == 0
-                        text "No matching types" padding=12 font="type.row" color="ink.muted"
-                      for t in results key=t.id
-                        button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
-                          row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
-                            image t.icon font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
-                          text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
-                  if expected != ""
-                    text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
-                scroll flex=1 min-height=0 min-width=0
-                  column padding=(width < 1260 ? 14 : 22) gap=14
-                    row gap=12 align-items="center" flex-wrap="wrap"
-                      row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
-                        image item.icon font-size=26 color="surface.island" aria-hidden=true
-                      column flex=1 gap=4 min-width=120
-                        text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
-                        row gap=12 align-items="center" flex-wrap="wrap"
-                          if item.owner != ""
-                            TypeFact(label="Owned by", value=item.owner)
-                          if item.manager != ""
-                            TypeFact(label="Managed by", value=item.manager)
-                          if tab == "Fields"
-                            text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
-                      if item.sourceCount > 0 and tab != "Lineage"
-                        button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
-                          image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
-                          text `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` font="type.strong"
-                          image "symbol:forward-chevron" font-size=12 aria-hidden=true
-                    if item.description != "" and (tab == "Relationships" or tab == "Fields")
-                      text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-                    if catalog.tabs.pills
-                      row role="radiogroup" aria-label="Object view" testId="object-view" gap=20 flex-wrap="wrap" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                        for option in catalog.tabs.items key=option.id
-                          button role="radio" aria-checked=(tab == option.id) testId=`object-view-${option.id}` press=changeTab(option.id) background-color="transparent" cursor="pointer" padding="6px 0 11px" border-width=0 border-bottom-width=2 border-bottom-style="solid" border-bottom-color=(tab == option.id ? tagInk(item.tone) : "transparent")
-                            text option.label font=(tab == option.id ? "type.strong" : "type.row") color=(tab == option.id ? "ink.primary" : "ink.muted")
-                    else
-                      OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-                    if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
-                      row gap=10 flex-wrap="wrap"
-                        for src in item.datasets key=src.id
-                          button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
-                            row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
-                              SystemMark(system=src.system, size=27)
-                            column flex=1 min-width=0 gap=4
-                              text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
-                              text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
-                            text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
-                            image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
-                    if tab == "Relationships"
-                      TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
-                      if item.previewFields.length > 0
-                        column gap=2
-                          row gap=8 align-items="center"
-                            text "Fields" font="type.strong"
-                            text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
-                            if item.fields.length > item.previewFields.length
-                              button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
-                                text "View all" font="type.meta"
-                                image "symbol:forward-chevron" font-size=12 aria-hidden=true
-                          TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
-                    else if tab == "Fields"
-                      text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong"
-                      TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
-                    else
-                      for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
-                        TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+                if !single or directory
+                  column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
+                    column padding="12px 14px 10px" gap=10
+                      row align-items="center" gap=8
+                        if single
+                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width=44 height=44
+                            image "symbol:back" font-size=15 aria-hidden=true
+                        OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
+                      row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
+                        image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
+                        input value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
+                        text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
+                    scroll flex=1 min-height=0
+                      column padding="0 10px 12px" gap=3
+                        if results.length == 0
+                          text "No matching types" padding=12 font="type.row" color="ink.muted"
+                        for t in results key=t.id
+                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                            row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
+                              image t.icon font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                            text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                    if expected != ""
+                      text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
+                if !single or !directory
+                  scroll flex=1 min-height=0 min-width=0 testId=`object-panel-${tab}`
+                    column padding=(width < 1260 ? 14 : 22) gap=14
+                      row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
+                        if single
+                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width=44 height=44
+                            image "symbol:back" font-size=15 aria-hidden=true
+                        row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
+                          image item.icon font-size=26 color="surface.island" aria-hidden=true
+                        column flex=1 gap=4 min-width=120
+                          text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
+                          row gap=12 align-items="center" flex-wrap="wrap"
+                            if item.owner != ""
+                              TypeFact(label="Owned by", value=item.owner)
+                            if item.manager != ""
+                              TypeFact(label="Managed by", value=item.manager)
+                            if tab == "Fields"
+                              text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
+                        if item.sourceCount > 0 and tab != "Lineage"
+                          button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
+                            image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
+                            text `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` font="type.strong"
+                            image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                      if item.description != "" and (tab == "Relationships" or tab == "Fields")
+                        text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                      PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+                      if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
+                        row gap=10 flex-wrap="wrap"
+                          for src in item.datasets key=src.id
+                            button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                              row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                                SystemMark(system=src.system, size=27)
+                              column flex=1 min-width=0 gap=4
+                                text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
+                                text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
+                              text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
+                              image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
+                      if tab == "Relationships"
+                        TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
+                        if item.previewFields.length > 0
+                          column gap=2
+                            row gap=8 align-items="center"
+                              text "Fields" font="type.strong"
+                              text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
+                              if item.fields.length > item.previewFields.length
+                                button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
+                                  text "View all" font="type.meta"
+                                  image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                            TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
+                      else if tab == "Fields"
+                        text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
+                        TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
+                      else
+                        for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
+                          TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
 
 component SystemMark
   props
@@ -2357,7 +2368,7 @@ component LinkProperty
     inspect: action
     incoming: bool
   view
-    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 min-height=44 padding="8px 6px"
+    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px"
       view height=8 width=8 border-radius=4 background-color=tagInk(edge.tone)
       column gap=3 flex=1 min-width=0
         text edge.statement font="type.row" text-align="start" overflow-wrap="anywhere"
@@ -2535,7 +2546,7 @@ component OntologyMap
     offset = i
     pagingFor = item.id
   view
-    column class=Island flex=1 min-height=0
+    column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
       row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
         OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
@@ -2569,7 +2580,7 @@ component OntologyMap
           button class=PillAction press=clearFilters
             text "Show all types"
       else
-        scroll flex=1 min-height=0 min-width=0
+        scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match windows.at(index)
             case none
               text "No objects on this page" font="type.row"

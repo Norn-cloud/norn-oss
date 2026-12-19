@@ -8,6 +8,7 @@ import { connectors } from "../exact/connectors.ts"
 import { installedObjects } from "../exact/objects.ts"
 import { installedStudio } from "../exact/studio-access.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
+import { admitInteraction, admitSegments } from "../scripts/control-admission.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
 import { admitInterface } from "../scripts/interface-admission.ts"
 import { admission, load, uiPack } from "../scripts/screen-admission.ts"
@@ -15,10 +16,38 @@ import { admission, load, uiPack } from "../scripts/screen-admission.ts"
 const dir = join(import.meta.dir,"../exact")
 const template = readFileSync(join(dir,"app.contract"),"utf8")
 
+test("the native pack rejects clipped and mismatched segments before a theme is applied", () => {
+  const theme = readFileSync(join(dir,"app.forma"),"utf8")
+  expect(() => admitSegments(dir,theme + "\n  radius.segment: length = 11px")).toThrow("Duplicate length token")
+  expect(() => admitSegments(dir,theme.replace("segment.inset: length = 3px",""))).toThrow("integer px token")
+  const changes = [["radius.segment","999"],["radius.segmentTrack","20"],["segment.desktop","31"],["segment.compact","43"]]
+  for (const [name,value] of changes) {
+    const line = theme.split("\n").find(s => s.trimStart().startsWith(name + ":"))!
+    const invalid = theme.replace(line,line.replace(/\d+px$/,value + "px"))
+    expect(() => admitSegments(dir,invalid)).toThrow("Native admission refused")
+  }
+},15000)
+
+test("interaction evidence must match the request, content, subject and reachable targets", () => {
+  const frame = {
+    purpose:"panel" as const, role:"tab", requested:"Fields", selected:"Fields", displayed:"Fields",
+    subject:"A", displayed_subject:"A", before:"Relationships", after:"2 fields",
+    selected_count:1, targets:4, reachable:4, rows:1, viewport:622, min_height:44, outer:14, inner:11, inset:3,
+  }
+  expect(admitInteraction(dir,frame).facts.selected).toBe("Fields")
+  expect(admitInteraction(dir,{...frame,purpose:"choice",role:"radio",viewport:640,min_height:32}).facts.selected).toBe("Fields")
+  for (const change of [{inner:999},{rows:2},{min_height:32},{reachable:3},{role:"radio"},{selected_count:2},
+    {selected:"Records"},{displayed:"Records"},{displayed_subject:"B"},{after:frame.before}]) {
+    expect(() => admitInteraction(dir,{...frame,...change})).toThrow("Native admission refused")
+  }
+},20000)
+
 test("the complete pack admits together and the renderer covers every mounted page and operation", () => {
   const ui = admitInterface(dir)
   const policy = admission(dir)
-  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total + load(dir,"work-page",{actionId:"studio.admit_work_page",objectType:"studio.WorkPage"}).laws.total)
+  const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total +
+    load(dir,"controls",{actionId:"studio.observe_control",objectType:"studio.ControlObservation"}).laws.total +
+    load(dir,"work-page",{actionId:"studio.admit_work_page",objectType:"studio.WorkPage"}).laws.total)
   expect(policy.pack.laws.total).toBe(total)
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)
   expect(ui.contract).not.toMatch(/@(route|panel|space)\./)
