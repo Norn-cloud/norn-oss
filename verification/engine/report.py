@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tomllib
 
+import impact
+import replay_keys
+
 from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
@@ -43,6 +46,15 @@ def check_binding(engine, revision):
             "source revision or tree changed")
     require(binding["dirty_paths"] == 0 and not subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT), "dirty source tree")
+    laws = engine["required_for_each_journey"]
+    required = set().union(*(row["requires"] for row in engine["review"]["policy"]["laws"].values()))
+    require(len(laws) == len(required) and set(laws) == required
+            and binding["inputs_sha256"] == fingerprint([binding["tree"], {}, laws]),
+            "missing journey obligation or stale binding")
+    sources = {"verification/assurance/" + name + ".lean" for name in
+               ("Audit", "Semantics", "Interfaces", "Rules", "Specification")}
+    sources.update((impact.REVIEW, impact.LINKS, str(POLICY.relative_to(ROOT))))
+    require(sources == engine["review"]["requirements_sha256"].keys(), "missing or unknown statement input")
     for path, expected in engine["review"]["requirements_sha256"].items():
         require(digest(ROOT / path) == expected, f"requirements changed at {path}")
     require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
@@ -72,9 +84,8 @@ def check_network(review, layers, interfaces):
     paths = {name: set(layer["sources"]) for name, layer in layers.items()}
     files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
     for path in files.split("\0"):
-        candidates = [p for p in owners if path == p or path.startswith(p + "/")]
-        if candidates:
-            paths[owners[max(candidates, key=len)]].add(path)
+        if name := impact.owner(owners, path):
+            paths[name].add(path)
     for name, layer in layers.items():
         units = {unit: review["units"][unit] for unit in layer["units"]}
         for unit in units.values():
@@ -91,20 +102,15 @@ def check_network(review, layers, interfaces):
 
 
 def check_journeys(engine):
-    contracts = tomllib.loads((ROOT / "verification/engine/contracts.toml").read_text())
+    contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
+    require(contracts == engine["review"]["contracts"], "review does not match the declared contract")
     layers = contracts["layers"]
-    interfaces = tomllib.loads((ROOT / "verification/engine/interfaces.toml").read_text())
+    interfaces = impact.normalized(tomllib.loads((ROOT / impact.LINKS).read_text()))
     network = engine["review"]["network"]
     feature_links = {}
     expected = {}
     for feature, spec in contracts["features"].items():
-        pending = [*spec["layers"], "evolution"]
-        closure = set()
-        while pending:
-            layer = pending.pop()
-            if layer not in closure:
-                closure.add(layer)
-                pending.extend(layers[layer]["requires"])
+        closure = impact.feature_domains(spec, layers)
         feature_links[feature] = sorted(edge for edge in interfaces["links"] if set(edge.split("->")) <= closure)
         for dimensions in itertools.product(spec["entries"], spec["profiles"], contracts["observers"]):
             expected[feature, *dimensions] = closure
@@ -118,6 +124,9 @@ def check_journeys(engine):
                 and row["open_links"] == feature_links[key[0]]
                 and row["status"] == "unknown", f"unbound layer or claim at {key}")
     require(not expected, "missing observer")
+    open_edges = {f"unproved handoff {edge}" for edge in interfaces["links"]}
+    open_edges.update(f"{name}: {layer['gap']}" for name, layer in layers.items())
+    require(open_edges <= set(engine["unresolved"]), "unreported proof gap")
     return layers, interfaces
 
 
@@ -126,6 +135,7 @@ def check_units(binding, scopes, reports):
     for backend, replay in reports.items():
         require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
         require(bool(replay["units"]), f"empty {backend} replay")
+        replay_keys.validate(replay, scopes, backend)
         for unit in replay["units"]:
             name = unit["id"]
             require(name in scopes and name not in results and unit["failure"] is None
@@ -159,7 +169,7 @@ def check_lean(lean, policy):
     require(lean["source_sha256"]["Inputs.lean"] == sha(inputs.extract(fixture.read_bytes()).encode()),
             "stale graph translation")
     require(lean["treasury_ir_controls"] == treasury.controls(fixture.read_bytes())
-            and len(lean["treasury_ir_controls"]) == 7, "stale treasury inputs or controls")
+            and len(lean["treasury_ir_controls"]) == 9, "stale treasury inputs or controls")
     model = ROOT / "verification/assurance/CashShift.lean"
     require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
             and len(lean["cash_model_controls"]) == 4, "incomplete cash model controls")
@@ -173,6 +183,9 @@ def check_lean(lean, policy):
         require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
                 and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
     for declaration in (
+        "Booking.resolution_conserves_initial_hold", "Booking.run_within_capacity",
+        "Booking.partial_post_stays_pending", "Booking.partial_void_stays_pending",
+        "Booking.terminal_stays_terminal", "Booking.terminal_step_unchanged", "Booking.expiry_finishes_fair_run", "Booking.nonvacuous_fair_expiry",
         "Cash.treasury_five_promises", "Cash.unmodified_treasury_refuses_release",
         "Cash.absent_grant_fails_closed", "Cash.exact_release_identifies_balance", "Cash.recorded_only_once",
         "compose_engine", "connect_domains", "replace_private_implementation",
@@ -210,7 +223,7 @@ def reject(change, reason):
     raise ValueError("evidence control survived: " + reason)
 
 
-def combine(folder, revision, expected):
+def combine(folder, revision, base, expected):
     names = ("engine", "lean", "verus", "spock", "controls")
     files = {name: folder / (name + ".json") for name in names}
     digests = {name: digest(file) for name, file in files.items()}
@@ -222,6 +235,15 @@ def combine(folder, revision, expected):
     require(policy == engine["review"]["policy"], "policy differs across tools")
     layers, interfaces = check_journeys(engine)
     network = check_network(engine["review"], layers, interfaces)
+    contracts = engine["review"]["contracts"]
+    impact.check_impact(network, contracts, interfaces, base)
+    reject(lambda: impact.check_impact({**network, "impact": None}, contracts, interfaces, base),
+           "omitted impact analysis")
+    plan = network["impact"]
+    changed = list(plan["recheck_links"])
+    changed = changed[1:] if changed else [next(iter(network["links"]))]
+    bad_plan = {**network, "impact": {**plan, "recheck_links": changed}}
+    reject(lambda: impact.check_impact(bad_plan, contracts, interfaces, base), "incorrect handoff impact")
     links = dict(network["links"])
     links.pop("durable->authority")
     missing = {**engine["review"], "network": {**network, "links": links}}
@@ -231,6 +253,12 @@ def combine(folder, revision, expected):
     scopes = engine["review"]["units"]
     replay = {"verus": verus, "spock": spock}
     units = check_units(engine["binding"], scopes, replay)
+    wrong = {**verus["units"][0], "key": "0" * 64}
+    reject(lambda: replay_keys.validate({**verus, "units": [wrong, *verus["units"][1:]]}, scopes, "verus"),
+           "forged unit key")
+    reject(lambda: replay_keys.validate({**spock, "key": "0" * 64}, scopes, "spock"), "forged aggregate")
+    reject(lambda: replay_keys.validate({**verus, "tool_fingerprints": {"verus": "0" * 64}}, scopes, "verus"),
+           "replaced proof tool")
     check_lean(lean, policy)
     check_controls(controls, units)
     require(controls["handoff"]["link"] in network["links"], "unregistered handoff proof")
@@ -262,6 +290,13 @@ def combine(folder, revision, expected):
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
         },
+        "accepted_reservation": {
+            "conservation_and_fair_expiry_in_model": "checked-proof",
+            "scope": "one accepted scalar hold, nondecreasing clock reaching deadline, weakly fair expiry",
+            "decision_contract": units["crates/norn-kernel/src/quantity/resolution_core.rs"],
+            "open": ["admission", "multi-leg arithmetic", "scheduler", "transaction and replay", "model correspondence"],
+            "implementation": "unknown",
+        },
         "treasury_instance": {
             "five_promises_in_model": "checked-proof", "implementation": "unknown",
             "scope": "one shift, fixed cashier, explicit test policy and actor grant, atomic journal, fair receipt delivery",
@@ -286,6 +321,6 @@ def combine(folder, revision, expected):
 
 
 if __name__ == "__main__":
-    folder, revision, verus, spock, controls = sys.argv[1:]
-    report = combine(Path(folder), revision, {"verus": verus, "spock": spock, "controls": controls})
+    folder, revision, base, verus, spock, controls = sys.argv[1:]
+    report = combine(Path(folder), revision, base, {"verus": verus, "spock": spock, "controls": controls})
     print(json.dumps(report, indent=2, sort_keys=True))

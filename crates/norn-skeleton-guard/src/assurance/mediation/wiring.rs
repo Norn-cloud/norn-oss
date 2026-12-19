@@ -6,6 +6,7 @@ use crate::{Violation, violation};
 
 mod actor;
 mod disclosure;
+mod quantity;
 mod search;
 mod storage;
 
@@ -133,7 +134,8 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     storage::check(root, findings)?;
     disclosure::check(root, findings)?;
     search::check(root, findings)?;
-    actor::check(root, findings)
+    actor::check(root, findings)?;
+    quantity::check(root, findings)
 }
 
 #[cfg(test)]

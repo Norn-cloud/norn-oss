@@ -21,6 +21,12 @@ The fixture intentionally has **no declassification grant**. [The checker regres
 
 [CashProof.lean](CashProof.lean) instantiates all five [promises](../engine/PROMISES.md) for the authorized model. The step proof covers arbitrary command histories, including retries, recovery of committed state and at-most-once recording. [CashFlow.lean](CashFlow.lean) compares different balances with the same public commands and authorized band releases. An exact band reveals the balance to the cashier. [CashWork.lean](CashWork.lean) gives each eligible amount a successful path, assumes a single-step call and uses weak fairness for abstract receipt delivery. Physical storage, runtime termination, real principals, input extraction and client delivery remain separate obligations. [The mutation checks](cash_controls.py) require a proof failure at the named theorem for a widened band, an accepted major difference, a dropped journal entry or a raw balance release.
 
+## What happens to an accepted reservation
+
+[Booking.lean](Booking.lean) starts with one accepted scalar hold. For every history of posts, cancellations, expirations and clock updates, the posted, released and still-held quantities must sum to the original hold. Partial posts and cancellations leave a remainder available. If time reaches the deadline and an enabled expiry runs under weak fairness, the hold eventually reaches a terminal state. An explicit positive hold with a fair schedule witnesses the assumptions.
+
+The [kernel decisions](../../crates/norn-kernel/src/quantity/resolution_core.rs) have separate Verus contracts for the exact deadline, accepting at most one full close and keeping the remainder open. CI tries reopening a closed reservation, accepting a post exactly at expiry and closing a partial hold. The scalar model starts after admission. Multi-leg funding, concurrent transaction isolation, clock delivery, replay and correspondence to that model remain open.
+
 ## Domain replacement and cost
 
 [Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. The implementation and the link must establish their respective premises before the result applies.

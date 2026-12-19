@@ -4,6 +4,7 @@ import StorageLink
 import VersionScan
 import Shortest
 import CashProof
+import Booking
 
 open Norn.Assurance
 
@@ -49,6 +50,24 @@ example (left right : Journal) (queries : List Query)
     history (connect journal authorize) (left, index (replay left)) (queries.map Command.read) =
     history (connect journal authorize) (right, index (replay right)) (queries.map Command.read) :=
   journal_noninterference left right queries hiddenLeft hiddenRight
+
+end
+
+section
+open Norn.Assurance.Booking
+
+example (initial : Booking.State) (events : Nat → Booking.Event)
+    (start : conserved initial) (no_posts : initial.posted = 0)
+    (no_releases : initial.released = 0) (n : Nat) :
+    (run initial events n).posted + (run initial events n).held +
+      (run initial events n).released = initial.held :=
+  resolution_conserves_initial_hold initial events start no_posts no_releases n
+
+example (initial : Booking.State) (events : Nat → Booking.Event)
+    (scheduled : fair initial events)
+    (clock : ∃ n, initial.deadline ≤ (run initial events n).now) :
+    ∃ n, terminal (run initial events n) :=
+  expiry_finishes_fair_run initial events scheduled clock
 
 end
 
@@ -202,3 +221,23 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Cash.treasury_five_promises
 #print axioms Norn.Assurance.Cash.recorded_only_once
 #print axioms Norn.Assurance.Cash.exact_release_identifies_balance
+#print axioms Norn.Assurance.Booking.tick_conserves
+#print axioms Norn.Assurance.Booking.run_conserves
+#print axioms Norn.Assurance.Booking.tick_total
+#print axioms Norn.Assurance.Booking.run_total
+#print axioms Norn.Assurance.Booking.history_conserves_initial_hold
+#print axioms Norn.Assurance.Booking.resolution_conserves_initial_hold
+#print axioms Norn.Assurance.Booking.tick_deadline
+#print axioms Norn.Assurance.Booking.tick_capacity
+#print axioms Norn.Assurance.Booking.run_capacity
+#print axioms Norn.Assurance.Booking.run_within_capacity
+#print axioms Norn.Assurance.Booking.run_deadline
+#print axioms Norn.Assurance.Booking.tick_time_monotone
+#print axioms Norn.Assurance.Booking.run_time_monotone
+#print axioms Norn.Assurance.Booking.terminal_stays_terminal
+#print axioms Norn.Assurance.Booking.terminal_step_unchanged
+#print axioms Norn.Assurance.Booking.run_time_nondecreasing
+#print axioms Norn.Assurance.Booking.expiry_finishes_fair_run
+#print axioms Norn.Assurance.Booking.partial_post_stays_pending
+#print axioms Norn.Assurance.Booking.partial_void_stays_pending
+#print axioms Norn.Assurance.Booking.nonvacuous_fair_expiry

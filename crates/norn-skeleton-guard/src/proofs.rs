@@ -81,6 +81,9 @@ pub struct UnitReport {
 pub struct Report {
     pub ok: bool,
     pub key: String,
+    pub material_schema: u32,
+    pub tool_fingerprints: BTreeMap<&'static str, String>,
+    pub unit_order: Vec<String>,
     pub elapsed_ms: u128,
     pub units: Vec<UnitReport>,
 }
@@ -227,11 +230,19 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
         let key = hex::encode(Sha256::digest(canonical_json(&mat)?));
         keyed.push(Keyed { unit, tool, key });
     }
+    let unit_order: Vec<_> = keyed.iter().map(|item| item.unit.id.clone()).collect();
     let mut agg = Sha256::new();
     for item in &keyed {
         agg.update(item.key.as_bytes());
     }
     let key = hex::encode(agg.finalize());
+    let mut tool_fingerprints = BTreeMap::new();
+    if let Some(resolved) = &verus {
+        tool_fingerprints.insert("verus", resolved.fingerprint.clone());
+    }
+    if let Some(resolved) = &spock {
+        tool_fingerprints.insert("spock", resolved.fingerprint.clone());
+    }
     let verdicts = options.cache.map(|d| d.join("proof"));
     let read_dir = verdicts.as_deref().filter(|_| !options.cold);
     let (hits, pending): (Vec<_>, Vec<_>) = keyed.iter().partition(|k| {
@@ -287,6 +298,9 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
     Ok(Report {
         ok,
         key,
+        material_schema: SCHEMA,
+        tool_fingerprints,
+        unit_order,
         elapsed_ms: started.elapsed().as_millis(),
         units,
     })

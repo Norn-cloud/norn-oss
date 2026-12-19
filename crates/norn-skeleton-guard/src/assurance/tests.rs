@@ -29,6 +29,26 @@ fn no_vacuous_dimension_or_circular_coverage() -> Result<(), String> {
 }
 
 #[test]
+fn no_cross_product_with_an_incompatible_client() -> Result<(), String> {
+    for (feature, profile) in [
+        ("version", "browser"),
+        ("browser-version", "native"),
+        ("replica", "conformance"),
+    ] {
+        let mut contracts = Contracts::parse(SPEC)?;
+        contracts.validate_features()?;
+        contracts
+            .features
+            .get_mut(feature)
+            .ok_or("missing feature")?
+            .profiles
+            .insert(profile.to_owned());
+        assert!(contracts.validate_features().is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn registration_and_implementation_cannot_disappear_together() -> Result<(), String> {
     let old = Contracts::parse(SPEC)?;
     let mut changed = Contracts::parse(SPEC)?;
@@ -241,6 +261,9 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     let mut run = proofs::Report {
         ok: true,
         key: "fixture".into(),
+        material_schema: 1,
+        tool_fingerprints: std::collections::BTreeMap::new(),
+        unit_order: vec!["spock:traces".into()],
         elapsed_ms: 0,
         units: vec![proofs::UnitReport {
             id: "spock:traces".into(),

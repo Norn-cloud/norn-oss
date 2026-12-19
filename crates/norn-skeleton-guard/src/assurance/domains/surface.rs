@@ -1,26 +1,302 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use syn::punctuated::Punctuated;
-use syn::{Item, ItemImpl, Meta, Token, TraitItem, Visibility, token};
+use syn::visit::{self, Visit};
+use syn::{Item, ItemImpl, Meta, Token, TraitItem, UseTree, Visibility, token};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Boundary {
+    api: syn::File,
+    dependencies: BTreeSet<String>,
+}
+
+fn path_name(path: &syn::Path) -> String {
+    let mut name = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::");
+    if path.leading_colon.is_some() {
+        name.insert_str(0, "::");
+    }
+    name
+}
+
+fn relevant_path(path: &syn::Path) -> bool {
+    path.segments.first().is_some_and(|segment| {
+        let first = segment.ident.to_string();
+        first == "crate" || first == "super" || first.starts_with("norn_")
+    })
+}
+
+fn relevant_name(path: &str) -> bool {
+    path == "crate"
+        || path.starts_with("crate::")
+        || path == "super"
+        || path.starts_with("super::")
+        || path.starts_with("norn_")
+}
+
+fn imports(tree: &UseTree, prefix: &str, output: &mut BTreeMap<String, String>) {
+    match tree {
+        UseTree::Path(path) => {
+            let joined = if prefix.is_empty() {
+                path.ident.to_string()
+            } else {
+                format!("{prefix}::{}", path.ident)
+            };
+            imports(&path.tree, &joined, output);
+        }
+        UseTree::Name(name) => {
+            let segment = name.ident.to_string();
+            let alias = if segment == "self" {
+                prefix.rsplit("::").next().unwrap_or(prefix).to_owned()
+            } else {
+                segment.clone()
+            };
+            let target = if segment == "self" {
+                prefix.to_owned()
+            } else if prefix.is_empty() {
+                segment
+            } else {
+                format!("{prefix}::{segment}")
+            };
+            if relevant_name(&target) {
+                output.insert(alias, target);
+            }
+        }
+        UseTree::Rename(rename) => {
+            let segment = rename.ident.to_string();
+            let target = if segment == "self" {
+                prefix.to_owned()
+            } else if prefix.is_empty() {
+                segment
+            } else {
+                format!("{prefix}::{segment}")
+            };
+            if relevant_name(&target) {
+                output.insert(rename.rename.to_string(), target);
+            }
+        }
+        UseTree::Group(group) => {
+            for item in &group.items {
+                imports(item, prefix, output);
+            }
+        }
+        UseTree::Glob(_) => {
+            if relevant_name(prefix) {
+                output.insert(format!("*{prefix}"), format!("{prefix}::*"));
+            }
+        }
+    }
+}
+
+struct Imports(BTreeMap<String, String>);
+
+impl<'ast> Visit<'ast> for Imports {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if !crate::production_ast::has_cfg_test(&item.attrs)
+            && (relevant_path_prefix(&item.tree, "crate")
+                || relevant_path_prefix(&item.tree, "super")
+                || relevant_path_prefix(&item.tree, "norn_"))
+        {
+            imports(&item.tree, "", &mut self.0);
+        }
+    }
+
+    fn visit_block(&mut self, _: &'ast syn::Block) {}
+
+    fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {}
+
+    fn visit_impl_item_fn(&mut self, _: &'ast syn::ImplItemFn) {}
+
+    fn visit_trait_item_fn(&mut self, _: &'ast syn::TraitItemFn) {}
+}
+
+fn relevant_path_prefix(tree: &UseTree, prefix: &str) -> bool {
+    match tree {
+        UseTree::Path(path) => {
+            path.ident == prefix || prefix == "norn_" && path.ident.to_string().starts_with(prefix)
+        }
+        UseTree::Name(name) => {
+            name.ident == prefix || prefix == "norn_" && name.ident.to_string().starts_with(prefix)
+        }
+        UseTree::Rename(rename) => {
+            rename.ident == prefix
+                || prefix == "norn_" && rename.ident.to_string().starts_with(prefix)
+        }
+        UseTree::Group(group) => group
+            .items
+            .iter()
+            .any(|item| relevant_path_prefix(item, prefix)),
+        UseTree::Glob(_) => false,
+    }
+}
+
+struct BodyDependencies {
+    aliases: BTreeMap<String, String>,
+    paths: BTreeSet<String>,
+}
+
+impl<'ast> Visit<'ast> for BodyDependencies {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let mut imports = Imports(BTreeMap::new());
+        for statement in &block.stmts {
+            imports.visit_stmt(statement);
+        }
+        let paths = imports
+            .0
+            .iter()
+            .filter(|(alias, _)| alias.starts_with('*'))
+            .map(|(_, path)| path.clone());
+        self.paths.extend(paths);
+        let previous = imports
+            .0
+            .into_iter()
+            .map(|(alias, target)| {
+                let old = self.aliases.insert(alias.clone(), target);
+                (alias, old)
+            })
+            .collect::<Vec<_>>();
+        visit::visit_block(self, block);
+        for (alias, old) in previous {
+            if let Some(target) = old {
+                self.aliases.insert(alias, target);
+            } else {
+                self.aliases.remove(&alias);
+            }
+        }
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if relevant_path(path) {
+            self.paths.insert(path_name(path));
+        } else if let Some(first) = path.segments.first() {
+            let alias = first.ident.to_string();
+            if let Some(target) = self.aliases.get(&alias) {
+                let suffix = path
+                    .segments
+                    .iter()
+                    .skip(1)
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                self.paths.insert(if suffix.is_empty() {
+                    target.clone()
+                } else {
+                    format!("{target}::{suffix}")
+                });
+            }
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_item_use(&mut self, _: &'ast syn::ItemUse) {}
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.paths.extend(body_dependencies_with_aliases(
+            &item.block,
+            self.aliases.clone(),
+        ));
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.paths.extend(body_dependencies_with_aliases(
+            &item.block,
+            self.aliases.clone(),
+        ));
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if let Some(block) = &item.default {
+            self.paths
+                .extend(body_dependencies_with_aliases(block, self.aliases.clone()));
+        }
+    }
+}
+
+fn body_dependencies(block: &syn::Block) -> BTreeSet<String> {
+    body_dependencies_with_aliases(block, BTreeMap::new())
+}
+
+fn body_dependencies_with_aliases(
+    block: &syn::Block,
+    aliases: BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut dependencies = BodyDependencies {
+        aliases,
+        paths: BTreeSet::new(),
+    };
+    dependencies.visit_block(block);
+    dependencies.paths
+}
+
+#[derive(Default)]
+struct FunctionDependencies(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for FunctionDependencies {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if !crate::production_ast::has_cfg_test(&item.attrs) {
+            self.0.extend(body_dependencies(&item.block));
+            visit::visit_item_fn(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if !crate::production_ast::has_cfg_test(&item.attrs) {
+            self.0.extend(body_dependencies(&item.block));
+            visit::visit_impl_item_fn(self, item);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if !crate::production_ast::has_cfg_test(&item.attrs) {
+            if let Some(block) = &item.default {
+                self.0.extend(body_dependencies(block));
+            }
+            visit::visit_trait_item_fn(self, item);
+        }
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !crate::production_ast::has_cfg_test(&item.attrs) {
+            visit::visit_item_mod(self, item);
+        }
+    }
+}
 
 fn externally_visible(visibility: &Visibility) -> bool {
     !matches!(visibility, Visibility::Inherited)
 }
 
+fn external_marker(meta: &Meta) -> bool {
+    if ["no_mangle", "export_name"]
+        .iter()
+        .any(|name| meta.path().is_ident(name))
+    {
+        return true;
+    }
+    let Meta::List(list) = meta else {
+        return false;
+    };
+    if !list.path.is_ident("cfg_attr") && !list.path.is_ident("unsafe") {
+        return false;
+    }
+    let Ok(metas) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return true;
+    };
+    if list.path.is_ident("cfg_attr") {
+        metas.iter().skip(1).any(external_marker)
+    } else {
+        metas.iter().any(external_marker)
+    }
+}
+
 fn externally_linked(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attribute| {
-        ["no_mangle", "export_name"]
-            .iter()
-            .any(|name| attribute.path().is_ident(name))
-            || (attribute.path().is_ident("unsafe")
-                && attribute
-                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                    .is_ok_and(|metas| {
-                        metas.iter().any(|meta| {
-                            ["no_mangle", "export_name"]
-                                .iter()
-                                .any(|name| meta.path().is_ident(name))
-                        })
-                    }))
-    })
+    attrs
+        .iter()
+        .any(|attribute| external_marker(&attribute.meta))
 }
 
 fn empty_block() -> syn::Block {
@@ -135,10 +411,15 @@ fn normalize(items: &mut Vec<Item>) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn boundary(source: &str) -> Result<syn::File, String> {
+pub(super) fn boundary(source: &str) -> Result<Boundary, String> {
     let mut file = syn::parse_file(source).map_err(|error| error.to_string())?;
+    let mut dependencies = FunctionDependencies::default();
+    dependencies.visit_file(&file);
     normalize(&mut file.items)?;
-    Ok(file)
+    Ok(Boundary {
+        api: file,
+        dependencies: dependencies.0,
+    })
 }
 
 #[cfg(test)]
@@ -204,6 +485,70 @@ mod tests {
         )?;
         assert_eq!(first, body);
         assert_ne!(first, signature);
+        let nested = boundary(
+            "#[cfg_attr(all(), unsafe(no_mangle))] fn exported(value: u8) { let _ = value; }",
+        )?;
+        let nested_body = boundary(
+            "#[cfg_attr(all(), unsafe(no_mangle))] fn exported(value: u8) { let _ = value + 1; }",
+        )?;
+        let nested_signature = boundary(
+            "#[cfg_attr(all(), unsafe(no_mangle))] fn exported(value: u16) { let _ = value; }",
+        )?;
+        assert_eq!(nested, nested_body);
+        assert_ne!(nested, nested_signature);
+        Ok(())
+    }
+
+    #[test]
+    fn tracks_cross_domain_paths_in_public_and_private_function_bodies() -> Result<(), String> {
+        let first =
+            boundary("fn helper() { crate::storage::load(); } pub fn read() { helper(); }")?;
+        let changed =
+            boundary("fn helper() { crate::authority::authorize(); } pub fn read() { helper(); }")?;
+        let local = boundary(
+            "fn helper() { crate::storage::load(); } pub fn read() { helper(); let n = 1 + 2; }",
+        )?;
+        assert_ne!(first, changed);
+        assert_eq!(first, local);
+        Ok(())
+    }
+
+    #[test]
+    fn tracks_used_local_aliases_and_norn_paths_but_ignores_test_modules() -> Result<(), String> {
+        let first = boundary(
+            "pub fn read() { fn helper() { use crate::storage::Record as R; R::load(); } helper(); } #[cfg(test)] mod tests { fn helper() { crate::wrong::call(); } }",
+        )?;
+        let changed = boundary(
+            "pub fn read() { fn helper() { use crate::authority::Record as R; R::load(); } helper(); } #[cfg(test)] mod tests { fn helper() { crate::wrong::call(); } }",
+        )?;
+        let norn = boundary("pub fn read() { norn_core::execute(); }")?;
+        let norn_changed = boundary("pub fn read() { norn_kernel::execute(); }")?;
+        let ignored_tests = boundary(
+            "pub fn read() {} #[cfg(test)] mod tests { fn helper() { crate::wrong::call(); } }",
+        )?;
+        let plain = boundary("pub fn read() {} #[cfg(test)] mod tests { fn helper() {} }")?;
+        assert_ne!(first, changed);
+        assert_ne!(norn, norn_changed);
+        assert_eq!(ignored_tests, plain);
+        Ok(())
+    }
+
+    #[test]
+    fn scopes_aliases_to_their_blocks_and_ignores_test_only_imports() -> Result<(), String> {
+        let first = boundary(
+            "fn read(flag: bool) { if flag { use crate::storage::Thing as T; T::load(); } else { use crate::authority::Thing as T; T::load(); } }",
+        )?;
+        let changed = boundary(
+            "fn read(flag: bool) { if flag { use crate::storage::Other as T; T::load(); } else { use crate::authority::Thing as T; T::load(); } }",
+        )?;
+        let test_storage = boundary(
+            "fn read() { #[cfg(test)] use crate::test_only::Thing as T; #[cfg(test)] T::call(); 1 + 2; }",
+        )?;
+        let test_authority = boundary(
+            "fn read() { #[cfg(test)] use crate::test_other::Thing as T; #[cfg(test)] T::call(); 1 + 2; }",
+        )?;
+        assert_ne!(first, changed);
+        assert_eq!(test_storage, test_authority);
         Ok(())
     }
 }

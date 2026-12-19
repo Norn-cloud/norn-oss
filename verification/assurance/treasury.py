@@ -47,6 +47,11 @@ def action(items, name, bindings):
     expected = [{"name": alias, "mode": mode, "objectType": obj} for alias, mode, obj in bindings]
     require(value["contract"] == {"actionId": prefix, "actionVersion": "2", "bindings": expected},
             name + " contract")
+    reads = [{"key": "triggerObject", "name": "shift", "objectType": SHIFT}]
+    if name == "reconcile_count":
+        reads.append({"key": {"link": {"from": "shift", "link": "drawer"}},
+                      "name": "drawer", "objectType": DRAWER})
+    require(value["slice"] == reads, name + " read bindings")
     require(value["refusals"] == [x["refusal"] for x in value["preconditions"]], name + " refusals")
     return value
 
@@ -69,6 +74,9 @@ def policy(items, counted):
         require(decl["name"] == obj["name"] == name and decl["scope"] == SCOPE, name + " scope")
         if name == SHIFT:
             require(obj["consumption"] == decl["consumption"] == "affine", "shift consumption")
+            link = {"target": DRAWER, "cardinality": {"from": "many", "required": True, "to": "one"}}
+            require(decl["links"] == {"drawer": link} and obj["links"] == [{"id": "drawer", **link}],
+                    "drawer relation")
             life, = obj["lifecycles"]
             require(life == {"initial": ["open"], "terminal": ["closed"], "property": "status",
                 "transitions": [{"from": ["open"], "id": "begin_count", "to": "counting"},
@@ -180,10 +188,12 @@ def controls(source):
     for name, reason in [("inverted_begin_refusal", "phase refusal"), ("removed_declassification", "band release"),
                          ("changed_minor_boundary", "band bounds"), ("wrong_variance_property", "write targets"),
                          ("lost_marking", "expected_balance marking"), ("reusable_shift", "shift consumption"),
-                         ("unapproved_release", "baseline release")]:
+                         ("unapproved_release", "baseline release"), ("optional_drawer", "drawer relation"),
+                         ("substituted_drawer", "reconcile_count read bindings")]:
         items = index(source)
         begin = extension(payload(items, "treasury.begin_count", "action"), "action")
-        writes = extension(payload(items, "treasury.reconcile_count", "action"), "action")["writes"]
+        reconcile = extension(payload(items, "treasury.reconcile_count", "action"), "action")
+        writes = reconcile["writes"]
         band = writes[2]["rule"]["program"]
         if name == "inverted_begin_refusal":
             begin["preconditions"][0]["rule"]["program"]["body"]["lets"][-1]["op"]["fun"] = "eq"
@@ -200,6 +210,16 @@ def controls(source):
             payload(items, SHIFT, "entity")["objectType"]["consumption"] = "unrestricted"
         elif name == "unapproved_release":
             payload(items, ACCESS, "policy")["rules"].append(json.loads(OVERLAY.read_bytes()))
+        elif name == "optional_drawer":
+            shift = payload(items, SHIFT, "entity")
+            shift["objectType"]["links"][0]["cardinality"]["required"] = False
+            extension(shift, "object")["links"]["drawer"]["cardinality"]["required"] = False
+        elif name == "substituted_drawer":
+            reconcile["slice"][1]["key"]["link"]["link"] = "backup_drawer"
+            for assignment in [*writes, *reconcile["preconditions"]]:
+                assignment["rule"]["slice"] = reconcile["slice"]
+                for rule in assignment.get("payload", {}).values():
+                    rule["slice"] = reconcile["slice"]
         mutation = json.dumps(list(items.values()), sort_keys=True, separators=(",", ":")).encode()
         try:
             extract(mutation)

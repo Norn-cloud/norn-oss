@@ -517,7 +517,8 @@ mod confidential_outcome {
         let arts: Vec<ArtifactEnvelope> =
             serde_json::from_value(Value::Array(docs.clone())).unwrap();
         let policy = V2Policy::from_artifacts(&arts).unwrap();
-        let model = norn_api::kernel_set::kernel_model(&arts).unwrap();
+        let declared = norn_api::kernel_set::kernel_model(&arts).unwrap();
+        let model = norn_api::kernel_set::prepare_action_model_for(&declared, &arts).unwrap();
         let install =
             crate::cell_fixture::retained(serde_json::to_string(&docs).unwrap(), "treasury-v2", 1);
         let mut store = HostStore::provision_definitions(

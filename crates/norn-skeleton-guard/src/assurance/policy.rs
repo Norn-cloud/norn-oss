@@ -137,7 +137,9 @@ impl Policy {
         if base_blob(root, commit, PAGE)?.is_some_and(|old| same_words(&old, &page)) {
             for path in DEFINITIONS {
                 let current = read(&root.join(path))?;
-                if base_blob(root, commit, path)?.as_deref() != Some(&current) {
+                let changed = base_blob(root, commit, path)?
+                    .is_none_or(|previous| !same_definition(path, &previous, &current));
+                if changed {
                     findings.push(violation(
                         "unreviewed-proof-statement",
                         format!("{path} changes the proof boundary. Describe the change in {PAGE}"),
@@ -185,6 +187,20 @@ fn same_words(before: &str, after: &str) -> bool {
     before.split_whitespace().eq(after.split_whitespace())
 }
 
+fn same_definition(path: &str, before: &str, after: &str) -> bool {
+    if path == super::domains::INTERFACES {
+        match (
+            toml::from_str::<toml::Value>(before),
+            toml::from_str::<toml::Value>(after),
+        ) {
+            (Ok(before), Ok(after)) => before == after,
+            _ => false,
+        }
+    } else {
+        before == after
+    }
+}
+
 pub(super) fn inputs(root: &Path) -> Result<BTreeMap<&'static str, String>, String> {
     DEFINITIONS
         .into_iter()
@@ -198,7 +214,7 @@ pub(super) fn inputs(root: &Path) -> Result<BTreeMap<&'static str, String>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, same_words};
+    use super::{Policy, same_definition, same_words};
 
     #[test]
     fn each_promise_needs_its_own_law_and_counterexample() {
@@ -255,5 +271,32 @@ mod tests {
         );
         assert!(Policy::parse(policy, &weaker, page).is_err());
         assert!(same_words("One promise", "\nOne   promise  "));
+    }
+
+    #[test]
+    fn interface_review_compares_toml_meaning_and_keeps_other_files_exact() {
+        let before = "version = 1\n\n[links]\n\"source->checker\" = { handoff = \"source checks IR\", provides = [\"admission\"], consumed_by = [\"validation\"] }\n";
+        let reformatted = "version=1\n[links]\n\"source->checker\"={consumed_by=[\"validation\"],provides=[\"admission\"],handoff=\"source checks IR\"}\n";
+        let changed = reformatted.replace("source checks IR", "source emits IR");
+        assert!(same_definition(
+            super::super::domains::INTERFACES,
+            before,
+            reformatted
+        ));
+        assert!(!same_definition(
+            super::super::domains::INTERFACES,
+            before,
+            &changed
+        ));
+        assert!(!same_definition(
+            "verification/assurance/Rules.lean",
+            "a b",
+            "a\nb"
+        ));
+        assert!(!same_definition(
+            super::super::domains::INTERFACES,
+            "version = 1\n[links]",
+            "version = 1\n[links]"
+        ));
     }
 }

@@ -24,6 +24,7 @@
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit_versions.rs",
     "crates/norn-kernel/src/limits_core.rs",
+    "crates/norn-kernel/src/quantity/resolution_core.rs",
     "crates/norn-kernel/src/read_token_check.rs",
     "crates/norn-kernel/src/replay_decision.rs",
     "crates/norn-kernel/src/timer_schedule.rs",

@@ -1,0 +1,114 @@
+import re
+import subprocess
+import tomllib
+
+from controls import POLICY, ROOT
+
+
+SPEC = "verification/engine/contracts.toml"
+LINKS = "verification/engine/interfaces.toml"
+REVIEW = "verification/engine/PROMISES.md"
+
+
+def normalized(value):
+    if isinstance(value, dict):
+        return {key: normalized(item) for key, item in value.items()}
+    if isinstance(value, list):
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate contract member")
+        return sorted(value)
+    return value
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True)
+
+
+def previous(base, name):
+    if not git("ls-tree", "--name-only", base, "--", name).strip():
+        return None
+    return normalized(tomllib.loads(git("show", f"{base}:{name}")))
+
+
+def owner(owners, path):
+    candidates = (key for key in owners if path == key or path.startswith(key + "/"))
+    return owners.get(max(candidates, key=len, default=None))
+
+
+def check_impact(network, contracts, interfaces, base):
+    plan = network.get("impact")
+    if not re.fullmatch("[0-9a-f]{40,64}", base) or not plan or plan.get("base") != base:
+        raise ValueError("missing or stale domain impact analysis")
+    domains, links, features = network["domains"], network["links"], network["feature_links"]
+    for field, universe in (("reprove_domains", domains), ("recheck_links", links),
+                            ("recompose_features", features)):
+        values = plan[field]
+        if values != sorted(set(values)) or not set(values) <= universe.keys():
+            raise ValueError(f"unknown or duplicate member of {field}")
+    old = previous(base, SPEC)
+    old_interfaces = previous(base, LINKS)
+    touched = set(git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0")) - {""}
+    owners = interfaces["owners"]
+    local = set()
+    outside = set()
+    for path in touched - {SPEC, LINKS, REVIEW}:
+        impacted = {key for key, domain in domains.items() if path in domain["inputs"]}
+        if primary := owner(owners, path):
+            impacted.add(primary)
+        local.update(impacted)
+        if not impacted or path == str(POLICY.relative_to(ROOT)):
+            outside.add(path)
+    if plan["outside_ownership"] != sorted(outside):
+        raise ValueError("unaccounted input outside domain ownership")
+    full = bool(outside or old is None or old_interfaces is None or any(
+        old.get(k, {}) != contracts.get(k, {}) for k in ("profiles", "observers", "mediation")))
+    if plan["full_review"] is not full:
+        raise ValueError("wrong full-review decision")
+    if full:
+        expected = set(domains), set(links), set(features)
+    else:
+        expected = incremental(plan, old, old_interfaces, contracts, interfaces, local, features, touched)
+    if expected != (set(plan["reprove_domains"]), set(plan["recheck_links"]), set(plan["recompose_features"])):
+        raise ValueError("impact misses a dependency or crosses an unrelated boundary")
+
+
+def feature_domains(feature, layers):
+    closure = set(feature["layers"]) | {"evolution"}
+    pending = list(closure)
+    while pending:
+        extra = set(layers[pending.pop()]["requires"]) - closure
+        closure.update(extra)
+        pending.extend(extra)
+    return closure
+
+
+def incremental(plan, old, before, contracts, current, local, features, touched):
+    edges, changed, boundaries = set(), set(), set()
+    old_owners, owners = before["owners"], current["owners"]
+    moved = {prefix for prefix in old_owners.keys() | owners.keys()
+             if old_owners.get(prefix) != owners.get(prefix)}
+    paths = set(plan["boundary_changes"])
+    if not moved <= paths <= touched | moved:
+        raise ValueError("invalid paths in boundary changes")
+    for path in paths:
+        boundaries.update(filter(None, (owner(owners, path), owner(old_owners, path))))
+    local.update(boundaries)
+    public = set()
+    for name, layer in contracts["layers"].items():
+        prior = old["layers"].get(name, {})
+        if any(layer[k] != prior.get(k) for k in ("requires", "laws")):
+            public.add(name)
+        if name in public or any(layer[k] != prior.get(k) for k in ("units", "sources")):
+            local.add(name)
+    for name, terms in current["links"].items():
+        ends = set(name.split("->"))
+        if ends & boundaries or before["links"].get(name) != terms:
+            local.update(ends)
+            edges.add(name)
+        if ends & public:
+            edges.add(name)
+    for name, feature in contracts["features"].items():
+        closure = feature_domains(feature, contracts["layers"])
+        if old["features"].get(name) != feature or edges.intersection(features[name]) or public & closure:
+            changed.add(name)
+    return local, edges, changed

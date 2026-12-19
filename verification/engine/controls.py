@@ -12,6 +12,7 @@ POLICY = ROOT / "crates/norn-checker/src/proof_policy.json"
 FLAGS = ["--crate-type=lib", "--edition=2024", "--no-cheating", "--num-threads", "1",
          "-Zcrate-attr=verus::untrusted"]
 CHECKER = "crates/norn-cert/src/cert_core.rs"
+RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
 VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
@@ -19,9 +20,9 @@ STORE = "crates/norn-cell/src/marking_evidence.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
 HANDOFF_FAULTS = {
-    "reuse-another-revision": ("stored == requested", "true"),
-    "drop-slot-evidence": ("complete_read(requested, count as int, slots)", "true"),
-    "project-after-revocation": ("authority(occurrence, values)", "authority(occurrence, true)"),
+    "reuse-another-revision": ("read_all(requested, stored, count, slots)", "read_all(requested, requested, count, slots)"),
+    "drop-slot-evidence": ("let evidence = read_all(requested, stored, count, slots);", "let evidence = true;"),
+    "project-after-revocation": ("grant(occurrence, values)", "grant(occurrence, true)"),
 }
 
 CONTROLS = [
@@ -30,6 +31,12 @@ CONTROLS = [
     ("consume-twice", "execution-refinement", CLAIMS, "decide",
      "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
      "KeyState::Consumed) => {\n            Ok(version)"),
+    ("reopen-terminal-reservation", "execution-refinement", RESOLUTION, "decide",
+     "if !matches!(status, ReservationStatus::Open) {", "if false {"),
+    ("post-at-expiry", "execution-refinement", RESOLUTION, "decide",
+     "let expired = now >= deadline;", "let expired = now > deadline;"),
+    ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
+     "if complete {", "if true {"),
     ("ignore-missing-markings", "information-flow", VISIBILITY, "decide",
      "if !evidence {", "if false {"),
     ("return-revoked-value", "information-flow", VISIBILITY, "decide",
@@ -98,15 +105,15 @@ def bridge_material():
     source = (ROOT / BRIDGE).read_text()
     inputs = {path: sha((ROOT / path).read_bytes()) for path in (STORE, VISIBILITY, BRIDGE)}
     mutants = {}
-    implementation, boundary, contract = source.partition("spec fn current(")
+    contract, boundary, implementation = source.partition("fn exact_grid_observations(")
     for name, (old, new) in HANDOFF_FAULTS.items():
         if not boundary or implementation.count(old) != 1:
             raise ValueError(f"{name}: missing or ambiguous handoff control")
-        mutants[name] = implementation.replace(old, new) + boundary + contract
+        mutants[name] = contract + boundary + implementation.replace(old, new)
     return {
         "link": "durable->authority",
         "theorem": "exact_grid_observations",
-        "scope": "composition of snapshot evidence and grid decision contracts",
+        "scope": "executable harness over the shipped snapshot and grid decisions for arbitrary slot sequences",
         "inputs_sha256": inputs,
         "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},
         "implementation_correspondence": "structural",
@@ -128,7 +135,7 @@ def check_bridge(work):
         raise ValueError(f"{BRIDGE}: clean handoff did not prove\n{output}")
     for name, changed in mutants.items():
         file.write_text(changed)
-        start = changed.index("proof fn " + material["theorem"])
+        start = changed.index("fn " + material["theorem"])
         lines = range(changed.count("\n", 0, start) + 1, changed.count("\n") + 1)
         require_rejection(work, name, file, lines)
     return material

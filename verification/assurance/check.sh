@@ -23,7 +23,7 @@ fi
 python3 -B inputs.py .
 python3 -B version_scan.py > scan.json
 failed=0
-for module in Inputs Semantics Interfaces Domains Assurance Specification Rules Composition Probes VersionScanSource VersionScan StorageLink Reachability Shortest CashShift CashFlow CashWork CashProof; do
+for module in Inputs Semantics Interfaces Domains Assurance Specification Rules Composition Probes VersionScanSource VersionScan StorageLink Reachability Shortest CashShift CashFlow CashWork CashProof Booking; do
   lean -o "$module.olean" "$module.lean" >>build.log 2>&1 || failed=1
 done
 if [[ "$failed" == 1 ]]; then

@@ -32,7 +32,7 @@ theorem success_from_counting (p : Policy) (amount : Nat) (d : Disk)
   | major => exact False.elim (band value)
 
 def featureRules : FeatureCompletenessRules model where
-  exampleFeature := ⟨compiled, 0, ⟨rfl, rfl⟩, Nat.zero_le _⟩
+  exampleFeature := ⟨compiled, (0 : Nat), ⟨rfl, rfl⟩, Nat.zero_le _⟩
   seed := by
     intro p admitted amount promised
     have same : p = compiled := admitted.1
@@ -46,7 +46,8 @@ def featureRules : FeatureCompletenessRules model where
     rcases eligible with ⟨phase | phase, bounded, band⟩
     · refine ⟨.beginCount, Or.inl rfl, Or.inr ⟨eligible_from_open p amount d phase bounded band, ?_⟩⟩
       change featureDistance p amount (execute p d .beginCount).1 < featureDistance p amount d
-      simp [featureDistance, stage_projection, specified, phase]
+      have current := stage_projection p d .beginCount
+      simp [featureDistance, current, specified, phase]
     · exact ⟨.reconcile amount, Or.inr rfl, Or.inl (success_from_counting p amount d phase bounded band)⟩
 
 def remainingFuel (_p : Policy) (_d : Disk) (_i : Command) (n : Nat) : Nat :=

@@ -39,6 +39,18 @@ verus! {
         }
     }
 
+    #[verifier::verify]
+    pub(crate) proof fn read_head(version: i64, left: int, slots: Seq<Slot>)
+        ensures complete_read(version, left, slots) == if slots.len() == 0 {
+            left == 0
+        } else {
+            match advance(version, left, slots[0]) {
+                None => false,
+                Some(next) => complete_read(version, next, slots.drop_first()),
+            }
+        },
+    {}
+
     pub(crate) closed spec fn occupied(slots: Seq<Slot>) -> nat
         decreases slots.len(),
     {

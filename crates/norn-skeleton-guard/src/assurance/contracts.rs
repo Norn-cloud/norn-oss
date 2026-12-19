@@ -99,6 +99,21 @@ pub(super) fn lost_mediations(
         .collect()
 }
 
+fn supports(entry: &str, profile: &str) -> bool {
+    if entry == "replica conformance" {
+        return profile == "conformance";
+    }
+    match entry.split_once(' ').map(|(kind, _)| kind) {
+        Some("cli" | "mcp") => profile == "native",
+        Some("checker" | "replica" | "screen") => profile == "browser",
+        Some("actor") => profile == "hosted",
+        Some("sdk" | "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS") => {
+            matches!(profile, "cell" | "hosted")
+        }
+        Some(_) | None => false,
+    }
+}
+
 impl Contracts {
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         let result: Self = toml::from_str(text).map_err(|e| bad(&e.to_string()))?;
@@ -170,7 +185,7 @@ impl Contracts {
         Ok(reached)
     }
 
-    fn validate_features(&self) -> Result<(), String> {
+    pub(super) fn validate_features(&self) -> Result<(), String> {
         let mut reached = Names::new();
         let mut hosts = BTreeSet::new();
         for (id, f) in &self.features {
@@ -180,6 +195,13 @@ impl Contracts {
                 || !valid_set(&f.layers)
             {
                 return Err(bad(&format!("incomplete feature {id}")));
+            }
+            for entry in &f.entries {
+                for profile in &f.profiles {
+                    if !supports(entry, profile) {
+                        return Err(bad(&format!("{id}: unsupported {entry} on {profile}")));
+                    }
+                }
             }
             hosts.extend(f.profiles.iter());
             reached.extend(self.closure(f)?);

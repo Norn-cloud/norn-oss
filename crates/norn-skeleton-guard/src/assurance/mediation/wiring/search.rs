@@ -1,14 +1,23 @@
 use super::{Calls, body, call_name, fail, has_call, is_ident, parse};
 use crate::Violation;
+use std::collections::BTreeSet;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
-use std::collections::BTreeSet;
 fn is_trigram_check(expr: &syn::Expr) -> bool {
     let syn::Expr::Binary(binary) = expr else {
         return false;
     };
     if !matches!(binary.op, syn::BinOp::Eq(_)) {
+        return false;
+    }
+    let syn::Expr::Field(mode) = binary.left.as_ref() else {
+        return false;
+    };
+    let query_mode = matches!(&mode.member, syn::Member::Named(name) if name == "mode");
+    let query = matches!(mode.base.as_ref(), syn::Expr::Path(path)
+        if path.path.is_ident("query"));
+    if !query_mode || !query {
         return false;
     }
     let syn::Expr::Path(path) = binary.right.as_ref() else {
@@ -65,13 +74,10 @@ fn direct_rejection(expr: &syn::Expr) -> bool {
         if matches!(unary.op, syn::UnOp::Not(_)) && guarded_decision(unary.expr.as_ref()))
 }
 
-fn stmt_contains_call(stmt: &syn::Stmt, name: &str) -> bool {
-    let mut calls = Calls {
-        wanted: name,
-        found: 0,
-    };
-    calls.visit_stmt(stmt);
-    calls.found > 0
+fn latest_write(stmt: &syn::Stmt) -> bool {
+    let mut writes_latest = LatestWrite { found: false };
+    writes_latest.visit_stmt(stmt);
+    writes_latest.found
 }
 
 fn stmt_contains_ident(stmt: &syn::Stmt, expected: &str) -> bool {
@@ -131,17 +137,8 @@ impl<'ast> Visit<'ast> for CorpusFilterLoop {
                 let candidate = later
                     .clone()
                     .any(|stmt| stmt_contains_ident(stmt, "candidate"));
-                let insert = later.clone().any(|stmt| {
-                    let mut writes_latest = LatestWrite { found: false };
-                    writes_latest.visit_stmt(stmt);
-                    writes_latest.found
-                });
-                let prior_insert = node
-                    .body
-                    .stmts
-                    .iter()
-                    .take(guard)
-                    .any(|stmt| stmt_contains_call(stmt, "insert"));
+                let insert = later.clone().any(latest_write);
+                let prior_insert = node.body.stmts.iter().take(guard).any(latest_write);
                 self.found |= candidate && insert && !prior_insert;
             }
         }
@@ -164,31 +161,95 @@ impl<'ast> Visit<'ast> for Identifiers<'_> {
     }
 }
 
+fn is_authorized_resolve(expr: &syn::Expr) -> bool {
+    let syn::Expr::Call(call) = expr else {
+        return false;
+    };
+    let qualified = matches!(call.func.as_ref(), syn::Expr::Path(path)
+        if path.path.segments.len() >= 2
+            && path.path.segments.iter().nth_back(1).is_some_and(|segment| segment.ident == "AuthorizedCorpus")
+            && path.path.segments.last().is_some_and(|segment| segment.ident == "resolve"));
+    qualified
+        && call.args.len() == 5
+        && call
+            .args
+            .iter()
+            .nth(3)
+            .is_some_and(|arg| is_ident(arg, "visibility"))
+        && call
+            .args
+            .iter()
+            .nth(4)
+            .is_some_and(|arg| is_ident(arg, "query"))
+}
+
 struct CorpusResolution {
     found: bool,
 }
 
 impl<'ast> Visit<'ast> for CorpusResolution {
-    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        let qualified = if let syn::Expr::Path(path) = node.func.as_ref() {
-            let names = path
-                .path
-                .segments
-                .iter()
-                .map(|segment| segment.ident.to_string())
-                .collect::<Vec<_>>();
-            names.ends_with(&["AuthorizedCorpus".to_owned(), "resolve".to_owned()])
-        } else {
-            false
-        };
-        if qualified && node.args.len() == 5 {
-            let mut names = BTreeSet::new();
-            for arg in &node.args {
-                Identifiers { found: &mut names }.visit_expr(arg);
-            }
-            self.found |= names.contains("visibility") && names.contains("query");
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if node.sig.ident == "build_corpus"
+            && matches!(node.block.stmts.last(), Some(syn::Stmt::Expr(expr, None)) if is_authorized_resolve(expr))
+        {
+            self.found = true;
         }
-        visit::visit_expr_call(self, node);
+        visit::visit_item_fn(self, node);
+    }
+}
+
+struct CorpusFlow {
+    found: bool,
+}
+
+struct ScoringCall {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for ScoringCall {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method == "dispatch_query_mode"
+            && call.args.len() >= 3
+            && call.args.iter().nth(2).is_some_and(|arg| {
+                matches!(arg, syn::Expr::Reference(reference) if is_ident(&reference.expr, "corpus"))
+            })
+        {
+            self.found = true;
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
+impl<'ast> Visit<'ast> for CorpusFlow {
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        check_corpus_flow(&node.sig.ident, &node.block, &mut self.found);
+        visit::visit_item_fn(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        check_corpus_flow(&node.sig.ident, &node.block, &mut self.found);
+        visit::visit_impl_item_fn(self, node);
+    }
+}
+
+fn check_corpus_flow(name: &syn::Ident, block: &syn::Block, found: &mut bool) {
+    if matches!(
+        name.to_string().as_str(),
+        "query_hybrid" | "query_against_manifest"
+    ) {
+        let corpus_binding = block.stmts.iter().any(|stmt| {
+                matches!(stmt, syn::Stmt::Local(local)
+                    if matches!(&local.pat, syn::Pat::Ident(pat) if pat.ident == "corpus")
+                        && matches!(local.init.as_ref(), Some(init)
+                            if matches!(init.expr.as_ref(), syn::Expr::Call(call)
+                                if matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.is_ident("build_corpus"))
+                                    && call.args.len() == 5
+                                    && call.args.iter().nth(3).is_some_and(|arg| is_ident(arg, "visibility"))
+                                    && call.args.iter().nth(4).is_some_and(|arg| is_ident(arg, "query")))))
+            });
+        let mut scorer = ScoringCall { found: false };
+        scorer.visit_block(block);
+        *found |= corpus_binding && scorer.found;
     }
 }
 
@@ -228,14 +289,21 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             );
         }
         let mut resolution = CorpusResolution { found: false };
-        if let Some(builder) = body(&file, "build_corpus") {
-            resolution.visit_block(builder);
-        }
+        resolution.visit_file(&file);
         if !resolution.found {
             fail(
                 findings,
                 path,
                 "both local and actor search must use the shared visibility and query aware corpus resolution",
+            );
+        }
+        let mut flow = CorpusFlow { found: false };
+        flow.visit_file(&file);
+        if !flow.found {
+            fail(
+                findings,
+                entry,
+                "the resolved corpus must flow from build_corpus into query scoring",
             );
         }
     }
@@ -245,7 +313,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{CorpusFilterLoop, CorpusResolution, Visit, body};
+    use super::{CorpusFilterLoop, CorpusFlow, CorpusResolution, Visit, body, is_trigram_check};
 
     fn rejected(source: &str) -> bool {
         let file = parsed(source);
@@ -272,23 +340,50 @@ mod tests {
         assert!(!rejected(
             "fn f() { for entry in &meta.docs { latest.insert(key, old); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
         ));
+        assert!(rejected(
+            "fn f() { for entry in &meta.docs { metrics.insert(key, value); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } let candidate = entry; latest.insert(key, candidate); } }"
+        ));
         assert!(!rejected(
             "fn f() { for entry in &meta.docs { let candidate = entry; latest.insert(key, candidate); if !include_document(access, predicate_visible, query.mode == SearchMode::Trigram) { continue; } } }"
         ));
     }
+
+    #[test]
+    fn field_access_requires_the_query_trigram_mode() {
+        assert!(is_trigram_check(
+            &syn::parse_str::<syn::Expr>("query.mode == SearchMode::Trigram").unwrap()
+        ));
+        for expression in [
+            "other.mode == SearchMode::Trigram",
+            "query.mode != SearchMode::Trigram",
+            "query.mode == SearchMode::Bm25Wand",
+        ] {
+            let expr = syn::parse_str::<syn::Expr>(expression).unwrap();
+            assert!(!is_trigram_check(&expr), "{expression}");
+        }
+    }
     #[test]
     fn shared_corpus_requires_authorization_inputs() {
         let valid = parsed(
-            "fn f() { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query); }",
+            "fn build_corpus() -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) } fn query_hybrid() { let corpus = build_corpus(&segments, &filters, tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); }",
         );
         let mut visitor = CorpusResolution { found: false };
         visitor.visit_file(&valid);
         assert!(visitor.found);
-        let skipped = parsed(
-            "fn f() { AuthorizedCorpus::resolve(&metas, &filters, tombstones, defaults, query); }",
+        let mut flow = CorpusFlow { found: false };
+        flow.visit_file(&valid);
+        assert!(flow.found);
+        let swapped = parsed(
+            "fn build_corpus() -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, query, visibility) } fn query_hybrid() { let corpus = build_corpus(&segments, &filters, tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &corpus, visibility, query); }",
         );
         let mut visitor = CorpusResolution { found: false };
-        visitor.visit_file(&skipped);
+        visitor.visit_file(&swapped);
         assert!(!visitor.found);
+        let bypassed = parsed(
+            "fn build_corpus() -> AuthorizedCorpus { AuthorizedCorpus::resolve(&metas, &filters, tombstones, visibility, query) } fn query_hybrid() { let corpus = build_corpus(&segments, &filters, tombstones, visibility, query); self.dispatch_query_mode(manifest, &segments, &defaults, visibility, query); }",
+        );
+        let mut flow = CorpusFlow { found: false };
+        flow.visit_file(&bypassed);
+        assert!(!flow.found);
     }
 }

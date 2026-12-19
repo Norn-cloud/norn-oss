@@ -609,6 +609,67 @@ fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore()
 }
 
 #[test]
+fn prepared_partial_reservations_reject_stale_double_consumption_after_reopen() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quantity.sqlite");
+    let mut first = host(open(&path)?)?;
+    fund(&mut first, define(), 10)?;
+    commit(&mut first, reserve(0, "shared", 4, 100), "reserve-shared")?;
+    let mut second = host(open(&path)?)?;
+
+    let winner_request = fenced(first.owner(), settle("shared", Some("race-a"), Some(2)));
+    let stale_request = fenced(second.owner(), settle("shared", Some("race-b"), Some(2)));
+    assert_eq!(
+        winner_request.balance_versions,
+        stale_request.balance_versions
+    );
+    assert_eq!(winner_request.balance_versions.len(), 2);
+    let winner = commit(&mut first, winner_request.clone(), "race-a-key")?;
+    assert!(matches!(winner, CommitOutcome::Committed(_)));
+    assert_eq!(original(&winner), &winner_request);
+    let failure = reason(reject(&mut second, stale_request.clone(), "race-b-key")?);
+    let Refusal::StaleVersion { expected, current } = failure else {
+        unreachable!("expected a balance fence refusal, got {failure:?}")
+    };
+    assert!(current > expected);
+    let current_fences = second
+        .owner()
+        .read()
+        .quantity_balance_versions(WORLD, &stale_request)?;
+    assert!(current_fences.iter().any(|fence| fence.version == current));
+
+    let check = |cell: &Host| -> Result {
+        assert_eq!(balance(cell, "lot")?, (8, 2));
+        assert_eq!(balance(cell, "transit")?, (2, 0));
+        assert_eq!(balance(cell, "issuance")?, (-10, 0));
+        let read = cell.owner().read();
+        let posting = read
+            .quantity_posting(WORLD, "stock", "race-a")?
+            .expect("winning posting");
+        assert_eq!(posting.legs.len(), 2);
+        assert!(read.quantity_posting(WORLD, "stock", "race-b")?.is_none());
+        let remaining = read
+            .quantity_reservation(WORLD, "stock", "shared")?
+            .expect("shared reservation");
+        assert_eq!(remaining.status, Open);
+        let amounts = remaining
+            .remaining
+            .iter()
+            .map(|leg| leg.amount_unscaled.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(amounts, ["-2", "2"]);
+        read.verify_ledger()?;
+        Ok(())
+    };
+    check(&second)?;
+    drop(first);
+    drop(second);
+    let mut reopened = host(open(&path)?)?;
+    replay(&mut reopened, "race-a-key", &winner)?;
+    check(&reopened)
+}
+
+#[test]
 fn quantity_boundaries_netting_and_restore_replay_hold() -> Result {
     let mut cell = host(HostStore::open_in_memory(model())?)?;
     fund(&mut cell, define(), 50)?;

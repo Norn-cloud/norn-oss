@@ -64,8 +64,8 @@ gap = "Credential and policy translation, release authorization and two-run cove
 [layers.commit]
 requires = ["authority"]
 laws = ["conservation", "affine-consumption", "linear-discharge", "atomic-publication", "refusal-frame", "version-conflicts", "replay-idempotence"]
-sources = ["crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-cell/src/quantity/replay.rs"]
-units = ["crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
+sources = ["crates/norn-kernel/src/action_commit/v2_commit.rs", "crates/norn-kernel/src/action_commit/v2_owned_guard.rs", "crates/norn-kernel/src/action_commit/receipt.rs", "crates/norn-cell/src/quantity/replay.rs", "crates/norn-kernel/src/quantity.rs", "crates/norn-kernel/src/quantity/status.rs"]
+units = ["crates/norn-kernel/src/action_commit/v2_claims_core.rs", "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs", "crates/norn-kernel/src/commit/overlay_core.rs", "crates/norn-kernel/src/commit_versions.rs", "crates/norn-kernel/src/quantity/resolution_core.rs", "crates/norn-kernel/src/read_token_check.rs", "crates/norn-kernel/src/replay_decision.rs", "crates/norn-kernel/src/version_check.rs", "spock:prove:commitment", "spock:prove:quantity-ledger", "spock:prove:overlay", "spock:quantity", "spock:admission"]
 gap = "Atomic publication and ownership across facts, links, classifications, reservations, receipts and pending effects"
 
 [layers.durable]
@@ -140,12 +140,21 @@ entries = ["GET /healthz PublicHealth Reads", "GET /readyz PublicHealth Reads"]
 
 [features.version]
 role = "Operator checking which Norn build is running"
-when = "An installed Norn binary or browser checker is available"
-success = "Return the product and checker version metadata"
+when = "The native command is installed"
+success = "Return the native product version"
 forbid = "Claiming admission, compatibility, or proof status from a version string alone"
-profiles = ["native", "browser"]
+profiles = ["native"]
+layers = ["checker", "delivery"]
+entries = ["cli version"]
+
+[features.browser-version]
+role = "Browser client checking its loaded checker"
+when = "The browser checker is loaded"
+success = "Return the checker version metadata"
+forbid = "Claiming admission, compatibility, or proof status from a version string alone"
+profiles = ["browser"]
 layers = ["checker"]
-entries = ["cli version", "checker version"]
+entries = ["checker version"]
 
 [features.authoring]
 role = "Pack author working in an admitted source subset"

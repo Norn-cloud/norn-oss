@@ -7,7 +7,7 @@ import sys
 DIR = Path("verification/assurance")
 LEAN = ("Semantics", "Interfaces", "Domains", "Assurance", "Specification", "Rules", "Composition",
         "Probes", "VersionScan", "StorageLink", "Reachability", "Shortest",
-        "CashShift", "CashFlow", "CashWork", "CashProof", "Audit")
+        "CashShift", "CashFlow", "CashWork", "CashProof", "Booking", "Audit")
 SOURCES = (
     *(DIR / (name + ".lean") for name in LEAN),
     *(DIR / name for name in ("inputs.py", "treasury.py", "treasury-release.json", "cash_controls.py",

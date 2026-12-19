@@ -186,7 +186,7 @@ theorem unmodified_treasury_refuses_release (actorGrant : Bool) (d : Disk) (amou
     dispatch Treasury.baseRelease actorGrant d (.reconcile amount) = (d, .denied) :=
   absent_grant_fails_closed _ _ (Or.inl rfl) _ _
 
-def model : Engine where
+abbrev model : Engine where
   Program := Policy
   State := Disk
   Abstract := Account

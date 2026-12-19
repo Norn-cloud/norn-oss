@@ -24,7 +24,7 @@ The longest matching prefix in [interfaces.toml](interfaces.toml) assigns a file
 
 Run the impact check against the merge base. Any changed production input with no owner or proof binding triggers a full review. Changes to shared profiles, observers, or mediation also trigger a full review. If the comparison commit lacks the earlier manifests, the gate requires the full graph. If no base is supplied, there is no change comparison, so the inventory cannot detect a promise removed from both inputs. Add a path owner, proof binding, or handoff only after checking that it matches the real code. The impact plan is structural guidance. CI still runs its required checks and report composition on the exact commit. No impact result skips a proof job.
 
-The graph describes reviewed contracts. The Rust comparison cannot infer all cross-domain behavior from signatures. A new fully qualified call in a function body, for instance, can change its effects without changing its imports. A domain must still establish its contract and every open handoff needs semantic correspondence.
+The graph describes reviewed contracts. The Rust comparison cannot infer all cross-domain behavior from signatures. The gate also tracks explicit paths through `crate`, `super` and `norn_*` in function bodies, including private helpers. A change to arguments, dynamic dispatch or a macro expansion can change behavior while leaving those paths intact. A domain must still establish its contract and every open handoff needs semantic correspondence.
 
 ## How to read the evidence
 
@@ -38,9 +38,11 @@ The graph describes reviewed contracts. The Rust comparison cannot infer all cro
 | Sampled | A trace, test case, property run or script exercised particular executions. |
 | Unknown | Correspondence, assumptions, a required law or the observable journey remains unresolved. |
 
-CI joins the implementation, Lean, Verus and Spock records to one revision and verifies their digests and required links. A passing replay therefore shows that the listed evidence matches that revision. It does not upgrade an open correspondence or handoff to a proof.
+CI joins the implementation, Lean, Verus and Spock records to one revision. It recomputes each proof key from the registered check, file contents and tool fingerprint, checks the aggregate and recalculates the domain plan from the comparison commit and the Rust boundary findings. A passing replay therefore shows that the listed evidence matches that revision. It does not upgrade an open correspondence or handoff to a proof.
 
 The checker binds the feature report to the accepted or refused receipt and the candidate and base references. The artifact inventory names layer obligations for every recognized artifact kind. The compact CLI and Studio show counts and gaps. A declared graph path does not establish that an input satisfies guards, that an eligible principal has a grant or that the client can retrieve the effect. The report keeps all three questions open. A missing, refused or rejected certificate supplies no successful path.
+
+A law sidecar names the reported evidence kind separately from proof credit. A local grade requires a unique current law and a digest matching its artifact. This checks identity only. A caller can still report an unauthenticated theorem, so every local grade carries `meetsProofPolicy: false`. There is no public constructor for an end-to-end grade. A digest over a sidecar identifies its bytes and cannot attest to their truth.
 
 ## Keeping the inventory independent
 
