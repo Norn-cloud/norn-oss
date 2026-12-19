@@ -37,6 +37,32 @@ test("record reads require the original workspace on the first request and after
   expect(calls.filter(path=>path.startsWith(base))).toHaveLength(5)
 })
 
+test("partial lists stay distinct from empty ones and structured values respect field masking", async () => {
+  const projection = {admitted:true,artifacts:[{kind:"entity",payload:{objectType:{name:order,properties:[
+    {id:"case_ref",type:{kind:"text"}},{id:"revision",type:{kind:"int"}},{id:"pages",type:{kind:"list"}},
+    {id:"private_notes",type:{kind:"list"}},
+  ]}}}]}
+  const visible = {...document,values:{case_ref:"Ref-23",revision:2,pages:["a","b"],private_notes:["hidden-entry"]},
+    withheldProperties:["private_notes"]}
+  const list = (records:unknown[],quarantineCount = 0) => installedObjects(async path => Response.json(
+    path === "/api/me" ? identity : path.startsWith(base) ? {objectType:order,records,quarantineCount} : projection
+  ),order,pin)
+  const complete = await list([visible])
+  expect(complete.incomplete).toBe(false)
+  expect(complete.rows[0]?.name).toBe("Ref-23 · Revision 2")
+  expect(JSON.stringify(complete.details)).toContain("2 items")
+  expect(JSON.stringify(complete)).not.toContain("private_notes")
+  expect(JSON.stringify(complete)).not.toContain("hidden-entry")
+  expect((await list([])).incomplete).toBe(false)
+  expect((await list([],1)).incomplete).toBe(true)
+  for (const omitted of [{withheld:true},{quarantined:true},{hidden:true},{suppressed:true}]) {
+    const partial = await list([{...visible,...omitted}])
+    expect(partial.incomplete).toBe(true)
+    expect(partial.rows).toHaveLength(0)
+    expect(JSON.stringify(partial)).not.toContain("Ref-23")
+  }
+})
+
 test("wrong-scope, unreadable and unversioned record details never reach the inspector", async () => {
   for (const change of [{scope:"other/main"},{scope:"one/stage"},{scope:undefined},{version:0},{version:null},
     {withheld:true},{hidden:true},{quarantined:true},{suppressed:true},{masked:"bad"},{id:"another"}]) {

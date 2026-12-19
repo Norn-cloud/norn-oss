@@ -74,7 +74,7 @@ export function collection(type: string, items: RecordView[], stages: string[], 
   }))
   const offset = total ? Number(after) : 0
   const previous = total && offset > items.length ? String(offset - items.length) : ""
-  return { id: type, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager }
+  return { id: type, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager, incomplete:false }
 }
 
 export function scopedArtifacts(catalog:Record<string,unknown>, org:string, env:string) {
@@ -452,13 +452,18 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
       : "/" + (body.records ? "records" : "items") + "/" + index + "/" + (row.values ? "values" : "properties") + "/"
     const read = (field: string) => {
       if (!keySet.has(field) || blocked.has(field) || !Object.hasOwn(values, field)) return ""
-      return numbers.get(prefix + member(field)) ?? display(values[field])
+      const value = values[field]
+      if (Array.isArray(value)) return value.length + (value.length === 1 ? " item" : " items")
+      return numbers.get(prefix + member(field)) ?? display(value)
     }
     const rowLifecycle = lifecycleFor(actualType)
     const property = dict(rowLifecycle) && valid(rowLifecycle.property) ? rowLifecycle.property : "status"
     const state = blocked.has(property) || blocked.has("state") ? "" : display(row.state) || read(property)
     const code = read("resource_code") || read("code")
+    const reference = read("case_ref") || read("reference")
+    const revision = read("revision")
     const name = read("display_name") || read("name") || read("title") || read("label") || read("customer")
+      || (reference && revision ? reference + " · Revision " + revision : reference)
       || (code && read("location") ? code + " · " + read("location") : code) || key
     const rowRules = dict(rowLifecycle) && Array.isArray(rowLifecycle.transitions) ? rowLifecycle.transitions.flatMap((t, i) => {
       if (!dict(t) || !valid(t.to)) return []
@@ -473,7 +478,8 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   await confirm()
   if (focus && items.length !== 1) throw Error("Record unavailable")
   const next = focus ? "" : body.next ?? body.scannedThrough
-  return collection(id, items, stages, defs.map(d => d.id), pin, valid(next) && next !== after ? next : "", after, "", focus ? 1 : 0,false,sections)
+  const page = collection(id,items,stages,defs.map(d => d.id),pin,valid(next) && next !== after ? next : "",after,"",focus ? 1 : 0,false,sections)
+  return {...page,incomplete:items.length !== records.length || (typeof body.quarantineCount === "number" && body.quarantineCount > 0)}
 }
 
 export type ObjectLink = { direction: "Incoming" | "Outgoing" | "Related"; type: string; relation: string; id: string; version: number }
