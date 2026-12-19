@@ -1,6 +1,7 @@
 import Composition
 import Domains
 import StorageLink
+import CheckpointSwap
 import VersionScan
 import RankBridge
 import Counterexamples
@@ -88,6 +89,12 @@ end
 
 section
 open Norn.Assurance.Persistence
+
+example (k : Nat) (log : Journal) (client : List Response → Option Command) (fuel : Nat) :
+    (runAdaptive (connect journal authorize) client fuel (log, index (replay log)) []).outputs =
+    (runAdaptive (connect (checkpoint k) authorize) client fuel
+      (⟨replay log, []⟩, index (replay log)) []).outputs :=
+  (checkpoint_replaces_journal k log ⟨replay log, []⟩ ⟨rfl, Nat.zero_le _⟩ client fuel []).1
 
 example (left right : Journal) (queries : List Query)
     (hiddenLeft : ∀ q ∈ queries, Hidden (replay left) q)
@@ -231,6 +238,13 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Controls.missing_index_filter_is_detected
 #print axioms Norn.Assurance.Controls.retained_subscription_after_revocation_is_detected
 #print axioms Norn.Assurance.domain_history
+#print axioms Norn.Assurance.adaptive_implementation_replacement
+#print axioms Norn.Assurance.Persistence.checkpointAdvance_represents
+#print axioms Norn.Assurance.Persistence.checkpoint_implements_storage
+#print axioms Norn.Assurance.Persistence.dropped_acknowledged_write_makes_later_read_refused
+#print axioms Norn.Assurance.Persistence.all_interactions_legal
+#print axioms Norn.Assurance.Persistence.checkpoint_replaces_journal
+#print axioms Norn.Assurance.Persistence.compact_every_write_preserves_read_but_lost_write_is_observable
 #print axioms Norn.Assurance.connect_domains
 #print axioms Norn.Assurance.replace_private_implementation
 #print axioms Norn.Assurance.reachable_after_inputs
@@ -289,6 +303,7 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Graph.RankAnalysis.initial_edge
 #print axioms Norn.Assurance.Graph.RankAnalysis.positive_edge
 #print axioms Norn.Assurance.Graph.RankAnalysis.ranked_predecessor
+#print axioms Norn.Assurance.Graph.RankAnalysis.distances
 #print axioms Norn.Assurance.Graph.RankAnalysis.positive_is_path
 #print axioms Norn.Assurance.Graph.RankAnalysis.no_terminal_path_is_exact
 #print axioms Norn.Assurance.Graph.RankAnalysis.positive_has_path_of_rank
@@ -296,6 +311,7 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Counterexamples.malformed_admission_breaks_soundness
 #print axioms Norn.Assurance.Counterexamples.lost_write_breaks_execution_refinement
 #print axioms Norn.Assurance.Counterexamples.balance_disclosure_breaks_noninterference
+#print axioms Norn.Assurance.Counterexamples.success_requires_a_client_step
 #print axioms Norn.Assurance.Counterexamples.missing_client_breaks_feature_completeness
 #print axioms Norn.Assurance.Counterexamples.lost_delivery_breaks_fair_progress
 #print axioms Norn.Assurance.Cash.absent_grant_fails_closed

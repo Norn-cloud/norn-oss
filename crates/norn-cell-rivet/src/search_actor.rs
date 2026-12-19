@@ -535,39 +535,30 @@ impl SearchActorService {
         }
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let locations: Vec<_> = latest
-            .values()
-            .map(|live| (live.segment_idx, live.doc_id))
-            .collect();
+        let mut readable = BTreeMap::new();
+        for ((ty, id), live) in latest {
+            if let Some(disclosure) = crate::access::search_disclosure(
+                &self.scope,
+                headers,
+                &ty,
+                &id,
+                live.version,
+                query,
+            )
+            .await
+            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
+            {
+                readable.insert((live.segment_idx, live.doc_id), disclosure);
+            }
+        }
+        let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
             .await?;
         let mut visibility = VisibilitySet::empty();
-        for ((ty, id), live) in latest {
-            let Some(fields) = docs.get(&(live.segment_idx, live.doc_id)) else {
-                continue;
-            };
-            let Some(row) = crate::access::read_object(&self.scope, headers, &ty, &id)
-                .await
-                .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
-            else {
-                continue;
-            };
-            let Some(values) = row.values else {
-                continue;
-            };
-            if row.version == Some(live.version)
-                && fields
-                    .text_fields
-                    .iter()
-                    .chain(&fields.filter_fields)
-                    .all(|(key, value)| {
-                        values
-                            .get(key)
-                            .is_some_and(|current| current.as_str() == Some(value.as_str()))
-                    })
-            {
-                visibility.allow_doc(ty, id);
+        for (location, disclosure) in readable {
+            if let Some(indexed) = docs.get(&location) {
+                disclosure.bind(indexed, &mut visibility);
             }
         }
         self.query_against_manifest(manifest, &visibility, query)

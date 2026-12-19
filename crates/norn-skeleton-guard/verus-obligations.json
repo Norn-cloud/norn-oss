@@ -1,0 +1,175 @@
+{
+  "crates/norn-api/src/privacy/row_visibility.rs": {
+    "compose": "r => ensures\n    r == composed_authority(row, source),",
+    "decide": "r => ensures\n    permits(access, evidence, held, r),",
+    "grant": "r => ensures\n    r == authority(occurrence, values),"
+  },
+  "crates/norn-authz/src/scope_core.rs": {
+    "ScopeDimension::label": "r => ensures\n        #![verifier::proof_note(\"label_spec\")]\n        r@ == label_spec(self),",
+    "collect_dimensions": "r => ensures\n    #![verifier::proof_note(\"dimensions_spec\")]\n    r@ == dimensions_spec(scope),\n    r@.len() >= 1 && r@[0] == (ScopeDimension::Org, scope.org),"
+  },
+  "crates/norn-cell/src/history_selection.rs": {
+    "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
+    "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
+    "receipt_last_sequence": "r => ensures\n    receipt_last_spec(first, count, r),",
+    "select_known_version": "r => ensures\n    r == select_known_spec(cutoff, selected, version, recorded_at),"
+  },
+  "crates/norn-cell/src/marking_evidence.rs": {
+    "Snapshot::accept_slot": "r => ensures\n        r matches Some(s) ==> s.revision() == self.revision()\n            && advance(self.revision(), self.slots_left(), (version, nonempty)) == Some(s.slots_left()),\n        (r is None) == (advance(self.revision(), self.slots_left(), (version, nonempty)) is None),",
+    "Snapshot::bind_snapshot": "r => ensures\n        (r is Some) == (expected > 0 && recorded == expected),\n        r matches Some(s) ==> s.revision() == expected && s.slots_left() == count,",
+    "Snapshot::is_complete": "r => ensures r == (self.slots_left() == 0)",
+    "legacy_sparse_allowed": "r => ensures\n    r == legacy_sparse_allowed_spec(commit_seq, adopted_through, current_seq, has_marking_slots),",
+    "watermark_admissible": "r => ensures\n    r == watermark_admissible_spec(adopted_through, current_seq),"
+  },
+  "crates/norn-cell/src/search/visibility_core.rs": {
+    "decide_field": "result => ensures\n    result == field_decision(restricted, matches_current),\n    restricted ==> result == FieldDecision::Exclude,\n    !restricted && matches_current ==> result == FieldDecision::Accept,\n    !restricted && !matches_current ==> result == FieldDecision::RejectDocument,",
+    "include_document": "r => ensures\n    r == permitted(access, predicate_visible, fieldwise),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    predicate_visible && access == Access::Full ==> r,\n    predicate_visible && fieldwise && access == Access::Limited ==> r,",
+    "projected_fields_valid": "result => ensures result == search_fields_valid(fields@),"
+  },
+  "crates/norn-cert/src/cert_core.rs": {
+    "admit": "r => ensures\n    r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),",
+    "binding_matches": "r => ensures\n    r == binding_spec(claimed, expected),",
+    "classify_farkas_shape": "r => ensures\n    r == farkas_shape_spec(shape, limits),",
+    "classify_finite_shape": "r => ensures\n    r == finite_shape_spec(cases, domain, limits),",
+    "farkas_evidence": "r => ensures\n    is_checked(r) == (negative_multipliers == 0 && uncancelled_columns == 0 && constant_column < 0),"
+  },
+  "crates/norn-checker/src/decision/frontier_core.rs": {
+    "dominates": "result => ensures\n    result == objective_dominates(*candidate, *other),",
+    "is_nondominated": "result => ensures result == nondominated_spec(objectives@, target as int),"
+  },
+  "crates/norn-checker/src/feature_reachability/rank_core.rs": {
+    "validate_target": "result => ensures result == valid_target(targets@, target_index as int),",
+    "validate_targets": "result => ensures result == valid_targets(targets@),\n    result ==> exact_distances(targets@),"
+  },
+  "crates/norn-checker/src/obligations/frame_core.rs": {
+    "frame_preservation_holds": "r => ensures\n    #![verifier::proof_note(\"frame_preservation\")]\n    r == frame_preservation_spec(\n        law_reads_mask,\n        writer_writes_mask,\n        coverage_has_open(coverage),\n        coverage_has_matching(coverage),\n    ),",
+    "is_subtype_or_equal": "r => ensures\n    #![verifier::proof_note(\"subtype_or_equal\")]\n    r == subtype_or_equal_spec(relation),",
+    "writer_effective_mask": "r => ensures\n    #![verifier::proof_note(\"writer_effective_mask\")]\n    r == writer_effective_mask_spec(target),",
+    "writer_is_open": "r => ensures\n    #![verifier::proof_note(\"writer_is_open\")]\n    r == writer_is_open_spec(target),",
+    "writer_matches_subject": "r => ensures\n    #![verifier::proof_note(\"writer_matches_subject\")]\n    r == writer_matches_subject_spec(target),"
+  },
+  "crates/norn-checker/src/obligations/translation_text_core.rs": {
+    "modeled_text_domain": "r => ensures\n    #![verifier::proof_note(\"modeled_text_domain\")]\n    r == match format {\n        None => Some(TextDomain::Plain),\n        Some(TextFormatTag::Uuid) => Some(TextDomain::Uuid),\n        Some(TextFormatTag::Email | TextFormatTag::Uri) => None,\n    },",
+    "text_format_subset": "r => ensures\n    #![verifier::proof_note(\"domain_subset\")]\n    r <==> (forall |is_uuid: bool| domain_contains(source, is_uuid) ==> domain_contains(target, is_uuid)),"
+  },
+  "crates/norn-core/src/fuel_core.rs": {
+    "FuelState::burn": "requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            final(self).spent >= old(self).spent,\n            final(self).spent <= final(self).limit,\n            final(self).exhausted == old(self).exhausted,",
+    "FuelState::charge": "r =>\n        requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            (r is Ok) == old(self).admits(units),\n            r is Ok ==> !final(self).exhausted\n                && final(self).spent as int == old(self).spent as int + units as int,\n            r matches Err(used) ==> final(self).exhausted\n                && final(self).spent == final(self).limit\n                && used as int == if old(self).spent as int + units as int <= u64::MAX as int {\n                    old(self).spent as int + units as int\n                } else {\n                    u64::MAX as int\n                },",
+    "FuelState::new": "r => ensures\n        r.wf(), r.limit == limit, r.spent == 0, !r.exhausted,",
+    "FuelState::remaining": "r =>\n        requires self.wf(),\n        ensures r as int == self.limit as int - self.spent as int,"
+  },
+  "crates/norn-core/src/scaled_alignment.rs": {
+    "checked_mul_pos": "r =>\n    requires factor > 0,\n    ensures\n        r is Some <==> fits_i128((mantissa as int) * (factor as int)),\n        r matches Some(v) ==> v as int == (mantissa as int) * (factor as int),",
+    "coefficient": "r => ensures\n    #![verifier::proof_note(\"coefficient_correct\")]\n    project_coefficient(r) == coefficient_spec(target_scale as nat, mantissa as int, scale as nat),\n    r matches Ok(c) ==> aligns_to(target_scale as nat, mantissa as int, scale as nat, c as int),\n    (r == Err(AlignmentRefusal::OutsideDeclaredScale))\n        <==> (target_scale > MAX_SCALED_SCALE\n            || exact_coefficient(target_scale as nat, mantissa as int, scale as nat) is None),\n    (r == Err(AlignmentRefusal::ScaledCoefficientOverflow))\n        <==> (exact_coefficient(target_scale as nat, mantissa as int, scale as nat) is Some\n            && coefficient_spec(target_scale as nat, mantissa as int, scale as nat) is None),\n    r != Err(AlignmentRefusal::DecimalRange),",
+    "div_rem_mag": "r =>\n    requires divisor_mag > 0,\n    ensures\n        r.0 as int == (dividend_mag as int) / (divisor_mag as int),\n        r.1 as int == (dividend_mag as int) % (divisor_mag as int),\n        dividend_mag as int == (r.0 as int) * (divisor_mag as int) + (r.1 as int),\n        0 <= r.1 as int && (r.1 as int) < divisor_mag as int,",
+    "mul_mag_bounded": "r =>\n    requires (a as int) * (b as int) <= u128::MAX as int,\n    ensures r as int == (a as int) * (b as int),",
+    "normalize_parts": "r => ensures\n    #![verifier::proof_note(\"normalize_parts_correct\")]\n    is_canonical(mantissa as int, scale as nat, r.0 as int, r.1 as nat),\n    r.1 <= scale,\n    (r.0 as int) * pow10_int((scale - r.1) as nat) == mantissa as int,\n    r.1 > 0 ==> (r.0 as int) % 10 != 0,\n    (mantissa == 0) <==> (r.0 == 0),\n    mantissa == 0 ==> r.1 == 0,\n    abs_int(r.0 as int) <= abs_int(mantissa as int),\n    fits_decimal(mantissa as int, scale as nat) ==> fits_decimal(r.0 as int, r.1 as nat),",
+    "pow10": "r => ensures\n    #![verifier::proof_note(\"pow10_correct\")]\n    r is Some <==> exp <= MAX_POW10_EXP,\n    r is Some <==> fits_i128(pow10_int(exp as nat)),\n    r matches Some(p) ==> p as int == pow10_int(exp as nat) && p >= 1,",
+    "pow10_ones": "r =>\n    requires exp < 10,\n    ensures r as int == pow10_int(exp as nat) && r >= 1,",
+    "pow10_tens": "r =>\n    requires tens <= 3,\n    ensures r as int == pow10_int((10 * (tens as int)) as nat) && r >= 1,",
+    "strip_pow10_mag": "r =>\n    requires\n        mag > 0,\n        places >= 1,\n        factor as int == pow10_int(places as nat),\n        (scale as int) < 2 * (places as int)\n            || (mag as int) % pow10_int((2 * (places as int)) as nat) != 0,\n    ensures\n        r.0 > 0 && r.0 <= mag && r.1 <= scale,\n        (r.0 as int) * pow10_int((scale - r.1) as nat) == mag as int,\n        (r.1 as int) < (places as int) || (r.0 as int) % pow10_int(places as nat) != 0,",
+    "sub_u8": "r =>\n    requires lhs >= rhs,\n    ensures r as int == lhs as int - rhs as int,",
+    "to_decimal": "r => ensures\n    #![verifier::proof_note(\"to_decimal_correct\")]\n    project_decimal(r) == store_decimal(coefficient as int, scale as nat),\n    r matches Ok(parts) ==> parts.mantissa == coefficient\n        && parts.scale == scale\n        && fits_decimal(parts.mantissa as int, parts.scale as nat),\n    (r == Err(AlignmentRefusal::DecimalRange))\n        <==> !fits_decimal(coefficient as int, scale as nat),\n    r != Err(AlignmentRefusal::OutsideDeclaredScale),\n    r != Err(AlignmentRefusal::ScaledCoefficientOverflow),",
+    "to_signed_exact": "r =>\n    requires fits_i128(signed_value(magnitude as int, negative)),\n    ensures r as int == signed_value(magnitude as int, negative),",
+    "unsigned_abs": "r => ensures r as int == abs_int(value as int)"
+  },
+  "crates/norn-core/src/scaled_policy.rs": {
+    "exact_result_scale": "r => ensures\n    #![verifier::proof_note(\"exact_result_scale_correct\")]\n    r == exact_result_scale_typed_spec(op, a, b),\n    project_exact_scale(r) == exact_result_scale_spec(op, a as int, b as int),\n    (r == Err(ExactScaleRefusal::NeedsRoundingSite)) <==> (op == ExactScaleOp::Divide),\n    (r == Err(ExactScaleRefusal::ExactScaleOverflow))\n        <==> (op == ExactScaleOp::Multiply && a as int + b as int > u8::MAX as int),\n    (r == Err(ExactScaleRefusal::ExactScaleExceeded))\n        <==> (((op == ExactScaleOp::Add || op == ExactScaleOp::Subtract)\n            && max_int(a as int, b as int) > 18)\n            || (op == ExactScaleOp::Multiply\n                && 18 < a as int + b as int\n                && a as int + b as int <= u8::MAX as int)),\n    match r {\n        Ok(scale) => {\n            scale as int <= 18 && a <= scale && b <= scale && op != ExactScaleOp::Divide\n        }\n        Err(_) => true,\n    },",
+    "rounding_site": "r => ensures\n    #![verifier::proof_note(\"rounding_site_correct\")]\n    r == rounding_site_spec(scale, mode, inherited, exact),\n    (r == Err(RoundingSiteRefusal::RoundingUndeclared))\n        <==> (mode is None && inherited is None && exact),\n    (r == Err(RoundingSiteRefusal::InvalidSiteScale))\n        <==> ((mode is Some || inherited is Some) && scale as int > 18),\n    (r == Ok(None))\n        <==> (mode is None && inherited is None && !exact),\n    match r {\n        Ok(Some(site)) => site.scale == scale && site.scale as int <= 18,\n        Ok(None) | Err(_) => true,\n    },"
+  },
+  "crates/norn-core/src/scaled_quotient.rs": {
+    "div_rem_mag": "r =>\n    requires divisor_mag > 0,\n    ensures\n        r.0 as int == (dividend_mag as int) / (divisor_mag as int),\n        r.1 as int == (dividend_mag as int) % (divisor_mag as int),\n        dividend_mag as int == (r.0 as int) * (divisor_mag as int) + (r.1 as int),\n        0 <= r.1 as int && (r.1 as int) < divisor_mag as int,",
+    "rounded_quotient": "r => ensures\n    #![verifier::proof_note(\"rounded_quotient_correct\")]\n    project(r) == quantize(rounding, numerator as int, denominator as int),\n    r matches Ok(q) ==> rounds_to(rounding, numerator as int, denominator as int, q as int),\n    (r == Err(QuotientRefusal::ZeroDivisor)) <==> (denominator == 0),\n    (r == Err(QuotientRefusal::Overflow))\n        <==> (numerator == i128::MIN && denominator == -1),\n    (r == Err(QuotientRefusal::Inexact))\n        <==> (denominator != 0\n            && rounding == Rounding::Refuse\n            && round_rat(Rounding::Refuse, numerator as int, denominator as int) is None),",
+    "should_round_away": "r =>\n    requires 0 < remainder_mag && remainder_mag < divisor_mag,\n    ensures\n        r is Err <==> rounding == Rounding::Refuse,\n        r is Err ==> r == Err(QuotientRefusal::Inexact),\n        r matches Ok(away) ==> away == spec_round_away(\n            rounding,\n            quotient_mag as int,\n            remainder_mag as int,\n            divisor_mag as int,\n            negative,\n        ),",
+    "to_signed": "r => ensures\n    r is Ok <==> fits_i128(signed_value(magnitude as int, negative)),\n    r matches Ok(val) ==> val as int == signed_value(magnitude as int, negative),\n    r is Err ==> r == Err(QuotientRefusal::Overflow),",
+    "unsigned_abs": "r => ensures\n    r as int == abs_int(value as int),"
+  },
+  "crates/norn-expr/src/fuel_core.rs": {
+    "FuelState::burn": "requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            final(self).spent >= old(self).spent,\n            final(self).spent <= final(self).limit,\n            final(self).exhausted == old(self).exhausted,",
+    "FuelState::charge": "r =>\n        requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            (r is Ok) == old(self).admits(units),\n            r is Ok ==> !final(self).exhausted\n                && final(self).spent as int == old(self).spent as int + units as int,\n            r matches Err(used) ==> final(self).exhausted\n                && final(self).spent == final(self).limit\n                && used as int == if old(self).spent as int + units as int <= u64::MAX as int {\n                    old(self).spent as int + units as int\n                } else {\n                    u64::MAX as int\n                },",
+    "FuelState::new": "r => ensures\n        r.wf(), r.limit == limit, r.spent == 0, !r.exhausted,",
+    "FuelState::remaining": "r =>\n        requires self.wf(),\n        ensures r as int == self.limit as int - self.spent as int,"
+  },
+  "crates/norn-expr/src/temporal/allen_core.rs": {
+    "classify": "r => ensures\n    #![verifier::proof_note(\"classify\")]\n    r == spec_classify_orders(\n        start_end,\n        other_start_end,\n        start_other_start,\n        end_other_end,\n        end_other_start,\n        other_end_start,\n    ),",
+    "converse": "r => ensures\n    #![verifier::proof_note(\"converse\")]\n    r == spec_converse(relation),",
+    "holds": "r => ensures\n    #![verifier::proof_note(\"holds\")]\n    r == spec_holds_orders(\n        relation,\n        start_end,\n        other_start_end,\n        start_other_start,\n        end_other_end,\n        end_other_start,\n        other_end_start,\n    ),",
+    "is_equal": "r => ensures\n    r == (order == EndpointOrder::Equal),",
+    "is_greater": "r => ensures\n    r == (order == EndpointOrder::Greater),",
+    "is_less": "r => ensures\n    r == (order == EndpointOrder::Less),",
+    "shares_instant": "r => ensures\n    #![verifier::proof_note(\"shares_instant\")]\n    r == spec_shares_instant(relation),"
+  },
+  "crates/norn-ir/src/artifact_governance.rs": {
+    "direct_artifact_write_allowed": "r => ensures\n    #![verifier::proof_note(\"direct_artifact_write_truth_table\")]\n    r == expected_direct_write(*kind, *lifecycle),"
+  },
+  "crates/norn-ir/src/exact_sum.rs": {
+    "ExactSum::add": "r =>\n        requires self.bounded(),\n        ensures r.is_none() == (self.count() == u32::MAX),\n            r.is_some() ==> r.unwrap().count() == self.count() + 1,\n            r.is_some() ==> r.unwrap().positives() == self.positives() + positive(term as int),\n            r.is_some() ==> r.unwrap().negatives() == self.negatives() + positive(-(term as int)),\n            r.is_some() ==> r.unwrap().bounded(),\n            forall|xs: Seq<int>| r.is_some() && #[trigger] self.represents(xs)\n                ==> r.unwrap().represents(xs.push(term as int))",
+    "ExactSum::is_zero": "r => ensures r == (self.net() == 0),\n        forall|xs: Seq<int>| #[trigger] self.represents(xs) ==> r == (sum(xs) == 0)",
+    "ExactSum::magnitude": "r =>\n        requires self.positives() + self.negatives() < radix() * 0x1_0000_0000,\n        ensures r.value() == self.positives() + self.negatives(),\n            forall|xs: Seq<int>| #[trigger] self.represents(xs) ==> r.value() == mag(xs)",
+    "ExactSum::retract": "r =>\n        requires self.bounded(),\n        ensures r.is_some() == (self.count() > 0\n                && self.positives() >= positive(term as int)\n                && self.negatives() >= positive(-(term as int))\n                && self.positives() + self.negatives() - positive(term as int) - positive(-(term as int))\n                    <= (self.count() - 1) * (radix()/2)),\n            r.is_some() ==> r.unwrap().count() == self.count() - 1,\n            r.is_some() ==> r.unwrap().positives() == self.positives() - positive(term as int),\n            r.is_some() ==> r.unwrap().negatives() == self.negatives() - positive(-(term as int)),\n            r.is_some() ==> r.unwrap().bounded()",
+    "ExactSum::total": "r =>\n        ensures r.is_some() == ((i128::MIN as int) <= self.net() <= i128::MAX),\n            r.is_some() ==> r.unwrap() as int == self.net(),\n            forall|xs: Seq<int>| #[trigger] self.represents(xs) ==> self.net() == sum(xs)",
+    "U160::minus": "r =>\n        ensures r.is_some() == (self.value() >= rhs.value()),\n            r.is_some() ==> r.unwrap().value() == self.value() - rhs.value()",
+    "U160::plus": "r =>\n        requires self.value() + rhs.value() < radix() * 0x1_0000_0000,\n        ensures r.value() == self.value() + rhs.value()",
+    "absolute": "r => ensures\n        r.value() == positive(term as int) + positive(-(term as int))"
+  },
+  "crates/norn-ir/src/v2/integrity.rs": {
+    "integrity_flows_to": "r => ensures\n    r == expected_flows_to(from, to),",
+    "integrity_join": "r => ensures\n    r == expected_join(left, right),"
+  },
+  "crates/norn-kernel/src/action_commit/ifc_core.rs": {
+    "create_only_cleared_markings": "r => ensures\n    r == expected_create_only_cleared(\n        candidate_markings,\n        created_schema_markings,\n        actor_clearance,\n    ),\n    (r & !created_schema_markings) == 0u64,\n    (r & !actor_clearance) == 0u64,",
+    "link_edge_visible": "r => ensures\n    r == expected_link_edge_visible(actor_clearance, edge_markings, endpoints_visible),\n    matches!(edge_markings, EdgeMarkingsMask::Unavailable) ==> !r,\n    !endpoints_visible ==> !r,"
+  },
+  "crates/norn-kernel/src/action_commit/v2_claims_core.rs": {
+    "alias": "r => ensures\n    r == expected_alias(first, second),\n    r is None ==> first == KeyMode::Pin && second == KeyMode::Pin,",
+    "decide": "r => ensures\n    r == expected_decide(mode, state, version),\n    state == KeyState::Consumed ==> r is Err,\n    (r is Ok) && mode == KeyMode::Produce ==> state == KeyState::Absent\n        && version == 0 && r == Ok(0),\n    (r is Ok) && mode != KeyMode::Produce ==> version != 0 && r == Ok(version),"
+  },
+  "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs": {
+    "check_watermark": "r => ensures\n    r == spec_watermark(watermark_ms, now_ms, max_lag_ms, filter_matches),\n    spec_closed(r) <==> (filter_matches && fresh(watermark_ms, now_ms, max_lag_ms)),\n    filter_matches && now_ms < watermark_ms ==> r == ClosureState::Stale,",
+    "eval_exists": "r => ensures r == spec_exists(has_witness, closure)",
+    "eval_forall": "r => ensures\n    r == spec_forall(has_counterexample, closure),",
+    "gate_write_law": "r => ensures\n    r == spec_gate(verdict, policy),\n    (r == LawGate::Admit) <==> (verdict == TriVal::True),",
+    "kleene_and": "r => ensures r == spec_and(a, b)",
+    "kleene_not": "r => ensures r == spec_not(a)",
+    "kleene_or": "r => ensures r == spec_or(a, b)",
+    "slice_complete": "r => ensures r == spec_closed(closure)"
+  },
+  "crates/norn-kernel/src/commit/overlay_core.rs": {
+    "edge_delta": "r => ensures\n    #![verifier::proof_note(\"edge_delta\")]\n    r == delta(before == EdgePresence::Present, mutation == EdgeMutation::Add),",
+    "resolve": "r => ensures\n    #![verifier::proof_note(\"resolve\")]\n    row_after(puts@, change, r),"
+  },
+  "crates/norn-kernel/src/commit_versions.rs": {
+    "compare_version": "r => ensures\n    observation(key, expected, observed, r),"
+  },
+  "crates/norn-kernel/src/limits_core.rs": {
+    "SliceMeterCore::admit_record": "r =>\n        requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).max_records == old(self).max_records,\n            final(self).max_bytes == old(self).max_bytes,\n            final(self).max_depth == old(self).max_depth,\n            (r is Ok) == old(self).admits(canonical_bytes, depth),\n            r is Ok ==> final(self).records as int == old(self).records as int + 1\n                && final(self).bytes as int == old(self).bytes as int + canonical_bytes as int\n                && final(self).refused is None,\n            r matches Err(refused) ==> final(self).records == old(self).records\n                && final(self).bytes == old(self).bytes && final(self).refused == Some(refused),\n            old(self).keeps_refusal(*final(self), r),",
+    "SliceMeterCore::new": "r => ensures\n        r.wf(), r.max_records == max_records, r.max_bytes == max_bytes, r.max_depth == max_depth,\n        r.records == 0, r.bytes == 0, r.refused is None,"
+  },
+  "crates/norn-kernel/src/quantity/resolution_core.rs": {
+    "decide": "result => ensures result == expected_decision(status, action, now, deadline, posting_id_valid),",
+    "finish": "result => ensures result == expected_finish(target, complete),"
+  },
+  "crates/norn-kernel/src/read_token_check.rs": {
+    "accepts": "r => ensures\n    r == (context == ContextMatch::Matched\n        && (requirement == ReadRequirementKind::Any\n            || fidelity == SnapshotFidelity::ExactComplete)),",
+    "validate_read_token": "r => ensures\n    r == expected_read_token(context_matches, semantics, completeness, requirement),"
+  },
+  "crates/norn-kernel/src/replay_decision.rs": {
+    "classify_replay_slot": "r => ensures\n    replay_slot_matches(version, has_values, r),",
+    "disposition": "r => ensures\n    replay_result(recorded, same, r),"
+  },
+  "crates/norn-kernel/src/timer_schedule.rs": {
+    "deadline": "r => ensures\n    deadline_spec(sample, floor, after_millis, r),",
+    "dispatch_window": "r => ensures\n    r.0 <= available,\n    r.0 <= budget,\n    r.0 == available || r.0 == budget,\n    r.1 == (r.0 < available),\n    available > 0 && budget > 0 ==> r.0 > 0,",
+    "double_backoff": "r => ensures\n    r <= cap,\n    delay <= cap ==> r >= delay,\n    if (delay as int + delay as int) < cap as int {\n        r as int == delay as int + delay as int\n    } else {\n        r == cap\n    },",
+    "earliest": "r => ensures first_wake(left, right, r),",
+    "effective_now": "r => ensures\n    r as int == effective_now_spec(sample, floor),\n    r >= sample,\n    r >= floor,",
+    "eligible": "r => ensures\n    r == (due <= sample || due <= floor),",
+    "retry_attempt": "r => ensures\n    r >= 1,\n    match previous {\n        None => r == 1,\n        Some((generation, count)) => {\n            if generation != incarnation { r == 1 }\n            else if count == u32::MAX { r == u32::MAX }\n            else { r as int == count as int + 1 }\n        },\n    },",
+    "retry_deadline": "r => ensures\n    r >= due,\n    match retry {\n        None => r == due,\n        Some((generation, at)) => {\n            if generation == incarnation {\n                r >= at && (r == due || r == at)\n            } else {\n                r == due\n            }\n        },\n    },",
+    "wake_after_turn": "r => ensures\n    more ==> r == Some(now),\n    !more ==> first_wake(pending, scrub, r),"
+  },
+  "crates/norn-kernel/src/version_check.rs": {
+    "checked_next_version": "r => ensures\n    #![verifier::proof_note(\"successor\")]\n    successor(version, r),",
+    "has_committed_deletion": "r => ensures\n    #![verifier::proof_note(\"deleted\")]\n    r == deleted(version, live),"
+  }
+}

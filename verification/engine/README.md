@@ -2,6 +2,8 @@
 
 A release claim concerns a feature exercised through a particular entry point on a particular host, as observed by a particular party. Each row inherits the feature's role and preconditions, the host assumptions, its transitive layer dependencies and the common obligations in the report. An implementation with no successful execution leaves the positive witness and eligibility obligations open.
 
+The inventory comes from [feature contracts](contracts.toml) reviewed against the source inventory. The gate expands each supported entry and host across six observers. For example, the search query route runs on the cell and hosted profiles, producing twelve rows. One row can cover arbitrary histories, and several rows can share the same missing proof. These counts describe the inventory. They measure neither test executions nor the fraction of engineering work finished.
+
 ## Running the checks
 
 Use the gate built from the same checkout.
@@ -9,12 +11,13 @@ Use the gate built from the same checkout.
 ```sh
 norn-gate check --only engine-assurance --base main --no-cargo --no-proofs
 norn-gate assurance --base main --json
+norn-gate assurance --entry 'POST /v2/search/query' --profile hosted --observer revoked
 norn-gate assurance --base main --verus --spock --cold --json
 verification/assurance/check.sh
 norn-gate assurance --base main --verus --spock --cold --require-complete
 ```
 
-The first two commands check structure. The third executes the registered proof runners. The fourth checks the [composition model](../assurance/README.md). The last command requires end-to-end closure and currently fails. Normal CI requires structural consistency, the model checks and the existing implementation and protocol checks. A successful CI run still leaves the full release claim open.
+The first two commands check structure. The third shows the requirements and gaps for a hosted search after revocation. Add `--json` for the exact entry, assumptions, source locations and candidate proof units. A unit appears because its domain is a dependency. Its relevance to a particular execution remains open. The fourth command executes the registered proof runners. The fifth checks the [composition model](../assurance/README.md). The last command requires end-to-end closure and currently fails. Normal CI requires structural consistency, the model checks and the existing implementation and protocol checks. A successful CI run still leaves the full release claim open.
 
 The gate records the Git revision, source tree, digest including changed paths and contents, toolchain, proof inputs, host assumptions and unresolved dependencies. Changes during a replay invalidate the run. Use a clean checkout and a comparison base that predates the change. Without a base, the inventory can check current consistency but cannot detect a promise removed from both inputs. CI checks the base revision, the tested commit and a clean source tree. Proof artifacts are scoped to that workflow run and commit. The reporting command accepts no imported success flag.
 
@@ -44,6 +47,8 @@ The graph describes reviewed contracts. The Rust comparison cannot infer all cro
 
 CI joins the implementation, Lean, Verus and Spock records to one revision. It recomputes each proof key from the registered check, file contents and tool fingerprint, checks the aggregate and recalculates the domain plan from the comparison commit and the Rust boundary findings. A passing replay therefore shows that the listed evidence matches that revision. It does not upgrade an open correspondence or handoff to a proof.
 
+[Named Rust obligations](../../crates/norn-skeleton-guard/verus-obligations.json) pin the function and attached postcondition in each module. Proof admission requires a successful full-module result and a successful executable query for every pinned function in the [pinned Verus output](https://github.com/verus-lang/verus/blob/1ce6a59/source/rust_verify/src/main.rs). A missing or ambiguous executable result fails admission. The cache key includes the normalized contracts, module inputs, verifier settings and verifier result checker. An unrelated lemma cannot substitute for a missing function. A reviewer still needs to check that the postcondition and the definitions it calls express the intended property. Deliberate implementation faults exercise selected contract boundaries.
+
 The checker binds the feature report to the accepted or refused receipt and the candidate and base references. The artifact inventory names layer obligations for every recognized artifact kind. The compact CLI and Studio show counts and gaps. A declared graph path does not establish that an input satisfies guards, that an eligible principal has a grant or that the client can retrieve the effect. The report keeps all three questions open. A missing, refused or rejected certificate supplies no successful path.
 
 A law sidecar names the reported evidence kind separately from proof credit. A local grade requires a unique current law and a digest matching its artifact. This checks identity only. A caller can still report an unauthenticated theorem, so every local grade carries `meetsProofPolicy: false`. There is no public constructor for an end-to-end grade. A digest over a sidecar identifies its bytes and cannot attest to their truth.
@@ -60,7 +65,11 @@ Format 9 records a snapshot for each new fact version, including an explicit zer
 
 Point reads, pages, indexed and residual grids, view inputs and explicit reveals share the row decision. It separates absence, a quarantine count, a withheld identity and a projection with current evidence. A projection still runs the field mask. Explicit reveals require current permission and a durable receipt, including on retries. The claim assumes the host correctly pins the revision, supplies the current authority and protects the database and metadata. Coordinated corruption, rollback, raw media observers, purging old client state and all timing channels remain open.
 
-Search follows the same distinction between access levels. Full-field access can use the engine's supported ranking modes. Partial-field access in the shared corpus is limited to exact trigram matches over authorized fields, with hidden fields excluded from filters and ranking. Hosted governed vector and vector-hybrid requests are refused while the indexed embedding cannot be tied to authorized source fields and versions. Raw trusted vector search remains available outside that governed path. A subscription reconnect gets a fresh grant and invalidates queued or cached SDK snapshots for the old subscription. A client can retain information it already received.
+Search follows the same distinction between access levels. Full-field access can use the engine's supported ranking modes. Partial-field access in the shared corpus is limited to exact trigram matches over authorized fields, with hidden fields excluded from filters and ranking. The hosted text path checks the current row identity, revision and grant before requesting its stored document. The [field check](../../crates/norn-cell/src/search/visibility_core.rs) requires an exact match for every visible indexed text or filter value and at least one visible text field. A hidden predicate refuses the candidate. A previously authorized document loses its cached grant before reevaluation.
+
+The [search composition](marking_to_search.rs) joins row disclosure to the executable field and document decisions. It models field names, value equality and permission checks as supplied facts. The map traversal that produces those facts, the index, scoring, shared storage blocks, corruption, errors and timing still require separate evidence.
+
+Hosted governed vector and vector-hybrid requests are refused while the indexed embedding cannot be tied to authorized source fields and versions. Raw trusted vector search remains available outside that governed path. A subscription reconnect gets a fresh grant and invalidates queued or cached SDK snapshots for the old subscription. A client can retain information it already received.
 
 ## Capacity decisions
 

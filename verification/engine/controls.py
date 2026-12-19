@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -21,6 +22,14 @@ VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
+SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
+SEARCH_FAULTS = {
+    "search-withheld-row": ("_ => Access::Denied,", "Presentation::Withhold => Access::Full, _ => Access::Denied,"),
+    "search-quarantined-row": ("row.occurrence, row.held,", "row.occurrence, false,"),
+    "search-stale-index": ("visibility_core::projected_fields_valid(&row.field_evidence)", "true"),
+    "search-hidden-predicate": ("include_document(access, row.predicate_visible,", "include_document(access, true,"),
+    "search-restricted-document": ("if row.restricted { Access::Limited }", "if false { Access::Limited }"),
+}
 HANDOFF_FAULTS = {
     "reuse-another-revision": ("read_all(requested, stored, count, slots)", "read_all(requested, requested, count, slots)"),
     "drop-slot-evidence": ("let evidence = read_all(requested, stored, count, slots);", "let evidence = true;"),
@@ -35,6 +44,11 @@ CONTROLS = [
      "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
     ("accept-unrooted-rank", "feature-completeness", RANK, "validate_target",
      "Some(rank) => rank > 0 && has_predecessor", "Some(rank) => rank > 0"),
+    ("trust-initial-edge", "feature-completeness", RANK, "validate_target",
+     "if source.initial { Some(0) } else { source.rank }", "if source.initial { return true; } else { source.rank }"),
+    ("accept-invalid-rank-list", "feature-completeness", RANK, "validate_targets",
+     "if !validate_target(targets, index) {\n            return false;",
+     "if !validate_target(targets, index) {\n            return true;"),
     ("ignore-path-coverage", "execution-refinement", FRONTIER, "dominates",
      "&& candidate.covered_paths >= other.covered_paths", "&& true"),
     ("discard-efficient-plan", "feature-completeness", FRONTIER, "is_nondominated",
@@ -67,6 +81,16 @@ CONTROLS = [
      "None => None,", "None => Some(self),"),
     ("accept-missing-slots", "information-flow", STORE, "is_complete",
      "self.remaining == 0", "true"),
+    ("accept-masked-index-field", "information-flow", SEARCH, "decide_field",
+     "if restricted {", "if false {"),
+    ("accept-stale-index-field", "information-flow", SEARCH, "decide_field",
+     "else if matches_current {", "else if true {"),
+    ("discard-visible-index-field", "feature-completeness", SEARCH, "decide_field",
+     "else if matches_current {", "else if false {"),
+    ("accept-stale-projection", "information-flow", SEARCH, "projected_fields_valid",
+     "FieldDecision::RejectDocument => return false,", "FieldDecision::RejectDocument => return true,"),
+    ("accept-empty-projection", "feature-completeness", SEARCH, "projected_fields_valid",
+     "\n    has_visible_text", "\n    true"),
     ("ignore-hidden-filter", "information-flow", SEARCH, "include_document",
      "if !predicate_visible {", "if false {"),
     ("rank-hidden-field", "information-flow", SEARCH, "include_document",
@@ -116,27 +140,35 @@ def require_rejection(work, name, file, lines):
     print(f"rejected {name} in {file.name}", file=sys.stderr)
 
 
-def bridge_material():
-    source = (ROOT / BRIDGE).read_text()
-    inputs = {path: sha((ROOT / path).read_bytes()) for path in (STORE, VISIBILITY, BRIDGE)}
+BRIDGES = {
+    "grid": (BRIDGE, "durable->authority", "exact_grid_observations", HANDOFF_FAULTS,
+             (STORE, VISIBILITY, BRIDGE),
+             "snapshot, row, source and disclosure decisions for arbitrary slot sequences"),
+    "search": (SEARCH_BRIDGE, "authority->derived", "include_row", SEARCH_FAULTS,
+               (STORE, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
+               "grid presentation, current field evidence and authorized search eligibility for arbitrary row sequences"),
+}
+
+
+def bridge_material(key):
+    path, edge, theorem, faults, files, scope = BRIDGES[key]
+    source = (ROOT / path).read_text()
+    inputs = {file: sha((ROOT / file).read_bytes()) for file in files}
     mutants = {}
-    contract, boundary, implementation = source.partition("fn exact_grid_observations(")
-    for name, (old, new) in HANDOFF_FAULTS.items():
+    contract, boundary, implementation = source.partition("fn " + theorem + "(")
+    for name, (old, new) in faults.items():
         if not boundary or implementation.count(old) != 1:
             raise ValueError(f"{name}: missing or ambiguous handoff control")
         mutants[name] = contract + boundary + implementation.replace(old, new)
     return {
-        "link": "durable->authority",
-        "theorem": "exact_grid_observations",
-        "scope": "executable harness over snapshot, row, source and disclosure decisions for arbitrary slot sequences",
-        "inputs_sha256": inputs,
+        "link": edge, "theorem": theorem, "scope": scope, "inputs_sha256": inputs,
         "rejected_mutants": {k: sha(v.encode()) for k, v in mutants.items()},
         "implementation_correspondence": "structural",
     }, mutants
 
 
-def check_bridge(work):
-    material, mutants = bridge_material()
+def check_bridge(work, key):
+    material, mutants = bridge_material(key)
     for path, digest in material["inputs_sha256"].items():
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -144,16 +176,35 @@ def check_bridge(work):
         if sha(data) != digest:
             raise ValueError(f"changed handoff input {path}")
         target.write_bytes(data)
-    file = work / BRIDGE
+    file = work / BRIDGES[key][0]
     status, summaries, output = verify(file, work)
     if status or len(summaries) != 1 or not int(summaries[0][0]) or int(summaries[0][1]):
-        raise ValueError(f"{BRIDGE}: clean handoff did not prove\n{output}")
+        raise ValueError(f"{key}: clean handoff did not prove\n{output}")
     for name, changed in mutants.items():
         file.write_text(changed)
         start = changed.index("fn " + material["theorem"])
-        lines = range(changed.count("\n", 0, start) + 1, changed.count("\n") + 1)
+        end = changed.index("\n    {", start)
+        lines = range(changed.count("\n", 0, start) + 1, changed.count("\n", 0, end) + 2)
         require_rejection(work, name, file, lines)
     return material
+
+
+def check_module(work, unit, cases):
+    work.mkdir(parents=True)
+    original = ROOT / unit
+    data = original.read_bytes()
+    status, summaries, output = verify(original, work)
+    if status or len(summaries) != 1 or int(summaries[0][0]) == 0 or int(summaries[0][1]):
+        raise ValueError(f"{unit}: clean program did not prove\n{output}")
+    controls = {}
+    file = work / original.name
+    for name, law, function, before, after in cases:
+        changed, lines = mutate(data.decode(), function, before, after)
+        file.write_text(changed)
+        require_rejection(work, name, file, lines)
+        controls[name] = {"law": law, "module": unit, "function": function,
+                          "mutant_sha256": sha(file.read_bytes()), "failure": "postcondition"}
+    return sha(data), controls
 
 
 def run(work):
@@ -161,26 +212,23 @@ def run(work):
     if {law for _, law, *_ in CONTROLS} != set(policy["laws"]):
         raise ValueError("each required law needs a negative control")
     modules = json.loads((ROOT / "crates/norn-skeleton-guard/verus-manifest.json").read_bytes())["modules"]
-    audited = {}
-    controls = {}
+    grouped, names = {}, set()
     for name, law, unit, function, before, after in CONTROLS:
-        if unit not in modules or name in controls:
+        if unit not in modules or name in names:
             raise ValueError(f"{name}: unregistered module or duplicate control")
-        original = ROOT / unit
-        data = original.read_bytes()
-        if unit not in audited:
-            status, summaries, output = verify(original, work)
-            if status or len(summaries) != 1 or int(summaries[0][0]) == 0 or int(summaries[0][1]):
-                raise ValueError(f"{unit}: clean program did not prove\n{output}")
-            audited[unit] = sha(data)
-        changed, lines = mutate(data.decode(), function, before, after)
-        file = work / original.name
-        file.write_text(changed)
-        require_rejection(work, name, file, lines)
-        controls[name] = {"law": law, "module": unit, "function": function,
-                          "mutant_sha256": sha(file.read_bytes()), "failure": "postcondition"}
+        names.add(name)
+        grouped.setdefault(unit, []).append((name, law, function, before, after))
+    audited, controls = {}, {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        links = {key: pool.submit(check_bridge, work / key, key) for key in BRIDGES}
+        jobs = {unit: pool.submit(check_module, work / str(i), unit, cases)
+                for i, (unit, cases) in enumerate(grouped.items())}
+        for unit, job in jobs.items():
+            audited[unit], results = job.result()
+            controls.update(results)
+        handoffs = {key: job.result() for key, job in links.items()}
     return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
-            "modules": audited, "controls": controls, "handoff": check_bridge(work)}
+            "modules": audited, "controls": controls, "handoffs": handoffs}
 
 
 if __name__ == "__main__":

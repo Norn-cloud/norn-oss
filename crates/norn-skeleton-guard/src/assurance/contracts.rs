@@ -14,18 +14,18 @@ type Names = BTreeSet<String>;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Profile {
-    host: String,
-    target: String,
-    assumptions: Names,
+    pub(super) host: String,
+    pub(super) target: String,
+    pub(super) assumptions: Names,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Feature {
-    role: String,
-    when: String,
-    success: String,
-    forbid: String,
+    pub(super) role: String,
+    pub(super) when: String,
+    pub(super) success: String,
+    pub(super) forbid: String,
     pub(super) profiles: Names,
     pub(super) layers: Names,
     pub(super) entries: Names,

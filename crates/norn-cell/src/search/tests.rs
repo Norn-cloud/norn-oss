@@ -21,7 +21,8 @@ use super::scoring::{
 };
 use super::segment::{
     BlockKind, DocMetaBlock, EncodedSegment, PostingBlock, PostingBlockSummary, PostingDirBlock,
-    SegmentBuildConfig, SegmentBuilder, doc_meta_label, posting_dir_label, posting_label,
+    SegmentBuildConfig, SegmentBuilder, StoredDocFields, doc_meta_label, posting_dir_label,
+    posting_label,
 };
 use super::store::{DisaggregatedSearchStore, DisposableSearchCache, LoadedManifest};
 use super::types::{
@@ -466,6 +467,51 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
                 .is_some_and(|s| s.contains("queryword"))
         }));
     });
+}
+
+#[test]
+fn governed_projection_rebinds_fields_and_rejects_stale_visible_values() {
+    let key = ("Report".to_owned(), "partial".to_owned());
+    let indexed = StoredDocFields {
+        doc_id: 7,
+        text_fields: BTreeMap::from([
+            ("title".to_owned(), "public summary".to_owned()),
+            ("secret".to_owned(), "masked matches index".to_owned()),
+        ]),
+        filter_fields: BTreeMap::from([("status".to_owned(), "open".to_owned())]),
+    };
+    let mut values = indexed
+        .text_fields
+        .iter()
+        .chain(&indexed.filter_fields)
+        .map(|(name, value)| (name.clone(), norn_ir::RuntimeValue::String(value.clone())))
+        .collect::<BTreeMap<_, _>>();
+    let mut visibility = VisibilitySet::empty();
+    let restricted = BTreeSet::from(["secret".into()]);
+    visibility.bind_projection(key.clone(), &indexed, &values, &BTreeSet::new());
+    assert!(visibility.permits_field("Report", "partial", "secret"));
+    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    assert!(visibility.permits_field("Report", "partial", "title"));
+    assert!(!visibility.permits_field("Report", "partial", "secret"));
+    assert!(visibility.permits_field("Report", "partial", "status"));
+
+    values.insert(
+        "status".into(),
+        norn_ir::RuntimeValue::String("closed".into()),
+    );
+    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    assert!(!visibility.permits_doc("Report", "partial"));
+    assert!(!visibility.allowed_fields.contains_key(&key));
+    values.insert(
+        "status".into(),
+        norn_ir::RuntimeValue::String("open".into()),
+    );
+    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    assert!(visibility.permits_doc("Report", "partial"));
+    values.remove("title");
+    visibility.bind_projection(key.clone(), &indexed, &values, &restricted);
+    assert!(!visibility.permits_doc("Report", "partial"));
+    assert!(!visibility.allowed_fields.contains_key(&key));
 }
 
 #[test]

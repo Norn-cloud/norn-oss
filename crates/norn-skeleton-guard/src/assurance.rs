@@ -14,6 +14,7 @@ use crate::{Violation, proofs, route_authz, workspace};
 mod contracts;
 mod domains;
 mod effects;
+mod explain;
 mod mediation;
 mod policy;
 mod production;
@@ -38,6 +39,12 @@ const CORE_LAWS: &[&str] = &[
     "observation-equivalence",
     "cross-feature-composition",
 ];
+
+pub struct JourneySelection<'a> {
+    pub entry: &'a str,
+    pub profile: &'a str,
+    pub observer: &'a str,
+}
 
 #[derive(Serialize)]
 struct Review {
@@ -234,6 +241,153 @@ fn open_edges(review: &Review) -> Vec<String> {
     open
 }
 
+fn route_identity(entry: &str) -> Option<String> {
+    let mut parts = entry.split_whitespace();
+    let method = parts.next()?;
+    let path = parts.next()?;
+    if !method.bytes().all(|byte| byte.is_ascii_uppercase()) || !path.starts_with('/') {
+        return None;
+    }
+    Some(format!("{method} {path}"))
+}
+
+fn selected_journey<'a>(
+    journeys: &'a [Journey<'a>],
+    selection: &JourneySelection<'_>,
+) -> Result<&'a Journey<'a>, String> {
+    let matches: Vec<_> = journeys
+        .iter()
+        .filter(|journey| {
+            let entry_matches = journey.entry == selection.entry
+                || route_identity(journey.entry).as_deref() == Some(selection.entry);
+            entry_matches
+                && journey.profile == selection.profile
+                && journey.observer == selection.observer
+        })
+        .collect();
+    let [journey] = matches.as_slice() else {
+        return Err(format!(
+            "journey selector matched {} rows. Use an exact entry, profile and observer",
+            matches.len()
+        ));
+    };
+    Ok(journey)
+}
+
+fn candidate_units(
+    review: &Review,
+    journey: &Journey<'_>,
+    run: Option<&proofs::Report>,
+) -> Result<Vec<explain::CandidateUnit>, String> {
+    let mut unit_ids = BTreeSet::new();
+    for domain in journey.layers {
+        if let Some(contract) = review.contracts.layers.get(domain) {
+            unit_ids.extend(contract.units.iter().cloned());
+        }
+    }
+    unit_ids
+        .into_iter()
+        .map(|id| {
+            let scope = review
+                .units
+                .get(&id)
+                .ok_or_else(|| format!("selected journey references missing proof unit {id}"))?;
+            let result = run.and_then(|report| report.units.iter().find(|unit| unit.id == id));
+            let status = match result.map(|unit| unit.outcome) {
+                Some(proofs::Outcome::Proved) if scope.kind == "trace-or-script" => "sampled",
+                Some(proofs::Outcome::Proved) => "checked-proof",
+                Some(proofs::Outcome::Cached) => "cached-verdict",
+                Some(proofs::Outcome::Failed) => "replay-failed",
+                Some(proofs::Outcome::Missing) | None => "not-run",
+            };
+            Ok(explain::CandidateUnit {
+                id,
+                evidence: status,
+                executable_contracts: scope.executable_names().map(str::to_owned).collect(),
+                relevance: "candidate-unproven",
+            })
+        })
+        .collect()
+}
+
+fn open_domains(review: &Review, journey: &Journey<'_>) -> Vec<explain::OpenDomain> {
+    journey
+        .open_layers
+        .iter()
+        .filter_map(|name| {
+            review
+                .contracts
+                .layers
+                .get(*name)
+                .map(|contract| explain::OpenDomain {
+                    name: (*name).to_owned(),
+                    gap: contract.gap.clone(),
+                })
+        })
+        .collect()
+}
+
+fn explain_journey(
+    review: &Review,
+    source: &Binding,
+    journeys: &[Journey<'_>],
+    selection: &JourneySelection<'_>,
+    run: Option<&proofs::Report>,
+) -> Result<explain::JourneyView, String> {
+    let journey = selected_journey(journeys, selection)?;
+    let feature = review
+        .contracts
+        .features
+        .get(journey.feature)
+        .ok_or("selected journey has no feature contract")?;
+    let profile = review
+        .contracts
+        .profiles
+        .get(journey.profile)
+        .ok_or("selected journey has no host profile")?;
+    let route = route_identity(journey.entry).unwrap_or_default();
+    let locations: Vec<String> = review
+        .surfaces
+        .dispatch_sites
+        .get(&route)
+        .map_or_else(Vec::new, |sites| sites.iter().cloned().collect());
+    Ok(explain::JourneyView {
+        revision: source.revision.clone(),
+        dirty_paths: source.dirty_paths,
+        identity: explain::Identity {
+            feature: journey.feature.to_owned(),
+            entry: journey.entry.to_owned(),
+            profile: journey.profile.to_owned(),
+            observer: journey.observer.to_owned(),
+            status: journey.status,
+        },
+        requirement: explain::Requirement {
+            role: feature.role.clone(),
+            when: feature.when.clone(),
+            success: feature.success.clone(),
+            forbidden: feature.forbid.clone(),
+        },
+        host: explain::Host {
+            name: profile.host.clone(),
+            target: profile.target.clone(),
+            assumptions: profile.assumptions.iter().cloned().collect(),
+        },
+        dispatch: explain::Dispatch {
+            route,
+            evidence: if locations.is_empty() {
+                "no-syntactic-route-witness"
+            } else {
+                "structural-route-witness"
+            },
+            locations,
+        },
+        candidate_units: candidate_units(review, journey, run)?,
+        open_domains: open_domains(review, journey),
+        open_handoffs: journey.open_links.iter().cloned().collect(),
+        correspondence: "unit and model evidence does not establish a complete journey",
+    })
+}
+
 fn report<'a>(
     review: &'a Review,
     layers: &'a BTreeMap<&str, BTreeSet<String>>,
@@ -373,6 +527,7 @@ pub fn run(
     proof_options: Option<&proofs::Options<'_>>,
     require_complete: bool,
     json: bool,
+    selection: Option<&JourneySelection<'_>>,
 ) -> Result<bool, String> {
     let initial = binding(root)?;
     let (summaries, _) =
@@ -392,6 +547,21 @@ pub fn run(
     }
     let assessment = report(&review, &layers, &graph, initial, replay.as_ref())?;
     let mut out = io::stdout().lock();
+    if let Some(selection) = selection {
+        let selected = explain_journey(
+            &review,
+            &assessment.binding,
+            &assessment.journeys,
+            selection,
+            replay.as_ref(),
+        )?;
+        let rendered = selected.render(json)?;
+        out.write_all(rendered.as_bytes())
+            .map_err(|error| error.to_string())?;
+        return Ok(assessment.structural_ok
+            && replay.as_ref().is_none_or(|r| r.ok)
+            && (!require_complete || assessment.release_ready));
+    }
     if json {
         let json = serde_json::to_string_pretty(&assessment).map_err(|e| e.to_string())?;
         writeln!(out, "{json}").map_err(|e| e.to_string())?;

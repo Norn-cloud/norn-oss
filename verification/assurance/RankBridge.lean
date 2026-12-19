@@ -122,9 +122,9 @@ def certificate : Certificate states initial terminal step where
     intro y _
     simp [unreachable, positive]
 
-def distances : Distances analysis.certificate where
-  from_initial := fun x y start edge => (analysis.initial_edge x y start edge).2
-  along_positive := fun x y prior edge => (analysis.positive_edge x y prior edge).2
+theorem distances : Distances analysis.certificate :=
+  ⟨fun x y start edge => (analysis.initial_edge x y start edge).2,
+    fun x y prior edge => (analysis.positive_edge x y prior edge).2⟩
 
 theorem positive_is_path (target : State) :
     analysis.positive target ↔ PositivePath step initial target :=

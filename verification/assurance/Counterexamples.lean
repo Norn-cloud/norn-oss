@@ -49,6 +49,12 @@ theorem balance_disclosure_breaks_noninterference :
 abbrev featureFault : Engine :=
   { model with client := fun _ _ _ _ => False }
 
+theorem success_requires_a_client_step {m : Engine} {p : m.Program} {f : m.Feature} {x : m.State}
+    (path : m.Succeeds p f x) : ∃ i, m.client p f x i := by
+  cases path with
+  | finish client _ _ => exact ⟨_, client⟩
+  | more client _ => exact ⟨_, client⟩
+
 theorem missing_client_breaks_feature_completeness :
     ¬ featureFault.FeatureCompleteness := by
   intro complete
@@ -56,9 +62,8 @@ theorem missing_client_breaks_feature_completeness :
   have eligible : featureFault.eligible compiled 0 ⟨0, []⟩ :=
     ⟨Or.inl rfl, Nat.zero_le _, by decide⟩
   have path := (complete.2 compiled ⟨rfl, rfl⟩ 0 (Nat.zero_le _)).2 _ live eligible
-  cases path with
-  | finish client _ _ => exact client
-  | more client _ => exact client
+  obtain ⟨_, impossible⟩ := success_requires_a_client_step path
+  exact impossible
 
 abbrev progressFault : Engine :=
   { model with execute := fun p disk i =>
@@ -83,9 +88,7 @@ theorem lost_delivery_breaks_fair_progress :
   have stuck (n : Nat) : progressFault.stream compiled pending events n = pending := by
     induction n with
     | zero => rfl
-    | succ n ih =>
-        rw [Engine.stream, ih]
-        rfl
+    | succ n ih => rw [Engine.stream, ih]
   have accepted : progressFault.accepted compiled () (progressFault.stream compiled pending events 0) :=
     ⟨0, .exactCount, false, rfl⟩
   obtain ⟨time, _, finished⟩ :=

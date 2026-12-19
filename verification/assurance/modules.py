@@ -52,7 +52,9 @@ def check_locality(sources, version, modules):
     cases = {
         "Booking": {"Booking", "Audit"},
         "Frontier": {"Frontier", "Audit"},
-        "StorageLink": {"StorageLink", "Delivery", "Audit"},
+        "StorageLink": {"StorageLink", "Delivery", "Checkpoint", "CheckpointSwap", "Audit"},
+        "Checkpoint": {"Checkpoint", "CheckpointSwap", "Audit"},
+        "Adaptive": {"Adaptive", "CheckpointSwap", "Audit"},
         "Probes": {"Probes", "VersionScanSource", "VersionScan", "Audit"},
         "Subscription": {"Subscription", "Delivery", "Audit"},
         "Reachability": {"Reachability", "Shortest", "RankBridge", "Audit"},

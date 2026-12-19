@@ -10,7 +10,9 @@ fn compare_submitted_plans(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut frontier_goal = goal.clone();
     frontier_goal.max_cost = 60;
-    frontier_goal.alternatives = vec![vec![2, 1], vec![2, 2], vec![2, 1], vec![2, 3]];
+    frontier_goal.current = vec![1, 1];
+    frontier_goal.committed = vec![None, None];
+    frontier_goal.alternatives = vec![vec![2, 1], vec![2, 2], vec![1, 2], vec![2, 3]];
     let mut measured = Vec::new();
     for (index, units) in frontier_goal.alternatives.iter().enumerate() {
         let mut single = frontier_goal.clone();
@@ -76,17 +78,8 @@ fn compare_submitted_plans(
     Ok(())
 }
 
-#[test]
-fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error::Error>> {
-    let view: ViewIrV2 = serde_json::from_value(json!({
-        "viewId":"demo.attendance", "from":"demo.Admission", "groupBy":["period"],
-        "select":[
-            {"name":"period","ty":{"kind":"int","lo":0,"hi":9999},"value":{"kind":"field","path":{"property":"period"}}},
-            {"name":"people","ty":{"kind":"int","lo":0,"hi":9999},"value":{"kind":"aggregate","fun":"count"}}
-        ],
-        "orderBy":[{"column":"period","direction":"desc"}],"defaultLimit":20,"maxLimit":20
-    }))?;
-    let mut goal = CapacityGoal {
+fn attendance_goal() -> CapacityGoal {
+    CapacityGoal {
         target: None,
         population: "demo.Admission".into(),
         period: "period".into(),
@@ -105,7 +98,20 @@ fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error
         committed: vec![Some(2), None],
         alternatives: vec![vec![2, 1], vec![2, 2], vec![2, 3], vec![1, 1]],
         recourse: vec![],
-    };
+    }
+}
+
+#[test]
+fn scoped_counts_to_rolling_capacity_frontier() -> Result<(), Box<dyn std::error::Error>> {
+    let view: ViewIrV2 = serde_json::from_value(json!({
+        "viewId":"demo.attendance", "from":"demo.Admission", "groupBy":["period"],
+        "select":[
+            {"name":"period","ty":{"kind":"int","lo":0,"hi":9999},"value":{"kind":"field","path":{"property":"period"}}},
+            {"name":"people","ty":{"kind":"int","lo":0,"hi":9999},"value":{"kind":"aggregate","fun":"count"}}
+        ],
+        "orderBy":[{"column":"period","direction":"desc"}],"defaultLimit":20,"maxLimit":20
+    }))?;
+    let mut goal = attendance_goal();
     let mut rows = (1..=10)
         .rev()
         .map(|period| {

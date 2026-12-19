@@ -1,6 +1,7 @@
 version = 1
 
 [proof_inputs]
+durable = ["verification/assurance/Checkpoint.lean"]
 simulation = ["verification/assurance/Frontier.lean"]
 checker = [
   "verification/assurance/RankBridge.lean",
@@ -26,8 +27,13 @@ commit = [
   "verification/assurance/CashProof.lean",
 ]
 "durable->authority" = [
+  "verification/assurance/CheckpointSwap.lean",
   "verification/assurance/StorageLink.lean",
   "verification/engine/marking_to_grid.rs",
+]
+"authority->derived" = [
+  "verification/engine/marking_to_grid.rs",
+  "verification/engine/marking_to_search.rs",
 ]
 "authority->delivery" = [
   "verification/assurance/CashShift.lean",

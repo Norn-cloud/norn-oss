@@ -9,7 +9,9 @@ use norn_api::objects::NornQueriedRecord;
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
+use norn_cell::search::{SearchMode, SearchQuery, StoredDocFields, VisibilitySet};
 use rivetkit::client::{Client, GetOrCreateOptions};
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -153,7 +155,68 @@ pub(crate) async fn admit(
     Ok(actor)
 }
 
-pub(crate) async fn read_object(
+pub(crate) struct SearchDisclosure {
+    row: NornQueriedRecord,
+    restricted: BTreeSet<String>,
+}
+
+impl SearchDisclosure {
+    pub(crate) fn bind(self, indexed: &StoredDocFields, visibility: &mut VisibilitySet) {
+        if let Some(values) = self.row.values.as_ref() {
+            visibility.bind_projection(
+                (self.row.object_type, self.row.id),
+                indexed,
+                values,
+                &self.restricted,
+            );
+        }
+    }
+}
+
+pub(crate) async fn search_disclosure(
+    scope: &CellScope,
+    headers: &HeaderMap,
+    ty: &str,
+    id: &str,
+    version: u64,
+    query: &SearchQuery,
+) -> Result<Option<SearchDisclosure>, ()> {
+    let Some(row) = read_projection(scope, headers, ty, id).await? else {
+        return Ok(None);
+    };
+    if row.version != Some(version) || row.values.is_none() {
+        return Ok(None);
+    }
+    let restricted: BTreeSet<_> = row
+        .withheld_properties
+        .iter()
+        .chain(row.masked.keys())
+        .cloned()
+        .collect();
+    if !restricted.is_empty()
+        && (query.mode != SearchMode::Trigram
+            || query
+                .filters
+                .iter()
+                .any(|predicate| restricted.contains(predicate.field())))
+    {
+        return Ok(None);
+    }
+    Ok(Some(SearchDisclosure { row, restricted }))
+}
+
+async fn read_object(
+    scope: &CellScope,
+    headers: &HeaderMap,
+    ty: &str,
+    id: &str,
+) -> Result<Option<NornQueriedRecord>, ()> {
+    Ok(read_projection(scope, headers, ty, id)
+        .await?
+        .filter(|row| row.withheld_properties.is_empty() && row.masked.is_empty()))
+}
+
+async fn read_projection(
     scope: &CellScope,
     headers: &HeaderMap,
     ty: &str,
@@ -201,8 +264,6 @@ pub(crate) async fn read_object(
         && row.id == id
         && row.scope == scope.key()
         && row.version.is_some()
-        && !row.withheld
-        && row.withheld_properties.is_empty()
-        && row.masked.is_empty())
-    .then_some(row))
+        && !row.withheld)
+        .then_some(row))
 }

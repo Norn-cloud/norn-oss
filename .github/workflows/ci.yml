@@ -728,6 +728,26 @@ jobs:
           }
           jq -e --arg sha "$GITHUB_SHA" '.binding.revision == $sha and .binding.dirty_paths == 0 and .structural_ok and (.journeys | length > 0)' "$RUNNER_TEMP/engine.json"
           jq -r '"Engine assurance at \(.binding.revision) covers \(.journeys | length) structural journeys. End-to-end claim ready = \(.release_ready)."' "$RUNNER_TEMP/engine.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Match the hosted search disclosure to its complete inventory row
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gate/norn-gate" assurance --base "$NORN_CI_BASE" --json \
+            --entry 'POST /v2/search/query' --profile hosted --observer revoked > "$RUNNER_TEMP/journey.json"
+          jq -e --slurpfile summary "$RUNNER_TEMP/journey.json" '
+            . as $full | $summary[0] as $view |
+            [.journeys[] | select(.entry == "POST /v2/search/query CellAuthz Reads" and
+                                  .profile == "hosted" and .observer == "revoked")] as $rows |
+            $rows[0] as $row |
+            ($summary | length) == 1 and ($rows | length) == 1 and
+            $view.revision == .binding.revision and $view.dirty_paths == 0 and
+            $view.identity == ($row | {feature, entry, profile, observer, status}) and
+            $view.open_handoffs == $row.open_links and
+            [$view.open_domains[].name] == $row.open_layers and
+            [$view.candidate_units[].id] == ([$row.layers[] as $id | $full.review.contracts.layers[$id].units[]] | unique) and
+            all($view.candidate_units[]; .relevance == "candidate-unproven" and .evidence == "not-run") and
+            any($view.candidate_units[]; .id == "crates/norn-cell/src/search/visibility_core.rs" and
+                (.executable_contracts | index("projected_fields_valid")) != null)
+          ' "$RUNNER_TEMP/engine.json"
       - name: Install checksum-pinned Lean
         if: ${{ !cancelled() }}
         run: |
@@ -772,6 +792,7 @@ jobs:
           name: engine-assurance-${{ github.sha }}
           path: |
             ${{ runner.temp }}/engine.json
+            ${{ runner.temp }}/journey.json
             ${{ runner.temp }}/lean.json
             ${{ runner.temp }}/assessment.json
           retention-days: 7

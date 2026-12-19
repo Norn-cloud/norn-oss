@@ -470,16 +470,11 @@ fn validate_positive_ranks(
         .enumerate()
         .map(|(index, state)| (*state, index))
         .collect();
-    let mut incoming = vec![Vec::<Option<usize>>::new(); states.len()];
+    let mut incoming = vec![Vec::<usize>::new(); states.len()];
     for (source, edges) in outgoing {
-        if !states.contains(source) {
-            return Err("lifecycle graph source is undeclared".to_owned());
-        }
-        let source_rank = if initial.contains(source) {
-            Some(0)
-        } else {
-            ranks.get(source).copied()
-        };
+        let source_index = *indices
+            .get(source)
+            .ok_or_else(|| "lifecycle graph source is undeclared".to_owned())?;
         for edge in edges {
             let target_index = *indices
                 .get(edge.to.as_str())
@@ -487,13 +482,14 @@ fn validate_positive_ranks(
             incoming
                 .get_mut(target_index)
                 .ok_or_else(|| "lifecycle graph target is undeclared".to_owned())?
-                .push(source_rank);
+                .push(source_index);
         }
     }
     let targets: Vec<rank_core::TargetRank> = states
         .iter()
         .zip(incoming)
         .map(|(state, predecessors)| rank_core::TargetRank {
+            initial: initial.contains(state),
             rank: ranks.get(state).copied(),
             predecessors,
         })

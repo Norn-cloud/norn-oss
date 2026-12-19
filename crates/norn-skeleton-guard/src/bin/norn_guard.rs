@@ -23,6 +23,7 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   prove                  Verify Verus modules and Spock models. --json --bind includes the source identity
   assurance              Reconcile feature contracts with sources and print the open obligations
                          --json, --require-complete, --verus, --spock, --cold, --cached-only
+                         --entry ENTRY --profile ID --observer ID selects one declared journey
   runnable-status        Check registered release evidence (--junit PATH)
   rivetkit-channel       Verify RivetKit lockfile/channel (--base REF --require-lock)
   zen-dependency-tree    Verify vendored zen tree/profile (--pin PATH --fixture PATH)
@@ -56,7 +57,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "assurance",
         "--json --require-complete --verus --spock --cold --cached-only --no-cache",
-        "--root --base --cache-dir --jobs --spock-bin",
+        "--root --base --cache-dir --jobs --spock-bin --entry --profile --observer",
     ),
     ("runnable-status", "", "--root --junit"),
     ("rivetkit-channel", "--require-lock", "--root --base"),
@@ -657,6 +658,18 @@ fn run_assurance(
         jobs: p.jobs()?,
         spock: p.path("--spock-bin"),
     };
+    let selectors = [p.opt("--entry"), p.opt("--profile"), p.opt("--observer")];
+    let selection = match selectors {
+        [Some(entry), Some(profile), Some(observer)] => {
+            Some(norn_skeleton_guard::assurance::JourneySelection {
+                entry,
+                profile,
+                observer,
+            })
+        }
+        [None, None, None] => None,
+        _ => return Err("--entry, --profile and --observer must be provided together".into()),
+    };
     norn_skeleton_guard::assurance::run(
         root,
         &workspace::Options {
@@ -668,6 +681,7 @@ fn run_assurance(
         requested.then_some(&proof_options),
         p.has("--require-complete"),
         p.has("--json"),
+        selection.as_ref(),
     )
 }
 

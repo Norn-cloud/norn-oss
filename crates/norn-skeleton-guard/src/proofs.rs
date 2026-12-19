@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 use crate::ci::cache::{available_jobs, read_json, write_json};
 use crate::ci::stat_memo::StatMemo;
 
+mod obligations;
 mod pins;
+mod results;
 mod tools;
 mod units;
 
@@ -311,6 +313,18 @@ pub(crate) struct Scope {
     pub(crate) kind: &'static str,
     check: units::Check,
     pub(crate) inputs: Vec<PathBuf>,
+}
+
+impl Scope {
+    pub(crate) fn executable_names(&self) -> impl Iterator<Item = &str> {
+        let items: &[obligations::Obligation] = match &self.check {
+            units::Check::Verus { obligations, .. } => obligations,
+            units::Check::SpockProve { .. }
+            | units::Check::SpockScript { .. }
+            | units::Check::SpockTraces { .. } => &[],
+        };
+        items.iter().map(|item| item.function.as_str())
+    }
 }
 
 pub(crate) fn scopes(root: &Path) -> Result<BTreeMap<String, Scope>, String> {

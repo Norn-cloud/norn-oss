@@ -1,19 +1,19 @@
 #[path = "../../crates/norn-cell/src/marking_evidence.rs"]
 mod marking_evidence;
 #[path = "../../crates/norn-api/src/privacy/row_visibility.rs"]
-mod row_visibility;
+pub(crate) mod row_visibility;
 
-use marking_evidence::{
+use self::marking_evidence::{
     Slot, Snapshot, complete_read, complete_read_iff_exact_revision_and_count, occupied, read_head,
     same_revision,
 };
-use row_visibility::{
+use self::row_visibility::{
     Grant, Presentation, compose, composition_is_complete, decide, grant, observable_cases,
 };
 use vstd::prelude::*;
 
 verus! {
-    spec fn current(requested: i64, stored: i64, count: usize, slots: Seq<Slot>) -> bool {
+    pub(crate) closed spec fn current(requested: i64, stored: i64, count: usize, slots: Seq<Slot>) -> bool {
         requested > 0 && requested == stored && same_revision(requested, slots)
             && occupied(slots) == count
     }
@@ -61,7 +61,7 @@ verus! {
     }
 
     #[verifier::verify]
-    fn exact_grid_observations(
+    pub(crate) fn exact_grid_observations(
         requested: i64, stored: i64, count: usize, slots: &[(i64, bool)],
         row_population: bool, row_values: bool, source_population: bool, source_values: bool,
         occurrence: bool, held: bool,

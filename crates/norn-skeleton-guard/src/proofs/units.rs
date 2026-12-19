@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::Stages;
+use super::obligations::{self, Obligation};
 use super::tools::{Resolved, capture_with};
 use crate::ci::cache::{lint_summaries, resolve_mod_tree};
 use crate::production_ast::normalize;
@@ -15,7 +17,9 @@ pub(crate) const SPOCK_RELEASE: &str = "v0.18.0";
 pub(crate) const SPOCK_DIGEST: &str =
     "f7ae5ca79a7386361ebc39b60920ed438e6a8679867cfeaae2e8efba856f08ee";
 const SPOCK_VERSION: &str = "spock 0.18.0";
-const VERUS_FLAGS: [&str; 6] = [
+const VERUS_FLAGS: [&str; 8] = [
+    "--time",
+    "--output-json",
     "--crate-type=lib",
     "--edition=2024",
     "--no-cheating",
@@ -51,7 +55,9 @@ pub(super) enum Tool {
 pub(super) enum Check {
     Verus {
         module: String,
-        flags: [&'static str; 6],
+        flags: [&'static str; 8],
+        obligations: Vec<Obligation>,
+        admission_sha256: String,
         version: &'static str,
     },
     SpockTraces {
@@ -151,6 +157,18 @@ fn closures(
     Ok(out)
 }
 
+fn admission_digest() -> String {
+    let mut digest = Sha256::new();
+    for file in [
+        include_str!("obligations.rs"),
+        include_str!("results.rs"),
+        include_str!("units.rs"),
+    ] {
+        digest.update(Sha256::digest(file.as_bytes()));
+    }
+    hex::encode(digest.finalize())
+}
+
 pub(super) fn plan(
     root: &Path,
     stages: Stages,
@@ -166,14 +184,20 @@ pub(super) fn plan(
         if inventory.modules.is_empty() {
             return Err(format!("{path}: no Verus modules"));
         }
+        let registry = obligations::Registry::read(root, &inventory.modules)?;
+        let admission_sha256 = admission_digest();
         let inputs = closures(root, &inventory.modules, cache, jobs)?;
         for (module, inputs) in inventory.modules.into_iter().zip(inputs) {
+            let source = crate::workspace_policy::read(&root.join(&module))?;
+            let obligations = registry.check(&module, &source)?;
             units.push(Unit {
                 id: module.clone(),
                 tool: Tool::Verus,
                 check: Check::Verus {
                     module,
                     flags: VERUS_FLAGS,
+                    obligations,
+                    admission_sha256: admission_sha256.clone(),
                     version: VERUS_VERSION,
                 },
                 inputs,
@@ -239,17 +263,6 @@ pub(super) fn preflight(tool: Tool, resolved: &Resolved, root: &Path) -> Result<
             Tool::Spock => format!("expected {SPOCK_VERSION}"),
         })
     }
-}
-
-fn proof_passed(result: &str) -> bool {
-    let mut summaries = result
-        .lines()
-        .filter_map(|line| line.strip_prefix("verification results:: "));
-    let count = summaries
-        .next()
-        .and_then(|line| line.strip_suffix(" verified, 0 errors"))
-        .and_then(|count| count.parse::<u64>().ok());
-    matches!(count, Some(1..)) && summaries.next().is_none()
 }
 
 fn proved(stdout: &str, model: &str, obligations: u64) -> bool {
@@ -340,8 +353,11 @@ pub(super) fn execute(unit: &Unit, resolved: &Resolved, root: &Path) -> Executio
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let failure = if output.status.success() {
         match &unit.check {
-            Check::Verus { module, .. } => (!proof_passed(&text))
-                .then(|| format!("missing or ambiguous proof results for {module}")),
+            Check::Verus {
+                module,
+                obligations,
+                ..
+            } => super::results::verify(module, &stdout, obligations).err(),
             Check::SpockProve {
                 model, obligations, ..
             } => (!proved(&stdout, model, *obligations))

@@ -9,7 +9,7 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
+from controls import BRIDGES, CONTROLS, POLICY, ROOT, bridge_material, mutate, sha
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
@@ -116,6 +116,7 @@ def check_network(review, layers, interfaces):
 def check_locality(contracts, interfaces, features):
     cases = {
         "Booking": ({"commit"}, set()),
+        "Checkpoint": ({"durable"}, set()),
         "Frontier": ({"simulation"}, set()),
         "Shortest": ({"checker"}, set()),
         "StorageLink": ({"durable", "authority", "delivery"}, {"durable->authority", "authority->delivery"}),
@@ -174,6 +175,28 @@ def check_journeys(engine):
     return layers, interfaces
 
 
+def admission_digest():
+    path = ROOT / "crates/norn-skeleton-guard/src/proofs"
+    return sha(b"".join(bytes.fromhex(digest(path / file)) for file in
+                        ("obligations.rs", "results.rs", "units.rs")))
+
+
+def named_contracts(check, unit):
+    require(check["admission_sha256"] == admission_digest(), f"{unit}: obsolete verifier admission code")
+    items = check.get("obligations")
+    require(check["module"] == unit and isinstance(items, list) and items and
+            {"--no-cheating", "-Zcrate-attr=verus::untrusted", "--output-json", "--time"} <= set(check["flags"]),
+            f"{unit}: missing named contracts or verifier settings")
+    required = {}
+    for item in items:
+        function = item["function"]
+        require(function and function not in required and item["contract"].startswith("verus_spec(")
+                and item["contract_sha256"] == sha(item["contract"].encode()),
+                f"{unit}: repeated or unbound executable contract")
+        required[function] = item["contract_sha256"]
+    return required
+
+
 def check_units(binding, scopes, reports):
     results = {}
     for backend, replay in reports.items():
@@ -190,6 +213,8 @@ def check_units(binding, scopes, reports):
             evidence = "cached-verdict" if unit["outcome"] == "cached" else (
                 "sampled" if kind == "trace-or-script" else "checked-proof")
             results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
+            if backend == "verus":
+                results[name]["executable_contracts"] = named_contracts(scopes[name]["check"], name)
     require(results.keys() == scopes.keys(), "partial replay")
     return results
 
@@ -252,6 +277,9 @@ def check_lean(lean, policy):
         "Cash.treasury_five_promises", "Cash.unmodified_treasury_refuses_release",
         "Cash.absent_grant_fails_closed", "Cash.exact_release_identifies_balance", "Cash.recorded_only_once",
         "compose_engine", "connect_domains", "replace_private_implementation",
+        "adaptive_implementation_replacement", "Persistence.checkpoint_implements_storage",
+        "Persistence.checkpoint_replaces_journal", "Persistence.dropped_acknowledged_write_makes_later_read_refused",
+        "Persistence.compact_every_write_preserves_read_but_lost_write_is_observable",
         "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
         "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
         "Persistence.successful_revocation_prevents_old_epoch_disclosure",
@@ -279,12 +307,16 @@ def check_lean(lean, policy):
 
 def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
-    require(controls["handoff"] == bridge_material()[0], "missing or stale grid handoff proof")
+    require(set(BRIDGES) == {"grid", "search"} and controls["handoffs"] == {
+        key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
     require(set(controls["controls"]) == {item[0] for item in CONTROLS}, "missing negative control")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)
         require(module in units and sha(source) == controls["modules"][module], f"{name}: wrong implementation")
+        bound = units[module]["executable_contracts"]
+        require(sum(symbol.split("::")[-1] == function for symbol in bound) == 1,
+                f"{name}: no unique verified production contract")
         require(controls["controls"][name] == {
             "law": law, "module": module, "function": function, "mutant_sha256": sha(mutant.encode()),
             "failure": "postcondition",
@@ -342,8 +374,16 @@ def combine(folder, revision, base, expected):
            "replaced proof tool")
     check_lean(lean, policy)
     check_controls(controls, units)
-    require(controls["handoff"]["link"] in network["links"], "unregistered handoff proof")
-    reject(lambda: check_controls({**controls, "handoff": {}}, units), "omitted handoff proof")
+    first_unit = CONTROLS[0][2]
+    first_check = scopes[first_unit]["check"]
+    reject(lambda: named_contracts({**first_check, "admission_sha256": "0" * 64}, first_unit),
+           "outdated proof admission")
+    unbound = {**units, first_unit: {**units[first_unit], "executable_contracts": {"unrelated": "0" * 64}}}
+    reject(lambda: check_controls(controls, unbound), "unrelated executable proof")
+    for key, bridge in controls["handoffs"].items():
+        require(bridge["link"] in network["links"], "unregistered handoff proof")
+        omitted = {k: v for k, v in controls["handoffs"].items() if k != key}
+        reject(lambda: check_controls({**controls, "handoffs": omitted}, units), "omitted handoff proof")
     reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")
     reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
     reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
@@ -372,11 +412,13 @@ def combine(folder, revision, base, expected):
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"],
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
-        "checked_contract_composition": controls["handoff"],
+        "checked_contract_composition": controls["handoffs"],
         "declared_lifecycle": {
             "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
             "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],
             "incoming_rank_model": "checked-proof",
+            "executable_decision_scope": "numeric graph, predecessor IDs, initial bits, exact shortest positive distance or no nonempty path",
+            "graph_construction": "structural",
             "assumption": "incoming lists contain all and only declared edges, initial sources contribute zero",
             "extraction_and_checker": "unknown",
             "semantic_reachability": "unknown",
@@ -411,6 +453,13 @@ def combine(folder, revision, base, expected):
         "journal_to_policy": {
             "model": "checked-proof", "implementation": "unknown",
             "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",
+        },
+        "adaptive_checkpoint": {
+            "model": "checked-proof", "implementation": "unknown",
+            "scope": "every finite prefix of a response-driven client on the single-cell storage and policy model",
+            "preserves": ["responses", "client termination within fuel", "replayed cell", "policy index"],
+            "bound": "arbitrary pending snapshot limit, including zero",
+            "open": ["production journal", "crash and recovery", "history export", "timing and concurrency"],
         },
         "journal_to_subscription": {
             "model": "checked-proof", "implementation": "unknown",

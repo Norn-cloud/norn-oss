@@ -866,10 +866,7 @@ mod confidential_outcome {
         }
     }
 
-    #[test]
-    fn served_treasury_count_hides_marked_values_until_a_governed_read() {
-        let host = served_count_host();
-        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+    fn commit_served_count(host: &DevHost<NativeEngine>, actor: &LocalActor) {
         for (action, body) in [
             (
                 "treasury.begin_count",
@@ -881,7 +878,7 @@ mod confidential_outcome {
             ),
         ] {
             let body = body.to_string();
-            let (status, response) = send_served_count_action(&host, &actor, action, &body);
+            let (status, response) = send_served_count_action(host, actor, action, &body);
             assert!(status.is_success(), "{status}: {response}");
             assert_eq!(response["ok"], true);
             assert!(
@@ -904,9 +901,16 @@ mod confidential_outcome {
             );
             assert!(!response.to_string().contains("1000.00"));
             assert!(!response.to_string().contains("-50.00"));
-            let replay = send_served_count_action(&host, &actor, action, &body);
+            let replay = send_served_count_action(host, actor, action, &body);
             assert_eq!(replay, (status, response));
         }
+    }
+
+    #[test]
+    fn served_treasury_count_hides_marked_values_until_a_governed_read() {
+        let host = served_count_host();
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        commit_served_count(&host, &actor);
 
         let query = ScopeQuery {
             org_id: Some("org_demo".into()),

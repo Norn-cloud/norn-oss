@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::segment::StoredDocFields;
+use super::visibility_core::projected_fields_valid;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DocKey {
     pub object_type: String,
@@ -62,6 +65,42 @@ impl VisibilitySet {
         let key = (object_type.to_owned(), object_id.to_owned());
         self.allowed_docs.remove(&key);
         self.allowed_fields.remove(&key);
+    }
+
+    pub fn bind_projection(
+        &mut self,
+        key: (String, String),
+        indexed: &StoredDocFields,
+        values: &BTreeMap<String, norn_ir::RuntimeValue>,
+        restricted: &BTreeSet<String>,
+    ) {
+        self.allowed_docs.remove(&key);
+        self.allowed_fields.remove(&key);
+        let mut permitted = BTreeSet::new();
+        let mut evidence = Vec::new();
+        for (fields, text) in [
+            (&indexed.text_fields, true),
+            (&indexed.filter_fields, false),
+        ] {
+            for (field, stored) in fields {
+                let hidden = restricted.contains(field);
+                let current = !hidden
+                    && values
+                        .get(field)
+                        .is_some_and(|value| value.as_str() == Some(stored.as_str()));
+                evidence.push((hidden, current, text));
+                if !hidden && !restricted.is_empty() {
+                    permitted.insert(field.clone());
+                }
+            }
+        }
+        if !projected_fields_valid(&evidence) {
+            return;
+        }
+        if !restricted.is_empty() {
+            self.allowed_fields.insert(key.clone(), permitted);
+        }
+        self.allowed_docs.insert(key);
     }
 
     pub fn set_allowed_fields(

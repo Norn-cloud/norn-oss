@@ -21,7 +21,7 @@ use norn_cell::git_lake::pack::{GitObject, PackLimits, build_pack, parse_pack};
 use norn_cell::git_lake::pktline::{GitService, PktLine, encode_pkt_line, read_pkt_line};
 use norn_cell::lake_store::manifest::{MIN_BLOCK_SIZE, SegmentKind, SnapshotPin};
 use norn_cell::search::segment::SegmentBuildConfig;
-use norn_cell::search::types::{SearchDocument, SearchMode, SearchQuery};
+use norn_cell::search::types::{FilterPredicate, SearchDocument, SearchMode, SearchQuery};
 use norn_cell_rivet::analytics_actor::{
     ANALYTICS_DEFAULT_CACHE_BYTES, AnalyticsActorService, PublishSegmentRequest,
 };
@@ -1087,8 +1087,10 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         let role = claims["norn"]["role"].as_str().unwrap();
         return axum::Json(
             json!({"objectType":"doc.Note","id":id,"scope":"org_acme/prod",
-            "version":if id=="stale"{2}else{1},"withheld":id=="secret" || role=="member","withheldProperties":[],
-            "values":{"title":"alpha","body":"ledger","status":"active"}}),
+            "version":if id=="stale"{2}else{1},"withheld":id=="secret" || role=="member",
+            "withheldProperties":if id=="partial"{vec!["body","status"]}else{vec![]},
+            "masked":if id=="partial"{json!({"body":{"mode":"refuse","markings":["doc.private"],"revealable":false},"status":{"mode":"refuse","markings":["doc.private"],"revealable":false}})}else{json!({})},
+            "values":if id=="partial"{json!({"title":"Visible Public Title"})}else{json!({"title":"alpha","body":"ledger","status":"active"})}}),
         );
     }
     let bytes = axum::body::to_bytes(request.into_body(), 65536)
@@ -1199,7 +1201,7 @@ async fn assert_governed_search(
     headers: &HeaderMap,
     issue: &impl Fn(&str) -> String,
 ) -> Result<()> {
-    let docs = ["inv:01", "stale", "secret", "mismatch"]
+    let docs = ["inv:01", "stale", "secret", "mismatch", "partial"]
         .into_iter()
         .enumerate()
         .map(|(i, id)| {
@@ -1208,8 +1210,16 @@ async fn assert_governed_search(
                 id,
                 1,
                 1,
-                "alpha",
-                if id == "mismatch" { "other" } else { "ledger" },
+                if id == "partial" {
+                    "Visible Public Title"
+                } else {
+                    "alpha"
+                },
+                match id {
+                    "mismatch" => "other",
+                    "partial" => "classified hidden body",
+                    _ => "ledger",
+                },
             )
         })
         .collect();
@@ -1244,6 +1254,8 @@ async fn assert_governed_search(
     let restored = search.governed_query(&query, &authorized).await?;
     assert_eq!(restored, result);
 
+    assert_partial_field_search(&search, &authorized).await?;
+
     assert!(matches!(
         search
             .governed_query(
@@ -1257,6 +1269,74 @@ async fn assert_governed_search(
             .await,
         Err(norn_cell::search::SearchError::PinMismatch(_))
     ));
+    Ok(())
+}
+
+async fn assert_partial_field_search(
+    search: &SearchActorService,
+    authorized: &HeaderMap,
+) -> Result<()> {
+    let partial = SearchQuery {
+        mode: SearchMode::Trigram,
+        text: None,
+        vector: None,
+        substring: Some("Public Title".to_owned()),
+        filters: Vec::new(),
+        top_k: 5,
+        include_snippets: true,
+    };
+    let visible = search.governed_query(&partial, authorized).await?;
+    assert_eq!(visible.total_hits, 1);
+    assert_eq!(visible.hits[0].object_id, "partial");
+    assert!(
+        visible.hits[0]
+            .snippet
+            .as_deref()
+            .is_some_and(|s| s.contains("Visible Public Title"))
+    );
+    assert!(
+        !visible.hits[0]
+            .snippet
+            .as_deref()
+            .unwrap_or_default()
+            .contains("classified")
+    );
+    let hidden_body = search
+        .governed_query(
+            &SearchQuery {
+                substring: Some("classified".to_owned()),
+                ..partial.clone()
+            },
+            authorized,
+        )
+        .await?;
+    assert_eq!(hidden_body.total_hits, 0);
+    let hidden_filter = search
+        .governed_query(
+            &SearchQuery {
+                filters: vec![FilterPredicate::Eq {
+                    field: "status".to_owned(),
+                    value: "active".to_owned(),
+                }],
+                ..partial.clone()
+            },
+            authorized,
+        )
+        .await?;
+    assert_eq!(hidden_filter.total_hits, 0);
+    let whole_document = search
+        .governed_query(
+            &SearchQuery {
+                mode: SearchMode::Bm25Wand,
+                text: Some("Visible".to_owned()),
+                substring: None,
+                ..partial
+            },
+            authorized,
+        )
+        .await?;
+    assert_eq!(whole_document.total_hits, 0);
+
     Ok(())
 }
 
