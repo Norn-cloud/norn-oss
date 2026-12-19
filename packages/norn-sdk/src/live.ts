@@ -86,9 +86,9 @@ export class LiveClient {
   #state: LiveState = "idle"
   #failures = 0
   #authRetries = 0
-  #next = 0
+  #next = 0n
   #pending = false
-  #generation = 0
+  #generation = 0n
   #timer: unknown = null
 
   constructor(options: LiveOptions) {
@@ -134,11 +134,16 @@ export class LiveClient {
     }
     this.#ensure()
     const held = entry
+    let subscribed = true
     return () => {
+      if (!subscribed) return
+      subscribed = false
       held.subscribers.delete(subscriber)
       if (held.subscribers.size > 0) return
-      this.#entries.delete(held.path)
-      if (this.#byId.delete(held.id)) this.#send({ type: "unsubscribe", id: held.id })
+      if (this.#entries.get(held.path) === held) this.#entries.delete(held.path)
+      if (this.#byId.get(held.id) === held && this.#byId.delete(held.id)) {
+        this.#send({ type: "unsubscribe", id: held.id })
+      }
       if (this.#entries.size === 0) this.close()
     }
   }
@@ -161,10 +166,14 @@ export class LiveClient {
   }
 
   #forgetSnapshots() {
+    const stale: Array<{ readonly entry: Entry; readonly subscriber: Subscriber }> = []
     for (const entry of this.#entries.values()) {
       if (!entry.last) continue
       entry.last = undefined
-      for (const subscriber of entry.subscribers) subscriber.onStale?.()
+      for (const subscriber of entry.subscribers) stale.push({ entry, subscriber })
+    }
+    for (const { entry, subscriber } of stale) {
+      if (entry.subscribers.has(subscriber)) subscriber.onStale?.()
     }
   }
 

@@ -5,6 +5,7 @@ import VersionScan
 import Shortest
 import CashProof
 import Booking
+import Subscription
 
 open Norn.Assurance
 
@@ -76,6 +77,17 @@ example (initial : Booking.State) (events : Nat → Booking.Event)
   expiry_finishes_fair_run initial events scheduled clock
 
 end
+
+example (events : List Subscription.Event) :
+    Subscription.Isolated (Subscription.replay Subscription.initial events) :=
+  Subscription.every_history_isolated events
+
+example (events : List Subscription.Event) (value : Nat) :
+    let s := Subscription.replay Subscription.initial events
+    let received := Subscription.step (Subscription.step s .authorizedInstall) (.frame s.nextId value)
+    received.cache = some (s.nextId, value) ∧
+      (s.nextId, value) ∈ received.queued ∧ received.authorized = true :=
+  Subscription.availability_after_any_history events value
 
 example : Cash.model.Guarantees := Cash.treasury_five_promises
 example (actorGrant : Bool) (d : Cash.Disk) (amount : Nat) :
@@ -261,3 +273,15 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Cash.admissionRules
 #print axioms Norn.Assurance.Cash.refinementRules
 #print axioms Norn.Assurance.Cash.privacyRules
+#print axioms Norn.Assurance.Subscription.step_preserves_isolation
+#print axioms Norn.Assurance.Subscription.replay_preserves_isolation
+#print axioms Norn.Assurance.Subscription.initial_isolated
+#print axioms Norn.Assurance.Subscription.every_history_isolated
+#print axioms Norn.Assurance.Subscription.stale_frame_is_ignored
+#print axioms Norn.Assurance.Subscription.queued_frame_matches_live_authority
+#print axioms Norn.Assurance.Subscription.step_next_id_monotone
+#print axioms Norn.Assurance.Subscription.replay_next_id_monotone
+#print axioms Norn.Assurance.Subscription.reauthorization_after_revocation_is_fresh
+#print axioms Norn.Assurance.Subscription.reauthorization_after_disconnect_is_fresh
+#print axioms Norn.Assurance.Subscription.availability_after_any_history
+#print axioms Norn.Assurance.Subscription.omitting_only_identifier_match_leaks_stale_frame

@@ -197,6 +197,10 @@ def check_lean(lean, policy):
         "Persistence.fresh_authority_remains_available_after_revocation",
         "Graph.terminal_verdict_iff_nonempty_path", "Graph.negative_verdict_iff_no_nonempty_path",
         "Graph.unreachable_is_exact_complement", "Graph.returned_terminal_witness_is_shortest",
+        "Subscription.every_history_isolated", "Subscription.availability_after_any_history",
+        "Subscription.reauthorization_after_revocation_is_fresh",
+        "Subscription.reauthorization_after_disconnect_is_fresh",
+        "Subscription.omitting_only_identifier_match_leaks_stale_frame",
         "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
         "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
     ):

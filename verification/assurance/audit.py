@@ -136,7 +136,7 @@ result = {
     "lean": expected_version,
     "checked_declarations": sorted(seen),
     "dependencies": {name: sorted(values) for name, values in parsed.items()},
-    "scope": "unbounded conditional engine, journal, version scan, lifecycle, accepted reservation and test-authorized cash count models",
+    "scope": "unbounded conditional engine, journal, version scan, lifecycle, subscription, accepted reservation and test-authorized cash count models",
     "treasury_ir_controls": json.loads(pathlib.Path("treasury-controls.json").read_bytes()),
     "cash_model_controls": json.loads(pathlib.Path("cash-controls.json").read_bytes()),
     "input_sha256": snapshot,

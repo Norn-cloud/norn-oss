@@ -15,7 +15,7 @@ Run `verification/assurance/check.sh` from a checkout with the version in [lean-
 
 [inputs.py](inputs.py) reads the [treasury fixture](../../crates/norn-checker/tests/fixtures/v2/treasury.json). The graph has a two-step path from open to counting to closed. [Reachability.lean](Reachability.lean) and [Shortest.lean](Shortest.lean) state what any valid certificate establishes about a graph. Their premises include predecessor, closure and distance checks. The Rust checker and the extraction of the graph still need implementation correspondence.
 
-The fixture intentionally has **no declassification grant**. [The checker regression](../../crates/norn-checker/tests/v2_extension.rs) distinguishes reveal from declassification. [treasury.py](treasury.py) checks the structure of both action programs, scope, markings, writes, refusals and policy. It extracts the scale-two amount and minor difference limits, phases and release identifier. Seven input mutations must be rejected for the named reason. This specialized extraction is trusted.
+The fixture intentionally has **no declassification grant**. [The checker regression](../../crates/norn-checker/tests/v2_extension.rs) distinguishes reveal from declassification. [treasury.py](treasury.py) checks the structure of both action programs, scope, markings, writes, refusals and policy. It extracts the scale-two amount and minor difference limits, phases and release identifier. Nine input mutations must be rejected for the named reason. This specialized extraction is trusted.
 
 [CashShift.lean](CashShift.lean) models one shift with a fixed cashier, an independent reference transition and an atomic journal. The authorized case adds [a test-only policy rule](treasury-release.json) and a matching actor grant. A missing grant denies the modeled request. The [runtime cases](../../crates/norn-api/tests/v2_actions.rs) use a copy of the input policy in memory, real kernel actions and a SQLite cell. They sample refusals, exact counts, both signs of the difference and values at and beyond the release threshold.
 
@@ -27,9 +27,15 @@ The fixture intentionally has **no declassification grant**. [The checker regres
 
 The [kernel decisions](../../crates/norn-kernel/src/quantity/resolution_core.rs) have separate Verus contracts for the exact deadline, accepting at most one full close and keeping the remainder open. CI tries reopening a closed reservation, accepting a post exactly at expiry and closing a partial hold. The scalar model starts after admission. Multi-leg funding, concurrent transaction isolation, clock delivery, replay and correspondence to that model remain open.
 
+## Disconnect and reauthorization
+
+[Subscription.lean](Subscription.lean) models the cache and undelivered queue of one live path. Every queued item must belong to the currently authorized subscription. Revocation and disconnect discard pending observations. After any history a fresh authorization can still deliver a current frame. Removing only the identifier check lets a delayed frame enter the cache after reauthorization.
+
+The logical identifier represents both the socket instance and the subscription ID in [the SDK](../../packages/norn-sdk/src/live.ts). The model assumes an observed revocation and an authorized installation. Server notification, transport scheduling, callbacks, resource limits and the correspondence of these identifiers to runtime data remain open. A recipient can retain information that has already been delivered.
+
 ## Domain replacement and cost
 
-[Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. The implementation and the link must establish their respective premises before the result applies.
+[Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. After a successful revocation, every continuation of publishes, reads and revocations keeps the previous epoch unreadable. A matching grant and marking at a newer revision would otherwise resurrect an old grant. Fresh authority can still publish and read. The implementation and the link must establish their respective premises before the result applies.
 
 [VersionScan.lean](VersionScan.lean) counts host loads through the first different version or host error, or every row on success. Under stable, independently variable responses, an exact adaptive strategy must probe all decisive positions. [The extractor](version_scan.py) checks the kernel loop and its position between claim checking and finalization. This binding is structural. Two paths may share a fact key. A repeated stable key can save a probe, which the model demonstrates. The result gives no elapsed-time or machine-code bound.
 

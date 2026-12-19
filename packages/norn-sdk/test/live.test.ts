@@ -90,6 +90,26 @@ test("generated object reads share the scoped live channel and clear stale value
   stop()
 })
 
+test("stale callbacks cannot read another subscription's cached snapshot", async () => {
+  const { client, sockets, flush } = harness()
+  const firstPath = "/v1/objects/sample.Note/first"
+  const secondPath = "/v1/objects/sample.Note/second"
+  const exposed: Array<string | undefined> = []
+  client.subscribe(firstPath, () => {}, { onStale: () => { exposed.push(client.snapshot(secondPath)?.digest) } })
+  client.subscribe(secondPath, () => {})
+  await flush()
+  const socket = sockets[0]!
+  socket.emit("open")
+  socket.snapshot("s1", "private-first", {})
+  socket.snapshot("s2", "private-second", {})
+  assert.equal(client.snapshot(secondPath)?.digest, "private-second")
+  socket.emit("close", { code: 1006 })
+  assert.deepEqual(exposed, [undefined])
+  assert.equal(client.snapshot(firstPath), undefined)
+  assert.equal(client.snapshot(secondPath), undefined)
+  client.close()
+})
+
 test("a listener joining an open subscription waits for a fresh authorization check", async () => {
   const { client, sockets, flush } = harness()
   const path = "/v1/objects/sample.Note/n"
@@ -122,6 +142,24 @@ test("a listener joining an open subscription waits for a fresh authorization ch
   assert.deepEqual(original, ["authorized"])
   assert.deepEqual(stale, ["stale"])
   unsubscribe()
+  stop()
+})
+
+test("repeating an unsubscribe cannot remove a new subscription at the same path", async () => {
+  const { client, sockets, flush } = harness()
+  const path = "/v1/objects/sample.Note/n"
+  const received: string[] = []
+  const old = client.subscribe(path, () => {})
+  await flush()
+  sockets[0]!.emit("open")
+  old()
+  const stop = client.subscribe(path, snapshot => received.push(snapshot.digest))
+  await flush()
+  sockets[1]!.emit("open")
+  old()
+  sockets[1]!.snapshot("s2", "fresh", {})
+  assert.deepEqual(received, ["fresh"])
+  assert.equal(client.snapshot(path)?.digest, "fresh")
   stop()
 })
 
