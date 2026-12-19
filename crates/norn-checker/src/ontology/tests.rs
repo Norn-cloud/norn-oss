@@ -27,6 +27,40 @@ fn fixtures() -> Result<[Value; 2], Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn the_foundation_carries_reviewed_terms_and_quarantines_proposals() -> TestResult {
+    let measures: ArtifactEnvelope = serde_json::from_str(include_str!(
+        "../../../../registry/packs/quantity-units/artifacts/norn.ontology-pack.quantity-units.json"
+    ))?;
+    validate_ontology_pack(&measures.payload.to_json_value()).map_err(|why| format!("{why:?}"))?;
+    for (raw, expected) in [
+        (
+            include_str!(
+                "../../../../registry/packs/canon/proposals/norn.ontology-pack.canon.json"
+            ),
+            5,
+        ),
+        (
+            include_str!(
+                "../../../../registry/packs/org/proposals/norn.ontology-pack.workforce.json"
+            ),
+            14,
+        ),
+    ] {
+        let proposal: ArtifactEnvelope = serde_json::from_str(raw)?;
+        let diagnostics = validate_ontology_pack(&proposal.payload.to_json_value())
+            .err()
+            .ok_or("proposed crosswalk became a reviewed mapping")?;
+        assert_eq!(diagnostics.len(), expected, "{diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code == PACK && d.message.contains("named review"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn undeclared_reviews_are_gaps_in_actual_set_admission() -> TestResult {
     let unreviewed: ArtifactEnvelope = serde_json::from_str(COMMERCE)?;
     let quantity: ArtifactEnvelope = serde_json::from_str(QUANTITY)?;

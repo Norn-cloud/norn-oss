@@ -131,7 +131,7 @@ fn facts(pack: &OntologyPack, terms: &BTreeMap<&str, &Term>) -> Checked<Vec<Mapp
     let mut out = Vec::new();
     for (id, m) in pack.mappings.iter().enumerate() {
         let path = format!("payload.mappings[{id}]");
-        if !ident(&m.mapping_id, "mapping.") || ids.get(m.mapping_id.as_str()) != Some(&id) {
+        if !ident(&m.mapping_id, "") || ids.get(m.mapping_id.as_str()) != Some(&id) {
             return Err(invalid(PACK, &path, "invalid or duplicate mapping id"));
         }
         let Some(&(term, definition)) = term_ids.get(m.term_id.as_str()) else {

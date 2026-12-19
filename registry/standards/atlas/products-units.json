@@ -626,7 +626,7 @@
         ],
         "mapping": "partial",
         "mappingEvidence": [
-          "registry/packs/canon/artifacts/norn.ontology-pack.canon.json"
+          "registry/packs/canon/proposals/norn.ontology-pack.canon.json"
         ],
         "importerIssue": null
       },

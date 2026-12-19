@@ -26,6 +26,21 @@ shipped with the messaging approval pack.
 `norn-gate registry projection` prints reviewed mappings between ontology
 terms.
 
+### Mapping review
+
+A pack's `artifacts/` directory supplies executable definitions to the CLI and
+Rivet foundation. The [canon](packs/canon/proposals) and
+[workforce](packs/org/proposals) crosswalks are archived proposals. Each still
+needs an identified reviewer. Their original bytes and historical source
+paths are retained for comparison. Their proposed external correspondences
+supply no authority for a type assertion. The business objects, interfaces
+and laws in both packs remain in the foundation.
+
+Regenerate accepted mappings from their typed sources after review. Include
+the pinned upstream evidence and reviewer, and a ratifier for an exact match.
+Run normal artifact admission on the resulting registry. Changing an ID or a
+confidence score cannot supply missing review evidence.
+
 ## Business packs
 
 | Pack | Model | Business dependencies |
