@@ -231,6 +231,8 @@ pub struct ActionDecl {
     pub review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -144,12 +144,28 @@ pub(super) fn action(
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let confidential_outcome = parse_confidential_outcome(scope, &record)?;
+    let contract = ActionContractV2 {
+        action_id: action_id.clone(),
+        action_version: ActionVersionV2::V2,
+        bindings,
+    };
+    let (decision_basis, count_binding) = match record.get("decisionBasis") {
+        Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
+            let (basis, binding) =
+                super::dx_count::count_binding(scope, registry, node, &contract)?;
+            (Some(basis), Some(binding))
+        }
+        Some(node) => {
+            let name = scope.string(node)?;
+            let basis = norn_ir::v2::decision::DecisionBasis::parse(name)
+                .filter(|basis| !basis.is_count())
+                .ok_or_else(|| name_error(node, name))?;
+            (Some(basis), None)
+        }
+        None => (None, None),
+    };
     let mut decl = ActionDecl {
-        contract: ActionContractV2 {
-            action_id: action_id.clone(),
-            action_version: ActionVersionV2::V2,
-            bindings,
-        },
+        contract,
         input_schema: inputs,
         slice,
         writes: finished.writes,
@@ -168,14 +184,8 @@ pub(super) fn action(
         distinct_from,
         confidential_outcome,
         review: None,
-        decision_basis: record
-            .get("decisionBasis")
-            .map(|node| {
-                let name = scope.string(node)?;
-                norn_ir::v2::decision::DecisionBasis::parse(name)
-                    .ok_or_else(|| name_error(node, name))
-            })
-            .transpose()?,
+        decision_basis,
+        count_binding,
     };
     if decl.decision_basis.is_some() {
         decl.system_params.insert(

@@ -28,6 +28,12 @@ For projects using `relationshipReachability` in `norn.json`, pin release checks
 
 Creating a link can disclose the identity or existence of a record. The cell checks the lineage of the decision and both endpoints at commit, including marked identity fields. This also applies when the compiler infers a link from a pin. Permission to reveal a value does not authorize declassification of a relationship. Keep the markings intact. When a workflow only needs to compare private evidence, pin the authorized records and check the subject and scope without adding a public association. Test the actual commit and a denied read.
 
+## Separate recording from approval
+
+For an authorized same-person blind count, use the [paired count example](../../crates/norn-cli/tests/fixtures/v2/count_recording.ts) with its [scenario](../../crates/norn-cli/tests/fixtures/v2/count_recording.scenario.json). The engine checks the actor stamp, live authorization, matching source key, consumption and immutable observation. Keep balance changes and independent decisions outside those steps. Exercise a different actor, a revoked authorization, a mismatched source, a major difference and a retry. Confirm a denied attempt leaves the subject and any existing evidence intact.
+
+A terminal archive that only withdraws operations may use the [restrictive stop declaration](../../crates/norn-authoring/README.md#close-a-thread-or-archive-a-revision). Keep completion costs, approvals and restoration outside it. Check the original grants and every remaining action on a pending proposal after archive.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).

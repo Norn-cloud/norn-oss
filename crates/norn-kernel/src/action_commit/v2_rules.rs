@@ -480,6 +480,8 @@ pub(super) struct ActionDecl {
     pub(super) review: Option<norn_ir::v2::review::ReviewMapping>,
     #[serde(default)]
     pub(super) decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
+    #[serde(default)]
+    pub(super) count_binding: Option<norn_ir::v2::decision::CountBinding>,
 }
 
 #[derive(Deserialize)]

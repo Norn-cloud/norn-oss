@@ -59,6 +59,14 @@ fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
 }
 
 #[test]
+fn live_count_pins_scopes_and_records_once() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v2/count_recording.scenario.json");
+    let run = execute_test(&args_for(vec![path]));
+    assert_eq!(run.exit_code, 0, "{run:?}");
+}
+
+#[test]
 fn oracle_batched_scenarios_match_isolated_cells() {
     crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

@@ -693,12 +693,27 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
 
 #[must_use]
 pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
+    let mut invalid_counts = Vec::new();
+    let mut report = analyze_with_contracts(artifacts, &mut invalid_counts);
+    report.evaluation_errors.extend(
+        invalid_counts
+            .into_iter()
+            .map(|(id, reason)| format!("{id}: {reason}")),
+    );
+    report
+}
+
+fn analyze_with_contracts(
+    artifacts: &[ArtifactEnvelope],
+    invalid_counts: &mut Vec<(String, String)>,
+) -> RedTeamReport {
     let set = extract_set(artifacts);
     let mut evaluation_errors = Vec::new();
     let scope_confinement = scope::run_scope_confinement(&set, &mut evaluation_errors);
     let unauthenticated_settlements =
         settlement::run_external_settlement_check(&set, &mut evaluation_errors);
-    let self_ratifiable_transitions = sod::run_sod_reachability(&set, &mut evaluation_errors);
+    let self_ratifiable_transitions =
+        sod::run_sod_reachability(&set, &mut evaluation_errors, invalid_counts);
     let unconstrained_writes = Vec::new();
     let missing_read_policies = reads::collect_missing_read_policies(&set);
     let missing_write_policies = write_policies::collect_missing_write_policies(&set);
