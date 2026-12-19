@@ -744,6 +744,23 @@ fn point_and_batch_reads_require_the_complete_marking_revision() {
     assert_eq!(historical["email"], [CONTACT]);
 }
 
+fn assert_classified_rows(
+    rows: &[norn_cell::read::ClassifiedRecord<'_>],
+    records: &[&norn_cell::read::ObjectRecord],
+    expected: &[Option<BTreeMap<String, Vec<String>>>],
+) {
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.markings.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for (row, record) in rows.iter().zip(records) {
+        assert!(std::ptr::eq(row.record, *record));
+        assert!(!row.held);
+    }
+}
+
 #[test]
 fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     let dir = tempfile::tempdir().expect("dir");
@@ -784,14 +801,15 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     let check = |records: &[&norn_cell::read::ObjectRecord], expected: Vec<_>| {
         let read = || {
             reader
-                .effective_markings_batch(MAIN_WORLD, records)
+                .classified_records(MAIN_WORLD, records)
                 .expect("batch")
         };
-        assert_eq!(read(), expected);
+        let rows = read();
+        assert_classified_rows(&rows, records, &expected);
         let (fallback_rows, fallbacks) =
             norn_cell::test_door::with_batch_budgets(forced_fallback, read);
         assert!(fallbacks.budget_point_reads > 0);
-        assert_eq!(fallback_rows, expected);
+        assert_classified_rows(&fallback_rows, records, &expected);
     };
     let allowed = Some(BTreeMap::from([(
         "email".to_owned(),

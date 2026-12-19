@@ -12,8 +12,8 @@ PROVIDERS = [
         "assumption": "the slots and count describe this object and revision",
         "claim": "Target claim remains open. Prove marking classification matches the requested object revision.",
         "producers": [
-            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "effective_markings_batch"},
-            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observations_quarantined_batch"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "classified_records"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observation_is_quarantined_with_fields"},
         ],
         "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
         "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
@@ -31,7 +31,7 @@ PROVIDERS = [
             {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "issue_authority"},
             {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "disclosed_batch"},
             {"domain": "authority", "path": "crates/norn-api/src/privacy/row_visibility.rs", "symbol": "decide"},
-            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observations_quarantined_batch"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "observation_is_quarantined_with_fields"},
         ],
         "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
         "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
@@ -69,8 +69,8 @@ PROVIDERS = [
 
 REQUIRED_PRODUCERS = {
     "GRID-CLASSIFICATION-REVISION": {
-        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "effective_markings_batch"),
-        ("durable", "crates/norn-cell/src/observation_quality.rs", "observations_quarantined_batch"),
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "classified_records"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "observation_is_quarantined_with_fields"),
     },
     "GRID-CURRENT-AUTHORITY": {
         ("authority", "crates/norn-api/src/object_routes.rs", "permitted"),
@@ -78,7 +78,7 @@ REQUIRED_PRODUCERS = {
         ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "issue_authority"),
         ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "disclosed_batch"),
         ("authority", "crates/norn-api/src/privacy/row_visibility.rs", "decide"),
-        ("durable", "crates/norn-cell/src/observation_quality.rs", "observations_quarantined_batch"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "observation_is_quarantined_with_fields"),
     },
     "SEARCH-CURRENT-DISCLOSURE": {
         ("authority", "crates/norn-cell-rivet/src/access.rs", "read_projection"),

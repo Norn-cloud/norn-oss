@@ -21,7 +21,7 @@ use crate::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page,
         },
-        row_visibility::{Disclosure, Grant, compose, disclose_reversed_rows, grant},
+        row_visibility::{Disclosure, Grant, compose, disclose_matching_rows, grant},
     },
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -362,16 +362,10 @@ pub(crate) fn permitted<E: SqlEngine>(
     })
 }
 
-pub(crate) struct RowIdentity {
-    pub(crate) object_type: String,
-    pub(crate) id: String,
-    pub(crate) scope: String,
-}
+pub(crate) use privacy::row_visibility::RowIdentity;
 
-pub(crate) struct RowValues {
-    pub(crate) version: u64,
-    pub(crate) values: BTreeMap<String, norn_ir::RuntimeValue>,
-}
+pub(crate) type RowValues =
+    privacy::row_visibility::RowValues<BTreeMap<String, norn_ir::RuntimeValue>>;
 
 impl RowIdentity {
     pub(crate) fn with_values(self, data: RowValues) -> ObjectRecord {
@@ -401,49 +395,29 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
         let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
-        let held = reader
-            .observations_quarantined_batch(MAIN_WORLD, &records)
+        let classified = reader
+            .classified_records(MAIN_WORLD, &records)
             .map_err(Refusal::host)?;
         let catalog = host.marking_catalog(reader)?;
-        let markings = reader
-            .effective_markings_batch(MAIN_WORLD, &records)
-            .map_err(Refusal::host)?;
-        let disclosed = disclosed_batch(host, store, actor, &catalog, &records);
-        if [held.len(), markings.len(), disclosed.len()]
+        let evidence = disclosed_batch(host, store, actor, &catalog, classified);
+        let pending = seen
             .into_iter()
-            .any(|n| n != seen.len())
-        {
-            return Err(Refusal::host(norn_cell::CellError::OutOfRange(
-                "grid metadata batch",
-            )));
-        }
-        let candidates = seen
-            .into_iter()
-            .rev()
-            .zip(held.into_iter().rev())
-            .zip(markings.into_iter().rev())
-            .zip(disclosed.into_iter().rev())
-            .map(|((((values, row), held), marks), occurrence)| {
-                let norn_cell::ObjectRecord {
-                    object_type,
-                    id,
-                    scope,
-                    version,
-                    values: row_values,
-                } = row;
+            .map(|(values, row)| {
                 let identity = RowIdentity {
-                    object_type,
-                    id,
-                    scope,
+                    object_type: row.object_type,
+                    id: row.id,
+                    scope: row.scope,
                 };
-                let row_values = RowValues {
-                    version,
-                    values: row_values,
+                let payload = RowValues {
+                    version: row.version,
+                    values: row.values,
                 };
-                (grant(occurrence, values), held, identity, row_values, marks)
+                (values, identity, payload)
             })
             .collect();
-        let rows = disclose_reversed_rows(candidates);
+        let rows = disclose_matching_rows(pending, evidence).ok_or_else(|| {
+            Refusal::host(norn_cell::CellError::OutOfRange("grid metadata batch"))
+        })?;
         Ok(RowDisclosures { rows, catalog })
     })
 }

@@ -43,7 +43,7 @@ pub(crate) fn effective_fields(model: &crate::Model, fields: &EvidenceFields) ->
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn observation_fields(&self) -> Result<Arc<EvidenceFields>, CellError> {
+    pub(crate) fn observation_fields(&self) -> Result<Arc<EvidenceFields>, CellError> {
         let Some(identity) = self.active_definitions_identity()? else {
             return Ok(Arc::default());
         };
@@ -69,6 +69,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(fields)
     }
 
+    pub(crate) fn observation_is_quarantined_with_fields(
+        &self,
+        fields: &EvidenceFields,
+        row: &ObjectRecord,
+    ) -> bool {
+        fields.keys().any(|ty| {
+            ty.as_str() == row.object_type || self.model.is_a(&row.object_type, ty.as_str())
+        })
+    }
+
     pub fn observation_is_quarantined(
         &self,
         world: &str,
@@ -92,11 +102,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let fields = self.observation_fields()?;
         Ok(rows
             .iter()
-            .map(|row| {
-                fields.keys().any(|ty| {
-                    ty.as_str() == row.object_type || self.model.is_a(&row.object_type, ty.as_str())
-                })
-            })
+            .map(|row| self.observation_is_quarantined_with_fields(&fields, row))
             .collect())
     }
 }

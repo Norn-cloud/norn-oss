@@ -44,26 +44,40 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
     store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    checks: &[&norn_cell::ObjectRecord],
-) -> Vec<bool> {
-    if catalog.is_empty() || checks.is_empty() {
-        return vec![true; checks.len()];
-    }
+    checks: Vec<norn_cell::read::ClassifiedRecord<'_>>,
+) -> Vec<super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>> {
     let scope_key = host.scope().key();
-    let authority = issue_authority(
-        store,
-        &scope_key,
-        actor,
-        DisclosureRole::Read,
-        actor_clearance(host, actor, catalog),
-    );
-    let governed = store.caller_store().read(&authority);
+    let authority = (!catalog.is_empty() && !checks.is_empty()).then(|| {
+        issue_authority(
+            store,
+            &scope_key,
+            actor,
+            DisclosureRole::Read,
+            actor_clearance(host, actor, catalog),
+        )
+    });
+    let governed = authority
+        .as_ref()
+        .map(|grants| store.caller_store().read(grants));
     checks
-        .iter()
-        .map(|row| {
-            governed
-                .may_count(&row.object_type, &row.id, row.version)
-                .unwrap_or(false)
+        .into_iter()
+        .map(|check| {
+            let record = check.record;
+            let occurrence = record.scope == scope_key
+                && check.markings.is_some()
+                && governed.as_ref().is_none_or(|view| {
+                    view.may_count(&record.object_type, &record.id, record.version)
+                        .unwrap_or(false)
+                });
+            super::row_visibility::RowEvidence {
+                object_type: record.object_type.clone(),
+                id: record.id.clone(),
+                scope: record.scope.clone(),
+                version: record.version,
+                held: check.held,
+                occurrence,
+                markings: check.markings,
+            }
         })
         .collect()
 }

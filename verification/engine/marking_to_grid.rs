@@ -47,23 +47,29 @@ verus! {
         if !same_live_record(binding.requested, binding.live, binding.scope, binding.stored_scope) {
             return false;
         }
-        let mut snapshot = match Snapshot::bind_snapshot(binding.requested, binding.fact, binding.marked, count) {
+        let snapshot = match Snapshot::bind_snapshot(binding.requested, binding.fact, binding.marked, count) {
             None => return false,
             Some(s) => s,
         };
-        let requested = binding.requested.version;
+        consume_slots(snapshot, slots)
+    }
+
+    #[verifier::verify]
+    fn consume_slots(initial: Snapshot, slots: &[(i64, bool)]) -> (ok: bool)
+        ensures ok == complete_read(initial.revision(), initial.slots_left(), slots@),
+    {
+        let ghost requested = initial.revision();
+        let ghost count = initial.slots_left();
+        let mut snapshot = initial;
         let mut i: usize = 0;
         assert(slots@.subrange(0, slots@.len() as int) =~= slots@);
         while i < slots.len()
             invariant
                 i <= slots.len(),
-                requested == binding.requested.version,
-                exact_fact(binding.requested, binding.fact),
-                exact_fact(binding.requested, binding.marked),
-                exact_fact(binding.requested, binding.live),
-                binding.scope@ == binding.stored_scope@,
+                requested == initial.revision(),
+                count == initial.slots_left(),
                 snapshot.revision() == requested,
-                complete_read(requested, count as int, slots@) ==
+                complete_read(requested, count, slots@) ==
                     complete_read(requested, snapshot.slots_left(),
                         slots@.subrange(i as int, slots@.len() as int)),
             decreases slots.len() - i,

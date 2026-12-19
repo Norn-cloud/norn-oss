@@ -27,7 +27,7 @@ fn same_item(file: &syn::File, expected: &str, name: &str) -> bool {
 fn row_identity(file: &syn::File) -> bool {
     same_item(
         file,
-        "pub(crate) struct RowIdentity { pub(crate) object_type: String, pub(crate) id: String, pub(crate) scope: String, }",
+        "#[cfg_attr(verus_keep_ghost, verus_verify)] pub(crate) struct RowIdentity { pub(crate) object_type: String, pub(crate) id: String, pub(crate) scope: String, }",
         "RowIdentity",
     )
 }
@@ -35,7 +35,7 @@ fn row_identity(file: &syn::File) -> bool {
 fn row_values(file: &syn::File) -> bool {
     same_item(
         file,
-        "pub(crate) struct RowValues { pub(crate) version: u64, pub(crate) values: BTreeMap<String, norn_ir::RuntimeValue>, }",
+        "#[cfg_attr(verus_keep_ghost, verus_verify)] pub(crate) struct RowValues<V> { pub(crate) version: u64, pub(crate) values: V, }",
         "RowValues",
     )
 }
@@ -49,7 +49,13 @@ fn observed_alias(file: &syn::File) -> bool {
 }
 
 fn disclosure_collector(file: &syn::File) -> bool {
-    body(file, "disclose_reversed_rows").is_some()
+    [
+        "disclose_reversed_rows",
+        "disclose_matching_rows",
+        "bind_row",
+    ]
+    .into_iter()
+    .all(|name| body(file, name).is_some())
 }
 
 fn with_values(file: &syn::File) -> bool {
@@ -86,52 +92,75 @@ fn held_rows(file: &syn::File) -> bool {
         r#"{
         locked_store(host, access, start, |store, reader| {
             let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
-            let held = reader
-                .observations_quarantined_batch(MAIN_WORLD, &records)
+            let classified = reader
+                .classified_records(MAIN_WORLD, &records)
                 .map_err(Refusal::host)?;
             let catalog = host.marking_catalog(reader)?;
-            let markings = reader
-                .effective_markings_batch(MAIN_WORLD, &records)
-                .map_err(Refusal::host)?;
-            let disclosed = disclosed_batch(host, store, actor, &catalog, &records);
-            if [held.len(), markings.len(), disclosed.len()]
+            let evidence = disclosed_batch(host, store, actor, &catalog, classified);
+            let pending = seen
                 .into_iter()
-                .any(|n| n != seen.len())
-            {
-                return Err(Refusal::host(norn_cell::CellError::OutOfRange(
-                    "grid metadata batch",
-                )));
-            }
-            let candidates = seen
-                .into_iter()
-                .rev()
-                .zip(held.into_iter().rev())
-                .zip(markings.into_iter().rev())
-                .zip(disclosed.into_iter().rev())
-                .map(|((((values, row), held), marks), occurrence)| {
-                    let norn_cell::ObjectRecord {
-                        object_type,
-                        id,
-                        scope,
-                        version,
-                        values: row_values,
-                    } = row;
+                .map(|(values, row)| {
                     let identity = RowIdentity {
-                        object_type,
-                        id,
-                        scope,
+                        object_type: row.object_type,
+                        id: row.id,
+                        scope: row.scope,
                     };
-                    let row_values = RowValues {
-                        version,
-                        values: row_values,
+                    let payload = RowValues {
+                        version: row.version,
+                        values: row.values,
                     };
-                    (grant(occurrence, values), held, identity, row_values, marks)
+                    (values, identity, payload)
                 })
                 .collect();
-            let rows = disclose_reversed_rows(candidates);
+            let rows = disclose_matching_rows(pending, evidence).ok_or_else(|| {
+                Refusal::host(norn_cell::CellError::OutOfRange("grid metadata batch"))
+            })?;
             Ok(RowDisclosures { rows, catalog })
         })
     }"#,
+    )
+}
+
+fn keyed_occurrences(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "disclosed_batch",
+        r"{
+        let scope_key = host.scope().key();
+        let authority = (!catalog.is_empty() && !checks.is_empty()).then(|| {
+            issue_authority(
+                store,
+                &scope_key,
+                actor,
+                DisclosureRole::Read,
+                actor_clearance(host, actor, catalog),
+            )
+        });
+        let governed = authority
+            .as_ref()
+            .map(|grants| store.caller_store().read(grants));
+        checks
+            .into_iter()
+            .map(|check| {
+                let record = check.record;
+                let occurrence = record.scope == scope_key
+                    && check.markings.is_some()
+                    && governed.as_ref().is_none_or(|view| {
+                        view.may_count(&record.object_type, &record.id, record.version)
+                            .unwrap_or(false)
+                    });
+                super::row_visibility::RowEvidence {
+                    object_type: record.object_type.clone(),
+                    id: record.id.clone(),
+                    scope: record.scope.clone(),
+                    version: record.version,
+                    held: check.held,
+                    occurrence,
+                    markings: check.markings,
+                }
+            })
+            .collect()
+    }",
     )
 }
 
@@ -257,12 +286,19 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "each returned row must intersect row and source population and value grants",
         );
     }
-    if !row_identity(&routes)
-        || !row_values(&routes)
+    let collector = parse(root, "crates/norn-api/src/privacy/row_visibility.rs")?;
+    if !row_identity(&collector)
+        || !row_values(&collector)
+        || !same_item(
+            &routes,
+            "pub(crate) type RowValues = privacy::row_visibility::RowValues<BTreeMap<String, norn_ir::RuntimeValue>>;",
+            "RowValues",
+        )
         || !observed_alias(&routes)
-        || !disclosure_collector(&parse(
+        || !disclosure_collector(&collector)
+        || !keyed_occurrences(&parse(
             root,
-            "crates/norn-api/src/privacy/row_visibility.rs",
+            "crates/norn-api/src/privacy/cell_disclosure.rs",
         )?)
         || !with_values(&routes)
         || !held_rows(&routes)
@@ -353,55 +389,59 @@ mod tests {
     fn typed_handoff_binds_the_actual_batch_and_result() {
         let source = include_str!("../../../../../../crates/norn-api/src/object_routes.rs");
         let routes = parsed(source);
-        assert!(row_identity(&routes));
-        assert!(row_values(&routes));
         assert!(observed_alias(&routes));
         assert!(with_values(&routes));
         assert!(held_rows(&routes));
-        let collector = parsed(include_str!(
-            "../../../../../../crates/norn-api/src/privacy/row_visibility.rs"
-        ));
+        let core = include_str!("../../../../../../crates/norn-api/src/privacy/row_visibility.rs");
+        let collector = parsed(core);
+        assert!(row_identity(&collector));
+        assert!(row_values(&collector));
         assert!(disclosure_collector(&collector));
         for (old, new) in [
-            ("grant(occurrence, values)", "grant(values, occurrence)"),
             (
-                "let row_values = RowValues {",
-                "let row_values = OtherValues {",
+                "classified_records(MAIN_WORLD, &records)",
+                "classified_records(MAIN_WORLD, &other)",
             ),
+            ("actor, &catalog, classified", "other, &catalog, classified"),
+            ("id: row.id,", "id: alternate.id,"),
+            ("scope: row.scope,", "scope: alternate.scope,"),
+            ("version: row.version,", "version: alternate.version,"),
+            ("values: row.values,", "values: alternate.values,"),
+            ("(values, identity, payload)", "(true, identity, payload)"),
             (
-                ".zip(disclosed.into_iter().rev())",
-                ".zip(markings.into_iter().rev())",
-            ),
-            (
-                ".zip(held.into_iter().rev())",
-                ".zip(markings.into_iter().rev())",
-            ),
-            (".zip(markings.into_iter().rev())", ".zip(markings)"),
-            (
-                "let rows = disclose_reversed_rows(candidates);",
-                "let rows = candidates;",
-            ),
-            (
-                "(grant(occurrence, values), held, identity, row_values, marks)",
-                "(grant(occurrence, values), held, row_values, identity, marks)",
-            ),
-            (
-                "if [held.len(), markings.len(), disclosed.len()]",
-                "if [held.len(), markings.len()]",
+                "disclose_matching_rows(pending, evidence)",
+                "disclose_matching_rows(pending, prior)",
             ),
             (
                 "Ok(RowDisclosures { rows, catalog })",
                 "Ok(RowDisclosures { rows: Vec::new(), catalog })",
             ),
         ] {
-            assert!(!held_rows(&parsed(&source.replace(old, new))), "{old}");
+            let mutant = source.replace(old, new);
+            assert_ne!(source, mutant, "{old}");
+            assert!(!held_rows(&parsed(&mutant)), "{old}");
+        }
+        let occurrence =
+            include_str!("../../../../../../crates/norn-api/src/privacy/cell_disclosure.rs");
+        assert!(super::keyed_occurrences(&parsed(occurrence)));
+        for (old, new) in [
+            ("record.scope == scope_key", "true"),
+            ("!catalog.is_empty()", "false"),
+            ("&record.id, record.version", "&other.id, other.version"),
+            ("unwrap_or(false)", "unwrap_or(true)"),
+            ("held: check.held", "held: false"),
+            ("markings: check.markings", "markings: other.markings"),
+        ] {
+            let mutant = occurrence.replace(old, new);
+            assert_ne!(occurrence, mutant, "{old}");
+            assert!(!super::keyed_occurrences(&parsed(&mutant)), "{old}");
         }
         assert!(!disclosure_collector(&parsed("fn disclose_rows() {}")));
         assert!(!row_identity(&parsed(
-            &source.replace("pub(crate) id: String", "id: String")
+            &core.replace("pub(crate) id: String", "id: String")
         )));
         assert!(!row_values(&parsed(
-            &source.replace("version: u64", "version: u32")
+            &core.replace("version: u64", "version: u32")
         )));
         assert!(!observed_alias(&parsed(
             &source.replace("Disclosure<RowIdentity", "Disclosure<RowValues")

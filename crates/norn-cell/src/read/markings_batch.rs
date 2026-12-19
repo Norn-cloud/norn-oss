@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::ClassifiedRecord;
 use super::objects::{
     EffectiveMarkings, HEADER_COLUMNS, ObjectRecord, SLOT_COLUMNS, evidence_key, marking_header,
 };
@@ -21,18 +22,48 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         records: &[&ObjectRecord],
     ) -> Result<Vec<Option<EffectiveMarkings>>, CellError> {
+        Ok(self
+            .classified_records(world, records)?
+            .into_iter()
+            .map(|row| row.markings)
+            .collect())
+    }
+
+    pub fn classified_records<'r>(
+        &self,
+        world: &str,
+        records: &[&'r ObjectRecord],
+    ) -> Result<Vec<ClassifiedRecord<'r>>, CellError> {
         self.conn.read_snapshot(|| {
+            self.check_live()?;
+            if records.is_empty() {
+                return Ok(Vec::new());
+            }
+            let fields = self.observation_fields()?;
             if world != crate::MAIN_WORLD {
                 return records
                     .iter()
-                    .map(|row| self.effective_markings_for_record(world, row))
+                    .map(|row| self.classify_record(world, row, &fields))
                     .collect();
             }
             read_batched(
                 records,
-                &mut |chunk| self.current_marking_chunk(chunk),
-                &mut |row| self.effective_markings_for_record(world, row),
+                &mut |chunk| self.current_marking_chunk(chunk, &fields),
+                &mut |row| self.classify_record(world, row, &fields),
             )
+        })
+    }
+
+    fn classify_record<'r>(
+        &self,
+        world: &str,
+        record: &'r ObjectRecord,
+        fields: &crate::observation_quality::EvidenceFields,
+    ) -> Result<ClassifiedRecord<'r>, CellError> {
+        Ok(ClassifiedRecord {
+            record,
+            held: self.observation_is_quarantined_with_fields(fields, record),
+            markings: self.effective_markings_for_record(world, record)?,
         })
     }
 
@@ -59,10 +90,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.effective_markings(world, &record.object_type, &record.id, None)
     }
 
-    fn current_marking_chunk(
+    fn current_marking_chunk<'r>(
         &self,
-        records: &[&ObjectRecord],
-    ) -> Result<Option<Vec<Option<EffectiveMarkings>>>, CellError> {
+        records: &[&'r ObjectRecord],
+        fields: &crate::observation_quality::EvidenceFields,
+    ) -> Result<Option<Vec<ClassifiedRecord<'r>>>, CellError> {
         let keys = records
             .iter()
             .map(|row| Ok((self.root_type(&row.object_type)?, &row.object_type, &row.id)))
@@ -91,7 +123,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
         answered_prefix(grouped, records.len())?
             .into_iter()
             .zip(records)
-            .map(|(rows, record)| self.decode_current_marking_group(record, rows))
+            .map(|(rows, record)| {
+                Ok(ClassifiedRecord {
+                    record,
+                    held: self.observation_is_quarantined_with_fields(fields, record),
+                    markings: self.decode_current_marking_group(record, rows)?,
+                })
+            })
             .collect::<Result<Vec<_>, CellError>>()
             .map(Some)
     }

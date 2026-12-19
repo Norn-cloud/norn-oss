@@ -32,8 +32,61 @@ pub(crate) enum Disclosure<I, V, M> {
 
 pub(crate) type Candidate<I, V, M> = (Grant, bool, I, V, Option<M>);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RowIdentity {
+    pub(crate) object_type: String,
+    pub(crate) id: String,
+    pub(crate) scope: String,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RowValues<V> {
+    pub(crate) version: u64,
+    pub(crate) values: V,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RowEvidence<M> {
+    pub(crate) object_type: String,
+    pub(crate) id: String,
+    pub(crate) scope: String,
+    pub(crate) version: u64,
+    pub(crate) held: bool,
+    pub(crate) occurrence: bool,
+    pub(crate) markings: Option<M>,
+}
+
+pub(crate) type PendingRow<V> = (bool, RowIdentity, RowValues<V>);
+pub(crate) type BoundRow<V, M> = Candidate<RowIdentity, RowValues<V>, M>;
+pub(crate) type PublicRow<V, M> = Disclosure<RowIdentity, RowValues<V>, M>;
+
+#[cfg(test)]
+mod tests;
+
 #[cfg(verus_keep_ghost)]
 verus! {
+
+    pub(crate) closed spec fn matching_row<V, M>(row: PendingRow<V>, facts: RowEvidence<M>) -> bool {
+        row.2.version > 0 && row.2.version == facts.version
+            && row.1.object_type@ == facts.object_type@
+            && row.1.id@ == facts.id@
+            && row.1.scope@ == facts.scope@
+    }
+
+    pub(crate) closed spec fn bound_row<V, M>(row: PendingRow<V>, facts: RowEvidence<M>) -> BoundRow<V, M> {
+        (authority(facts.occurrence, row.0), facts.held, row.1, row.2, facts.markings)
+    }
+
+    pub(crate) closed spec fn aligned<V, M>(rows: Seq<PendingRow<V>>, evidence: Seq<RowEvidence<M>>) -> bool {
+        rows.len() == evidence.len()
+            && forall |i: int| 0 <= i < rows.len() ==> #[trigger] matching_row(rows[i], evidence[i])
+    }
+
+    pub(crate) closed spec fn joined<V, M>(
+        rows: Seq<PendingRow<V>>, evidence: Seq<RowEvidence<M>>,
+    ) -> Seq<BoundRow<V, M>> {
+        Seq::new(rows.len(), |i: int| bound_row(rows[i], evidence[i]))
+    }
 
     pub(crate) closed spec fn released<I, V, M>(
         access: Grant, held: bool, identity: I, value: V, markings: Option<M>,
@@ -171,6 +224,123 @@ verus! {
             }
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Some) == matching_row((values, identity, payload), evidence),
+    result matches Some(row) ==> row == bound_row((values, identity, payload), evidence),
+))]
+pub(crate) fn bind_row<V, M>(
+    values: bool,
+    identity: RowIdentity,
+    payload: RowValues<V>,
+    evidence: RowEvidence<M>,
+) -> Option<BoundRow<V, M>> {
+    if payload.version > 0
+        && payload.version == evidence.version
+        && identity.object_type == evidence.object_type
+        && identity.id == evidence.id
+        && identity.scope == evidence.scope
+    {
+        Some((
+            grant(evidence.occurrence, values),
+            evidence.held,
+            identity,
+            payload,
+            evidence.markings,
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Some) == aligned(rows@, evidence@),
+    result matches Some(output) ==> output@ == public_rows(joined(rows@, evidence@)),
+))]
+pub(crate) fn disclose_matching_rows<V, M>(
+    mut rows: Vec<PendingRow<V>>,
+    mut evidence: Vec<RowEvidence<M>>,
+) -> Option<Vec<PublicRow<V, M>>> {
+    if rows.len() != evidence.len() {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost originals = rows@;
+        let ghost facts = evidence@;
+    }
+    let mut prepared: Vec<BoundRow<V, M>> = Vec::with_capacity(rows.len());
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            rows@.len() == evidence@.len(),
+            facts.len() == originals.len(),
+            rows@.len() + prepared@.len() == originals.len(),
+            forall |i: int| 0 <= i < rows@.len() ==> #[trigger] rows@[i] == originals[i],
+            forall |i: int| 0 <= i < evidence@.len() ==> #[trigger] evidence@[i] == facts[i],
+            forall |i: int| 0 <= i < prepared@.len() ==>
+                matching_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i])
+                    && #[trigger] prepared@[i] == bound_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i]),
+        decreases rows.len(),
+    ))]
+    while !rows.is_empty() {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost previous = rows@;
+            let ghost prior_evidence = evidence@;
+            let ghost suffix = prepared@;
+        }
+        let (values, identity, payload) = rows.pop()?;
+        let item = evidence.pop()?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let i = rows@.len() as int;
+            assert(previous[i] == originals[i]);
+            assert(prior_evidence[i] == facts[i]);
+            assert(originals[i] == (values, identity, payload));
+            assert(facts[i] == item);
+        }
+        let Some(row) = bind_row(values, identity, payload, item) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let i = rows@.len() as int;
+                assert(!matching_row(originals[i], facts[i]));
+                assert(!aligned(originals, facts));
+            }
+            return None;
+        };
+        prepared.push(row);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |i: int| 0 <= i < prepared@.len() implies
+                matching_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i])
+                    && #[trigger] prepared@[i] == bound_row(originals[originals.len() - 1 - i], facts[originals.len() - 1 - i]) by {
+                if i < suffix.len() {
+                    assert(prepared@[i] == suffix[i]);
+                } else {
+                    assert(originals.len() - 1 - i == rows@.len());
+                    assert(prepared@[i] == row);
+                }
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall |i: int| 0 <= i < originals.len() implies
+            #[trigger] matching_row(originals[i], facts[i]) by {
+            let j = originals.len() - 1 - i;
+            assert(prepared@[j] == bound_row(originals[i], facts[i]));
+        }
+        assert(aligned(originals, facts));
+        assert(prepared@.reverse() =~= joined(originals, facts)) by {
+            assert forall |i: int| 0 <= i < originals.len() implies
+                #[trigger] prepared@.reverse()[i] == joined(originals, facts)[i] by {
+                let j = originals.len() - 1 - i;
+                assert(prepared@[j] == bound_row(originals[i], facts[i]));
+            }
+        }
+    }
+    Some(disclose_reversed_rows(prepared))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures result@ == public_rows(rows@.reverse())))]

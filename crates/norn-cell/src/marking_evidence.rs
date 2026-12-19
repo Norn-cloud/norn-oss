@@ -22,7 +22,7 @@ pub(crate) struct Snapshot {
 verus! {
     pub(crate) type Slot = (i64, bool);
 
-    pub(crate) open spec fn exact_fact(requested: EvidenceKey, stored: EvidenceKey) -> bool {
+    pub(crate) closed spec fn exact_fact(requested: EvidenceKey, stored: EvidenceKey) -> bool {
         requested.version > 0 && requested.version == stored.version
             && requested.world@ == stored.world@ && requested.object_type@ == stored.object_type@
             && requested.id@ == stored.id@

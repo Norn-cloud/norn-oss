@@ -1,8 +1,10 @@
 {
   "crates/norn-api/src/privacy/row_visibility.rs": {
+    "bind_row": "result => ensures\n    (result is Some) == matching_row((values, identity, payload), evidence),\n    result matches Some(row) ==> row == bound_row((values, identity, payload), evidence),",
     "compose": "r => ensures\n    r == composed_authority(row, source),",
     "decide": "r => ensures\n    permits(access, evidence, held, r),",
     "disclose": "r => ensures\n    r == released(access, held, identity, value, markings),",
+    "disclose_matching_rows": "result => ensures\n    (result is Some) == aligned(rows@, evidence@),\n    result matches Some(output) ==> output@ == public_rows(joined(rows@, evidence@)),",
     "disclose_reversed_rows": "result => ensures result@ == public_rows(rows@.reverse())",
     "grant": "r => ensures\n    r == authority(occurrence, values),",
     "proof:authorized_rows_are_available": "proof fn authorized_rows_are_available(outcome: Presentation)\n        requires permits(authority(true, true), true, false, outcome),\n        ensures outcome == Presentation::Project,",
