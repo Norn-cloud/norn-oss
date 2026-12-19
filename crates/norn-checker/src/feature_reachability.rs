@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::declared_lifecycles;
 
+#[path = "feature_reachability/rank_core.rs"]
+mod rank_core;
+
 type LifecycleNode<'a> = (&'a str, bool);
 type LifecycleParent<'a> = Option<(LifecycleNode<'a>, &'a str)>;
 type TransitionAdjacency<'a> = BTreeMap<&'a str, Vec<&'a norn_ir::Transition>>;
@@ -295,7 +298,7 @@ fn validate_lifecycle_certificate(
         return Err("positive-length reachable set contains an undeclared state".to_owned());
     }
     let positive_rank = rank_map(topology.get("positiveRank"))?;
-    validate_positive_ranks(&positive_rank, &positive, &initial, &adjacency)?;
+    validate_positive_ranks(&positive_rank, &positive, &initial, &states, &adjacency)?;
     let unreachable = string_set(topology.get("unreachableStates"))?;
     let reached: BTreeSet<&str> = initial.union(&positive).copied().collect();
     if unreachable != states.difference(&reached).copied().collect() {
@@ -322,7 +325,7 @@ fn validate_lifecycle_certificate(
             }
         }
         "unreachable_in_declared_graph" => {
-            validate_negative_path(path, &positive, &initial, &terminal, &adjacency)?;
+            validate_negative_path(path, &positive, &terminal)?;
         }
         _ => return Err("unknown lifecycle reachability status".to_owned()),
     }
@@ -425,27 +428,13 @@ fn validate_positive_path(
 fn validate_negative_path(
     path: &[Value],
     positive: &BTreeSet<&str>,
-    initial: &BTreeSet<&str>,
     terminal: &BTreeSet<&str>,
-    outgoing: &TransitionAdjacency<'_>,
 ) -> Result<(), String> {
     if !path.is_empty() {
         return Err("negative lifecycle certificate must not carry a positive path".to_owned());
     }
     if positive.iter().any(|state| terminal.contains(state)) {
         return Err("negative lifecycle reachable set contains a terminal state".to_owned());
-    }
-    for source in initial.iter().chain(positive.iter()) {
-        if outgoing
-            .get(source)
-            .into_iter()
-            .flatten()
-            .any(|edge| !positive.contains(edge.to.as_str()))
-        {
-            return Err(
-                "negative lifecycle set is not closed under declared transitions".to_owned(),
-            );
-        }
     }
     Ok(())
 }
@@ -470,11 +459,60 @@ fn validate_positive_ranks(
     ranks: &BTreeMap<&str, usize>,
     positive: &BTreeSet<&str>,
     initial: &BTreeSet<&str>,
+    states: &BTreeSet<&str>,
     outgoing: &TransitionAdjacency<'_>,
 ) -> Result<(), String> {
     if ranks.keys().copied().collect::<BTreeSet<_>>() != *positive {
         return Err("positive lifecycle ranks must cover exactly the reachable set".to_owned());
     }
+    let indices: BTreeMap<&str, usize> = states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| (*state, index))
+        .collect();
+    let mut incoming = vec![Vec::<Option<usize>>::new(); states.len()];
+    for (source, edges) in outgoing {
+        if !states.contains(source) {
+            return Err("lifecycle graph source is undeclared".to_owned());
+        }
+        let source_rank = if initial.contains(source) {
+            Some(0)
+        } else {
+            ranks.get(source).copied()
+        };
+        for edge in edges {
+            let target_index = *indices
+                .get(edge.to.as_str())
+                .ok_or_else(|| "lifecycle graph target is undeclared".to_owned())?;
+            incoming
+                .get_mut(target_index)
+                .ok_or_else(|| "lifecycle graph target is undeclared".to_owned())?
+                .push(source_rank);
+        }
+    }
+    let targets: Vec<rank_core::TargetRank> = states
+        .iter()
+        .zip(incoming)
+        .map(|(state, predecessors)| rank_core::TargetRank {
+            rank: ranks.get(state).copied(),
+            predecessors,
+        })
+        .collect();
+    if rank_core::validate_targets(&targets) {
+        return Ok(());
+    }
+    match validate_positive_ranks_diagnostic(ranks, positive, initial, outgoing) {
+        Err(error) => Err(error),
+        Ok(()) => Err("positive lifecycle rank proof check failed".to_owned()),
+    }
+}
+
+fn validate_positive_ranks_diagnostic(
+    ranks: &BTreeMap<&str, usize>,
+    positive: &BTreeSet<&str>,
+    initial: &BTreeSet<&str>,
+    outgoing: &TransitionAdjacency<'_>,
+) -> Result<(), String> {
     let mut predecessors = BTreeSet::new();
     for (source, source_rank) in initial
         .iter()

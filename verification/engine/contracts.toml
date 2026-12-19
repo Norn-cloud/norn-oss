@@ -43,8 +43,8 @@ gap = "Correspondence from the typed source subset and imported packs to admitte
 [layers.checker]
 requires = ["source"]
 laws = ["admission-soundness", "certificate-checking", "totality", "coverage", "influence-and-dependency-soundness"]
-sources = ["crates/norn-checker/src/artifact_set.rs", "crates/norn-checker/src/obligations/evidence.rs", "crates/norn-checker/src/law_honesty.rs", "crates/norn-cert/src/farkas.rs", "crates/norn-match/src/lib.rs"]
-units = ["crates/norn-cert/src/cert_core.rs", "crates/norn-checker/src/obligations/frame_core.rs", "crates/norn-checker/src/obligations/translation_text_core.rs"]
+sources = ["crates/norn-checker/src/artifact_set.rs", "crates/norn-checker/src/feature_reachability.rs", "crates/norn-checker/src/obligations/evidence.rs", "crates/norn-checker/src/law_honesty.rs", "crates/norn-cert/src/farkas.rs", "crates/norn-match/src/lib.rs"]
+units = ["crates/norn-cert/src/cert_core.rs", "crates/norn-checker/src/feature_reachability/rank_core.rs", "crates/norn-checker/src/obligations/frame_core.rs", "crates/norn-checker/src/obligations/translation_text_core.rs"]
 gap = "Admission and certificate completeness beyond checked fragments"
 
 [layers.execution]

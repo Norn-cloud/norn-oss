@@ -12,6 +12,7 @@ POLICY = ROOT / "crates/norn-checker/src/proof_policy.json"
 FLAGS = ["--crate-type=lib", "--edition=2024", "--no-cheating", "--num-threads", "1",
          "-Zcrate-attr=verus::untrusted"]
 CHECKER = "crates/norn-cert/src/cert_core.rs"
+RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
@@ -24,15 +25,15 @@ HANDOFF_FAULTS = {
     "drop-slot-evidence": ("let evidence = read_all(requested, stored, count, slots);", "let evidence = true;"),
     "project-after-revocation": ("grant(occurrence, values)", "grant(occurrence, true)"),
     "skip-disclosure": ("grant(occurrence, values)", "grant(true, values)"),
-    "skip-source-population": ("compose(row_population, row_values, source_population, source_values)",
-                               "compose(row_population, row_values, true, source_values)"),
-    "skip-source-values": ("compose(row_population, row_values, source_population, source_values)",
-                           "compose(row_population, row_values, source_population, true)"),
+    "skip-source-population": ("grant(source_population, source_values)", "grant(true, source_values)"),
+    "skip-source-values": ("grant(source_population, source_values)", "grant(source_population, true)"),
 }
 
 CONTROLS = [
     ("accept-wrong-certificate", "admission-soundness", CHECKER, "admit",
      "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
+    ("accept-unrooted-rank", "feature-completeness", RANK, "validate_target",
+     "Some(rank) => rank > 0 && has_predecessor", "Some(rank) => rank > 0"),
     ("consume-twice", "execution-refinement", CLAIMS, "decide",
      "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
      "KeyState::Consumed) => {\n            Ok(version)"),
@@ -43,9 +44,9 @@ CONTROLS = [
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
     ("ignore-source-population", "information-flow", VISIBILITY, "compose",
-     "if !row_population || !source_population {", "if !row_population {"),
+     "if matches!(row, Grant::Hidden) || matches!(source, Grant::Hidden) {", "if matches!(row, Grant::Hidden) {"),
     ("ignore-source-values", "information-flow", VISIBILITY, "compose",
-     "else if row_values && source_values {", "else if row_values {"),
+     "else if matches!(row, Grant::Values) && matches!(source, Grant::Values) {", "else if matches!(row, Grant::Values) {"),
     ("ignore-missing-markings", "information-flow", VISIBILITY, "decide",
      "if !evidence {", "if false {"),
     ("return-revoked-value", "information-flow", VISIBILITY, "decide",
