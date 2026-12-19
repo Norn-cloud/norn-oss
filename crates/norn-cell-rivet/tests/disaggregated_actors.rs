@@ -1179,6 +1179,15 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             expected
         );
     }
+    headers.insert("authorization", issue("member").parse()?);
+    assert_member_storage_reads(&headers).await?;
+    let outcome = assert_cell_push_fencing(client, headers).await;
+    server.abort();
+    outcome
+}
+
+async fn assert_member_storage_reads(headers: &HeaderMap) -> Result<()> {
+    use norn_cell_rivet::access;
     let git_target = RouteTarget::GitRepo {
         scope: demo_scope(),
         repo_id: "core-repo".to_owned(),
@@ -1190,7 +1199,7 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     ] {
         let uri = format!("/git/org_acme/prod/core-repo/info/refs?{query}").parse()?;
         assert_eq!(
-            access::authorize(&git_target, &http::Method::GET, &uri, &headers)
+            access::authorize(&git_target, &http::Method::GET, &uri, headers)
                 .await
                 .is_some(),
             expected
@@ -1220,12 +1229,10 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
         top_k: 5,
         include_snippets: true,
     };
-    let result = search.governed_query(&query, &headers).await?;
+    let result = search.governed_query(&query, headers).await?;
     assert_eq!(result.total_hits, 1);
     assert_eq!(result.hits[0].object_id, "inv:01");
-    let outcome = assert_cell_push_fencing(client, headers).await;
-    server.abort();
-    outcome
+    Ok(())
 }
 
 async fn assert_cell_push_fencing(
