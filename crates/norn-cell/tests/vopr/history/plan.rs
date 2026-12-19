@@ -9,8 +9,8 @@ pub(super) enum Cut {
     None,
     Conflict,
     LostReply,
-    Io(u8),
-    Crash(u8),
+    Io(u32),
+    Crash(u32),
     BeforeCommit,
 }
 
@@ -54,8 +54,8 @@ impl Op {
         let value = u16::from_le_bytes([lo, hi]);
         let id = (slot & 7).saturating_add(2);
         match tag & 31 {
-            0 => Self::Transfer(amount, Cut::Crash(slot & 31)),
-            1 => Self::Transfer(amount, Cut::Io(slot & 31)),
+            0 => Self::Transfer(amount, Cut::Crash(u32::from(slot & 31))),
+            1 => Self::Transfer(amount, Cut::Io(u32::from(slot & 31))),
             2 => Self::Transfer(amount, Cut::BeforeCommit),
             3 => Self::Transfer(amount, Cut::LostReply),
             4 | 5 => Self::Transfer(amount, Cut::Conflict),
@@ -91,10 +91,13 @@ impl Trace {
         let skew = i16::from(time).saturating_add(1);
         let mut lanes = [
             VecDeque::from([
-                Transfer(delta, Cut::Crash(crash & 7)),
+                Transfer(delta, Cut::Crash(u32::from(crash & 7))),
                 Transfer(delta.saturating_neg(), Cut::None),
                 Transfer(delta, Cut::LostReply),
-                Transfer(i16::from_le_bytes([next_low, next_high]), Cut::Io(io & 7)),
+                Transfer(
+                    i16::from_le_bytes([next_low, next_high]),
+                    Cut::Io(u32::from(io & 7)),
+                ),
                 Transfer(delta, Cut::Conflict),
                 Transfer(i16::from(amount), Cut::BeforeCommit),
             ]),

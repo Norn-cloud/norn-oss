@@ -13,7 +13,7 @@ use super::{VoprResult, VoprRng, ddmin_steps, eq, ok, req};
 use engine::{Coverage, Defect, execute};
 use plan::{Cut, Op, Trace};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Failure {
     position: usize,
     operation: &'static str,
@@ -80,6 +80,16 @@ fn emit(label: &str, trace: &Trace) -> VoprResult {
     ))
 }
 
+fn emit_reduction(trace: &Trace, failure: &Failure) -> VoprResult<bool> {
+    let smaller = reduced(trace, Defect::None, failure);
+    let replayed =
+        run(&smaller, &smaller.steps, Defect::None).is_err_and(|e| e.law() == failure.law());
+    if replayed {
+        emit("VOPR_REDUCED", &smaller)?;
+    }
+    Ok(replayed)
+}
+
 fn checked(trace: &Trace) -> VoprResult<Coverage> {
     req("empty history", !trace.steps.is_empty())?;
     match run(trace, &trace.steps, Defect::None) {
@@ -94,12 +104,7 @@ fn checked(trace: &Trace) -> VoprResult<Coverage> {
         }
         Err(failure) => {
             emit("VOPR_ORIGINAL", trace)?;
-            let smaller = reduced(trace, Defect::None, &failure);
-            let replayed = run(&smaller, &smaller.steps, Defect::None)
-                .is_err_and(|e| e.law() == failure.law());
-            if replayed {
-                emit("VOPR_REDUCED", &smaller)?;
-            }
+            let replayed = emit_reduction(trace, &failure)?;
             Err(format!(
                 "seed={} step={} operation={} replayed={replayed} {}",
                 trace.seed, failure.position, failure.operation, failure.detail,
@@ -173,10 +178,45 @@ pub(super) fn regressions() -> VoprResult {
 }
 
 #[test]
-fn byte_histories_refine_durable_state() {
-    let mut counterexample = None;
+fn every_transfer_statement_rolls_back_before_retry() -> VoprResult {
+    for seed in [0, 1] {
+        let single = |cut| Trace {
+            seed,
+            full: true,
+            steps: vec![Op::Transfer(11, cut)],
+            require_paths: false,
+        };
+        let count = checked(&single(Cut::BeforeCommit))?.body_statements;
+        req("empty transaction body", count > 0)?;
+        for at in 0..count {
+            for cut in [Cut::Crash(at), Cut::Io(at)] {
+                let trace = single(cut);
+                let actual = checked(&trace)?;
+                if actual.statements != BTreeSet::from([at]) || actual.body_statements != 0 {
+                    emit("VOPR_ORIGINAL", &trace)?;
+                    return Err(format!(
+                        "missed {cut:?} of {count} in seed {seed}: {actual:?}"
+                    ));
+                }
+            }
+        }
+        ok(writeln!(
+            std::io::stderr().lock(),
+            "SQL_COVERAGE {}",
+            serde_json::json!({"journal": if seed == 0 {"wal"} else {"delete"}, "crash":count, "io":count})
+        ))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn byte_histories_refine_durable_state() -> VoprResult {
+    const CASES: u64 = 48;
+    let mut counterexample: Option<(Trace, Failure)> = None;
+    let mut shrunk: Option<Trace> = None;
+    let mut report = Report::default();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        assert_hegel(48, |tc| {
+        assert_hegel(CASES, |tc| {
             let raw = tc.draw(gs::binary().min_size(4).max_size(384));
             let steps = raw
                 .chunks(4)
@@ -195,19 +235,49 @@ fn byte_histories_refine_durable_state() {
                 require_paths: false,
             };
             let result = run(&trace, &trace.steps, Defect::None);
-            if let Err(failure) = &result {
-                counterexample.get_or_insert(trace);
-                assert!(result.is_ok(), "{failure:?}");
+            match &result {
+                Err(failure) => {
+                    if let Some((original, cause)) = &counterexample {
+                        if original.seed == trace.seed
+                            && cause.law() == failure.law()
+                            && trace.steps.len() <= shrunk.as_ref().unwrap_or(original).steps.len()
+                        {
+                            shrunk = Some(trace);
+                        }
+                    } else {
+                        counterexample = Some((trace, failure.clone()));
+                    }
+                    assert!(result.is_ok(), "{result:?}");
+                }
+                Ok(_) => {
+                    if let Ok(coverage) = result {
+                        report.add(trace.steps.len(), coverage);
+                    }
+                }
             }
         });
     }));
     if let Err(panic) = outcome {
-        if let Some(trace) = counterexample {
-            let replay = checked(&trace);
-            assert!(replay.is_err(), "byte history did not replay: {trace:?}");
+        if let Some((trace, failure)) = counterexample {
+            emit("VOPR_ORIGINAL", &trace)?;
+            let candidate = shrunk.as_ref().unwrap_or(&trace);
+            req(
+                &format!("byte history did not replay: {failure:?}"),
+                emit_reduction(candidate, &failure)?,
+            )?;
         }
         std::panic::resume_unwind(panic);
     }
+    ok(writeln!(
+        std::io::stderr().lock(),
+        "BYTE_COVERAGE {}",
+        serde_json::json!(report)
+    ))?;
+    let required = ok(usize::try_from(norn_testkit::effective_cases(CASES)))?;
+    req(
+        "byte history budget",
+        report.histories >= required && report.steps >= report.histories,
+    )
 }
 
 fn require_paths(c: &Coverage) -> VoprResult {
@@ -258,7 +328,7 @@ impl Report {
     }
 }
 
-fn lane(start: u64) -> VoprResult {
+fn lane(start: u64) -> VoprResult<BTreeSet<Vec<&'static str>>> {
     let mut report = Report::default();
     let mut schedules = BTreeSet::new();
     let campaign = norn_testkit::Settings::campaign_seed();
@@ -300,17 +370,23 @@ fn lane(start: u64) -> VoprResult {
             report.hits.get(path).is_some_and(|&n| n >= 10),
         )?;
     }
-    Ok(())
+    Ok(schedules)
 }
 
 pub(super) fn sweep() -> VoprResult {
     std::thread::scope(|scope| {
         let lanes = [0, 1, 2, 3].map(|start| scope.spawn(move || lane(start)));
+        let mut schedules = BTreeSet::new();
         for worker in lanes {
-            worker
+            let paths = worker
                 .join()
                 .map_err(|panic| format!("history worker panicked: {panic:?}"))??;
+            schedules.extend(paths);
         }
-        Ok(())
+        eq(
+            "distinct operation sequences across lanes",
+            &schedules.len(),
+            &2_000,
+        )
     })
 }

@@ -22,6 +22,7 @@ use super::plan::{Cut, Op};
 pub(super) struct Coverage {
     pub(super) hits: BTreeMap<&'static str, u64>,
     pub(super) statements: BTreeSet<u32>,
+    pub(super) body_statements: u32,
     pub(super) commits: u64,
 }
 
@@ -102,6 +103,7 @@ impl Run<'_> {
             self.counts.hit("statement fault");
         } else {
             req("commit boundary reached", visited > 0)?;
+            self.counts.body_statements = visited;
             self.counts.hit("body completed before fault");
         }
         if kind == EngineFaultKind::Io {
@@ -151,10 +153,10 @@ impl Run<'_> {
                 return Ok(cell);
             }
             Cut::Io(at) => {
-                cell = self.interrupt(cell, &batch, EngineFaultKind::Io, u32::from(at))?;
+                cell = self.interrupt(cell, &batch, EngineFaultKind::Io, at)?;
             }
             Cut::Crash(at) => {
-                cell = self.interrupt(cell, &batch, EngineFaultKind::Crash, u32::from(at))?;
+                cell = self.interrupt(cell, &batch, EngineFaultKind::Crash, at)?;
             }
             Cut::BeforeCommit => {
                 cell = self.interrupt(cell, &batch, EngineFaultKind::Crash, u32::MAX)?;
