@@ -644,7 +644,11 @@ where
     }) {
         return Err(invalid("$owned_rows"));
     }
-    if decl.decision_basis.is_some_and(|basis| basis.is_count()) && !owned.rows.is_empty() {
+    if decl
+        .decision_basis
+        .is_some_and(norn_ir::v2::decision::DecisionBasis::is_count)
+        && !owned.rows.is_empty()
+    {
         return Err(denied(String::new()));
     }
     if let Some(l_out) = outcome_label {
