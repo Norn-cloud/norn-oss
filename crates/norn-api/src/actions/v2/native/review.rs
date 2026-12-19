@@ -137,9 +137,7 @@ fn review<E: SqlEngine>(
     let mut call = super::build_call(host, artifact, action, msg, subject, now);
     call.input.clear();
     let model = cell.owner().model().clone();
-    let catalog = model
-        .type_catalog()
-        .with_governing_laws(model.law_artifacts());
+    let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
         host.scope(),

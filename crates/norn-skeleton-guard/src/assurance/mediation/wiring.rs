@@ -8,6 +8,7 @@ use crate::production_ast::{node_is_production, production};
 use crate::{Violation, violation};
 
 mod actor;
+mod catalog;
 mod disclosure;
 mod quantity;
 mod search;
@@ -196,6 +197,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     disclosure::check(root, findings)?;
     search::check(root, findings)?;
     actor::check(root, findings)?;
+    catalog::check(root, findings)?;
     quantity::check(root, findings)
 }
 

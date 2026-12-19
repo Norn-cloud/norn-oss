@@ -607,9 +607,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
 ) -> Result<(), Refusal> {
     let model = cell.owner().model().clone();
-    let catalog = model
-        .type_catalog()
-        .with_governing_laws(model.law_artifacts());
+    let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
         host.scope(),
@@ -932,9 +930,7 @@ mod tests {
             trace: None,
         };
         let model = cell.owner().model().clone();
-        let catalog = model
-            .type_catalog()
-            .with_governing_laws(model.law_artifacts());
+        let catalog = model.action_catalog();
         let authority = KernelAuthorizer(
             host.authorizer.as_ref(),
             host.scope(),

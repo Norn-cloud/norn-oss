@@ -535,6 +535,12 @@ impl Model {
             .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
 
+    #[must_use]
+    pub fn action_catalog(&self) -> norn_kernel::TypeCatalog<'_> {
+        self.type_catalog()
+            .with_governing_laws(self.law_artifacts())
+    }
+
     model_getters! {
         schema -> &SqliteSchema : schema;
         ddl_sql -> &str : ddl_sql;

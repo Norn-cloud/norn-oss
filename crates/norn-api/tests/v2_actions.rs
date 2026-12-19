@@ -255,11 +255,14 @@ mod confidential_outcome {
     use norn_api::actions::confidential::{opaque_receipt, should_redact_outcome};
     use norn_api::actions::{ActionCallOutcome as O, ActionCommit, ActionReceipt};
     use norn_api::{
-        authz::{AccessRequest, Authorizer, ReadRequest},
+        authz::{AccessRequest, Authorizer, ReadRequest, read_denied},
         host::DevHost,
+        object_routes::get_queried_object,
+        policy::{LocalActor, PolicyObjectAccess, with_actor},
         refusal::Refusal,
+        scope::ScopeQuery,
     };
-    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine};
+    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine, flow_run::RunStarter};
     use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
     use norn_kernel::action_commit::v2_exec::V2Policy;
     use norn_kernel::{
@@ -343,6 +346,60 @@ mod confidential_outcome {
         }
         fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
             self.actor_release && actor == "cashier" && marking_id == "treasury.blind_count"
+        }
+    }
+
+    struct ServedCountAuthz;
+    impl Authorizer for ServedCountAuthz {
+        fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            let principal = request.access.principal();
+            let resource = request.access.resource();
+            let authorized_role = principal
+                .roles
+                .iter()
+                .any(|role| matches!(role.as_str(), "cashier" | "supervisor"));
+            if authorized_role && resource.object_type.starts_with("treasury.") {
+                Ok(())
+            } else {
+                Err(read_denied())
+            }
+        }
+        fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action(&TreasuryAuthz, request)
+        }
+        fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action_read(&TreasuryAuthz, request)
+        }
+        fn action_read_type(
+            &self,
+            request: &ActionReadTypeAuthzRequest<'_>,
+        ) -> Result<(), ActionDenial> {
+            Authorizer::action_read_type(&TreasuryAuthz, request)
+        }
+        fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
+            Some(RunStarter {
+                accountable_person: Some(actor.to_owned()),
+                subject: actor.to_owned(),
+                actor_kind: "user".into(),
+                roles: vec![
+                    match actor {
+                        "supervisor" => "supervisor",
+                        "cashier" => "cashier",
+                        _ => "outsider",
+                    }
+                    .into(),
+                ],
+                role_table: String::new(),
+            })
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            actor == "supervisor" && marking == "treasury.blind_count"
+        }
+        fn declassify(&self, actor: &str, marking: &str) -> bool {
+            actor == "cashier" && marking == "treasury.blind_count"
         }
     }
 
@@ -494,7 +551,13 @@ mod confidential_outcome {
         reconcile: ActionRoot,
     }
 
-    fn count_fixture(policy_release: bool, actor_release: bool) -> CountFixture {
+    fn count_store(
+        policy_release: bool,
+    ) -> (
+        norn_cell::HostStore<NativeEngine>,
+        Vec<ArtifactEnvelope>,
+        V2Policy,
+    ) {
         let mut docs: Vec<Value> = serde_json::from_str(include_str!(
             "../../norn-checker/tests/fixtures/v2/treasury.json"
         ))
@@ -562,6 +625,11 @@ mod confidential_outcome {
             target_type: Some("treasury.CashDrawer".into()),
         });
         store.commit(&batch).unwrap();
+        (store, arts, policy)
+    }
+
+    fn count_fixture(policy_release: bool, actor_release: bool) -> CountFixture {
+        let (store, arts, policy) = count_store(policy_release);
         let action = |id: &str| {
             arts.iter()
                 .find(|a| a.artifact_id == format!("treasury.{id}.action"))
@@ -580,11 +648,32 @@ mod confidential_outcome {
         }
     }
 
+    fn served_count_host() -> DevHost<NativeEngine> {
+        let (store, _, _) = count_store(true);
+        dev_host(store, demo_scope(), ServedCountAuthz).unwrap()
+    }
+
+    fn send_served_count_action(
+        host: &DevHost<NativeEngine>,
+        actor: &LocalActor,
+        action: &str,
+        body: &str,
+    ) -> (http::StatusCode, Value) {
+        with_actor(Some(actor), || {
+            norn_api::actions::v2::serve(
+                host,
+                Some(&actor.user_id),
+                &PolicyObjectAccess,
+                ("POST", &format!("/v2/actions/{action}"), body),
+                10_000,
+            )
+        })
+        .unwrap()
+    }
+
     fn count_action(f: &mut CountFixture, amount: Option<&str>) -> Result<ActionOutcome, String> {
         let model = f.cell.owner().model().clone();
-        let catalog = model
-            .type_catalog()
-            .with_governing_laws(model.law_artifacts());
+        let catalog = model.action_catalog();
         count_with_catalog(f, amount, &catalog)
     }
 
@@ -665,8 +754,18 @@ mod confidential_outcome {
             .unwrap();
         if stage == "closed" {
             assert_eq!(shifts, ["shift-1"]);
+            let markings = read
+                .effective_markings("main", "treasury.CashCount", "count-1", None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                markings.get("variance").cloned().unwrap_or_default(),
+                vec!["treasury.blind_count".to_owned()]
+            );
+            assert!(markings.get("counted").is_some_and(Vec::is_empty));
+            assert!(markings.get("band").is_some_and(Vec::is_empty));
         } else {
-            assert!(shifts.is_empty());
+            assert_eq!(shifts.len(), 0);
         }
     }
 
@@ -711,11 +810,8 @@ mod confidential_outcome {
     fn treasury_count_link_requires_lineage_bound_to_the_installed_settings() {
         let mut f = counting(true, true);
         let model = f.cell.owner().model().clone();
-        assert!(!model.setting_artifacts().is_empty());
-        let stripped = model
-            .type_catalog()
-            .with_governing_laws(model.law_artifacts())
-            .with_settings(&[]);
+        assert_ne!(model.setting_artifacts().len(), 0);
+        let stripped = model.action_catalog().with_settings(&[]);
         let refused = count_with_catalog(&mut f, Some("950.00"), &stripped).unwrap_err();
         assert_eq!(refused, "commit.classified_link_mutation");
         count_stage(&f, "counting");
@@ -768,6 +864,101 @@ mod confidential_outcome {
             assert_amount(&count.values["variance"], variance);
             assert_eq!(count.values["band"].as_str(), Some(band));
         }
+    }
+
+    #[test]
+    fn served_treasury_count_hides_marked_values_until_a_governed_read() {
+        let host = served_count_host();
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        for (action, body) in [
+            (
+                "treasury.begin_count",
+                json!({"ids":{"shift":"shift-1"},"idempotencyKey":"served-begin"}),
+            ),
+            (
+                "treasury.reconcile_count",
+                json!({"ids":{"shift":"shift-1","drawer":"drawer-1","count":"count-1"},"input":{"counted":"950.00"},"idempotencyKey":"served-reconcile"}),
+            ),
+        ] {
+            let body = body.to_string();
+            let (status, response) = send_served_count_action(&host, &actor, action, &body);
+            assert!(status.is_success(), "{status}: {response}");
+            assert_eq!(response["ok"], true);
+            assert!(
+                response["receiptHash"]
+                    .as_str()
+                    .is_some_and(|handle| !handle.is_empty())
+            );
+            let output = response["output"].as_object().unwrap();
+            assert!(
+                output
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "shift" | "count"))
+            );
+            assert!(
+                output
+                    .values()
+                    .all(|row| row.as_object().is_some_and(|values| values
+                        .keys()
+                        .all(|name| matches!(name.as_str(), "counted" | "band" | "status"))))
+            );
+            assert!(!response.to_string().contains("1000.00"));
+            assert!(!response.to_string().contains("-50.00"));
+            let replay = send_served_count_action(&host, &actor, action, &body);
+            assert_eq!(replay, (status, response));
+        }
+
+        let query = ScopeQuery {
+            org_id: Some("org_demo".into()),
+            environment_id: Some("dev".into()),
+        };
+        let hidden = with_actor(Some(&actor), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("cashier"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        let hidden_values = hidden.values.as_ref().unwrap();
+        assert_amount(&hidden_values["counted"], "950.00");
+        assert_eq!(hidden_values["band"].as_str(), Some("minor"));
+        assert_eq!(hidden_values["variance"].as_str(), Some("•••"));
+        assert!(hidden.masked.contains_key("variance"));
+
+        let supervisor = LocalActor::new("supervisor", vec!["supervisor".into()]);
+        let visible = with_actor(Some(&supervisor), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("supervisor"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        let visible_values = visible.values.as_ref().unwrap();
+        assert_amount(&visible_values["counted"], "950.00");
+        assert_amount(&visible_values["variance"], "-50.00");
+        assert_eq!(visible_values["band"].as_str(), Some("minor"));
+        assert!(!visible.masked.contains_key("variance"));
+
+        let outsider = LocalActor::new("outsider", vec!["outsider".into()]);
+        let refused = with_actor(Some(&outsider), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("outsider"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        });
+        assert_eq!(refused.err().unwrap().code, read_denied().code);
     }
 
     #[hegel::test(crate::hegel_cases(8))]

@@ -979,9 +979,7 @@ where
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
             v2_commit::hold_claim_fences(reader, &commit, claim_fences)?;
             let model = reader.model();
-            let catalog = model
-                .type_catalog()
-                .with_governing_laws(model.law_artifacts());
+            let catalog = model.action_catalog();
             let (seal, versions) = Proposed::new(&commit)
                 .authorize(owned_rows, stamp)?
                 .check(&CommitModel::new(&catalog), &GuardView(reader))
