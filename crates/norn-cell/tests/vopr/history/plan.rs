@@ -72,6 +72,72 @@ impl Op {
     }
 }
 
+const INDEX_BITS: u32 = 11;
+const DRAW_BITS: u32 = 9;
+const STREAM_BITS: u32 = 2;
+const PLAN_BITS: u32 = DRAW_BITS + STREAM_BITS;
+const LAST_SALT: u64 = u64::MAX >> (INDEX_BITS + PLAN_BITS);
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Length,
+    Setup,
+    Operation,
+    Order,
+}
+
+impl Stream {
+    fn draw(self, seed: u64, index: usize) -> VoprRng {
+        let domain: u64 = match self {
+            Self::Length => 0,
+            Self::Setup => 1,
+            Self::Operation => 2,
+            Self::Order => 3,
+        };
+        let draw = u64::try_from(index).unwrap_or(u64::MAX);
+        assert!(draw < 1 << DRAW_BITS && seed <= u64::MAX >> PLAN_BITS);
+        VoprRng((seed << PLAN_BITS) | (domain << DRAW_BITS) | draw)
+    }
+}
+
+fn campaign_seed(campaign: u64, index: u64) -> u64 {
+    assert!(index < 1 << INDEX_BITS);
+    let salt = if index < 64 {
+        0
+    } else {
+        (VoprRng(campaign).next_u64() & LAST_SALT).max(1)
+    };
+    let swap = ((index >> 2) ^ (index >> 6)) & 1;
+    (salt << INDEX_BITS) | (index ^ swap)
+}
+
+#[test]
+fn campaign_streams_have_disjoint_counter_ranges() {
+    for campaign in [0, 1, 7_957_704_884_121_269_101, u64::MAX] {
+        let mut blocks = std::collections::BTreeSet::new();
+        for index in 0..2_000 {
+            let seed = campaign_seed(campaign, index);
+            assert_eq!(
+                seed == campaign_seed(campaign.wrapping_add(1), index),
+                index < 64
+            );
+            for channel in [
+                Stream::Length,
+                Stream::Setup,
+                Stream::Operation,
+                Stream::Order,
+            ] {
+                let first = channel.draw(seed, 0).0;
+                let last = channel.draw(seed, 511).0;
+                assert_eq!(first & 511, 0);
+                assert_eq!(last, first | 511);
+                assert!(blocks.insert(first));
+            }
+        }
+        assert_eq!(blocks.len(), 8_000);
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Trace {
@@ -82,11 +148,22 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    pub(super) fn campaign(campaign: u64, index: u64) -> Self {
+        let seed = campaign_seed(campaign, index);
+        let extra = if index & 63 < 4 {
+            360
+        } else {
+            64_usize.saturating_add(
+                usize::try_from(Stream::Length.draw(seed, 0).pick(64)).unwrap_or_default(),
+            )
+        };
+        Self::seeded(seed, extra, true)
+    }
+
     pub(super) fn seeded(seed: u64, extra: usize, full: bool) -> Self {
         use Op::{Advance, Cancel, Consume, Fire, Inject, Publish, Reopen, Schedule, Transfer};
-        let mut rng = VoprRng(seed);
         let [low, high, time, crash, next_low, next_high, io, amount] =
-            rng.next_u64().to_le_bytes();
+            Stream::Setup.draw(seed, 0).next_u64().to_le_bytes();
         let delta = i16::from_le_bytes([low, high]);
         let skew = i16::from(time).saturating_add(1);
         let mut lanes = [
@@ -126,8 +203,9 @@ impl Trace {
                 Publish(0),
             ]),
             (0..extra)
-                .map(|_| {
-                    let [tag, id, lo, hi, ..] = rng.next_u64().to_le_bytes();
+                .map(|index| {
+                    let [tag, id, lo, hi, ..] =
+                        Stream::Operation.draw(seed, index).next_u64().to_le_bytes();
                     Op::decode([tag, id, lo, hi])
                 })
                 .collect(),
@@ -135,7 +213,9 @@ impl Trace {
         let length: usize = lanes.iter().map(VecDeque::len).sum();
         let mut steps = Vec::with_capacity(length);
         for remaining in (1..=length).rev() {
-            let draw = rng.pick(u32::try_from(remaining).unwrap_or(u32::MAX));
+            let draw = Stream::Order
+                .draw(seed, steps.len())
+                .pick(u32::try_from(remaining).unwrap_or(u32::MAX));
             let mut slot = usize::try_from(draw).unwrap_or_default();
             for lane in &mut lanes {
                 if slot < lane.len() {

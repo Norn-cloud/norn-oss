@@ -70,6 +70,9 @@ def capture(directory: Path, suite: str, seed: int) -> None:
         lanes = [v for k, v in records if k == "VOPR_COVERAGE"]
         if sorted(v["lane"] for v in lanes) != list(range(4)) or any(
             v["campaign"] != seed or v["distinct"] != 500 or v["report"]["histories"] != 500
+            or v["report"]["journals"] != {"wal": 250, "delete": 250}
+            or v["report"]["long_histories"] != {"wal": 16, "delete": 16}
+            or v["report"]["longest"] < 384 or v["report"]["deepest"] < 100
             for v in lanes
         ):
             raise RuntimeError("expected four VOPR lanes with 500 distinct histories each")

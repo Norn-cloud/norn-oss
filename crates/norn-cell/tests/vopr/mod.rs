@@ -164,8 +164,7 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
-    norn_testkit::finite::check_oracle(0_u64..8, |idx| {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    norn_testkit::finite::check_oracle(0_u64..8, |seed| {
         run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, false)
             .map_err(|e| format!("seed={seed:#x}: {e}"))
     })?;

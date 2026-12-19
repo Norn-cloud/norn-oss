@@ -1125,6 +1125,7 @@ const simulationCases = [
   ["cell_host::faulted_hosts_refine_the_cell_model", "release-evidence-heavy"],
   ["cell_host::rollback_and_result_mutants_violate_the_model", "heavy"],
   ["cell_host::hegel_seed_replay_and_shrinking_match_executed_transitions", "heavy"],
+  ["vopr::history::plan::campaign_streams_have_disjoint_counter_ranges", "heavy"],
   ["vopr::history::byte_histories_refine_durable_state", "heavy"],
   ["vopr::history::every_transfer_statement_rolls_back_before_retry", "heavy"],
   ["dpor_cell_interleavings::acyclic::every_three_node_dag_edit_agrees_with_a_topological_order", "heavy"],

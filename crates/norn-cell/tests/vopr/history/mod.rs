@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::hegel_support::{assert_hegel, gs};
 
-use super::{VoprResult, VoprRng, ddmin_steps, eq, ok, req};
+use super::{VoprResult, ddmin_steps, eq, ok, req};
 use engine::{Coverage, Defect, execute};
 use plan::{Cut, Op, Trace};
 
@@ -234,27 +234,23 @@ fn byte_histories_refine_durable_state() -> VoprResult {
                 steps,
                 require_paths: false,
             };
-            let result = run(&trace, &trace.steps, Defect::None);
-            match &result {
-                Err(failure) => {
+            let seed = trace.seed;
+            let length = trace.steps.len();
+            let result = run(&trace, &trace.steps, Defect::None)
+                .inspect_err(|failure| {
                     if let Some((original, cause)) = &counterexample {
-                        if original.seed == trace.seed
+                        if original.seed == seed
                             && cause.law() == failure.law()
-                            && trace.steps.len() <= shrunk.as_ref().unwrap_or(original).steps.len()
+                            && length <= shrunk.as_ref().unwrap_or(original).steps.len()
                         {
                             shrunk = Some(trace);
                         }
                     } else {
                         counterexample = Some((trace, failure.clone()));
                     }
-                    assert!(result.is_ok(), "{result:?}");
-                }
-                Ok(_) => {
-                    if let Ok(coverage) = result {
-                        report.add(trace.steps.len(), coverage);
-                    }
-                }
-            }
+                })
+                .map(|coverage| report.add(seed, length, coverage));
+            assert!(result.is_ok(), "{result:?}");
         });
     }));
     if let Err(panic) = outcome {
@@ -307,6 +303,8 @@ fn require_paths(c: &Coverage) -> VoprResult {
 #[derive(Default, Debug, serde::Serialize)]
 struct Report {
     histories: usize,
+    journals: BTreeMap<&'static str, u64>,
+    long_histories: BTreeMap<&'static str, u64>,
     steps: usize,
     longest: usize,
     deepest: u64,
@@ -315,7 +313,12 @@ struct Report {
 }
 
 impl Report {
-    fn add(&mut self, length: usize, c: Coverage) {
+    fn add(&mut self, seed: u64, length: usize, c: Coverage) {
+        let mode = if seed & 1 == 0 { "wal" } else { "delete" };
+        super::bump(self.journals.entry(mode).or_default());
+        if length >= 384 {
+            super::bump(self.long_histories.entry(mode).or_default());
+        }
         self.histories = self.histories.saturating_add(1);
         self.steps = self.steps.saturating_add(length);
         self.longest = self.longest.max(length);
@@ -333,18 +336,11 @@ fn lane(start: u64) -> VoprResult<BTreeSet<Vec<&'static str>>> {
     let mut schedules = BTreeSet::new();
     let campaign = norn_testkit::Settings::campaign_seed();
     for index in (start..2_000).step_by(4) {
-        let series = if index < 64 { 0 } else { campaign << 11 };
-        let seed = (series | index).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let extra = if index & 63 < 4 {
-            360
-        } else {
-            64_usize.saturating_add(usize::try_from(VoprRng(seed).pick(64)).unwrap_or_default())
-        };
-        let trace = Trace::seeded(seed, extra, true);
+        let trace = Trace::campaign(campaign, index);
         let c = checked(&trace)?;
         let schedule: Vec<_> = trace.steps.iter().map(|op| op.kind()).collect();
         req("duplicate schedule", schedules.insert(schedule))?;
-        report.add(trace.steps.len(), c);
+        report.add(trace.seed, trace.steps.len(), c);
     }
     ok(writeln!(
         std::io::stderr().lock(),
@@ -352,6 +348,18 @@ fn lane(start: u64) -> VoprResult<BTreeSet<Vec<&'static str>>> {
         serde_json::json!({"campaign":campaign, "lane":start, "distinct":schedules.len(), "report":report})
     ))?;
     eq("histories per lane", &report.histories, &500)?;
+    for mode in ["wal", "delete"] {
+        eq(
+            "histories per journal",
+            &report.journals.get(mode),
+            &Some(&250),
+        )?;
+        eq(
+            "long histories per journal",
+            &report.long_histories.get(mode),
+            &Some(&16),
+        )?;
+    }
     eq("distinct schedules per lane", &schedules.len(), &500)?;
     req("distinct statement positions", report.statements.len() >= 8)?;
     req(

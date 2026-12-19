@@ -64,11 +64,18 @@ class SimulationLog(unittest.TestCase):
     def test_lane_identity_binds_the_campaign(self):
         def lane(index, seed=100):
             return "VOPR_COVERAGE", {
-                "campaign": seed, "lane": index, "distinct": 500, "report": {"histories": 500},
+                "campaign": seed, "lane": index, "distinct": 500,
+                "report": {
+                    "histories": 500, "journals": {"wal": 250, "delete": 250},
+                    "long_histories": {"wal": 16, "delete": 16}, "longest": 384, "deepest": 170,
+                },
             }
 
         rows = [lane(i) for i in reversed(range(4))]
         self.replay("vopr", rows)
+        for change in ({"longest": 383}, {"deepest": 99}, {"journals": {"delete": 500}}, {"long_histories": {}}):
+            with patch.dict(rows[0][1]["report"], change), self.assertRaises(RuntimeError):
+                self.replay("vopr", rows)
         for invalid in [[], rows[1:], rows[1:] + [lane(1)], rows[1:] + [lane(3, 99)]]:
             with self.assertRaises(RuntimeError):
                 self.replay("vopr", invalid)
