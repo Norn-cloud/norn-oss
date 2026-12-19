@@ -271,8 +271,9 @@ style SettingChoice
 
 component App
   resource viewport = exactViewport() as shape Viewport
-  resource b = orderBook(identity.pin) when current(identity) and !identity.signedOut and !usingApps and !changing as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
+  derive watchingOrders = current(identity) and !identity.signedOut and !usingApps and !changing and current(c) and (c.work.local or nav.tab == "operations")
+  resource b = orderBook(identity.pin) when watchingOrders as shape Book else empty()
   state narrow = false
   state sidebarOpen = false persist
   state peeking = false
@@ -351,7 +352,7 @@ component App
   state layout = "summary"
   action retryOrders
     refresh b
-  task reconnectOrders when !changing and failed(b)
+  task reconnectOrders when watchingOrders and failed(b)
     after(3000, retryOrders)
   action changeLayout(id: string)
     layout = id
@@ -440,7 +441,9 @@ component App
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive agentReady = current(identity) and !identity.signedOut and !usingApps and !changing and !preferencesOpen and current(c)
   derive agentPreview = agentReady and watchingDashboards and current(previews)
-  derive exploring = !usingApps and nav.tab == "studio" and data == "@route.ontology" and current(identity) and !identity.signedOut and !changing
+  derive studioActive = !usingApps and nav.tab == "studio" and current(identity) and !identity.signedOut and !changing
+  derive exploring = studioActive and data == "@route.ontology"
+  derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
   resource typeIndex = ontology(identity.pin) when exploring as shape OntologyIndex else empty()
   action retryTypes
     refresh typeIndex
@@ -541,9 +544,9 @@ component App
                   button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
                     text (t.name == "operations" ? "@space.studio.label" : "@space.operations.label")
                 else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=false, readOnly=(data == "@route.ontology" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -642,7 +645,7 @@ component App
                                     Automation(expected=identity.pin, datasets=c.datasets)
                                   else if e.name == "studioPage" and e.params.page == "@route.connectors"
                                     Connectors()
-                                  else if !exploring
+                                  else if inspectingData and (e.name == "studio" or e.params.page == data)
                                     Studio(catalog=c, page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
           column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"

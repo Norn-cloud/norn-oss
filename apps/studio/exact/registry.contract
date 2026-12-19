@@ -607,7 +607,7 @@ component SpaceRail
                 image "symbol:person" font-size=16 color="ink.primary" aria-hidden=true
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                text (workspaceLabel != "" ? workspaceLabel : readOnly ? t("Read only") : t("Sample data")) font="type.meta" text-align="start" color="space.caption"
+                text (workspaceLabel != "" ? workspaceLabel : readOnly ? t("Read only") : t("Sample data")) font="type.meta" text-align="start" color="space.caption" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           button class=RailAction press=toggleTheme aria-label="Toggle theme" title="Toggle theme" width=32 padding=0 justify-content="center"
             if dark
               text "☀" font-size=20 color="space.caption"
