@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { cell } from "./cell.ts"
 import { journey } from "./journey.ts"
+import { mentions, previewBoxes } from "./display.ts"
+import { preview } from "./inbox.ts"
+import { mediaSample } from "./media-samples.ts"
 import { draftIntent } from "./draft.ts"
 
 await cell(async (...args) => {
@@ -8,6 +11,18 @@ await cell(async (...args) => {
   const app = await journey(args, async () => {
     calls++
     throw Error("Unexpected inference")
+  }, async (kind) => {
+    const sample = await mediaSample(kind)
+    if (kind === "pdf" || kind === "image") {
+      const { source, media } = sample
+      const plan = preview(source)
+      const hits = mentions(source, plan.options.flatMap((item) => item.hits)).filter((hit) => hit.id === "amount")
+      const withoutCurrency = media.words.filter((word) => word.text !== "EGP")
+      assert.equal(previewBoxes(media, source, hits).length, 1)
+      assert.deepEqual(previewBoxes({ ...media, words: withoutCurrency }, source, hits), [])
+      assert.deepEqual(previewBoxes({ ...media, words: media.words.concat(media.words) }, source, hits), [])
+    }
+    return sample
   })
   try {
     const [, transport] = args
@@ -182,7 +197,13 @@ await cell(async (...args) => {
     if (process.argv.includes("--media")) {
       for (const id of ["pdf", "image"]) {
         const doc = await app.detail(id)
-        assert.equal(doc.source.fields.find((f) => f.id === "amount")?.value, "5,000")
+        assert.equal(doc.source.fields.find((f) => f.id === "amount")?.value, "EGP 5,000.00")
+        assert.equal(doc.source.fields.find((f) => f.id === "amount")?.quote, "EGP 5,000.00")
+        assert.deepEqual(doc.choices.items.map((item) => item.id), ["east"])
+        assert.equal(doc.selected, "")
+        await assert.rejects(confirm(doc, ""), /Choose/)
+        await assert.rejects(confirm(doc, "west"), /Choose/)
+        assert.equal((await app.detail(id)).done, "")
         assert.equal(doc.source.boxes.length, 3)
         assert.deepEqual(
           doc.source.boxes.map((b) => b.tone),

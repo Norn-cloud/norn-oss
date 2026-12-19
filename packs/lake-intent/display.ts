@@ -12,7 +12,7 @@ export const mail = {
 type Anchor = { field: string; segment: number; start: number; end: number }
 export type Mention = Anchor & { id: string; label: string; quote: string; value: string }
 const names: Record<string, string> = {
-  amount: "Transfer amount",
+  amount: "Amount",
   name: "Recipient",
   site: "Site",
   request: "Request",
@@ -61,26 +61,37 @@ export function previewBoxes(media: Media | undefined, source: Observation, hits
     if (!line || !(line.kind === "pdf" || line.kind === "image") || line.page !== 1) return []
     const [x, y, w, h] = line.box
     const quote = hit.quote
-    const matches = media.words.filter(
+    const words = media.words.filter(
       (word) =>
-        word.text === quote &&
         word.x + word.w / 2 >= x &&
         word.x + word.w / 2 <= x + w &&
         word.y + word.h / 2 >= y &&
         word.y + word.h / 2 <= y + h,
     )
+    const parts = quote.trim().split(/\s+/)
+    const matches = words.flatMap((_, index) =>
+      parts.every((part, i) => words[index + i]?.text === part) ? [index] : [],
+    )
     if (matches.length !== 1) return []
-    const box = matches[0]!
-    const left = Math.max(0, box.x - 0.012)
-    const top = Math.max(0, box.y - 0.012)
+    const span = words.slice(matches[0]!, matches[0]! + parts.length)
+    const minX = Math.min(...span.map((word) => word.x))
+    const minY = Math.min(...span.map((word) => word.y))
+    const box = {
+      x: minX,
+      y: minY,
+      w: Math.max(...span.map((word) => word.x + word.w)) - minX,
+      h: Math.max(...span.map((word) => word.y + word.h)) - minY,
+    }
+    const left = Math.max(0, box.x - 0.009)
+    const top = Math.max(0, box.y - 0.006)
     return [
       {
         id: hit.id,
         quote,
         left: left * 100,
         top: top * 100,
-        width: (Math.min(1, box.x + box.w + 0.012) - left) * 100,
-        height: (Math.min(1, box.y + box.h + 0.012) - top) * 100,
+        width: (Math.min(1, box.x + box.w + 0.009) - left) * 100,
+        height: (Math.min(1, box.y + box.h + 0.006) - top) * 100,
       },
     ]
   })

@@ -54,7 +54,7 @@ When originals are unavailable, call `reviewSummary({ title, notice, readings, f
 ## Compose a review
 
 ```text
-use ReviewRow, ReviewSource, ReviewChoices, EvidenceMap, ReviewDecision, ReviewSubmit from "./review.contract"
+use ReviewRow, ReviewSource, ReviewChoices, EvidenceMap, ReviewProposal from "./review.contract"
 
 shape ReviewPage
   id: string
@@ -81,11 +81,11 @@ row gap=16 align-items="stretch"
         column gap=16
           EvidenceMap(region="shipment", source=page.source, title="Shipment", status=(page.canPropose ? "" : "Read only"), emptyTitle="No fields", emptyHint="", marks=true, selected=highlight, point=point)
             if page.canPropose
-              text "Check the quantity before selecting a shipment." font="type.meta" color="ink.muted" padding=12
-          if page.canPropose
-            ReviewDecision(contextId=page.contextId, choices=page.choices, selected=choice, suggested="", choose=pick, busy=busy)
-            ReviewSubmit(choices=page.choices, selected=choice, busy=busy, reason="Sends a proposal for review.", caption="Propose match", confirm=confirm)
+              ReviewProposal(contextId=page.contextId, choices=page.choices, selected=choice, choose=pick, submit=propose, busy=busy, prompt="Which shipment?", note="", caption="Propose match", reason="Sends a proposal for review.", allowSingle=true)
+                text "No matching shipments." color="ink.muted"
 ```
+
+Use `allowSingle` only for a proposal with one eligible match. The button calls `propose(id)` on an explicit press. Multiple matches require selection. For a required confirmation step, keep `allowSingle=false`. The app and server must recheck the selected ID, scope and revision. Keep final approval separate.
 
 Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggle the selected field ID in `point`. Clear field and choice state when the source, revision or actor changes. Give `contextId` a distinct value for each actor, record and revision so searches and pagination reset together. `pick("")` clears the choice on search or page changes. Only small declared sets may use cards. Collections and larger sets use a searchable picker with a bounded page. Fetch authorized pages upstream for large datasets.
 
