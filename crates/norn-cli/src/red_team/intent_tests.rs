@@ -408,3 +408,72 @@ export const postingBalance =")
     assert_eq!(status("book.reliable_books"), Some("linked"));
     Ok(())
 }
+
+#[test]
+fn intent_references_stay_local_across_independent_components() -> Result<()> {
+    use norn_authoring::{EnvelopeOptions, v2};
+    let local = format!(
+        "{SOURCE}\nconst parent = reliableBooks\nconst hard = postingBalance\nconst target = backlog\n"
+    );
+    let other = SOURCE
+        .replace("namespace: \"book\"", "namespace: \"store\"")
+        .replace("book.access", "store.access")
+        .replace("writer", "clerk");
+    let options = v2::Options::default();
+    let left = ("journal.ts", local.as_str());
+    let right = ("inventory.ts", other.as_str());
+    for roots in [[left, right], [right, left]] {
+        let v2::Outcome::Ok(output) = v2::compile_module_graph(&roots, &options)? else {
+            return Err("unrelated declarations must not capture local references".into());
+        };
+        let envelopes = v2::envelopes(
+            &output,
+            &EnvelopeOptions {
+                scope: [
+                    ("orgId".into(), "org_demo".into()),
+                    ("environmentId".into(), "dev".into()),
+                ]
+                .into(),
+                source_path: "journal.ts".into(),
+                ..EnvelopeOptions::default()
+            },
+        )?;
+        let (report, admitted) =
+            check_with_red_team(&serde_json::to_string(&envelopes)?, &context())?;
+        let result: Value = serde_json::from_str(&report)?;
+        assert!(admitted, "{}", result["diagnostics"]);
+        let graph = &result["obligations"]["intent"];
+        let records = graph["records"].as_array().ok_or("missing records")?;
+        assert_eq!(records.len(), 6);
+        for owner in ["book", "store"] {
+            let rule = records
+                .iter()
+                .find(|r| r["values"]["id"] == format!("{owner}.posting_balance"))
+                .ok_or("missing constraint")?;
+            assert_eq!(rule["on"], format!("{owner}.Voucher"));
+            assert_eq!(rule["links"]["goal"], format!("{owner}.reliable_books"));
+            assert_eq!(rule["law"], format!("{owner}.balanced"));
+            assert_eq!(rule["status"], "exhaustive-finite");
+            let metric = records
+                .iter()
+                .find(|r| r["values"]["id"] == format!("{owner}.backlog"))
+                .ok_or("missing objective")?;
+            assert_eq!(
+                metric["values"]["metric_expr"],
+                format!("{owner}.pending.rows")
+            );
+        }
+    }
+    let (begin, rest) = other
+        .split_once("export const reliableBooks")
+        .ok_or("missing goal")?;
+    let (_, end) = rest
+        .split_once("export const postingBalance")
+        .ok_or("missing constraint")?;
+    let missing = format!("{begin}export const postingBalance{end}");
+    assert!(matches!(
+        v2::compile_module_graph(&[left, ("inventory.ts", &missing)], &options)?,
+        v2::Outcome::Err { .. }
+    ));
+    Ok(())
+}

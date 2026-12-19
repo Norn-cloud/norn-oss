@@ -168,21 +168,32 @@ type ReadFields<D> =
 
 declare const directInput: unique symbol
 type DirectInput = { readonly [directInput]: true }
+declare const producedBinding: unique symbol
+type ObjectName<D> = D extends ObjectDef<infer Type>
+  ? string extends Type ? never : Type
+  : D extends ObjectTypeName
+    ? ObjectTypeName extends D ? never : D
+    : never
+type ProducedHandle<Name extends string> = { readonly [producedBinding]: (target: Name) => Name }
+type ProducedBinding<D, Name extends string = ObjectName<Bound<D>>> = [Name] extends [never]
+  ? { readonly [producedBinding]: unknown }
+  : ProducedHandle<Name>
+type ProducedLink<D, Name extends string = ObjectName<Bound<D>>> = [Name] extends [never]
+  ? never
+  : ProducedHandle<Name>
 type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
-declare const referenceType: unique symbol
-type BoundObject<D> = { readonly [referenceType]: D extends { readonly objectType: infer Id } ? Id : D }
 type Relinkable<Links> = {
   readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
-    ? BoundObject<Target> | Operand<string>
+    ? ProducedLink<Target> | Operand<string>
     : never
 }
 
 export type WriteShape<D> = WriteFields<Bound<D>>
 type WriteFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
-    ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
+    ? Writable<Props> & Relinkable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
 /** Required fields: `kind`, `code`, `status`, `payload`. */
@@ -219,10 +230,10 @@ export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
   readonly actor: Actor
   readonly now: Native<string>
   readonly today: Native<CalendarDate>
-} & { readonly [K in keyof C]: ObjectView<C[K]> & BoundObject<C[K]> } & {
-  readonly [K in keyof Pi]: ObjectView<Pi[K]> & BoundObject<Pi[K]>
+} & { readonly [K in keyof C]: ObjectView<C[K]> & ProducedBinding<C[K]> } & {
+  readonly [K in keyof Pi]: ObjectView<Pi[K]> & ProducedBinding<Pi[K]>
 } & {
-  readonly [K in keyof Pr]: BoundObject<Pr[K]>
+  readonly [K in keyof Pr]: ProducedBinding<Pr[K]>
 }
 
 type BindingName<B> = keyof B & string

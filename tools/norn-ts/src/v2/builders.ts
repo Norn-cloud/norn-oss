@@ -91,6 +91,8 @@ export const E = {
     expr("record", ty, fields),
   list: <V>(ty: TypeSpec<ReadonlyArray<V>>, items: ReadonlyArray<Operand<V>>): Native<ReadonlyArray<V>> =>
     expr("list", ty, items),
+  listConcat: <V>(left: Expr<ReadonlyArray<V>>, right: Expr<ReadonlyArray<NoInfer<V>>>): Native<ReadonlyArray<V>> =>
+    expr("listConcat", left, right),
   bool: (value: boolean): Native<boolean> => expr("bool", value),
   int: (value: number): Native<number> => expr("int", value),
   dec: (value: DecimalString): Native<Decimal> => expr("dec", value),
