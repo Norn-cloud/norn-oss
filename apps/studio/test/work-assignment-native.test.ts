@@ -13,9 +13,9 @@ test("Work rechecks the selected cashier, company and version at the signed acti
   const origin = "https://studio.example.test"
   const shop = {id:"shop", name:"Shop", environmentId:"trial", practice:false,
     sourcePaths:{treasury:join(import.meta.dir,"../packs/app-cash-count/src/cash-desk.norn.ts")}}
-  const cashier = {id:"person-1",name:"Robin",workspaceRoles:{shop:["cashier"]}}
-  const lead = {id:"person-2",name:"Taylor",workspaceRoles:{shop:["supervisor","cashier"]}}
-  const outsider = {id:"person-3",name:"Morgan",workspaceRoles:{other:["cashier"]}}
+  const cashier = {id:"person-1",name:"Example cashier",workspaceRoles:{shop:["cashier"]}}
+  const lead = {id:"person-2",name:"Example supervisor",workspaceRoles:{shop:["supervisor","cashier"]}}
+  const outsider = {id:"person-3",name:"Other workspace member",workspaceRoles:{other:["cashier"]}}
   const people = [cashier,lead,outsider]
   let projection = "active"
   let checks = 0
