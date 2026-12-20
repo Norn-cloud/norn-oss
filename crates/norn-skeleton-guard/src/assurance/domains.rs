@@ -44,8 +44,8 @@ struct Manifest {
 }
 
 #[derive(Serialize)]
-struct Domain {
-    inputs: Digests,
+pub(super) struct Domain {
+    pub(super) inputs: Digests,
     implementation_sha256: String,
     contract_sha256: String,
 }
@@ -56,16 +56,16 @@ pub(super) struct Link {
     pub(super) consumer: String,
     pub(super) contract_sha256: String,
     terms: Terms,
-    status: &'static str,
+    pub(super) status: &'static str,
 }
 
 #[derive(Serialize)]
 pub(super) struct Network {
-    domains: BTreeMap<String, Domain>,
+    pub(super) domains: BTreeMap<String, Domain>,
     pub(super) links: BTreeMap<String, Link>,
     pub(super) feature_links: BTreeMap<String, Names>,
     feature_evidence_sha256: Digests,
-    production_functions: BTreeMap<String, Vec<String>>,
+    pub(super) production_functions: BTreeMap<String, Vec<String>>,
     pub(super) impact: Option<impact::Impact>,
 }
 

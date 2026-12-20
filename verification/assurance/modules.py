@@ -71,7 +71,8 @@ def check_locality(sources, version, modules):
         "Probes": {"Probes", "VersionScanSource", "VersionScan", "Audit"},
         "Subscription": {"Subscription", "Delivery", "Audit"},
         "Reachability": {"Reachability", "Shortest", "RankBridge", "Audit"},
-        "CashProof": {"CashProof", "Counterexamples", "Audit"},
+        "CashProof": {"CashProof", "Audit"},
+        "Inputs": {"Inputs", "CashShift", "CashFlow", "CashWork", "CashProof", "Audit"},
     }
     trace_import = f"import {libraries.SIMULATION}".encode()
     for name, variant in (

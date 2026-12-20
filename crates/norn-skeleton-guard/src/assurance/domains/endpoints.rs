@@ -62,6 +62,19 @@ pub(super) fn candidate_paths(
         }
         by_domain.insert(id, paths);
     }
+    for cert in contracts.journey_certificates.values() {
+        for site in &cert.dispatch_chain {
+            if let Some((path, _)) = site.split_once("::")
+                && is_production_rust(path)
+                && let Some(owner) = manifest.owner(path)
+            {
+                by_domain
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+        }
+    }
     Ok(by_domain)
 }
 

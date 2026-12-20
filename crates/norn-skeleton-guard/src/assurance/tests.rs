@@ -414,15 +414,71 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     let graph = ModuleGraph::new(&summaries);
     let assessment = report(&review, &layers, &graph, super::binding(&root)?, Some(&run))?;
     assert!(!assessment.journeys.is_empty());
+    let (healthz, others): (Vec<_>, Vec<_>) = assessment.journeys.iter().partition(|j| {
+        j.feature == "health" && j.entry == "GET /healthz PublicHealth Reads" && j.profile == "cell"
+    });
+    assert_eq!(healthz.len(), 6);
+    assert!(healthz.iter().all(|j| {
+        j.open_layers.len() == 1
+            && j.open_layers.contains("delivery")
+            && j.open_links.is_empty()
+            && j.status == "awaiting-composition"
+    }));
+    assert!(others.len() >= 1128);
+    assert!(others.iter().all(|j| j.open_layers.contains("source")
+        && !j.open_links.is_empty()
+        && j.status == "unknown"));
+    assert_eq!(assessment.release_composition, "per-journey-v1");
+    assert!(!assessment.release_ready);
+
+    let mut clean_binding = super::binding(&root)?;
+    clean_binding.dirty_paths = 0;
+    let mut certified_review = review;
+    let cert = certified_review
+        .contracts
+        .journey_certificates
+        .get_mut("healthz_cell")
+        .ok_or("healthz_cell")?;
+    cert.proof_units.insert(removed.to_owned());
+    let cached_assessment = report(
+        &certified_review,
+        &layers,
+        &graph,
+        clean_binding,
+        Some(&run),
+    )?;
     assert!(
-        assessment
+        cached_assessment
             .journeys
             .iter()
-            .all(|j| j.open_layers.contains("source")
-                && !j.open_links.is_empty()
-                && j.status == "unknown")
+            .all(|j| j.status == "unknown")
     );
-    assert_eq!(assessment.release_composition, "not-implemented");
-    assert!(!assessment.release_ready);
+    let mut fresh_binding = super::binding(&root)?;
+    fresh_binding.dirty_paths = 0;
+    run.units.first_mut().ok_or("fixture")?.outcome = proofs::Outcome::Proved;
+    let promoted = report(
+        &certified_review,
+        &layers,
+        &graph,
+        fresh_binding,
+        Some(&run),
+    )?;
+    assert_eq!(
+        promoted
+            .journeys
+            .iter()
+            .filter(|j| j.status == "checked-proof")
+            .count(),
+        6
+    );
+    assert_eq!(
+        promoted
+            .journeys
+            .iter()
+            .filter(|j| j.status == "unknown")
+            .count(),
+        others.len()
+    );
+    assert!(!promoted.release_ready);
     Ok(())
 }

@@ -1,53 +1,108 @@
-import CashProof
+import Composition
 
 namespace Norn.Assurance.Counterexamples
 
-open Norn.Assurance.Cash
+inductive Action where
+  | write
+  | read
+  | deliver
+  deriving DecidableEq
 
-abbrev malformed : Policy := { compiled with maximum := 0 }
+structure State where
+  secret : Bool
+  written : Bool
+  delivered : Bool
+  deriving DecidableEq
+
+def baseExecute (s : State) : Action → State × Bool
+  | .write => ({ s with written := true }, true)
+  | .read => (s, s.written)
+  | .deliver => ({ s with delivered := s.written }, s.written)
+
+abbrev base : Engine where
+  Program := Bool
+  State := State
+  Abstract := Bool
+  Input := Action
+  Output := Bool
+  Observer := Unit
+  Visible := Bool
+  Feature := Unit
+  Job := Unit
+  admitted p := p = true
+  wellFormed p := p = true
+  initial _ s := s.written = false ∧ s.delivered = false
+  invariant _ _ := True
+  legal _ _ _ _ _ := True
+  execute _ := baseExecute
+  specification _ b i :=
+    match i with
+    | .write => (true, true)
+    | .read => (b, b)
+    | .deliver => (b, b)
+  represents _ s b := s.written = b
+  specInitial _ b := b = false
+  observe _ out := out
+  publicState _ _ s := [s.written, s.delivered]
+  publicInput _ _ _ := [true]
+  protectedObserver _ _ := True
+  secretState _ _ s := [s.secret]
+  releases _ _ _ _ := []
+  permitted _ _ _ _ _ := False
+  promised _ _ := True
+  eligible _ _ s := s.written = false
+  client _ _ _ i := i = .write
+  success _ _ _ i next out := i = .write ∧ next.written = true ∧ out = true
+  call _ s i fuel := if fuel = 0 then none else some (baseExecute s i)
+  accepted _ _ s := s.written = true
+  enabled _ _ s := s.written = true ∧ s.delivered = false
+  fired _ _ _ i := i = .deliver
+  finished _ _ s := s.delivered = true
 
 abbrev admissionFault : Engine :=
-  { model with admitted := fun p => p = compiled ∨ p = malformed }
+  { base with admitted := fun _ => True }
 
 theorem malformed_admission_breaks_soundness :
     ¬ admissionFault.AdmissionSoundness := by
   intro sound
-  have wrongMaximum : (0 : Nat) = 100000000 := (sound.2 malformed (Or.inr rfl)).1.1
-  exact (by decide : (0 : Nat) ≠ 100000000) wrongMaximum
+  have bad : false = true := (sound.2 false True.intro).1
+  cases bad
 
 abbrev executionFault : Engine :=
-  { model with execute := fun p disk i => (disk, (execute p disk i).2) }
+  { base with execute := fun _ s i => (s, (baseExecute s i).2) }
 
 theorem lost_write_breaks_execution_refinement :
     ¬ executionFault.ExecutionRefinement := by
   intro refined
-  have live : executionFault.reachable compiled ⟨0, []⟩ :=
-    Reachable.start ⟨Nat.zero_le _, rfl⟩
-  obtain ⟨account, represented, _, histories⟩ := refined compiled ⟨rfl, rfl⟩ _ live
-  have chosen : (0, Stage.opened) = account := represented
-  have agreement := (histories [.beginCount, .read]).1
+  have live : executionFault.reachable true ⟨false, false, false⟩ :=
+    Reachable.start ⟨rfl, rfl⟩
+  obtain ⟨specState, represented, _, histories⟩ := refined true rfl _ live
+  have chosen : false = specState := represented
+  have agreement := (histories [.write, .read]).1
   rw [← chosen] at agreement
-  change [Reply.started, .stage .opened] = [.started, .stage .counting] at agreement
-  cases agreement
+  change [true, false] = [true, true] at agreement
+  cases (List.cons.inj (List.cons.inj agreement).2).1
 
 abbrev privacyFault : Engine :=
-  { model with execute := fun p disk i =>
+  { base with execute := fun _ s i =>
       match i with
-      | .read => (disk, .recorded (if disk.balance = 0 then .exactCount else .major))
-      | _ => execute p disk i }
+      | .read => (s, s.secret)
+      | _ => baseExecute s i }
 
 theorem balance_disclosure_breaks_noninterference :
     ¬ privacyFault.ObserverNoninterference := by
   intro secure
-  have liveZero : privacyFault.reachable compiled ⟨0, []⟩ := Reachable.start ⟨Nat.zero_le _, rfl⟩
-  have liveOne : privacyFault.reachable compiled ⟨1, []⟩ := Reachable.start ⟨by decide, rfl⟩
-  have observed := secure.2.2.2 compiled ⟨rfl, rfl⟩ () _ _ liveZero liveOne rfl
+  have liveFalse : privacyFault.reachable true ⟨false, false, false⟩ :=
+    Reachable.start ⟨rfl, rfl⟩
+  have liveTrue : privacyFault.reachable true ⟨true, false, false⟩ :=
+    Reachable.start ⟨rfl, rfl⟩
+  have observed := secure.2.2.2 true rfl () _ _ liveFalse liveTrue rfl
     [(.read, .read)] ⟨rfl, rfl, True.intro⟩
-  change [Signal.result (.recorded .exactCount)] = [.result (.recorded .major)] at observed
-  cases observed
+  change [false] = [true] at observed
+  cases (List.cons.inj observed).1
 
 abbrev featureFault : Engine :=
-  { model with client := fun _ _ _ _ => False }
+  { base with client := fun _ _ _ _ => False }
 
 theorem success_requires_a_client_step {m : Engine} {p : m.Program} {f : m.Feature} {x : m.State}
     (path : m.Succeeds p f x) : ∃ i, m.client p f x i := by
@@ -58,44 +113,38 @@ theorem success_requires_a_client_step {m : Engine} {p : m.Program} {f : m.Featu
 theorem missing_client_breaks_feature_completeness :
     ¬ featureFault.FeatureCompleteness := by
   intro complete
-  have live : featureFault.reachable compiled ⟨0, []⟩ := Reachable.start ⟨Nat.zero_le _, rfl⟩
-  have eligible : featureFault.eligible compiled 0 ⟨0, []⟩ :=
-    ⟨Or.inl rfl, Nat.zero_le _, by decide⟩
-  have path := (complete.2 compiled ⟨rfl, rfl⟩ 0 (Nat.zero_le _)).2 _ live eligible
+  have live : featureFault.reachable true ⟨false, false, false⟩ :=
+    Reachable.start ⟨rfl, rfl⟩
+  have path := (complete.2 true rfl () True.intro).2 _ live rfl
   obtain ⟨_, impossible⟩ := success_requires_a_client_step path
   exact impossible
 
 abbrev progressFault : Engine :=
-  { model with execute := fun p disk i =>
+  { base with execute := fun _ s i =>
       match i with
-      | .deliver => (disk, .delivered)
-      | _ => execute p disk i }
+      | .deliver => (s, s.written)
+      | _ => baseExecute s i }
 
-abbrev pending : Disk := ⟨0, [.closed 0 .exactCount false, .counting]⟩
+abbrev pending : State := ⟨false, true, false⟩
 
 theorem lost_delivery_breaks_fair_progress :
     ¬ progressFault.AcceptedProgress := by
   intro progress
-  have start : progressFault.reachable compiled ⟨0, []⟩ := Reachable.start ⟨Nat.zero_le _, rfl⟩
-  have counting : progressFault.reachable compiled ⟨0, [.counting]⟩ :=
-    Reachable.next start ⟨.beginCount, rfl⟩
-  have live : progressFault.reachable compiled pending :=
-    Reachable.next counting ⟨.reconcile 0, rfl⟩
-  let events : Nat → Command := fun _ => .deliver
-  have fair : progressFault.fair compiled pending events := by
+  have start : progressFault.reachable true ⟨false, false, false⟩ :=
+    Reachable.start ⟨rfl, rfl⟩
+  have live : progressFault.reachable true pending :=
+    Reachable.next start ⟨.write, rfl⟩
+  let events : Nat → Action := fun _ => .deliver
+  have fair : progressFault.fair true pending events := by
     intro _ time _
     exact ⟨time, Nat.le_refl _, rfl⟩
-  have stuck (n : Nat) : progressFault.stream compiled pending events n = pending := by
+  have stuck (n : Nat) : progressFault.stream true pending events n = pending := by
     induction n with
     | zero => rfl
     | succ n ih => rw [Engine.stream, ih]
-  have accepted : progressFault.accepted compiled () (progressFault.stream compiled pending events 0) :=
-    ⟨0, .exactCount, false, rfl⟩
   obtain ⟨time, _, finished⟩ :=
-    (progress compiled ⟨rfl, rfl⟩ pending live).2.2 events fair () 0 accepted
+    (progress true rfl pending live).2.2 events fair () 0 rfl
   rw [stuck time] at finished
-  obtain ⟨amount, band, contradiction⟩ := finished
-  change Stage.closed 0 .exactCount false = .closed amount band true at contradiction
-  cases contradiction
+  cases finished
 
 end Norn.Assurance.Counterexamples

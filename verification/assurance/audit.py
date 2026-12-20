@@ -32,10 +32,28 @@ def lean_code(text):
         elif text.startswith("--", pos):
             end = text.find("\n", pos)
             pos = len(text) if end < 0 else end
+        elif text[pos] == "'" and (pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] in "_'")):
+            end = pos + 1
+            if end < len(text) and text[end] == "\\":
+                end += 2
+                while end < len(text) and text[end] not in ("'", "\n"):
+                    end += 1
+                if end < len(text) and text[end] == "'":
+                    pos = end + 1
+                    code.append("''")
+                    continue
+            elif end + 1 < len(text) and text[end] not in ("'", "\n") and text[end + 1] == "'":
+                pos = end + 2
+                code.append("''")
+                continue
+            code.append(text[pos])
+            pos += 1
         elif text[pos] == '"':
             pos += 1
             while pos < len(text) and text[pos] != '"':
                 pos += 2 if text[pos] == "\\" else 1
+            if pos >= len(text):
+                raise ValueError("unclosed string")
             pos += 1
             code.append('""')
         else:
@@ -49,7 +67,13 @@ def lean_code(text):
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 QUALIFIED = rf"{IDENT}(?:\.{IDENT})*"
 FORBIDDEN_DECL_RE = re.compile(
-    r"@\[|\b(?:attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma)\b"
+    r"@\[|#eval\b|\b(?:"
+    r"attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma|"
+    r"macro|macro_rules|elab|elab_rules|syntax|declare_syntax_cat|notation|"
+    r"prefix|infix|infixl|infixr|postfix|run_cmd|run_meta|initialize|"
+    r"builtin_initialize|builtin_syntax|builtin_elab|builtin_macro|builtin_macro_rules|"
+    r"set_option|command_rules|tactic_rules"
+    r")\b"
 )
 NONCOMPUTABLE_DEF_RE = re.compile(rf"^noncomputable def {IDENT}(?:\s|:|$)")
 SCOPE_RE = re.compile(r"\b(?:namespace|section|end)\b")
@@ -246,6 +270,15 @@ def parser_fixture_check():
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\nprivate theorem hidden : True := trivial\nend Norn.Assurance\n")],
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\nlemma alt : True := trivial\nend Norn.Assurance\n")],
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\ntheorem Sub.dotted : True := trivial\nend Norn.Assurance\n")],
+        [(pathlib.Path("Bad.lean"), "macro_rules | `(#print axioms $_) => `(())\n")],
+        [(pathlib.Path("Bad.lean"), "elab \"#print\" \"axioms\" id:ident : command => pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "syntax \"#print\" \"axioms\" ident : command\n")],
+        [(pathlib.Path("Bad.lean"), "run_cmd pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "initialize pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "set_option pp.all true\n")],
+        [(pathlib.Path("Bad.lean"), "#eval 1\n")],
+        [(pathlib.Path("Bad.lean"), "macro \"ok\" : term => `(true)\n")],
+        [(pathlib.Path("Bad.lean"), "notation \"ok\" => true\n")],
         [
             (pathlib.Path("A.lean"), "namespace Norn.Assurance\nnamespace Cash\ntheorem dup : True := trivial\nend Cash\nend Norn.Assurance\n"),
             (pathlib.Path("B.lean"), "namespace Norn.Assurance.Cash\ntheorem dup : True := trivial\nend Norn.Assurance.Cash\n"),
@@ -257,6 +290,15 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
+    char_spoof = 'def q := \'"\'\naxiom fake : False\ndef tail := "ok"'
+    stripped_spoof = lean_code(char_spoof)
+    if "axiom fake" not in stripped_spoof or lean_code("def x' := '\\''\n") != "def x' := ''\n":
+        return False
+    try:
+        lean_code('def broken := "unclosed')
+        return False
+    except ValueError:
+        pass
     swap_spec = {3: ("AdmissionSoundness", "execution_refinement", "ExecutionRefinement")}
     good_swap = (
         "Swapped.lean:3:75: error: Type mismatch\n"

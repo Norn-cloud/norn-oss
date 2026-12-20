@@ -232,7 +232,8 @@ def check_impact(network, contracts, interfaces, base):
     if plan["outside_ownership"] != sorted(outside):
         raise ValueError("unaccounted input outside domain ownership")
     full = bool(REVIEW in touched or outside or old is None or old_interfaces is None or old_obligations is None or any(
-        old.get(k, {}) != contracts.get(k, {}) for k in ("profiles", "observers", "mediation")))
+        old.get(k, {}) != contracts.get(k, {})
+        for k in ("profiles", "observers", "mediation", "journey_certificates")))
     if plan["full_review"] is not full:
         raise ValueError("wrong full-review decision")
     if full:

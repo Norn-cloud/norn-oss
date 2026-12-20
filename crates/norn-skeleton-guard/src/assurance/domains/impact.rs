@@ -598,9 +598,17 @@ impl Impact {
                 self.refresh_feature_evidence.insert(id.clone());
             }
         }
-        if fingerprint(&(&old.profiles, &old.observers, &old.mediation))?
-            != fingerprint(&(&current.profiles, &current.observers, &current.mediation))?
-        {
+        if fingerprint(&(
+            &old.profiles,
+            &old.observers,
+            &old.mediation,
+            &old.journey_certificates,
+        ))? != fingerprint(&(
+            &current.profiles,
+            &current.observers,
+            &current.mediation,
+            &current.journey_certificates,
+        ))? {
             self.all(current, manifest);
         }
         Ok(())

@@ -23,9 +23,136 @@ import version_scan
 import providers
 
 
+SPOCK_OBLIGATIONS = "crates/norn-skeleton-guard/spock-obligations.json"
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def _strip_spock_comments(source):
+    out = []
+    i, n = 0, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n and source[i] != '"':
+                if source[i] == "\\" and i + 1 < n:
+                    out.append(source[i:i + 2])
+                    i += 2
+                else:
+                    out.append(source[i])
+                    i += 1
+            require(i < n, "unclosed Spock string literal")
+            out.append('"')
+            i += 1
+        elif source.startswith("//", i):
+            nl = source.find("\n", i)
+            i = n if nl < 0 else nl
+        elif source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            require(end >= 0, "unclosed Spock block comment")
+            out.append(" ")
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _find_matching(source, start, open_ch, close_ch):
+    depth = 0
+    i, n = start, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == '"':
+            i += 1
+            while i < n and source[i] != '"':
+                i += 2 if source[i] == "\\" else 1
+            require(i < n, "unclosed Spock string literal")
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError(f"unclosed {open_ch}")
+
+
+def _is_trivial_spock_body(body):
+    current = body.strip()
+    while current.startswith("(") and current.endswith(")"):
+        try:
+            if _find_matching(current, 0, "(", ")") == len(current) - 1:
+                current = current[1:-1].strip()
+                continue
+        except ValueError:
+            break
+        break
+    return current in {"", "true", "false"}
+
+
+def extract_spock_obligations(source, model):
+    stripped = _strip_spock_comments(source)
+    matches = list(re.finditer(rf"\bmodel\s+{re.escape(model)}\s*\{{", stripped))
+    require(len(matches) == 1, f"expected one model {model}")
+    match = matches[0]
+    m_end = _find_matching(stripped, match.end() - 1, "{", "}")
+    model_block = " ".join(stripped[match.start():m_end + 1].split())
+    model_body = stripped[match.end():m_end]
+    obligations = set()
+    for field in ("invariants", "inductive", "step_properties"):
+        for fm in re.finditer(rf"\b{field}\s*=\s*\[([^\]]*)\]", model_body):
+            for raw in fm.group(1).split(","):
+                item = raw.strip()
+                if not item:
+                    continue
+                require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", item),
+                        f"{model}: invalid obligation {item}")
+                obligations.add(item)
+    require(bool(obligations), f"{model}: no declared obligations")
+    fns = {}
+    for fm in re.finditer(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", stripped):
+        name = fm.group(1)
+        require(name not in fns, f"{model}: duplicate fn {name}")
+        paren_end = _find_matching(stripped, fm.end() - 1, "(", ")")
+        brace_open = stripped.find("{", paren_end + 1)
+        require(brace_open >= 0, f"{model}: missing body for fn {name}")
+        brace_end = _find_matching(stripped, brace_open, "{", "}")
+        full = " ".join(stripped[fm.start():brace_end + 1].split())
+        body = " ".join(stripped[brace_open + 1:brace_end].split())
+        fns[name] = (full, body)
+    statements = {}
+    for obl in sorted(obligations):
+        fn_name = obl.split("::", 1)[1]
+        require(fn_name in fns, f"{model}: missing obligation fn {obl}")
+        full, body = fns[fn_name]
+        require(not _is_trivial_spock_body(body), f"{model}: trivial obligation body for {obl}")
+        statements[obl] = sha(full.encode())
+    helpers = {name: sha(full.encode()) for name, (full, _) in sorted(fns.items())}
+    spec_sha = fingerprint({"helpers": helpers, "model_sha256": sha(model_block.encode()),
+                            "obligations": statements})
+    return {"model": model, "obligation_statements": statements, "specification_sha256": spec_sha}
+
+
+def spock_obligation_contracts(check, unit, pins, source=None):
+    require(check.get("admission_sha256") == admission_digest("spock"),
+            f"{unit}: obsolete Spock admission code")
+    require(check.get("kind") == "spock-prove" and check.get("model") == pins["model"],
+            f"{unit}: mismatched Spock model")
+    if source is None:
+        source = (ROOT / check["dir"] / (check["spec"] + ".spock")).read_text()
+    extracted = extract_spock_obligations(source, pins["model"])
+    require(extracted == pins, f"{unit}: Spock source obligations drifted from pins")
+    require(check.get("obligation_statements") == pins["obligation_statements"]
+            and check.get("specification_sha256") == pins["specification_sha256"],
+            f"{unit}: unbound Spock obligation statements")
+    return {"obligation_statements": check["obligation_statements"],
+            "specification_sha256": check["specification_sha256"]}
 
 
 def read(path):
@@ -61,7 +188,7 @@ def check_binding(engine, revision):
     require(sources == engine["review"]["requirements_sha256"].keys(), "missing or unknown statement input")
     for path, expected in engine["review"]["requirements_sha256"].items():
         require(digest(ROOT / path) == expected, f"requirements changed at {path}")
-    require(engine.get("release_composition") == "not-implemented", "unsupported journey proof composition")
+    require(engine.get("release_composition") == "per-journey-v1", "unsupported journey proof composition")
     require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
 
 
@@ -183,7 +310,75 @@ def check_clients(surfaces):
     }
 
 
-def check_journeys(engine):
+def _certificate_index(contracts, layers, feature_links, network, required_laws):
+    certs = {}
+    for cert_id, cert in contracts.get("journey_certificates", {}).items():
+        feature = cert.get("feature")
+        entry = cert.get("entry")
+        profile = cert.get("profile")
+        require(feature in contracts["features"], f"{cert_id}: unknown feature")
+        spec = contracts["features"][feature]
+        require(entry in spec["entries"] and profile in spec["profiles"],
+                f"{cert_id}: unbound entry or profile")
+        require(bool(cert.get("scope", "").strip()) and cert.get("observers")
+                and set(cert["observers"]) <= set(contracts["observers"]),
+                f"{cert_id}: invalid observers or scope")
+        closure = impact.feature_domains(spec, layers)
+        active_layers = set(cert.get("active_layers", ()))
+        active_links = set(cert.get("active_links", ()))
+        require(bool(active_layers) and active_layers <= closure,
+                f"{cert_id}: invalid active_layers")
+        healthz_narrow = (
+            feature == "health" and entry == "GET /healthz PublicHealth Reads"
+            and profile == "cell" and active_layers == {"delivery"} and not active_links
+        )
+        require(active_layers == closure or healthz_narrow,
+                f"{cert_id}: narrowed active_layers lack verified short-circuit")
+        require(active_links <= set(feature_links[feature])
+                and all(set(edge.split("->")) <= active_layers for edge in active_links),
+                f"{cert_id}: invalid active_links")
+        require(set(cert.get("required_laws", ())) == set(required_laws),
+                f"{cert_id}: incomplete required_laws")
+        dispatch_chain = cert.get("dispatch_chain", ())
+        require(bool(dispatch_chain), f"{cert_id}: missing dispatch_chain")
+        for site in dispatch_chain:
+            path, sep, symbol = site.partition("::")
+            require(bool(sep) and bool(symbol), f"{cert_id}: malformed dispatch site {site}")
+            require(any(path in network["domains"][layer]["inputs"] for layer in active_layers),
+                    f"{cert_id}: dispatch path {path} absent from active_layers")
+            functions = network.get("production_functions", {}).get(path)
+            require(isinstance(functions, list) and functions.count(symbol) == 1,
+                    f"{cert_id}: missing or ambiguous dispatch symbol {site}")
+        for observer in cert["observers"]:
+            key = (feature, entry, profile, observer)
+            require(key not in certs, f"{cert_id}: duplicate journey certificate for {key}")
+            certs[key] = cert
+    return certs
+
+
+def _expected_certified_row(cert, engine, layers, network, units):
+    unproved_links = sorted(
+        edge for edge in cert["active_links"]
+        if network["links"][edge]["status"] != "checked-proof"
+    )
+    active_open = sorted(layer for layer in cert["active_layers"] if layers[layer]["gap"])
+    if units is None:
+        return active_open, unproved_links, None
+    proof_units = cert.get("proof_units", ())
+    for unit_id in proof_units:
+        require(unit_id in units and units[unit_id]["scope"] != "trace-or-script",
+                f"invalid certificate proof unit {unit_id}")
+    units_proved = bool(proof_units) and all(
+        units[unit_id]["evidence"] == "checked-proof" for unit_id in proof_units
+    )
+    if (engine["structural_ok"] and engine["binding"]["dirty_paths"] == 0
+            and not unproved_links and units_proved):
+        return [], [], "checked-proof"
+    status = "awaiting-composition" if (not unproved_links and not proof_units) else "unknown"
+    return active_open, unproved_links, status
+
+
+def check_journeys(engine, units=None):
     contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
     require(contracts == engine["review"]["contracts"], "review does not match the declared contract")
     layers = contracts["layers"]
@@ -199,12 +394,40 @@ def check_journeys(engine):
     require(feature_links == network["feature_links"] and set(interfaces["links"]) ==
             set(itertools.chain.from_iterable(feature_links.values())), "unused or omitted handoff")
     require(expected and len(expected) == len(engine["journeys"]), "missing or duplicate journey")
+    certs = _certificate_index(contracts, layers, feature_links, network,
+                               engine["required_for_each_journey"])
     for row in engine["journeys"]:
         key = tuple(row[name] for name in ("feature", "entry", "profile", "observer"))
         required = expected.pop(key, None)
-        require(required and sorted(required) == row["layers"] == row["open_layers"]
-                and row["open_links"] == feature_links[key[0]]
-                and row["status"] == "unknown", f"unbound layer or claim at {key}")
+        require(required and sorted(required) == row["layers"], f"unbound layer at {key}")
+        cert = certs.get(key)
+        if cert is None:
+            require(row["open_layers"] == row["layers"]
+                    and row["open_links"] == feature_links[key[0]]
+                    and row["status"] == "unknown", f"unbound layer or claim at {key}")
+            continue
+        active_open, unproved_links, expected_status = _expected_certified_row(
+            cert, engine, layers, network, units
+        )
+        if expected_status is not None:
+            require(row["open_layers"] == active_open
+                    and row["open_links"] == unproved_links
+                    and row["status"] == expected_status,
+                    f"certified journey claim mismatch at {key}")
+        else:
+            if row["status"] == "checked-proof":
+                require(bool(cert.get("proof_units")) and not unproved_links
+                        and row["open_layers"] == [] and row["open_links"] == [],
+                        f"unearned certified promotion at {key}")
+            elif row["status"] == "awaiting-composition":
+                require(not cert.get("proof_units") and not unproved_links
+                        and row["open_layers"] == active_open and row["open_links"] == [],
+                        f"misclassified awaiting-composition at {key}")
+            else:
+                require(row["status"] == "unknown"
+                        and row["open_layers"] == active_open
+                        and row["open_links"] == unproved_links,
+                        f"malformed certified journey at {key}")
     require(not expected, "missing observer")
     open_edges = {f"unproved handoff {edge}" for edge in interfaces["links"]}
     open_edges.update(f"{name}: {layer['gap']}" for name, layer in layers.items())
@@ -304,6 +527,9 @@ def check_units(binding, scopes, reports):
     pins = impact.parse_obligations((ROOT / impact.OBLIGATIONS).read_text())
     require(pins.keys() == {name for name, scope in scopes.items() if scope["kind"] == "implementation-contract"},
             "Verus module inventory differs from named proof obligations")
+    spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
+    require(spock_pins.keys() == {name for name, scope in scopes.items() if scope["kind"] == "protocol-model"},
+            "Spock model inventory differs from pinned Spock obligations")
     results = {}
     for backend, replay in reports.items():
         require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
@@ -324,6 +550,8 @@ def check_units(binding, scopes, reports):
             results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
             if backend == "verus":
                 results[name].update(named_contracts(scopes[name]["check"], name, pins[name]))
+            elif kind == "protocol-model":
+                results[name].update(spock_obligation_contracts(scopes[name]["check"], name, spock_pins[name]))
     require(results.keys() == scopes.keys(), "partial replay")
     return results
 
@@ -792,6 +1020,7 @@ def combine(folder, revision, base, expected):
     replay = {"verus": verus, "spock": spock}
     raw_units = check_units(engine["binding"], scopes, replay)
     units = bind_callers(engine["review"], raw_units)
+    check_journeys(engine, units)
     calls = engine["review"]["production_calls"]
     linked = next(path for path, entries in calls.items() if entries)
     decoy = {linked: {"unrelated": [linked + "::unrelated"]}}
@@ -854,8 +1083,69 @@ def combine(folder, revision, base, expected):
     mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
     reject(lambda: progress(engine, mislabeled, controls), "trace counted as a proof")
     require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
-    require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
+    certified_checked = sum(row["status"] == "checked-proof" for row in engine["journeys"])
+    require(totals["journeys"]["checked"] == certified_checked
+            and certified_checked < totals["journeys"]["required"]
+            and not totals["handoffs"]["checked"],
             "local results promoted to complete proof")
+    spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
+    qty_id = "spock:prove:quantity-ledger"
+    qty_check = scopes[qty_id]["check"]
+    qty_src = (ROOT / qty_check["dir"] / (qty_check["spec"] + ".spock")).read_text()
+    gutted_qty = qty_src.replace(
+        "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
+        "fn partial(self) -> Bool { true }",
+    )
+    reject(lambda: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], gutted_qty),
+           "gutted Spock invariant set to true")
+    reject(lambda: spock_obligation_contracts({**qty_check, "specification_sha256": "0" * 64},
+                                              qty_id, spock_pins[qty_id], qty_src),
+           "tampered Spock specification digest")
+    trimmed_stmts = {k: v for k, v in qty_check["obligation_statements"].items() if k != "State::partial"}
+    reject(lambda: spock_obligation_contracts({**qty_check, "obligation_statements": trimmed_stmts},
+                                              qty_id, spock_pins[qty_id], qty_src),
+           "omitted Spock obligation statement")
+    uncertified_idx = next(
+        i for i, row in enumerate(engine["journeys"])
+        if not (row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
+                and row["profile"] == "cell")
+    )
+    promoted_uncertified = [
+        {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
+        if i == uncertified_idx else row
+        for i, row in enumerate(engine["journeys"])
+    ]
+    reject(lambda: check_journeys({**engine, "journeys": promoted_uncertified}, units),
+           "uncertified journey promotion")
+    healthz_idx = next(
+        i for i, row in enumerate(engine["journeys"])
+        if row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
+        and row["profile"] == "cell"
+    )
+    promoted_empty = [
+        {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
+        if i == healthz_idx else row
+        for i, row in enumerate(engine["journeys"])
+    ]
+    reject(lambda: check_journeys({**engine, "journeys": promoted_empty}, units),
+           "certified journey promoted with empty proof_units")
+    healthz_cert = engine["review"]["contracts"]["journey_certificates"]["healthz_cell"]
+    cached_unit = next(name for name, item in units.items() if item["scope"] == "implementation-contract")
+    cached_units = {**units, cached_unit: {**units[cached_unit], "evidence": "cached-verdict"}}
+    require(_expected_certified_row({**healthz_cert, "proof_units": [cached_unit]},
+                                    engine, layers, network, cached_units)[2] == "unknown",
+            "cached unit promoted certified journey")
+    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [script]},
+                                           engine, layers, network, units),
+           "sampled trace unit accepted in journey certificate")
+    fresh_units = {**units, cached_unit: {**units[cached_unit], "evidence": "checked-proof"}}
+    require(_expected_certified_row({**healthz_cert, "active_links": ["authority->delivery"],
+                                     "proof_units": [cached_unit]},
+                                    engine, layers, network, fresh_units)[2] == "unknown",
+            "unproved active link promoted certified journey")
+    require(_expected_certified_row({**healthz_cert, "proof_units": [cached_unit]},
+                                    engine, layers, network, fresh_units) == ([], [], "checked-proof"),
+            "valid certified journey with fresh unit failed to promote")
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
     first_unit = CONTROLS[0][2]
@@ -936,6 +1226,8 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
            "invented journey proof composition")
+    reject(lambda: check_binding({**engine, "release_composition": "not-implemented"}, revision),
+           "stale release composition mode")
     claims = {law: {
         "domain": definition["domain"],
         "conditional_model": "checked-proof",

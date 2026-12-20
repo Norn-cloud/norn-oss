@@ -588,3 +588,27 @@ forbid = "Summing unsupported quantities, exposing hidden rows, or presenting a 
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
 entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision"]
+
+[journey_certificates.healthz_cell]
+feature = "health"
+entry = "GET /healthz PublicHealth Reads"
+profile = "cell"
+observers = ["caller", "media", "operator", "outsider", "peer", "revoked"]
+active_layers = ["delivery"]
+active_links = []
+dispatch_chain = [
+  "crates/norn-api/src/http_server.rs::ServerState::handle",
+  "crates/norn-api/src/runtime.rs::CellRuntime::dispatch",
+]
+proof_units = []
+required_laws = [
+  "admitted-initial-state",
+  "cross-feature-composition",
+  "eligible-completeness",
+  "fair-progress",
+  "forbidden-journey",
+  "observation-equivalence",
+  "positive-witness",
+  "refinement",
+]
+scope = "Delivery-only short-circuit in ServerState::handle and CellRuntime::dispatch with zero DB, authz or kernel state; awaiting proved delivery units for checked-proof promotion."
