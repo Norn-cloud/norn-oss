@@ -6,7 +6,14 @@ import type { paths } from "../src/schema.ts"
 type Require<T extends true> = T
 type Absent<T, K extends PropertyKey> = K extends keyof T ? false : true
 type Present<T, K extends PropertyKey> = K extends keyof T ? true : false
+type Lineage = paths["/v1/objects/{type}/{id}/lineage"]["get"]
+type HistoryItem = Lineage["responses"][200]["content"]["application/json"]["versions"][number]
 export type DefaultApi = [
+  Require<Absent<Lineage["parameters"]["query"], "version">>,
+  Require<Lineage["parameters"]["query"] extends { orgId: string; environmentId: string } ? true : false>,
+  Require<HistoryItem extends { version: number; changedProperties: string[] } ? true : false>,
+  Require<Present<HistoryItem, "reportedSource">>,
+  Require<Absent<HistoryItem, "values">>,
   Require<Present<NornClient, "check">>, Require<Present<NornClient, "submit">>, Require<Present<NornClient, "view">>,
   Require<Absent<NornClient, "call">>, Require<Absent<NornClient, "listActions">>, Require<Absent<NornClient, "scenarios">>,
   Require<Absent<NornClient, "questions">>, Require<Absent<NornClient, "decisions">>,

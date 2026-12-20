@@ -374,7 +374,7 @@ pub(crate) fn free_form(description: &str, nullable: bool) -> Object {
         .build()
 }
 
-fn source_record_schema() -> Ref {
+pub(crate) fn source_record_schema() -> Ref {
     Ref::builder()
         .ref_location_from_schema_name("NornIrSourceRecordRef")
         .description(Some("A source system and the record's identity in it."))
