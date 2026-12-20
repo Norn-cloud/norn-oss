@@ -67,6 +67,9 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let Some(refusal) = crate::cell_definitions::live_law_refusal(&error) {
         return refusal;
     }
+    if matches!(error, CellError::DefinitionSnapshotConflict) {
+        return crate::cell_definitions::stale_snapshot();
+    }
     if let CellError::RetainedDefinitionConflict {
         id,
         expected,

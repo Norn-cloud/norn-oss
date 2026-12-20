@@ -207,7 +207,7 @@ fn current_caller(expected_subject: &str) -> Option<ActiveCaller> {
     })
 }
 
-fn current_actor(expected_subject: &str) -> Option<LocalActor> {
+pub(crate) fn current_actor(expected_subject: &str) -> Option<LocalActor> {
     current_caller(expected_subject)
         .filter(|entry| !entry.internal_timer)
         .map(|entry| entry.actor)

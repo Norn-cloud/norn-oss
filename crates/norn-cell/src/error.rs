@@ -53,6 +53,7 @@ define_cell_error! {
     #[error("{code}: cell storage version {cell} (written by {writer}) is newer than this engine's {engine}; open it with a release that reads storage version {cell}", code = norn_checker::ENGINE_DOWNGRADE)] EngineDowngrade { cell: u32, writer: String, engine: u32 },
     #[error("{code}: cell engine stamp {found:?} is not a version this engine reads", code = norn_checker::ENGINE_UNKNOWN_VERSION)] EngineUnknownVersion { found: String },
     #[error("{code}: cell storage version {cell} cannot be upgraded to {engine} in place: {reason}", code = norn_checker::ENGINE_UPGRADE_UNSUPPORTED)] EngineUpgradeUnsupported { cell: u32, engine: u32, reason: String },
+    #[error("the reviewed data snapshot has changed")] DefinitionSnapshotConflict,
     #[error("definitions version conflict: expected {expected:?}, found {actual:?}")] DefinitionVersionConflict { expected: Option<u64>, actual: Option<u64> },
     #[error("retained definition {id} revision conflict: expected {expected:?}, found {actual:?}")] RetainedDefinitionConflict { id: String, expected: Option<u64>, actual: Option<u64> },
     #[error("marking declassification version conflict for {object_type}/{key}: expected {expected}, found {actual:?}")] MarkingVersionConflict { object_type: String, key: String, expected: u64, actual: Option<u64> },

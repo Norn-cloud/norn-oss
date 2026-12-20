@@ -5,6 +5,47 @@ use super::{
     validate_readmission, validate_readmission_transition, verify_admission_receipt,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct DefinitionSnapshot {
+    context: String,
+    handle: String,
+}
+
+impl DefinitionSnapshot {
+    #[must_use]
+    pub fn handle(&self) -> &str {
+        &self.handle
+    }
+
+    fn capture<E: SqlEngine>(engine: &E, model: &Model, context: &str) -> Result<Self, CellError> {
+        let reader = HostReader::new(engine, model);
+        let key = HostStore::read_receipt_key(engine)?
+            .ok_or(CellError::ComputeRefused("defs.snapshot_unavailable"))?;
+        let digest = norn_ir::canonical::domain_hash_hex(
+            b"norn.definitions.snapshot/1",
+            &(
+                context,
+                reader.active_definitions_identity()?,
+                reader.ledger_tail()?,
+                reader.next_commit_seq()?,
+                crate::quantity::clock_floor(engine)?,
+            ),
+        )?;
+        Ok(Self {
+            context: context.to_owned(),
+            handle: crate::compute::lineage::keyed_lineage_handle(key.as_slice(), &digest),
+        })
+    }
+}
+
+impl<E: SqlEngine> HostStore<E> {
+    pub fn definition_snapshot(&self, context: &str) -> Result<DefinitionSnapshot, CellError> {
+        self.read().check_live()?;
+        self.conn
+            .read_snapshot(|| DefinitionSnapshot::capture(&self.conn, &self.model, context))
+    }
+}
+
 fn active_install<E: SqlEngine>(
     engine: &E,
     version: u64,
@@ -56,6 +97,11 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
             expected: install.expected_version,
             actual: actual_version,
         });
+    }
+    if let Some(snapshot) = install.snapshot
+        && DefinitionSnapshot::capture(engine, previous_model, &snapshot.context)? != *snapshot
+    {
+        return Err(CellError::DefinitionSnapshotConflict);
     }
     let previous = actual_version
         .map(|v| active_install(engine, v))

@@ -20,6 +20,7 @@ impl Candidate {
             model: &self.model,
             input: self.input.clone(),
             disclosure_catalog: self.disclosure_catalog.as_ref(),
+            snapshot: None,
         }
     }
 }

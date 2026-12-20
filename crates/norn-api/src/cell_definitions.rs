@@ -1,5 +1,7 @@
 mod disclosure;
 mod refusals;
+mod review;
+pub(crate) use review::stale_snapshot;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 
@@ -57,6 +59,8 @@ pub struct DefinitionsChangeRequest {
     #[doc = " Required by apply; a plan reports the version it planned against."]
     #[serde(default)]
     pub expected_version: Option<u64>,
+    pub impact_context: Option<String>,
+    pub expected_snapshot: Option<String>,
 }
 
 #[doc = " One artifact the change adds or replaces."]
@@ -95,7 +99,10 @@ pub struct DefinitionsPlan {
     #[doc = " Object types the installed set would serve that the active one does not."]
     pub new_object_types: Vec<String>,
     #[doc = " Stored objects evaluated under the candidate laws."]
-    pub checked_objects: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_objects: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact_snapshot: Option<String>,
     #[doc = " The checker's non-blocking findings and live-data warnings."]
     pub diagnostics: Vec<RefusalDiagnostic>,
     #[doc = " The candidate set's admission receipt digest."]
@@ -327,14 +334,39 @@ fn admission_diagnostics(
 
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
+    actor: Option<&str>,
     body: &str,
-    include_advisory: bool,
-) -> Result<(Candidate, Option<u64>), Refusal> {
+    mode: review::Mode,
+) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, tenant) = submission(host.scope(), body)?;
     let active = active_set(host)?;
     let admitted = admit_submission(&active, &tenant)?;
-    let prepared = prepare_change(host, active, admitted, &tenant, include_advisory)?;
-    Ok((prepared, request.expected_version))
+    let guard = review::Guard::capture(
+        host,
+        actor,
+        &request,
+        &active,
+        &admitted.receipt_sha256,
+        mode,
+    )?;
+    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory())
+        .map_err(|error| guard.disclose(error))?;
+    if let Some(snapshot) = &guard.snapshot {
+        let current = review::Guard::capture(
+            host,
+            actor,
+            &request,
+            &prepared.active,
+            &prepared.plan.receipt_sha256,
+            mode,
+        )?;
+        if current.snapshot.as_ref() != Some(snapshot) {
+            return Err(stale_snapshot());
+        }
+        prepared.plan.checked_objects = None;
+        prepared.plan.impact_snapshot = Some(snapshot.handle().to_owned());
+    }
+    Ok((prepared, guard))
 }
 
 fn prepare_change<E: SqlEngine>(
@@ -398,7 +430,8 @@ fn prepare_change<E: SqlEngine>(
             changed,
             same,
             new_object_types,
-            checked_objects,
+            checked_objects: Some(checked_objects),
+            impact_snapshot: None,
             diagnostics,
             receipt_sha256: input.receipt_sha256.clone(),
         },
@@ -506,7 +539,7 @@ pub fn plan_definitions<E: SqlEngine>(
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, _expected) = candidate(host, body, true)?;
+    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan)?;
     Ok(candidate.plan)
 }
 
@@ -536,7 +569,9 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     include_advisory: bool,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, expected) = candidate(host, body, include_advisory)?;
+    let (candidate, guard) =
+        candidate(host, actor, body, review::Mode::Apply { include_advisory })?;
+    authorize_write(host, scope, actor)?;
     let Candidate {
         active,
         mut plan,
@@ -548,8 +583,11 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         model: &model,
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
+        snapshot: guard.snapshot.as_ref(),
     };
-    let installed = change.install_if_changed(host, &active, expected, &plan, now_ms)?;
+    let installed = change
+        .install_if_changed(host, &active, guard.expected_version, &plan, now_ms)
+        .map_err(|error| guard.disclose(error))?;
     let Some(installed) = installed else {
         return Ok(DefinitionsApplied {
             outcome: ApplyOutcome::Unchanged,
@@ -560,7 +598,9 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
             plan,
         });
     };
-    plan.checked_objects = host.cell()?.owner().live_law_checked();
+    if let Some(checked) = &mut plan.checked_objects {
+        *checked = host.cell()?.owner().live_law_checked();
+    }
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
         definitions_version: installed.version,
@@ -575,6 +615,7 @@ struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
+    snapshot: Option<&'a norn_cell::store::DefinitionSnapshot>,
 }
 
 impl DefinitionInstall<'_> {
@@ -604,7 +645,7 @@ impl DefinitionInstall<'_> {
             self.input,
             expected,
             |store| kernel_set::check_retained_disclosure(store, self.disclosure_catalog),
-            &[],
+            self.snapshot,
         )
         .map(Some)
     }
