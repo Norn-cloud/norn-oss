@@ -1,6 +1,9 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
+import { admitSegments } from "./control-admission.ts"
 import { admitInterface } from "./interface-admission.ts"
 import { admission, hash } from "./screen-admission.ts"
+import { adapters } from "../exact/operations.ts"
+import { admitWorkPage } from "./work-admission.ts"
 import { draftStep, historyLimit, lastRevision, revisionStep, screenLimit } from "./screen-state.ts"
 import { exploreScreens } from "./explore-screens.ts"
 import { checkScreenChanges } from "./check-screen-changes.ts"
@@ -12,6 +15,9 @@ import { LoroDoc } from "loro-crdt/base64"
 import { readFileSync, readdirSync, realpathSync, statSync, watch } from "node:fs"
 import { resolve, basename, dirname, join } from "node:path"
 import ts from "typescript"
+import { Norn } from "@norn/authoring/v2"
+import { UI } from "../exact/screens.ts"
+import { pageSource, memberCall, pageInput } from "./page-source.ts"
 import { screen, row, note, review, orders, chart, heading, columns, cashDesk } from "../exact/screens.ts"
 
 function loadSource(file: string) {
@@ -32,23 +38,16 @@ export function previewRoute(path: string) {
 
 export function composeSource(title:string, open:boolean, includeChart:boolean) {
   const id = "board-" + new Bun.CryptoHasher("sha256").update(title).digest("hex").slice(0,16)
-  const blocks = [
-    open ? 'row("due", "unpaid")' : 'row("total", "received", "due")',
-    ...(includeChart ? ["chart()"] : []),
-    open ? 'orders("open")' : 'orders("all")', "review()",
-  ]
-  const builders = ["screen","row",...(includeChart ? ["chart"] : []),"orders","review"]
-  return 'import { ' + builders.join(", ") + ' } from "./screens.ts"\n\n' +
-    'export default screen("' + id + '", ' + JSON.stringify(title) + ', "indigo",\n  ' + blocks.join(",\n  ") + ',\n)\n'
+  return pageSource(id,title,"indigo",[
+    open ? 'UI.metrics("due", "unpaid")' : 'UI.metrics("total", "received", "due")',
+    ...(includeChart ? ["UI.chart()"] : []),
+    open ? 'UI.orders("open")' : 'UI.orders("all")', "UI.review()",
+  ])
 }
 
-export function compileSource(code: string) {
-  if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
-  if (/^\s*root\s*=/.test(code)) return openScreen(code)
-  const source = ts.createSourceFile("screen.ts", code, ts.ScriptTarget.Latest)
+function legacyCalls(source:ts.SourceFile) {
   const [imp, exp] = source.statements
-  if (ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length ||
-      source.statements.length !== 2 || !imp || !ts.isImportDeclaration(imp) ||
+  if (source.statements.length !== 2 || !imp || !ts.isImportDeclaration(imp) ||
       !ts.isStringLiteral(imp.moduleSpecifier) || imp.moduleSpecifier.text !== "./screens.ts" ||
       imp.importClause?.name || imp.importClause?.isTypeOnly || imp.attributes ||
       !exp || !ts.isExportAssignment(exp) || exp.isExportEquals) throw Error("Expected a screens.ts import and default export")
@@ -65,13 +64,30 @@ export function compileSource(code: string) {
         x.questionDotToken || x.typeArguments) throw Error("Only imported screen builders are allowed")
     return { name: x.expression.text, args: [...x.arguments] }
   }
+  const root = call(exp.expression)
+  if (root.name !== "screen") throw Error("Expected screen()")
+  return {call,args:root.args}
+}
+
+export function compileSource(code: string, pageOnly = false) {
+  if (Buffer.byteLength(code) > 16384) throw Error("Screen source exceeds 16 KiB")
+  if (!pageOnly && /^\s*root\s*=/.test(code)) return openScreen(code)
+  if (ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length) throw Error("Invalid TypeScript")
+  const source = ts.createSourceFile("screen.ts", code, ts.ScriptTarget.Latest)
+  const first = source.statements[0]
+  const clause = first && ts.isImportDeclaration(first) ? first.importClause?.namedBindings : undefined
+  const legacy = !pageOnly && clause && ts.isNamedImports(clause) && clause.elements.some(item => item.name.text === "screen")
+    ? legacyCalls(source) : null
+  const call = legacy?.call ?? ((x:ts.Expression) => {
+    const {name,args} = memberCall(x,"UI")
+    if (!Object.hasOwn(UI,name)) throw Error("Unregistered page component")
+    return {name:name === "metrics" ? "row" : name,args}
+  })
   function literal(x?: ts.Expression) {
     if (!x || !ts.isStringLiteral(x)) throw Error("Expected a string literal")
     return x.text
   }
-  const root = call(exp.expression)
-  if (root.name !== "screen") throw Error("Expected screen()")
-  const [id, title, accent, ...blocks] = root.args
+  const [id,title,accent,...blocks] = legacy?.args ?? pageInput(source)
   function block(x: ts.Expression) {
     const { name, args } = call(x)
     if (name === "row") return row(...args.map(literal) as Parameters<typeof row>)
@@ -83,12 +99,17 @@ export function compileSource(code: string) {
     if (name === "review" && !args.length) return review()
     throw Error("Unsupported screen block")
   }
-  return screen(literal(id), literal(title), literal(accent) as Parameters<typeof screen>[2], ...blocks.map(x => {
+  const view = blocks.map(x => {
     const { name, args } = call(x)
     if (name !== "columns") return block(x)
     if (args.length !== 2) throw Error("Expected two columns")
     return columns(block(args[0]!), block(args[1]!))
-  }))
+  })
+  const spec = {id:literal(id),title:literal(title),accent:literal(accent) as Parameters<typeof screen>[2],view}
+  const order:Pick<typeof import("../exact/purchasing.norn.ts").Order,"kind"|"objectType"> =
+    {kind:"object",objectType:"purchasing.Order"}
+  const page = legacy ? spec : Norn.page({...spec,source:order})
+  return screen(page.id,page.title,page.accent,...page.view)
 }
 
 const digestOnlyPolicies = new Set([
@@ -158,9 +179,15 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
   const list = () => report().filter(row => !row.unavailable)
   const ids = () => stored().map(row => row.id)
   const reservations = db.query<{id:string}, []>("SELECT id FROM screen_reservation")
-  const reserve = db.transaction((id:string,ticket:string) => {
-    const saved = ids()
-    if (saved.includes(id) || saved.length + reservations.all().length >= screenLimit) throw Error("Page conflict")
+  function occupied(saved:string[], pending:{id:string}[]) {
+    return new Set([...saved,...pending.map(item => item.id)]).size
+  }
+  const reserve = db.transaction((id:string,ticket:string,base = 0) => {
+    const saved = stored()
+    const prior = saved.find(row => row.id === id)
+    if ((prior?.rev ?? 0) !== base || (!prior && occupied(saved.map(row => row.id),reservations.all()) >= screenLimit))
+      throw Error("Page conflict")
+    if (prior) validate(prior)
     db.run("INSERT INTO screen_reservation VALUES(?,?)",[id,ticket])
   })
   const reset = () => { db.run("DELETE FROM screen_reservation") }
@@ -186,7 +213,7 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
     } else if (row) validate(row)
     const floor = db.query<{floor:number},[string]>("SELECT floor FROM screen_recovery WHERE id=?").get(s.id)?.floor ?? 1
     const available = expected === current || (Number.isSafeInteger(expected) && expected >= floor && !!read.get(s.id, expected))
-    const decide = (same:boolean) => revisionStep(current,expected,merge,available,screens.length+pending.length,same)
+    const decide = (same:boolean) => revisionStep(current,expected,merge,available,occupied(screens.map(row => row.id),pending),same)
     switch (decide(false)) {
       case "invalid": throw Error("Invalid expected revision")
       case "conflict": throw Error("Revision conflict. Current revision is " + current)
@@ -223,12 +250,12 @@ export function catalog(path: string, currentPolicy: typeof policy = policy) {
     validate(current)
     return version(id,current.rev).getText("source").toString()
   }
-  const finish = db.transaction((id:string,ticket:string,code?:string) => {
+  const finish = db.transaction((id:string,ticket:string,code?:string,base = 0) => {
     const removed = db.run("DELETE FROM screen_reservation WHERE id=? AND ticket=?",[id,ticket])
     if (removed.changes !== 1) throw Error("Page changed")
     if (code !== undefined) {
       if (compileSource(code).id !== id) throw Error("Page changed")
-      apply(code,0)
+      apply(code,base)
     }
   })
   return { list, ids, report, source, reserve:reserve.immediate, finish:finish.immediate, reset,
@@ -338,9 +365,11 @@ async function livePreview(dir: string, source: string, invalidate: () => void) 
     const request = ++revision
     const { folder, base, sameShape } = active
     try {
+      const candidate = readFileSync(theme, "utf8")
+      admitSegments(join(folder,"definitions"),candidate)
       const result = Bun.spawn([join(folder, "reader"), "design", join(folder, "source/app.contract"), "-"], {
         env: { ...process.env, EXACT_ROOT: folder },
-        stdin: readFileSync(theme), stdout: "pipe", stderr: "pipe",
+        stdin: new TextEncoder().encode(candidate), stdout: "pipe", stderr: "pipe",
       })
       const [code, output, diagnostics] = await Promise.all([
         result.exited, new Response(result.stdout).text(), new Response(result.stderr).text(),
@@ -389,36 +418,61 @@ async function livePreview(dir: string, source: string, invalidate: () => void) 
   }
 }
 
-async function serve(dir: string, path: string, source?: string) {
-  const root = realpathSync(dir) + "/"
-  const updates = new EventTarget()
-  type Draft = {id:string; code:string; ticket:string; plan:ReturnType<typeof compileSource>}
+export function pageReview(db:ReturnType<typeof catalog>, activePolicy:typeof policy, updates:EventTarget) {
+  type Draft = {id:string; code:string; ticket:string; base:number; plan:ReturnType<typeof compileSource>}
   let drafts: Draft[] = []
-  const live = source ? await livePreview(root, resolve(source), () => {
+  function savedIds(replacing?:string) {
+    return db.ids().filter(id => id !== replacing && !drafts.some(d => d.id === id))
+  }
+  function list() {
+    const pages = new Map(db.list().map(row => [row.id,row]))
+    for (const draft of drafts)
+      pages.set(draft.id,{...draft.plan,revision:draft.base+1,ticket:draft.ticket})
+    return [...pages.values()]
+  }
+  function preview(code:string, expected?:number) {
+    const base = expected === undefined ? 0 : expected
+    if (!Number.isSafeInteger(base) || base < 0 || base >= lastRevision) throw Error("Invalid revision")
+    const input = compileSource(code,expected !== undefined)
+    if (base > 0 && db.source(input.id) === code) throw Error("Page is unchanged")
+    const revision = base + 1
+    const {projection:plan} = activePolicy().check(input,{base,parent:base,revision,mode:"apply"})
+    const draft = {id:plan.id,code,plan,base,ticket:crypto.randomUUID()}
+    const next = draftStep(savedIds(base ? draft.id : undefined),drafts,{kind:"preview",draft})
+    if (!next.accepted) throw Error("Page conflict")
+    db.reserve(draft.id,draft.ticket,base)
+    drafts = next.drafts
+    updates.dispatchEvent(new Event("change"))
+    return {id:plan.id,title:plan.title,revision}
+  }
+  function decide(id:string,ticket:string,save:boolean) {
+    const next = draftStep(savedIds(),drafts,{kind:save ? "save" : "dismiss",id,ticket})
+    if (!next.accepted) throw Error("Page changed")
+    db.finish(id,ticket,next.save?.code,next.save?.base)
+    drafts = next.drafts
+    updates.dispatchEvent(new Event("change"))
+    return {status:save ? "saved" : "dismissed"}
+  }
+  function reset() {
     db.reset()
     drafts = []
     updates.dispatchEvent(new Event("change"))
-  }) : null
+  }
+  return {list,preview,decide,reset}
+}
+
+async function serve(dir: string, path: string, source?: string) {
+  const root = realpathSync(dir) + "/"
+  const updates = new EventTarget()
+  const live = source ? await livePreview(root, resolve(source), () => reviewQueue.reset()) : null
   const activePolicy = () => live?.policy ?? policy()
   const publicDir = live?.root ?? root
   if (resolve(path).startsWith(publicDir)) throw Error("Keep the database outside the web root")
   const db = catalog(path,activePolicy)
   if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
   const host = "127.0.0.1:8765"
-  function list() {
-    const saved = db.list()
-    return [...saved, ...drafts.map(d => ({...d.plan,revision:1,ticket:d.ticket}))]
-  }
-  function preview(code: string) {
-    const {projection:plan} = activePolicy().check(compileSource(code))
-    const draft = {id:plan.id,code,plan,ticket:crypto.randomUUID()}
-    const next = draftStep(db.ids(),drafts,{kind:"preview",draft})
-    if (!next.accepted) throw Error("Page conflict")
-    db.reserve(draft.id,draft.ticket)
-    drafts = next.drafts
-    updates.dispatchEvent(new Event("change"))
-    return {id:plan.id,title:plan.title,revision:1}
-  }
+  const reviewQueue = pageReview(db,activePolicy,updates)
+  const {list,preview} = reviewQueue
   const local = previewCell(dir)
   const proofHome = process.env.EXACT_PROOF_CELL_HOME
   const purchasing = purchasingCell(proofHome ?? dir)
@@ -441,15 +495,11 @@ async function serve(dir: string, path: string, source?: string) {
           const input = await req.json()
           if (typeof input.source === "string" && Object.keys(input).length === 1)
             return Response.json(preview(input.source))
+          if (typeof input.source === "string" && Object.keys(input).sort().join() === "revision,source")
+            return Response.json(preview(input.source,input.revision))
           if (typeof input.save !== "boolean" || Object.keys(input).sort().join() !== "id,save,ticket")
             throw Error("Page changed")
-          const next = draftStep(db.ids(),drafts,
-            {kind:input.save ? "save" : "dismiss",id:input.id,ticket:input.ticket})
-          if (!next.accepted) throw Error("Page changed")
-          db.finish(input.id,input.ticket,next.save?.code)
-          drafts = next.drafts
-          updates.dispatchEvent(new Event("change"))
-          return Response.json({status:input.save ? "saved" : "dismissed"})
+          return Response.json(reviewQueue.decide(input.id,input.ticket,input.save))
         } catch { return new Response(null,{status:409}) }
       }
       if (live && req.headers.get("host") === host && url.pathname === "/__norn/compose" &&
@@ -515,13 +565,19 @@ async function serve(dir: string, path: string, source?: string) {
   })
   if (live) {
     db.reset()
-    process.once("exit",() => { if (drafts.length) db.reset() })
+    process.once("exit",db.reset)
   }
   console.log(server.url.href)
 }
 
 function verifyOverview() {
   return overview.map(({id,title,accent,blocks}) => policy().check(screen(id,title,accent,...blocks)))
+}
+
+function checkPage(file: string) {
+  const code = loadSource(file)
+  const adapter = adapters.find(a => basename(file) === a.id + ".screen.ts")
+  return adapter ? admitWorkPage(definitions,adapter,code) : policy().check(compileSource(code))
 }
 
 function main([cmd, file, db, rev, ...extra]: string[]) {
@@ -538,12 +594,12 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
       })
     }
     if (cmd === "check" && !db) {
-      const {projection,...admission} = policy().check(compileSource(loadSource(file)))
+      const {projection,...admission} = checkPage(file)
       return {...projection,admission}
     }
     if (cmd === "verify" && !db) {
       const examples = readdirSync(definitions).filter(f => f.endsWith(".screen.ts")).sort()
-        .map(f => policy().check(compileSource(loadSource(join(definitions,f)))))
+        .map(f => checkPage(join(definitions,f)))
       const saved = catalog(file)
       try {
         return {pack:policy().pack, interface:admitInterface(definitions,policy().limits).evidence, laws:policy().laws, lifecycle:exploreScreens(), native:checkScreenChanges(definitions), builtins:verifyOverview(), examples, saved:saved.verify()}

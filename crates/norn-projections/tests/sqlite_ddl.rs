@@ -75,6 +75,10 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
         let names: Vec<String> = table.columns.iter().map(|col| col.column.clone().expect("physical column")).collect();
         let prefixed: Vec<String> = ids.iter().map(|id| format!("p:{id}")).collect();
         assert_eq!(names, prefixed);
+        let (owner, fields, index) = table.identity_storage(&pair[0].identity[0].name);
+        assert_eq!(owner, table.table);
+        assert_eq!(fields, table.columns);
+        assert_eq!(index, "o:acme.Reserved/key:primary");
         let idx = format!("(\"_scope\", \"_world\", \"p:{}\", \"p:{}\")", key[0], key[1]);
         assert!(table.statements[1].ends_with(&idx), "{}", table.statements[1]);
     })
@@ -89,10 +93,12 @@ fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
         objects.rotate_left(shift);
         objects.push(decode_obj(json!({"name": "test.Sub", "extends": "crm.KeyAccount", "identity": [{"name": "by_manager", "properties": ["account_manager", "customer_number"]}]})));
         let schema = ddl(&objects, &property_types()).expect("inherited key projects");
-        let key = &schema
-            .object_table("test.Sub")
-            .expect("subtype")
-            .subtype_keys[0];
+        let table = schema.object_table("test.Sub").expect("subtype");
+        let key = &table.subtype_keys[0];
+        let (owner, fields, index) = table.identity_storage(&key.key);
+        assert_eq!(owner, key.table);
+        assert_eq!(fields, key.columns);
+        assert_eq!(index, "o:test.Sub/key:by_manager/uniq");
         assert_eq!(key.table, "o:test.Sub/key:by_manager");
         let sql = schema.to_sql();
         assert!(sql.contains(r#"FOREIGN KEY ("_world", "_id") REFERENCES "o:test.Sub" ("_world", "_id") ON DELETE CASCADE"#));

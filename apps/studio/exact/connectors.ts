@@ -31,8 +31,9 @@ async function connection(send: Send, pin: string) {
   return {...state,call}
 }
 
-export async function connectors(send: Send) {
-  const {call,active,pin,confirm} = await connection(send,"")
+export async function connectors(send: Send, expected: string) {
+  if (!expected) throw Error("Missing Studio scope")
+  const {call,active,pin,confirm} = await connection(send,expected)
   const status = await call("/status")
   const enabled = typeof status.gateway === "string" && status.gateway.startsWith("https://")
   const linked = enabled && status.linked === true && !status.refreshRequired

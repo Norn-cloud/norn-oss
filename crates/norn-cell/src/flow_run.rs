@@ -197,6 +197,76 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(ids.iter().filter_map(|id| records.remove(*id)).collect())
     }
 
+    pub fn governed_objects_by_text_key(
+        &self,
+        world: &str,
+        scope: &str,
+        object_type: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        for owner in self.model().chain(object_type)? {
+            let Some(key) = self.model().def(owner)?.identity.iter().find(|key| {
+                key.rule.is_none()
+                    && key.properties.len() == fields.len()
+                    && key
+                        .properties
+                        .iter()
+                        .all(|p| fields.contains_key(p.as_str()))
+            }) else {
+                continue;
+            };
+            let table = self.model().table(owner)?;
+            let (name, columns, index) = table.identity_storage(&key.name);
+            let mut args = vec![SqlValue::from(scope), SqlValue::from(world)];
+            let mut sql = format!(
+                "SELECT {} FROM {} INDEXED BY {} WHERE {}=?1 AND {}=?2",
+                quote_identifier(ID_COLUMN),
+                quote_identifier(name),
+                quote_identifier(&index),
+                quote_identifier(SCOPE_COLUMN),
+                quote_identifier(WORLD_COLUMN),
+            );
+            for (field, value) in fields {
+                let Some(column) = columns.iter().find(|c| c.property.as_str() == field) else {
+                    return Ok(None);
+                };
+                let Some(physical) = column.column.as_deref() else {
+                    return Ok(None);
+                };
+                if column.nullable
+                    || !matches!(column.kind, PropertyKind::Text | PropertyKind::Enum)
+                {
+                    return Ok(None);
+                }
+                args.push(SqlValue::from(value.as_str()));
+                let _written = write!(sql, " AND {}=?{}", quote_identifier(physical), args.len());
+            }
+            let Some(id) = self
+                .conn
+                .query_optional(&sql, &args, |row| row.get::<String>(0))?
+            else {
+                return Ok(Some(Vec::new()));
+            };
+            let rows = self.governed_objects(world, object_type, &[&id])?;
+            if !rows.iter().all(|row| {
+                row.scope == scope
+                    && fields.iter().all(|(field, value)| {
+                        row.values
+                            .get(field)
+                            .and_then(norn_ir::RuntimeValue::as_str)
+                            == Some(value.as_str())
+                    })
+            }) {
+                return Err(CellError::OutOfRange("governed key projection"));
+            }
+            return Ok(Some(rows));
+        }
+        Ok(None)
+    }
+
     pub fn governed_objects_after(
         &self,
         world: &str,

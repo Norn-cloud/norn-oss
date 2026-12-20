@@ -280,7 +280,7 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
           draw()
         })
       })
-      if (focused != null) {
+      if (focused !== null) {
         const focusedIndex = /^(?:schedule|check|submit)-(\d+)$/u.exec(focused)?.[1]
         let fallback = focused
         if (focused.startsWith("schedule-") && focusedIndex !== undefined) fallback = "check-" + focusedIndex

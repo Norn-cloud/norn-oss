@@ -1,4 +1,4 @@
-import { Record as Dict } from "effect"
+import { Record as Dict, Schema } from "effect"
 import {
   type BindingMode,
   type CalendarDate,
@@ -188,7 +188,30 @@ function law(first: unknown, second?: unknown): unknown {
   return { kind: "domainLaw", ...spec, id: `${domain.namespace}.${String(spec["id"])}` }
 }
 
+const pageSchema = Schema.Struct({
+  id: Schema.NonEmptyString,
+  title: Schema.NonEmptyString,
+  accent: Schema.NonEmptyString,
+  source: Schema.NonEmptyString,
+  view: Schema.NonEmptyArray(Schema.JsonObject),
+})
+
+function page<const Source extends ObjectTypeName, const Accent extends string, const Block extends Schema.JsonObject & { readonly kind: string }>(
+  spec: {
+    readonly id: string
+    readonly title: string
+    readonly accent: Accent
+    readonly source: Pick<ObjectDef<Source>, "kind" | "objectType">
+    readonly view: readonly Block[]
+  },
+) {
+  const result = { id: spec.id, title: spec.title, accent: spec.accent, source: spec.source.objectType, view: spec.view }
+  Schema.decodeUnknownSync(pageSchema)(result)
+  return result
+}
+
 export const Norn = {
+  page,
   rule: <const Id extends QualifiedId, const P extends Params, O>(spec: Omit<RuleDefinition<Id, P, O>, "kind">): RuleDefinition<Id, P, O> => ({
     kind: "rule",
     ...spec,
