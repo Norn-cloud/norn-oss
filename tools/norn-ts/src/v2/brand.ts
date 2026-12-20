@@ -37,6 +37,8 @@ export type QualifiedId = `${string}.${string}`
 
 export type Rounding = "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor"
 
+export type Consumption = "unrestricted" | "affine" | "linear"
+
 export function mint<Branded>(value: unknown): Branded {
   return value as Branded
 }
