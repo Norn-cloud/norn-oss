@@ -688,6 +688,19 @@ mod test_support {
 
     type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
+    pub(crate) const JOURNAL_INTENT: &str =
+        include_str!("../../../tools/norn-ts/examples/journal-intent.ts");
+
+    pub(crate) fn quantity_journal() -> String {
+        JOURNAL_INTENT
+            .replace(
+                "T.int({ lo: 0, hi: 3 })",
+                r#"T.decimal({scale:2,lo:"0.00",hi:"0.03",unit:{system:"ucum",code:"kg"}})"#,
+            )
+            .replace("rows: Agg.count()", r#"rows: Agg.sum("debit")"#)
+            .replace(r#"unitCode: "vouchers""#, r#"unitCode: "kg""#)
+    }
+
     pub(crate) struct TempWorkspace {
         _directory: tempfile::TempDir,
         path: PathBuf,

@@ -153,7 +153,14 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
         if alias.is_empty() || raw.get("onUnknown").is_some() {
             return Err("expected one closed trigger row".into());
         }
-        let program = Program::load(raw, &alias, subject.name, &Shape::new())?;
+        let program = Program::for_row(
+            raw,
+            &alias,
+            subject.name,
+            &Shape::new(),
+            &shape,
+            &CoreType::Bool,
+        )?;
         for (index, row) in states.iter().enumerate() {
             if !program.test(row, &empty, fuel)? {
                 permitted.remove(&index);
@@ -189,7 +196,7 @@ struct Action {
 }
 
 impl Action {
-    fn load(name: &str, extension: &Value) -> Result<Self> {
+    fn load(name: &str, shape: &Shape, extension: &Value) -> Result<Self> {
         limited(extension, &["action", "refusals"])?;
         let action = at(extension, "/action");
         limited(
@@ -235,12 +242,21 @@ impl Action {
         {
             return Err(format!("reserved system input {key}"));
         }
-        let load = |entry| Program::load(at(entry, "/rule"), &binding.name, name, &inputs);
+        let load = |entry, expected: &CoreType| {
+            Program::for_row(
+                at(entry, "/rule"),
+                &binding.name,
+                name,
+                &inputs,
+                shape,
+                expected,
+            )
+        };
         let refusals = array(at(action, "/preconditions"))
             .iter()
             .map(|guard| {
                 limited(guard, &["refusal", "rule"])?;
-                load(guard)
+                load(guard, &CoreType::Bool)
             })
             .collect::<Result<_>>()?;
         let mut writes = BTreeMap::new();
@@ -251,10 +267,14 @@ impl Action {
                 .ok_or("unnamed assignment")?;
             if at(write, "/objectType").as_str() != Some(name)
                 || at(write, "/binding").as_str() != Some(binding.name.as_str())
-                || writes.insert(field.to_owned(), load(write)?).is_some()
+                || writes.contains_key(field)
             {
                 return Err("unbound or repeated assignment".to_owned());
             }
+            let target = shape
+                .get(field)
+                .ok_or_else(|| format!("unknown assignment target {field}"))?;
+            writes.insert(field.to_owned(), load(write, target)?);
         }
         Ok(Self {
             binding: binding.clone(),
@@ -286,7 +306,7 @@ impl Model {
         writer: &Writer<'_>,
         fuel: &mut TurnFuel,
     ) -> Analysis<()> {
-        let action = Action::load(name, writer.extension)?;
+        let action = Action::load(name, &self.shape, writer.extension)?;
         let inputs = rows(&action.inputs)?;
         let origins: Vec<Option<usize>> = if action.binding.mode == BindingMode::Produce {
             if let Some(field) = self

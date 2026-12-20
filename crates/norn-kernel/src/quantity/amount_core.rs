@@ -248,10 +248,10 @@ verus! {
         decreases commits.len(),
     {
         if commits.len() == 0 {
-            (original, 0)
+            (original, 0nat)
         } else if can_reverse(original, is_reversal) && commits[0] {
             let tail = reversal_run(OriginalStatus::AlreadyReversed, is_reversal, commits.drop_first());
-            (tail.0, 1 + tail.1)
+            (tail.0, 1nat + tail.1)
         } else {
             reversal_run(original, is_reversal, commits.drop_first())
         }

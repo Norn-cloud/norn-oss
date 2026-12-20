@@ -137,7 +137,8 @@ fn is_untyped_empty_list_for(range: &Abs, output: &CoreType) -> bool {
     }
 }
 
-fn within(range: &Abs, target: &Abs) -> bool {
+#[must_use]
+pub(crate) fn within(range: &Abs, target: &Abs) -> bool {
     match (range, target) {
         (Abs::Bool, Abs::Bool)
         | (Abs::Currency, Abs::Currency)
@@ -146,14 +147,19 @@ fn within(range: &Abs, target: &Abs) -> bool {
         | (Abs::Json | Abs::Record(_), Abs::Json) => true,
         (Abs::Int { lo, hi }, Abs::Int { lo: tlo, hi: thi }) => tlo <= lo && hi <= thi,
         (
-            Abs::Dec { scale, lo, hi, .. },
+            Abs::Dec {
+                scale,
+                lo,
+                hi,
+                unit,
+            },
             Abs::Dec {
                 scale: tscale,
                 lo: tlo,
                 hi: thi,
-                ..
+                unit: tunit,
             },
-        ) => scale == tscale && tlo <= lo && hi <= thi,
+        ) => scale == tscale && unit == tunit && tlo <= lo && hi <= thi,
         (Abs::Text { max_bytes }, Abs::Text { max_bytes: tmax }) => max_bytes <= tmax,
         (Abs::Enum(values), Abs::Enum(tvalues)) => values.is_subset(tvalues),
         (Abs::Enum(values), Abs::Text { max_bytes }) => values
@@ -195,14 +201,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use norn_core::CoreEnv;
-    use norn_ir::PropertyId;
     use norn_ir::v2::closure::LawPolicy;
     use norn_ir::v2::core::{
         Block, CoreProgram, Let, Literal, Op, ReadPath, ReadSource, RulePayloadV3, RuleVersionV3,
     };
     use norn_ir::v2::idx::{Idx, IdxVec, TableId, ValueId};
     use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
-    use norn_ir::v2::ty::{CoreType, IntRange};
+    use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange, QuantityTy};
+    use norn_ir::{DecimalLiteral, PropertyId, UnitRef, UnitSystem};
 
     use super::ProgramFacts;
 
@@ -516,5 +522,56 @@ mod tests {
         let bounded_facts =
             ProgramFacts::admit_rule(&bounded, &snapshot_env()).expect("bounded collect admits");
         assert!(bounded_facts.total());
+    }
+
+    fn dec_ty(lo: &str, hi: &str, unit: Option<&str>) -> CoreType {
+        let amount = DecimalTy {
+            scale: 2,
+            lo: DecimalLiteral(lo.to_owned()),
+            hi: DecimalLiteral(hi.to_owned()),
+            rounding: None,
+        };
+        match unit {
+            Some(code) => CoreType::Quantity(Box::new(QuantityTy {
+                amount,
+                unit: UnitRef {
+                    system: UnitSystem::Ucum,
+                    code: code.to_owned(),
+                },
+            })),
+            None => CoreType::Decimal(Box::new(amount)),
+        }
+    }
+
+    fn read_rule(read_ty: CoreType, output: CoreType) -> RulePayloadV3 {
+        rule_payload(CoreProgram::direct_read("event", "mass", read_ty), output)
+    }
+
+    #[test]
+    fn quantity_read_rule_requires_matching_unit_for_declared_output() {
+        let env = snapshot_env();
+        let kg_full = dec_ty("0.00", "10.00", Some("kg"));
+        let kg_narrow = dec_ty("1.00", "5.00", Some("kg"));
+        let gram_full = dec_ty("0.00", "10.00", Some("g"));
+        let plain_dec = dec_ty("0.00", "10.00", None);
+
+        for (read_ty, output, label) in [
+            (kg_full.clone(), kg_full.clone(), "identical unit"),
+            (kg_narrow, kg_full.clone(), "narrower same-unit interval"),
+        ] {
+            let facts = ProgramFacts::admit_rule(&read_rule(read_ty, output), &env).expect(label);
+            assert!(!facts.escapes_output(), "{label}");
+            assert!(facts.total(), "{label}");
+        }
+
+        for (read_ty, output, label) in [
+            (kg_full.clone(), gram_full, "relabeled UCUM unit"),
+            (kg_full.clone(), plain_dec.clone(), "dropped unit"),
+            (plain_dec, kg_full, "added unit"),
+        ] {
+            let facts = ProgramFacts::admit_rule(&read_rule(read_ty, output), &env).expect(label);
+            assert!(facts.escapes_output(), "{label}");
+            assert!(!facts.total(), "{label}");
+        }
     }
 }

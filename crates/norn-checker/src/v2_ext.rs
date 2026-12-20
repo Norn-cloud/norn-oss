@@ -182,7 +182,7 @@ pub(crate) fn check_scoped(
         }
     }
     coverage::check(&declared, &world, &mut out);
-    intent::check(&declared, candidate_start, &mut out);
+    intent::check(&declared, candidate_start, views, &mut out);
     if has_connector {
         let pool: Vec<&ArtifactEnvelope> = declared.iter().map(|(a, _)| *a).collect();
         let candidates: Vec<(&ArtifactEnvelope, Value)> = declared

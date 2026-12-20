@@ -1,8 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::core::RulePayloadV3;
+use super::core::{BinOp, Literal, Op, RulePayloadV3};
 use super::ty::CoreType;
+use crate::SliceKey;
 use crate::entity_v2::link::LinkId;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 
@@ -134,6 +137,55 @@ pub fn is_view_scalar(ty: &CoreType) -> bool {
         | CoreType::Record { .. }
         | CoreType::JsonExt => false,
     }
+}
+
+#[must_use]
+pub fn fixed_currencies(view: &ViewIrV2) -> BTreeMap<&PropertyId, BTreeSet<&str>> {
+    let mut fixed = BTreeMap::<_, BTreeSet<_>>::new();
+    let Some(filter) = &view.filter else {
+        return fixed;
+    };
+    let [row] = filter.slice.as_slice() else {
+        return fixed;
+    };
+    if row.object_type != view.from || row.optional || row.key != SliceKey::TriggerObject {
+        return fixed;
+    }
+    let body = &filter.program.body;
+    let ops: BTreeMap<_, _> = body
+        .lets
+        .iter()
+        .map(|binding| (binding.id, &binding.op))
+        .collect();
+    let mut required = BTreeSet::from([body.result]);
+    for binding in body.lets.iter().rev() {
+        if !required.remove(&binding.id) {
+            continue;
+        }
+        let Op::Bin { fun, lhs, rhs } = &binding.op else {
+            continue;
+        };
+        if *fun == BinOp::And {
+            required.extend([*lhs, *rhs]);
+        } else if *fun == BinOp::Eq {
+            for (field, constant) in [(lhs, rhs), (rhs, lhs)] {
+                if let Some(Op::Read { path }) = ops.get(field).copied()
+                    && path.alias == row.name
+                    && path.hops.is_empty()
+                    && let Some(Op::Const {
+                        value: Literal::Text(code) | Literal::Enum(code),
+                    }) = ops.get(constant).copied()
+                    && crate::is_currency_code(code)
+                {
+                    fixed
+                        .entry(&path.property)
+                        .or_default()
+                        .insert(code.as_str());
+                }
+            }
+        }
+    }
+    fixed
 }
 
 impl ViewIrV2 {

@@ -137,7 +137,7 @@
     "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total", "reverse_fold_cancels", "successful_reversal_restores_posted", "one_successful_reversal_at_most"],
     "sha256": {
       "crates/norn-kernel/src/quantity.rs": "98a4accf4514d13cf5eda0df884594c5f583656cf81103062b45a2c670de3ba2",
-      "crates/norn-kernel/src/quantity/amount_core.rs": "c720b9938e873c5e357670ae85dc62ed009846535e6eb3d29bc7ab69b16ba9dc"
+      "crates/norn-kernel/src/quantity/amount_core.rs": "2763a4ecf8dee9d07ae3229dd9affc433d900e3246fe936c1a378c17f8d821fb"
     }
   },
   "commitAdmissionCorrespondence": {

@@ -739,3 +739,70 @@ fn reveal_requires_the_granted_role_and_marking() -> Result<(), Box<dyn Error>> 
     assert_eq!(output.exit_code, 0, "{output:?}");
     Ok(())
 }
+
+#[test]
+fn quantity_journal_runs_typed_sum_view_replay_refusal_and_post() -> Result<(), Box<dyn Error>> {
+    use norn_api::{
+        LocalActor,
+        actions::{ActionAnswer, ActionCallOutcome as Outcome, ActionQuery},
+        scope::ScopeQuery,
+    };
+
+    let ws = TempWorkspace::new("quantity-journal")?;
+    let source = crate::test_support::quantity_journal();
+    let pack = super::pack::PackInput::Source(ws.write("book.ts", &source)?);
+    let base = [PathBuf::from("foundation")];
+    let cell = super::boot_local_cell("org_demo", "dev", None, None, &base, Some(&pack))
+        .map_err(|err| format!("{:?}", err.into_output()))?;
+    let (org, env) = (Some("org_demo".to_owned()), Some("dev".to_owned()));
+    let scope = ScopeQuery {
+        org_id: org.clone(),
+        environment_id: env.clone(),
+    };
+    let action_scope = ActionQuery {
+        org_id: org,
+        environment_id: env,
+        version: None,
+    };
+    let writer = LocalActor::new("clerk", vec!["writer".to_owned()]);
+    let call = |action: &str, key: &str, id: &str, input: Value| {
+        let body = json!({"idempotencyKey": key, "ids": {"voucher": id}, "input": input});
+        cell.call_action(&action_scope, Some(&writer), action, &body.to_string())
+    };
+    let create = |key, id, amount| call("book.create", key, id, json!({"amount": amount}));
+    let post = |key, id| call("book.post", key, id, json!({}));
+    let outcome = |res: Result<ActionAnswer, _>| -> Result<Outcome, String> {
+        match res.map_err(|e| super::format_refusal(&e))? {
+            ActionAnswer::Receipt(receipt) => Ok(receipt.outcome),
+            ActionAnswer::Pending(pending) => Err(format!("unexpected pending: {pending}")),
+        }
+    };
+    let pending = || -> Result<Value, Box<dyn Error>> {
+        let view = cell
+            .query_view(&scope, Some(&writer), "book.pending", None)
+            .map_err(|e| super::format_refusal(&e))?;
+        Ok(serde_json::to_value(view.rows)?)
+    };
+    assert_eq!(outcome(create("c1", "v1", "0.01"))?, Outcome::Committed);
+    assert_eq!(outcome(create("c2", "v2", "0.02"))?, Outcome::Committed);
+    assert_eq!(pending()?, json!([{"posted": false, "rows": "0.03"}]));
+    assert_eq!(outcome(create("c1", "v1", "0.01"))?, Outcome::Replayed);
+    let bad = create("bad", "v3", "0.04").err().ok_or("bad")?;
+    assert_eq!(bad.code, "action.invalid_input");
+    assert_eq!(outcome(post("p1", "v1"))?, Outcome::Committed);
+    let dup = post("p2", "v1").err().ok_or("dup")?;
+    assert_eq!(dup.code, "book.already_posted");
+    let voucher = cell
+        .get_object(&scope, Some(&writer), "book.Voucher", "v1")
+        .map_err(|e| super::format_refusal(&e))?;
+    let values = voucher.values.as_ref().ok_or("voucher values")?;
+    let mass = norn_ir::RuntimeValue::String("0.01".to_owned());
+    let posted = norn_ir::RuntimeValue::Bool(true);
+    let (debit, credit) = (values.get("debit"), values.get("credit"));
+    assert_eq!(
+        (voucher.version, debit, credit, values.get("posted")),
+        (Some(2), Some(&mass), Some(&mass), Some(&posted))
+    );
+    assert_eq!(pending()?, json!([{"posted": false, "rows": "0.02"}]));
+    Ok(())
+}

@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use norn_ir::v2::intent::{Intent, numeric_metric};
+use norn_ir::v2::intent::{Intent, currency_metric, numeric_metric};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::ViewValue;
+use norn_ir::v2::view::ViewIrV2;
 use serde::de::DeserializeOwned;
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::dx::{Declared, local_id};
+use super::dx::{Declared, Registry, local_id};
 use super::model::DomainDecl;
 use super::syntax::Scope;
 use super::{DefinitionKind, Payload};
@@ -24,12 +24,43 @@ pub(super) enum Form {
 pub(super) struct References {
     goals: BTreeMap<String, String>,
     laws: BTreeMap<String, String>,
-    views: BTreeMap<String, Metrics>,
+    views: BTreeMap<String, Box<ViewIrV2>>,
 }
 
-struct Metrics {
-    id: String,
-    columns: BTreeMap<String, CoreType>,
+impl Registry {
+    fn metric_unit(&self, view: &ViewIrV2, property: &norn_ir::PropertyId, unit: &str) -> bool {
+        let Some(mut object) = self.local_or_base_object(view.from.as_str()) else {
+            return false;
+        };
+        let Some(field) = object.properties.get(property.as_str()) else {
+            return false;
+        };
+        let Some(source) = &field.contract.currency_source else {
+            return true;
+        };
+        for link in &source.links {
+            let Some(target) = object
+                .links
+                .get(link.as_str())
+                .filter(|edge| {
+                    edge.cardinality.to == norn_ir::Multiplicity::One && edge.cardinality.required
+                })
+                .and_then(|edge| self.object(edge.target.as_str()))
+            else {
+                return false;
+            };
+            object = target;
+        }
+        let Some(currency) = object.properties.get(source.property.as_str()) else {
+            return false;
+        };
+        if let CoreType::Enum { values } = &currency.ty {
+            currency_metric(view, source, values.iter().map(String::as_str), unit)
+        } else {
+            currency.ty == CoreType::Currency
+                && currency_metric(view, source, norn_ir::ISO_4217.iter().copied(), unit)
+        }
+    }
 }
 
 impl References {
@@ -44,19 +75,7 @@ impl References {
         {
             self.goals.insert(binding.to_owned(), declared.id.clone());
         } else if let Payload::View(view) = &declared.payload {
-            let columns = view
-                .select
-                .iter()
-                .filter(|col| matches!(col.value, ViewValue::Aggregate { .. }))
-                .map(|col| (col.name.clone(), col.ty.clone()))
-                .collect();
-            self.views.insert(
-                binding.to_owned(),
-                Metrics {
-                    id: declared.id.clone(),
-                    columns,
-                },
-            );
+            self.views.insert(binding.to_owned(), view.clone());
         }
     }
 }
@@ -88,11 +107,12 @@ fn reference<'a, T>(
 
 pub(super) fn intent(
     scope: &Scope,
-    refs: &References,
+    registry: &Registry,
     domain: &DomainDecl,
     form: Form,
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
+    let refs = &registry.locals.references;
     let mut keys = vec!["id", "name", "priorityTier"];
     let mut optional = Vec::new();
     match form {
@@ -132,14 +152,13 @@ pub(super) fn intent(
             rationale: text("rationale")?,
         },
         Form::Objective => {
-            let Metrics { id: view, columns } =
-                reference(scope, record.require("view")?, &refs.views, "Norn.view")?;
+            let metric = reference(scope, record.require("view")?, &refs.views, "Norn.view")?;
             let column = text("column")?;
             let unit_code = text("unitCode")?;
-            if !columns
-                .get(&column)
-                .is_some_and(|ty| numeric_metric(ty, &unit_code))
-            {
+            let view = &metric.view_id;
+            if !numeric_metric(metric, &column, &unit_code, |field| {
+                registry.metric_unit(metric, field, &unit_code)
+            }) {
                 return Err(error(
                     record.require("column")?,
                     format!("use a numeric aggregate of {view} and match its declared unit"),

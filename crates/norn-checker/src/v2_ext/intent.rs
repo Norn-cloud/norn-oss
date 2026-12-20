@@ -15,6 +15,7 @@ use norn_ir::v2::intent::Intent;
 use serde_json::Value;
 
 use crate::entity_instance::EffectiveObjectType;
+use crate::entity_scopes::ScopedViews;
 
 use super::{EXT, Site, array, at, codes};
 use crate::Diagnostic;
@@ -123,7 +124,11 @@ impl<'a> Graph<'a> {
         }
     }
 
-    fn validate_links(&self, item: &Intent) -> Result<EffectiveObjectType, String> {
+    fn validate_links(
+        &self,
+        item: &Intent,
+        views: &ScopedViews<'_>,
+    ) -> Result<EffectiveObjectType, String> {
         item.validate()?;
         let kind = item.object_type();
         let base = self.registry.get(kind).copied().flatten().ok_or_else(|| {
@@ -180,13 +185,7 @@ impl<'a> Graph<'a> {
             let Some(Some(metric)) = self.views.get(view.as_str()) else {
                 return Err(format!("unknown or ambiguous view {view}"));
             };
-            let numeric = array(at(metric, "/select")).iter().any(|col| {
-                at(col, "/name").as_str() == Some(column.as_str())
-                    && at(col, "/value/kind").as_str() == Some("aggregate")
-                    && serde_json::from_value(at(col, "/ty").clone())
-                        .is_ok_and(|ty| norn_ir::v2::intent::numeric_metric(&ty, unit_code))
-            });
-            if !numeric {
+            if !metric.matches(column, unit_code, views) {
                 return Err(format!(
                     "expected numeric aggregate {view}.{column} with unit {unit_code}"
                 ));
@@ -199,7 +198,12 @@ impl<'a> Graph<'a> {
     }
 }
 
-pub(super) fn check(pool: &[(&ArtifactEnvelope, Value)], start: usize, out: &mut Vec<Diagnostic>) {
+pub(super) fn check(
+    pool: &[(&ArtifactEnvelope, Value)],
+    start: usize,
+    views: &ScopedViews<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
     if !pool
         .iter()
         .any(|(_, payload)| at(payload, EXT).get("intents").is_some())
@@ -224,7 +228,7 @@ pub(super) fn check(pool: &[(&ArtifactEnvelope, Value)], start: usize, out: &mut
             artifact: decl.owner,
             out,
         };
-        if let Err(why) = graph.record(&decl.intent, &assessments) {
+        if let Err(why) = graph.record(&decl.intent, &assessments, views) {
             site.push(codes::INTENT_BINDING, &decl.pointer, format!("{id}: {why}"));
             continue;
         }

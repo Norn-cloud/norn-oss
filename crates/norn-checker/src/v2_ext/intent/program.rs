@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
+use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
 use norn_ir::v2::core::{Op, ReadPath};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
+use crate::ifc::v2::admission::within;
 use crate::v2_ext::{ProgramFacts, at, decode, each_op, env};
 
 pub(super) type Row = BTreeMap<String, Cell>;
@@ -62,29 +63,38 @@ const FIELD_LIMIT: usize = 8;
 pub(super) const FUEL_ERROR: &str = "the project exhausted its finite analysis budget";
 
 fn values(ty: &CoreType) -> Option<Vec<Cell>> {
-    if let CoreType::Int(range) = ty {
-        if range.hi.abs_diff(range.lo) >= u64::try_from(VALUE_LIMIT).ok()? {
-            return None;
+    match Abs::of(ty).ok()? {
+        Abs::Bool => Some(vec![Cell::Bool(false), Cell::Bool(true)]),
+        Abs::Int { lo, hi } => {
+            if hi.abs_diff(lo) >= u64::try_from(VALUE_LIMIT).ok()? {
+                return None;
+            }
+            Some((lo..=hi).map(Cell::Int).collect())
         }
-        return Some((range.lo..=range.hi).map(Cell::Int).collect());
-    }
-    if let Some((range, _)) = ty.decimal_parts() {
-        let lo = norn_core::persisted::rescale(Dec::parse(&range.lo.0)?, range.scale)?;
-        let hi = norn_core::persisted::rescale(Dec::parse(&range.hi.0)?, range.scale)?;
-        if lo.mantissa().abs_diff(hi.mantissa()) >= u128::try_from(VALUE_LIMIT).ok()? {
-            return None;
+        Abs::Dec { scale, lo, hi, .. } => {
+            if lo.abs_diff(hi) >= u128::try_from(VALUE_LIMIT).ok()? {
+                return None;
+            }
+            (lo..=hi)
+                .map(|n| Dec::new(n, scale).map(Cell::Dec))
+                .collect()
         }
-        return (lo.mantissa()..=hi.mantissa())
-            .map(|n| Dec::new(n, range.scale).map(Cell::Dec))
-            .collect();
+        Abs::Enum(values)
+            if values.len() <= VALUE_LIMIT && values.iter().all(|value| value.len() <= 128) =>
+        {
+            Some(values.into_iter().map(Cell::Text).collect())
+        }
+        Abs::Currency
+        | Abs::Text { .. }
+        | Abs::Enum(_)
+        | Abs::Instant
+        | Abs::Date { .. }
+        | Abs::Duration
+        | Abs::Opt { .. }
+        | Abs::List { .. }
+        | Abs::Record(_)
+        | Abs::Json => None,
     }
-    if let CoreType::Enum { values } = ty
-        && values.len() <= VALUE_LIMIT
-        && values.iter().all(|value| value.len() <= 128)
-    {
-        return Some(values.iter().cloned().map(Cell::Text).collect());
-    }
-    (*ty == CoreType::Bool).then(|| vec![Cell::Bool(false), Cell::Bool(true)])
 }
 
 pub(super) fn rows(shape: &Shape) -> Result<Vec<Row>> {
@@ -136,6 +146,7 @@ pub(super) fn display(row: &Row) -> Value {
 
 pub(super) struct Program {
     id: String,
+    output: CoreType,
     facts: ProgramFacts,
     reads: BTreeSet<ReadPath>,
 }
@@ -189,9 +200,45 @@ impl Program {
         }
         Ok(Self {
             id: rule.rule_id,
+            output: rule.output,
             facts,
             reads,
         })
+    }
+
+    pub(super) fn for_row(
+        value: &Value,
+        alias: &str,
+        object: &str,
+        inputs: &Shape,
+        row: &Shape,
+        expected: &CoreType,
+    ) -> Result<Self> {
+        let program = Self::load(value, alias, object, inputs)?;
+        let core = program.facts.admitted();
+        for path in &program.reads {
+            let field = path.property.as_str();
+            let Some(actual) = row.get(field) else {
+                return Err(format!("{} reads unknown field {field}", program.id));
+            };
+            let Some(declared) = core.read_types().get(path) else {
+                return Err(format!("{} has an unadmitted row read", program.id));
+            };
+            if Abs::of(actual)? != Abs::of(declared)? {
+                return Err(format!(
+                    "{} reads {field} with an incompatible type",
+                    program.id
+                ));
+            }
+        }
+        let target = Abs::of(expected)?;
+        if !within(&Abs::of(&program.output)?, &target) || !within(core.range(), &target) {
+            return Err(format!(
+                "{} output does not match the declared target type",
+                program.id
+            ));
+        }
+        Ok(program)
     }
 
     pub(super) fn persisted(&self, values: &serde_json::Map<String, Value>) -> Result<Row> {

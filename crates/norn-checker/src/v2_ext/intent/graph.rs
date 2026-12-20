@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::intent::Intent;
+use crate::entity_instance::{EffectiveCatalog, EffectiveKind};
+use crate::entity_scopes::ScopedViews;
+use norn_ir::v2::intent::{Intent, currency_metric, numeric_metric};
+use norn_ir::v2::view::ViewIrV2;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use serde_json::Value;
 
@@ -19,6 +22,64 @@ pub(super) struct Invalid<'a> {
     pub reason: String,
 }
 
+pub(super) struct Measure<'a> {
+    owner: &'a ArtifactEnvelope,
+    pub raw: &'a Value,
+    parsed: std::cell::OnceCell<Option<ViewIrV2>>,
+}
+
+impl Measure<'_> {
+    pub(super) fn matches(&self, column: &str, unit: &str, scopes: &ScopedViews<'_>) -> bool {
+        let Some(view) = self
+            .parsed
+            .get_or_init(|| serde_json::from_value(self.raw.clone()).ok())
+        else {
+            return false;
+        };
+        numeric_metric(view, column, unit, |field| {
+            let catalog = scopes.known(self.owner).catalog();
+            matches_unit(catalog, view, field, unit)
+        })
+    }
+}
+
+fn matches_unit(
+    catalog: &EffectiveCatalog,
+    view: &ViewIrV2,
+    id: &norn_ir::PropertyId,
+    unit: &str,
+) -> bool {
+    let root = view.from.as_str();
+    let Some(field) = catalog
+        .object_type_named(root)
+        .and_then(Result::ok)
+        .and_then(|object| object.property(id.as_str()))
+        .filter(|property| !property.is_computed())
+    else {
+        return false;
+    };
+    let EffectiveKind::Base(norn_ir::PropertyType::Decimal {
+        currency_source: Some(source),
+        ..
+    }) = &field.kind
+    else {
+        return true;
+    };
+    let Some(currency) = crate::metric_interchange::currency_source(catalog, root, source) else {
+        return false;
+    };
+    if let EffectiveKind::Base(norn_ir::PropertyType::Enum { values }) = &currency.kind {
+        currency_metric(
+            view,
+            source,
+            values.iter().map(|value| value.value.as_str()),
+            unit,
+        )
+    } else {
+        currency_metric(view, source, norn_ir::ISO_4217.iter().copied(), unit)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Graph<'a> {
     pub subjects: BTreeMap<&'a str, Subject<'a>>,
@@ -27,7 +88,7 @@ pub(super) struct Graph<'a> {
     pub catalog: super::registry::Registry<'a>,
     pub registry: BTreeMap<&'a str, Option<&'a Value>>,
     pub laws: BTreeMap<String, Option<&'a str>>,
-    pub views: BTreeMap<&'a str, Option<&'a Value>>,
+    pub views: BTreeMap<&'a str, Option<Measure<'a>>>,
 }
 
 fn string<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
@@ -197,7 +258,13 @@ impl<'a> Graph<'a> {
                 self.views
                     .entry(id)
                     .and_modify(|slot| *slot = None)
-                    .or_insert(Some(view));
+                    .or_insert_with(|| {
+                        Some(Measure {
+                            owner: artifact,
+                            raw: view,
+                            parsed: std::cell::OnceCell::new(),
+                        })
+                    });
             }
         }
         self.subjects.insert(name, subject);

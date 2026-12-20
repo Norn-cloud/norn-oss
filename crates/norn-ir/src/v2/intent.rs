@@ -1,12 +1,63 @@
 use super::ty::CoreType;
+use super::view::{AggFn, ViewIrV2, ViewValue, fixed_currencies};
+use crate::PropertyId;
+use crate::metric::DimensionPath;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[must_use]
-pub fn numeric_metric(column: &CoreType, unit_code: &str) -> bool {
-    let ty = column.non_optional();
-    matches!(ty, CoreType::Int(_) | CoreType::Decimal(_))
-        || matches!(ty, CoreType::Quantity(quantity) if quantity.unit.code == unit_code)
+pub fn numeric_metric(
+    view: &ViewIrV2,
+    name: &str,
+    unit_code: &str,
+    matches_source: impl FnOnce(&PropertyId) -> bool,
+) -> bool {
+    let mut columns = view.select.iter().filter(|column| column.name == name);
+    let Some(column) = columns.next() else {
+        return false;
+    };
+    let ViewValue::Aggregate { fun, path } = &column.value else {
+        return false;
+    };
+    if columns.next().is_some() {
+        return false;
+    }
+    if *fun == AggFn::Count {
+        return path.is_none() && matches!(column.ty, CoreType::Int(_));
+    }
+    let ty = column.ty.non_optional();
+    let numeric = matches!(ty, CoreType::Int(_) | CoreType::Decimal(_))
+        || matches!(ty, CoreType::Quantity(quantity) if quantity.unit.code == unit_code);
+    numeric
+        && path
+            .as_ref()
+            .is_some_and(|p| p.hops.is_empty() && matches_source(&p.property))
+}
+
+#[must_use]
+pub fn currency_metric<'a>(
+    view: &ViewIrV2,
+    source: &DimensionPath,
+    allowed: impl ExactSizeIterator<Item = &'a str>,
+    unit: &str,
+) -> bool {
+    let single = allowed.len() == 1;
+    let mut matched = false;
+    for code in allowed {
+        if !crate::is_currency_code(code) {
+            return false;
+        }
+        matched |= code == unit;
+    }
+    if !matched {
+        return false;
+    }
+    if !source.links.is_empty() {
+        return single;
+    }
+    fixed_currencies(view)
+        .get(&source.property)
+        .map_or(single, |codes| codes.len() == 1 && codes.contains(unit))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

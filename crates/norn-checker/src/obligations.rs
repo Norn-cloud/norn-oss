@@ -74,7 +74,7 @@ impl DefinitionSource {
         assumptions: Value,
         assurance: Value,
     ) -> Result<Value, ChallengeError> {
-        let mut body = crate::v2_ext::intent::challenge(&self.artifacts, &self.base)?;
+        let mut body = crate::v2_ext::intent::challenge(&self.artifacts, &self.base, registry)?;
         let fields = body.as_object_mut().ok_or(ChallengeError::LossyInput)?;
         fields.insert(
             "registry".into(),

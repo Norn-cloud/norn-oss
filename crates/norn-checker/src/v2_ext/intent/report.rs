@@ -4,6 +4,7 @@ use norn_ir::ArtifactEnvelope;
 use norn_ir::v2::intent::Intent;
 use serde_json::{Value, json};
 
+use crate::entity_scopes::ScopedViews;
 use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::evidence::EvidenceIdentity;
@@ -93,8 +94,9 @@ impl Graph<'_> {
         &self,
         item: &Intent,
         assessments: &BTreeMap<&str, Assessment>,
+        views: &ScopedViews<'_>,
     ) -> Result<Value, String> {
-        let schema = self.validate_links(item)?;
+        let schema = self.validate_links(item, views)?;
         let owner = item.goal().and_then(|goal| self.scope_owner(goal));
         let mut record = match item {
             Intent::Goal {
@@ -147,7 +149,11 @@ impl Graph<'_> {
                 lower_bound,
                 upper_bound,
             } => {
-                let metric = self.views.get(view.as_str()).copied().flatten();
+                let metric = self
+                    .views
+                    .get(view.as_str())
+                    .and_then(Option::as_ref)
+                    .map(|measure| measure.raw);
                 json!({
                     "objectType":item.object_type(), "values":{
                         "id":id, "name":name, "priority_tier":priority_tier, "scope_owner":owner,
@@ -285,6 +291,7 @@ impl Statements {
 pub(crate) fn challenge(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
 ) -> Result<Value, ChallengeError> {
     let pool: Vec<_> = base
         .iter()
@@ -296,12 +303,13 @@ pub(crate) fn challenge(
     let assessments = graph.assess(&required, true);
     let mut linked = BTreeSet::new();
     let mut goals = BTreeSet::new();
+    let views = ScopedViews::new(artifacts, base, registry);
     let mut records: Vec<_> = graph
         .declarations
         .values()
         .map(|decl| {
             let item = &decl.intent;
-            match graph.record(item, &assessments) {
+            match graph.record(item, &assessments, &views) {
                 Ok(record) => {
                     match item {
                         Intent::Constraint { law, goal, .. } => {

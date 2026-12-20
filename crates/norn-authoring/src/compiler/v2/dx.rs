@@ -194,9 +194,7 @@ pub(super) fn lower(
         Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, binding, spec)?,
         Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec)?,
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec)?,
-        Builder::Intent(form) => {
-            super::dx_intent::intent(scope, &registry.locals.references, &domain, form, spec)?
-        }
+        Builder::Intent(form) => super::dx_intent::intent(scope, registry, &domain, form, spec)?,
         Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins)?,
         Builder::Lexicon => {
             super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)?

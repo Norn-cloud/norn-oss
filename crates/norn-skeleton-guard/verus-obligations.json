@@ -301,7 +301,7 @@
     "SliceMeterCore::new": "r => ensures\n        r.wf(), r.max_records == max_records, r.max_bytes == max_bytes, r.max_depth == max_depth,\n        r.records == 0, r.bytes == 0, r.refused is None,"
   },
   "crates/norn-kernel/src/quantity/amount_core.rs": {
-    "@specification": "7e141462339bf0b1ca18542fbc587c33428d2accce7a8d25d9e33fd09f83de2f",
+    "@specification": "1ffafe2ad04b41e2d880e0e0b08f15e30e5a333d3038913e6eb4072ccd8e08af",
     "add_leg": "r => ensures\n    leg(net, gross, value, r),",
     "proof:balanced_partition_preserves_total": "proof fn balanced_partition_preserves_total(rows: Seq<PostedRow>)\n        requires posted_rows(rows),\n        ensures\n            totals(rows).1 == totals(rows).0 + totals(rows).2,\n            totals(rows).2 == 0 ==> totals(rows).0 == totals(rows).1,\n        decreases rows.len(),",
     "proof:leg_preserves_funding": "proof fn leg_preserves_funding(net: i128, gross: i128, value: i128, n: i128, g: i128)\n        requires gross >= 0, gross as int + net as int >= 0, leg(net, gross, value, Some((n, g))),\n        ensures\n            g >= gross,\n            charge(n, g, false) >= 0,\n            charge(n, g, true) >= charge(n, g, false),\n            g as int + n as int >= 0,",

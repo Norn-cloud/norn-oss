@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{check_with_red_team, tests::fixture_envelopes};
 use crate::authoring::base_packs::foundation_artifacts_json;
 
-const SOURCE: &str = include_str!("../../../../tools/norn-ts/examples/journal-intent.ts");
+use crate::test_support::{JOURNAL_INTENT as SOURCE, quantity_journal};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn context() -> String {
@@ -253,15 +253,90 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
     Ok(())
 }
 
+mod currency;
+
+fn aggregate(artifacts: &mut [Value]) -> Result<&mut Value> {
+    artifacts
+        .iter_mut()
+        .find_map(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select"))
+        .and_then(Value::as_array_mut)
+        .and_then(|items| items.iter_mut().find(|d| d["name"] == "rows"))
+        .ok_or_else(|| "aggregate".into())
+}
+
+fn refuses(artifacts: &[Value], code: &str) -> Result<()> {
+    let raw = serde_json::to_string(artifacts)?;
+    let (report, admitted) = check_with_red_team(&raw, &context())?;
+    let report: Value = serde_json::from_str(&report)?;
+    let findings = &report["diagnostics"]["diagnostics"];
+    assert!(
+        !admitted
+            && findings
+                .as_array()
+                .is_some_and(|items| items.iter().any(|d| d["code"] == code)),
+        "{code}: {findings}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_row_proof_requires_consistent_quantity_reads_inputs_and_writes() -> Result<()> {
+    fn relabel(node: &mut Value) -> Result<()> {
+        let before = serde_json::to_string(node)?;
+        let after = before.replace(r#""code":"kg""#, r#""code":"g""#);
+        assert_ne!(before, after);
+        *node = serde_json::from_str(&after)?;
+        Ok(())
+    }
+
+    let base: Vec<Value> =
+        serde_json::from_str(&fixture_envelopes("mass.ts", &quantity_journal())?)?;
+    for case in ["input", "read", "write", "output"] {
+        let mut artifacts = base.clone();
+        if case == "read" {
+            let laws = artifacts
+                .iter_mut()
+                .find_map(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/laws"))
+                .ok_or("row laws")?;
+            relabel(laws)?;
+        } else {
+            let action = artifacts
+                .iter_mut()
+                .find(|a| a["payload"]["actionId"] == "book.create")
+                .and_then(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/action"))
+                .ok_or("create action")?;
+            match case {
+                "input" => {
+                    let mut unused = action["inputSchema"]["amount"].clone();
+                    assert_eq!(unused["amount"]["scale"], 2);
+                    unused["amount"]["lo"] = json!("0.000");
+                    action["inputSchema"]["unused"] = unused;
+                }
+                "write" => relabel(action)?,
+                _ => {
+                    let write = action["writes"]
+                        .as_array_mut()
+                        .and_then(|items| items.iter_mut().find(|w| w["property"] == "debit"))
+                        .ok_or("debit write")?;
+                    relabel(&mut write["rule"]["output"])?;
+                }
+            }
+        }
+        let raw = serde_json::to_string(&artifacts)?;
+        let summary = super::obligation_summary(&raw, &context());
+        let row = &summary["intent"]["objects"][0];
+        assert_eq!(row["status"], "unknown", "{case}: {row}");
+        assert_eq!(row["modelDigests"], json!({}), "{case}");
+        assert!(row["analysis"].get("witness").is_none());
+        let (_, admitted) = check_with_red_team(&raw, &context())?;
+        assert!(!admitted, "{case} must leave the required law open");
+    }
+    Ok(())
+}
+
 #[test]
 fn quantity_objectives_and_row_proofs_preserve_the_fixed_unit() -> Result<()> {
-    let source = SOURCE
-        .replace(
-            "T.int({ lo: 0, hi: 3 })",
-            r#"T.decimal({scale:2,lo:"0.00",hi:"0.03",unit:{system:"ucum",code:"kg"}})"#,
-        )
-        .replace("rows: Agg.count()", r#"rows: Agg.sum("debit")"#)
-        .replace(r#"unitCode: "vouchers""#, r#"unitCode: "kg""#);
+    let source = quantity_journal();
     for function in ["sum", "min", "max"] {
         let typed = source.replace("Agg.sum", &format!("Agg.{function}"));
         let report = check(&typed, true)?;
@@ -284,23 +359,7 @@ fn quantity_objectives_and_row_proofs_preserve_the_fixed_unit() -> Result<()> {
         }])
     );
     entity["dependencies"] = json!([]);
-    let refuses = |artifacts: &str, code: &str| -> Result<()> {
-        let (report, admitted) = check_with_red_team(artifacts, &context())?;
-        let report: Value = serde_json::from_str(&report)?;
-        let findings = &report["diagnostics"]["diagnostics"];
-        assert!(
-            !admitted
-                && findings
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|d| d["code"] == code)),
-            "{findings}"
-        );
-        Ok(())
-    };
-    refuses(
-        &serde_json::to_string(&artifacts)?,
-        "core.values.unit_mismatch",
-    )?;
+    refuses(&artifacts, "core.values.unit_mismatch")?;
     let mut forged: Vec<Value> = serde_json::from_str(&raw)?;
     let metric = forged
         .iter_mut()
@@ -309,21 +368,119 @@ fn quantity_objectives_and_row_proofs_preserve_the_fixed_unit() -> Result<()> {
         .and_then(|items| items.iter_mut().find(|d| d["kind"] == "goals.Objective"))
         .ok_or("objective")?;
     metric["unitCode"] = json!("g");
-    refuses(
-        &serde_json::to_string(&forged)?,
-        "law.model.unknown_binding",
-    )?;
-    let column = forged
-        .iter_mut()
-        .find_map(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select"))
-        .and_then(Value::as_array_mut)
-        .and_then(|items| items.iter_mut().find(|d| d["name"] == "rows"))
-        .ok_or("aggregate")?;
-    column["ty"]["unit"]["code"] = json!("g");
-    refuses(
-        &serde_json::to_string(&forged)?,
-        "metric.validation.unit_mismatch",
-    )?;
+    refuses(&forged, "law.model.unknown_binding")?;
+    aggregate(&mut forged)?["ty"]["unit"]["code"] = json!("g");
+    refuses(&forged, "metric.validation.unit_mismatch")?;
+    Ok(())
+}
+
+#[test]
+fn forged_raw_aggregate_types_cannot_change_kind_unit_scale_or_optionality() -> Result<()> {
+    fn debit(artifacts: &mut [Value]) -> Result<&mut Value> {
+        artifacts
+            .iter_mut()
+            .find(|a| a["artifactId"] == "book.Voucher.entity")
+            .and_then(|a| a.pointer_mut("/payload/objectType/properties"))
+            .and_then(Value::as_array_mut)
+            .and_then(|items| items.iter_mut().find(|d| d["id"] == "debit"))
+            .ok_or_else(|| "debit".into())
+    }
+    let base: Vec<Value> = serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+    for (fun, field, ty) in [
+        (
+            "max",
+            "posted",
+            json!({"kind": "option", "inner": {"kind": "int", "lo": 0, "hi": 3}}),
+        ),
+        ("sum", "posted", json!({"kind": "bool"})),
+        (
+            "sum",
+            "debit",
+            json!({"kind": "decimal", "scale": 0, "lo": "0", "hi": "3"}),
+        ),
+    ] {
+        let mut forged = base.clone();
+        let column = aggregate(&mut forged)?;
+        column["value"] = json!({"kind": "aggregate", "fun": fun, "path": {"property": field}});
+        column["ty"] = ty;
+        refuses(&forged, "v2.core.admit")?;
+    }
+    let mass_source = quantity_journal();
+    let mass_sum: Vec<Value> = serde_json::from_str(&fixture_envelopes("mass.ts", &mass_source)?)?;
+    let mut dropped_unit = mass_sum.clone();
+    aggregate(&mut dropped_unit)?["ty"] =
+        json!({"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "0.03"});
+    refuses(&dropped_unit, "metric.validation.unit_mismatch")?;
+    let mut wrong_scale = mass_sum.clone();
+    aggregate(&mut wrong_scale)?["ty"]["amount"]["scale"] = json!(3);
+    refuses(&wrong_scale, "v2.core.admit")?;
+    let mut to_int = mass_sum.clone();
+    aggregate(&mut to_int)?["ty"] = json!({"kind": "int", "lo": 0, "hi": 3});
+    refuses(&to_int, "metric.validation.unit_mismatch")?;
+    refuses(&to_int, "v2.core.admit")?;
+    let mut optional_sum = mass_sum.clone();
+    let inner = aggregate(&mut optional_sum)?["ty"].clone();
+    aggregate(&mut optional_sum)?["ty"] = json!({"kind": "option", "inner": inner});
+    refuses(&optional_sum, "v2.core.admit")?;
+    let mut nullable_sum = mass_sum.clone();
+    debit(&mut nullable_sum)?["constraints"]["nullable"] = json!(true);
+    refuses(&nullable_sum, "v2.core.admit")?;
+    let mut rate_as_qty = mass_sum;
+    let rate_ty = debit(&mut rate_as_qty)?["type"]
+        .as_object_mut()
+        .ok_or("decimal type")?;
+    let unit = rate_ty.remove("unit").ok_or("unit")?;
+    rate_ty.insert("perUnit".to_owned(), unit);
+    refuses(&rate_as_qty, "metric.validation.unsupported_semantics")?;
+    aggregate(&mut rate_as_qty)?["ty"] =
+        json!({"kind": "decimal", "scale": 2, "lo": "0.00", "hi": "0.03"});
+    refuses(&rate_as_qty, "metric.validation.unsupported_semantics")?;
+    let mut non_optional_min: Vec<Value> = serde_json::from_str(&fixture_envelopes(
+        "mass_min.ts",
+        &mass_source.replace("Agg.sum", "Agg.min"),
+    )?)?;
+    let inner = aggregate(&mut non_optional_min)?["ty"]["inner"].clone();
+    aggregate(&mut non_optional_min)?["ty"] = inner;
+    refuses(&non_optional_min, "v2.core.admit")?;
+    Ok(())
+}
+
+#[test]
+fn legitimate_non_numeric_optional_and_grouped_currency_aggregates_remain_admitted() -> Result<()> {
+    let source = format!(
+        r#"{}
+export const Parcel = Norn.object(book, {{
+  name: "Parcel",
+  implements: ["core.Process"],
+  properties: {{
+    mass: T.decimal({{scale:2,lo:"0.00",hi:"1.00",unit:{{system:"ucum",code:"kg"}}}}),
+    tare: T.option(T.decimal({{scale:2,lo:"0.00",hi:"1.00",unit:{{system:"ucum",code:"kg"}}}})),
+    currency: T.currency(),
+    fee: T.decimal({{scale:2,lo:"0.00",hi:"10.00",currencySource:{{property:"currency"}},additivity:{{kind:"additive"}}}}),
+    role: T.named("core.code", T.enum(["clerk"])),
+  }},
+}})
+export const weights = Norn.view(book, {{
+  id: "weights",
+  from: Parcel,
+  groupBy: ["currency"],
+  select: {{
+    code: p => p.currency,
+    total: Agg.sum("mass"),
+    lowest: Agg.min("tare"),
+    fees: Agg.sum("fee"),
+    first_ccy: Agg.min("currency"),
+    first_role: Agg.min("role"),
+    rows: Agg.count(),
+  }},
+}})
+"#,
+        SOURCE.replace(
+            "rows: Agg.count()",
+            r#"flag: Agg.max("posted"), rows: Agg.count()"#,
+        )
+    );
+    check(&source, true)?;
     Ok(())
 }
 
