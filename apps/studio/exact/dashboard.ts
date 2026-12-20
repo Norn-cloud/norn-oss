@@ -1,7 +1,8 @@
 import { readDocument, member } from "../src/lib/exact.ts"
+import { memberDuties, sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string }
+type Scope = { org: string; env: string; user: string; role: string; revision?: string }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -9,6 +10,44 @@ function text(v: unknown): string {
   if (typeof v !== "string" || !v.trim() || /[\x00-\x1f\x7f]/.test(v)) throw Error("Invalid text")
   return v
 }
+
+export type ShellReads = { saved: boolean; flows: boolean }
+
+export function shellReads(api: unknown): ShellReads {
+  if (!record(api) || !record(api.paths)) throw Error("Missing runtime paths")
+  const paths = api.paths
+  const schemas = record(api.components) && record(api.components.schemas) ? api.components.schemas : {}
+  function supports(route: string, method: "get" | "post", fields: readonly string[], status = "200") {
+    const path = Object.hasOwn(paths, route) ? paths[route] : null
+    const op = record(path) && Object.hasOwn(path, method) ? path[method] : null
+    const responses = record(op) ? op.responses : null
+    const response = record(responses) && Object.hasOwn(responses, status) ? responses[status] : null
+    const content = record(response) && record(response.content) && Object.hasOwn(response.content, "application/json")
+      ? response.content["application/json"] : null
+    if (!record(content) || !record(content.schema)) return false
+    const ref = content.schema.$ref
+    const prefix = "#/components/schemas/"
+    const schema = typeof ref === "string"
+      ? (ref.startsWith(prefix) && Object.hasOwn(schemas, ref.slice(prefix.length)) ? schemas[ref.slice(prefix.length)] : null)
+      : content.schema
+    const properties = record(schema) ? schema.properties : null
+    return record(properties) && fields.every(field => Object.hasOwn(properties, field))
+  }
+  const list = supports("/v1/definitions:list", "get", ["items", "cursor"])
+  const detail = supports("/v1/definitions/{id}", "get", ["id", "kind", "lifecycle", "version", "payload"])
+  const evaluate = supports("/v1/questions:evaluate", "post", ["rows", "lineageRef", "freshness"])
+  const run = ["id","flow","version","generation","state","createdCommitSeq","updatedCommitSeq","terminal","steps"]
+  const launch = supports("/v1/runs","post",run) || supports("/v1/runs","post",run,"201")
+  const inspect = supports("/v1/runs/{id}","get",run)
+  return { saved: list && detail && evaluate, flows: list && detail && launch && inspect }
+}
+
+export function requireShellRead(reads: Readonly<ShellReads>, name: string) {
+  if ((name === "saved" && !reads.saved) ||
+      (["automationCatalog","startAutomationRun","readAutomationRun"].includes(name) && !reads.flows))
+    throw Error("Shell read unavailable")
+}
+
 export async function signInProfile(send: Transport) {
   let signedOut = false
   try {
@@ -24,26 +63,10 @@ export async function signInProfile(send: Transport) {
   }
 }
 
-export async function signIn(send: Transport, email: unknown, otp: unknown) {
-  if (typeof email !== "string" || typeof otp !== "string") return { status: "invalid" }
-  email = email.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email)) || (otp && !/^\d{6}$/.test(otp))) return { status: "invalid" }
-  const response = await send(otp ? "/api/auth/sign-in/email-otp" : "/api/auth/email-otp/send-verification-otp", {
-    method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
-    headers: { "content-type": "application/json" }, body: JSON.stringify(otp ? { email, otp } : { email, type: "sign-in" }),
-  })
-  if (!response.ok) return { status: response.status === 429 ? "limited" : "refused" }
-  if (!otp) return { status: "sent" }
-  const session = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
-  const me: unknown = session.ok ? await session.json() : null
-  return { status: record(me) && record(me.user) && typeof me.user.id === "string" && me.user.id &&
-    typeof me.user.email === "string" && me.user.email.toLowerCase() === email ? "confirmed" : "unknown" }
-}
-
-async function sessionData(send: Transport, path: string, write = false) {
+async function sessionData(send: Transport, path: string, write = false, token = "") {
   const response = await send(path, {
     credentials: "same-origin", cache: "no-store", redirect: "error",
-    ...(write ? { method: "POST", headers: { "content-type": "application/json" }, body: "{}" } : {}),
+    ...(write ? { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-norn-session": token } : {}) }, body: "{}" } : {}),
   })
   if (!response.ok) throw Error("Session unavailable")
   const data: unknown = await response.json()
@@ -52,12 +75,12 @@ async function sessionData(send: Transport, path: string, write = false) {
 }
 
 export async function accountProfile(send: Transport) {
-  const { user, organization } = await sessionData(send, "/api/me")
+  const { user, organization, operations, sessionPin } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
     name, email: text(user.email), org: organization ? text(organization.name) : "",
-    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null]),
+    pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
 }
 
@@ -72,23 +95,25 @@ export async function memberships(send: Transport, pin: string) {
     const id = text(item.id)
     if (item.active !== (id === active) || seen.has(id) || id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid workspace")
     seen.add(id)
-    return { id, name: text(item.name), active: item.active }
+    return { id, name: text(item.name), active: item.active, practice: item.practice === true, managed:item.managed === true }
   })
 }
 
 export async function changeSession(send: Transport, pin: string, destination: string) {
   if (!pin) throw Error("Missing session")
+  const [actor,,token] = JSON.parse(pin)
   if (destination === "") {
     if ((await accountProfile(send)).pin !== pin) throw Error("Session changed")
-    const result = await sessionData(send, "/api/auth/sign-out", true)
+    const result = await sessionData(send, "/api/auth/sign-out", true, token)
     if (result.success !== true) throw Error("Sign out unconfirmed")
   } else {
     const choices = await memberships(send, pin)
     if (!choices.some(w => w.id === destination && !w.active)) throw Error("Unavailable workspace")
-    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true)
+    const result = await sessionData(send, "/api/workspaces/" + encodeURIComponent(destination) + "/activate", true, token)
     if (result.activeOrganizationId !== destination) throw Error("Workspace unconfirmed")
     const fresh = await accountProfile(send)
-    if (fresh.pin !== JSON.stringify([JSON.parse(pin)[0], destination])) throw Error("Session changed")
+    const [user,workspace,next] = JSON.parse(fresh.pin)
+    if (user !== actor || workspace !== destination || (token && (!next || token === next))) throw Error("Session changed")
   }
   return { confirmed: true }
 }
@@ -120,25 +145,36 @@ function reading(raw: string): Reading {
   return { value, status: doc.freshness === "stale" ? "Out of date" : doc.freshness === "incomplete" ? "Incomplete" : "Current" }
 }
 
-export async function workspace(send: Transport, expected: string) {
+export function workspaceScope(me: unknown): Scope {
+  if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
+  const binding = sessionBinding(me)
+  return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+    ...(binding ? {revision:binding.revision} : {}) }
+}
+
+export async function workspace(send: Transport, expected: string, requested: readonly string[] = []) {
   async function request(path: string, init: RequestInit = {}) {
     const response = await send(path, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store" })
     if (response.status !== 200) throw Error("Dashboard unavailable")
     return response.text()
   }
-  async function scope(): Promise<Scope> {
-    const me: unknown = JSON.parse(await request("/api/me"))
-    if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
-    return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role) }
+  async function scope() {
+    const headers: Record<string,string> = {"x-norn-session-projection":"1"}
+    if (requested.length) headers["x-norn-session-duties"] = requested.join(",")
+    const me: unknown = JSON.parse(await request("/api/me",{headers}))
+    const active = workspaceScope(me)
+    return {active,duties:active.revision ? memberDuties(me,requested) : []}
   }
-  const active = await scope()
+  const {active,duties} = await scope()
   const pin = JSON.stringify(active)
   if (expected && expected !== pin) throw Error("Workspace changed")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   async function confirm() {
-    if (JSON.stringify(await scope()) !== pin) throw Error("Workspace changed")
+    const current = await scope()
+    if (JSON.stringify(current.active) !== pin || JSON.stringify(current.duties) !== JSON.stringify(duties))
+      throw Error("Workspace changed")
   }
-  return { request, active, pin, query, confirm }
+  return { request, active, pin, query, confirm, duties }
 }
 
 export async function savedDashboard(send: Transport, id: string, expected: string) {

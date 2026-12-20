@@ -1,0 +1,171 @@
+import ts from "typescript"
+import { addDesign, addObject, projectionOf, resolveApp } from "./studio-ontology.ts"
+import { appIcon, type AppDesign } from "../exact/blueprint.ts"
+import type { WorkDestination } from "../exact/work-pages.ts"
+import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
+import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
+import { objectGrants } from "./studio-permissions.ts"
+import { starterModel } from "./model-source.ts"
+import { packSetup, studioPacks } from "./studio-packs.ts"
+import { pageActions, typedSource } from "./studio-compile.ts"
+
+export function apps(f: Form, ctx:Context) {
+  const {project,editor,dir}=ctx
+  const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
+  const templates = [
+    entry("+records","Record app","Start with a new company object","Custom"),
+    ...available.map(pack=>entry(pack.key,pack.first.title,pack.summary,"Pack")),
+    entry("+object","New company object","Define records before adding an app"),
+  ]
+  const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and duties apply everywhere.","Start with",[
+    ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add an app","Company object")),
+    ...project.apps.map(app=>entry(app.id,app.title,app.space,"App")),
+  ])
+  const projection = project.apps.find(a => a.id === key)
+  if (projection) {
+    const existing=resolveApp(project,projection)
+    const {id,title,space} = existing
+    const count = objectGrants(project).filter(g => g.source === existing.source).length
+    f.heading(title,space + " · /apps/" + id)
+    f.note("Company object · "+existing.name,
+      quantity(count,"assignment") + " · " + quantity(rolesOf(existing).length,"duty","duties"),
+      existing.kind === "records" ? quantity(existing.model.fields.length,"field") + " · " + quantity(existing.model.steps.length,"workflow step") : "Managed domain template")
+    f.action("open","Edit page",() => ({readOnly:true,app:id,section:"page",item:"@",message:""}))
+    f.action("source","Open company object",()=>({readOnly:true,item:"object/"+existing.source,message:""}),"quiet")
+    f.reorder(project.apps,projection,"App")
+    if (editor.assign) f.action("remove","Remove from draft",() => {
+      if (project.apps.some(app=>app.feed?.app===id)) throw Error("Disconnect the saved views used by other imports before removing this app.")
+      project.apps.splice(project.apps.indexOf(projection),1)
+      return {app:"",section:"apps",item:"object/"+existing.source,message:"App removed. The company object, duties and stored records are unchanged."}
+    },"danger")
+    return
+  }
+  const object=project.objects.find(o=>"object/"+o.source===key)
+  if (object) {
+    const apps=project.apps.filter(p=>p.source===object.source)
+    f.heading(object.name,"Shared company object · "+object.source)
+    f.note(apps.length ? "Used by "+apps.map(p=>p.title).join(", ") : "No apps use this object yet.",
+      "A new app uses the same records, history, rules and duties. Changing the page affects only that app.",
+      "Company duties · "+Object.values(object.bindings).map(id=>project.duties.find(d=>d.id===id)?.label ?? id).join(", "))
+    f.action("edit","Edit company object",()=>({readOnly:true,app:key,section:object.kind==="records" ? "model" : "rules",item:"",message:""}),"quiet")
+    if (!editor.assign) return
+    f.field("title","App name",apps.length?"":object.name)
+    f.field("space","Space",apps[0]?.space ?? "Work")
+    f.field("id","App address","",[],"Optional. The address identifies this app only.")
+    f.action("create","Create app",v=>{
+      const app=designFor(object,fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"))
+      project.apps.push(projectionOf(app))
+      return {app:app.id,section:"page",item:"@",message:app.title+" now uses "+object.name+"."}
+    })
+    return
+  }
+  if (key==="+object") {
+    f.heading("New company object","Keep the object even when no app uses it.")
+    f.field("name","Object name","",[],"For example, Leave request")
+    f.field("objectKey","Stable key","",[],"Optional. Generated from the object name.")
+    f.field("firstField","First field","Name")
+    f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+    if (editor.assign) f.action("create","Create object",v=>{
+      const fresh=makeObject("records",fieldValue(v,"name"),fieldValue(v,"objectKey"),safeName(fieldValue(v,"firstField"),"first field label"),fieldValue(v,"workflow")==="approval")
+      addObject(project,fresh)
+      return {section:"apps",item:"object/"+fresh.source,message:fresh.name+" added to the company ontology."}
+    })
+    return
+  }
+  const selected=available.find(pack=>pack.key===key)
+  if (selected) return packSetup(f,ctx,selected)
+  if (key!=="+records") throw Error("Choose an available app or company object.")
+  f.heading("Create an app","The new object owns the records and rules. To use an existing object, select its name in the list.")
+  f.field("title","App name","",[],"For example, Expenses")
+  f.field("space","Space","Finance",[],"Apps in the same space appear together in Work.")
+  f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
+  f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the app address.")
+  f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
+  f.select("workflow","Workflow",[choice("approval","Independent approval"),choice("simple","Records only")])
+  f.field("id","App address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
+  f.panel.starters=["approval","simple"].flatMap(kind=>{
+    const model=starterModel("Name",kind==="approval")
+    return [
+      entry(kind+"/create","Create and edit",names(model.initial),model.roles.find(role=>role.create)!.label),
+      ...model.steps.map(step=>entry(kind+"/"+step.key,step.label,names(step.to),model.roles.find(role=>role.key===step.role)!.label)),
+    ]
+  })
+  if (!editor.assign) return
+  f.action("create","Create app",v => {
+    const start={name:fieldValue(v,"objectName"),objectKey:fieldValue(v,"objectKey"),label:safeName(fieldValue(v,"firstField"),"first field label"),review:fieldValue(v,"workflow")==="approval"}
+    const app = makeDesign("records",fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"),start)
+    addDesign(project,app)
+    return {app:app.id,section:"page",item:"@",message:app.title + " created in your draft."}
+  })
+}
+
+export function page(f: Form, {app,dir}: Active) {
+  const actions = pageActions(dir,app)
+  const id = f.list("Page","Configure the record queue and where people land after each action.","Layout and actions",[
+    entry("@","Record queue",app.size + (app.size === 1 ? " row · " : " rows · ") + app.space),
+    ...actions.map(a => entry(a.action,app.model.steps.find(step => app.source + "." + step.key === a.action)?.label ??
+      names(a.action.split(".")[1]!),a.scope + " → " + a.after)),
+  ])
+  if (id === "@") {
+    f.heading("Record queue","/apps/" + app.id)
+    f.field("title","App name",app.title)
+    f.field("space","Space",app.space)
+    f.select("icon","App icon",options(...appIcons),appIcon(app))
+    f.select("accent","Accent",options("indigo","emerald","amber","violet"),app.accent)
+    f.field("size","Rows per page",String(app.size),[],"Choose between 1 and 24.")
+    if (app.kind === "records") {
+      const fields = app.model.fields.map(option)
+      f.select("titleField","Record title",[choice("","Automatic"),...fields],app.titleField ?? "")
+      f.select("summaryField","Summary",[choice("","Automatic"),...fields],app.summaryField ?? "")
+    }
+    f.action("save","Save page",v => {
+      app.title = safeName(fieldValue(v,"title"),"title")
+      app.space = safeName(fieldValue(v,"space"),"space name",32)
+      app.icon = fieldValue(v,"icon")
+      app.accent = fieldValue(v,"accent") as AppDesign["accent"]
+      if (!/^[1-9][0-9]?$/.test(fieldValue(v,"size"))) throw Error("Choose a whole number between 1 and 24.")
+      app.size = Number(fieldValue(v,"size"))
+      if (app.kind === "records") {
+        app.titleField = fieldValue(v,"titleField")
+        app.summaryField = fieldValue(v,"summaryField")
+      }
+      return {}
+    })
+    return
+  }
+  const action = actions.find(a => a.action === id)!
+  const step = app.model.steps.find(s => app.source + "." + s.key === id)
+  f.heading(step?.label ?? names(id.split(".")[1]!),step ?
+    names(step.from) + " → " + names(step.to) + " · " + (app.model.roles.find(role=>role.key===step.role)?.label ?? names(step.role)) :
+    "Choose what opens after a successful action.")
+  if (action.scope !== "record")
+    return f.note("This action starts from " + action.scope + " and returns to the queue after completion.")
+  f.select("after","After completion",directions,action.after,"Choose whether to keep this record open or return to the queue.")
+  f.action("save","Save destination",v => {
+    const after = fieldValue(v,"after") as WorkDestination
+    app.destinations[action.action] = after
+    return {}
+  })
+}
+
+export function definitions(f: Form, {app,dir}: Active) {
+  const code = typedSource(dir,app)
+  const source = ts.createSourceFile("model.norn.ts",code,ts.ScriptTarget.Latest)
+  const items = source.statements.flatMap(node => {
+    if (!ts.isVariableStatement(node)) return []
+    return node.declarationList.declarations.flatMap(variable => {
+      if (!variable.initializer || !ts.isCallExpression(variable.initializer)) return []
+      const type = variable.initializer.expression.getText(source)
+      if (!type.startsWith("Norn.")) return []
+      const name = variable.name.getText(source)
+      const symbol = app.kind === "records" ? name.slice(app.source.length + 2) : name
+      return [{symbol,kind:type.slice(5),text:node.getText(source)}]
+    })
+  })
+  const id = f.list("Definitions","Inspect the typed definitions that Studio sends to the native checker.","Declarations",
+    items.map(d => entry(d.symbol,d.symbol,d.kind)))
+  const selected = items.find(d => d.symbol === id)
+  if (!selected) return
+  f.heading(selected.symbol,app.source + " · " + selected.kind)
+  f.note(...selected.text.split("\n"))
+}
