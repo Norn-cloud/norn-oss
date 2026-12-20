@@ -302,7 +302,7 @@ component App
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
-    change(clearTabSelection)
+    after(1, clearTabSelection)
   derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
   derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
   derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
