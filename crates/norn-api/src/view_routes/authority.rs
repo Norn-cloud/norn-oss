@@ -12,8 +12,14 @@ use crate::refusal::Refusal;
 use crate::scope::CellScope;
 
 struct Policy {
-    scope: CellScope,
+    scope: norn_ir::ScopeRef,
     rules: Vec<AccessRule>,
+}
+
+impl Policy {
+    fn applies_in(&self, cell: &CellScope) -> bool {
+        norn_checker::scope_conflict(&cell.as_scope_ref(), &self.scope).is_none()
+    }
 }
 
 pub(super) struct Policies(BTreeMap<String, Option<Policy>>);
@@ -126,7 +132,16 @@ impl Policies {
         {
             return None;
         }
-        let scope = serde_json::from_value(envelope.get("scope")?.clone()).ok()?;
+        let scope = envelope.get("scope")?;
+        if !scope.as_object()?.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "orgId" | "environmentId" | "workspaceId" | "tenantId" | "businessUnitId"
+            )
+        }) {
+            return None;
+        }
+        let scope = serde_json::from_value(scope.clone()).ok()?;
         let policy = serde_json::from_value::<AccessIr>(envelope.get("payload")?.clone()).ok()?;
         Some(Policy {
             scope,
@@ -152,7 +167,7 @@ impl Policies {
         let caller = authorizer
             .verified_principal(actor)
             .ok_or_else(read_denied)?;
-        if scope != &bound.scope || actor != caller.subject {
+        if !bound.applies_in(scope) || actor != caller.subject {
             return Err(read_denied());
         }
         Selected::from_rules(&bound.rules, &caller.roles, &view.from.0).map(Some)
@@ -161,8 +176,38 @@ impl Policies {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccessRule, Selected};
+    use super::{AccessRule, Policies, Selected};
     use serde_json::json;
+
+    #[test]
+    fn installed_scope_must_cover_the_current_cell() {
+        let cell = crate::scope::demo_scope();
+        let allows = |scope: serde_json::Value| {
+            let envelope = json!({
+                "kind":"policy","artifactId":"ledger.read.policy","scope":scope,
+                "payload":{"accessVersion":"0.1","policyId":"ledger.read","rules":[]}
+            });
+            Policies::decode(&envelope, "ledger.read")
+                .is_some_and(|policy| policy.applies_in(&cell))
+        };
+        for scope in [
+            json!({}),
+            json!({"orgId":"org_demo"}),
+            json!({"orgId":"org_demo","environmentId":"dev","tenantId":null}),
+        ] {
+            assert!(allows(scope));
+        }
+        for scope in [
+            json!({"orgId":"other"}),
+            json!({"environmentId":"other"}),
+            json!({"workspaceId":"test"}),
+            json!({"tenantId":"private"}),
+            json!({"businessUnitId":"region"}),
+            json!({"unknownDimension":"field"}),
+        ] {
+            assert!(!allows(scope));
+        }
+    }
 
     #[test]
     fn only_a_scoped_read_of_the_views_own_source_matches() -> Result<(), serde_json::Error> {

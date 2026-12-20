@@ -78,7 +78,7 @@ fn held_rows(file: &syn::File) -> bool {
         locked_store(host, access, start, |store, reader| {
             let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
             let catalog = host.marking_catalog(reader)?;
-            let evidence = disclosed_batch(host, store, actor, &catalog, &records)?;
+            let evidence = disclosed_batch(host, store, actor, &catalog, ceiling, &records)?;
             let pending = seen
                 .into_iter()
                 .map(|(values, row)| {
@@ -115,7 +115,7 @@ pub(super) fn keyed_occurrences(file: &syn::File) -> bool {
     if records.is_empty() {
         return Ok(Vec::new());
     }
-    let (clearance, reveals) = actor_clearance(host, actor, catalog);
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, ceiling);
     let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
     let checks = store
         .classified_for_read(&authority, &reveals, records)
@@ -266,7 +266,11 @@ fn projected_scan(file: &syn::File) -> bool {
     ) || !projected_reader(
         file,
         "run_datafusion_view",
-        "let scan = scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?;",
+        "let ceiling = selected.map(|policy| &policy.reveal);",
+    ) || !projected_reader(
+        file,
+        "run_datafusion_view",
+        "let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;",
     ) || !has_call(block, "governed_objects_by_text_key")
         || !has_call(block, "governed_objects_after")
         || !has_call(block, "rows_with_sources")
@@ -279,7 +283,7 @@ fn projected_scan(file: &syn::File) -> bool {
     let expected = r"{
         let examined = batch.len();
         let seen = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        let checked = held_marked_disclosed(host, access, actor, ceiling, seen, &mut start)?;
         for observed in checked.rows {
             let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;
@@ -332,7 +336,7 @@ fn point_read_closes_snapshot(file: &syn::File) -> bool {
     })?;
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     let seen = grid_visibility_cached(&mut visibility_cache, candidate.into_iter().collect());
-    let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+    let mut checked = held_marked_disclosed(host, access, actor, None, seen, &mut start)?;
     Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
     }",
     )
@@ -529,7 +533,11 @@ mod tests {
         assert!(disclosure_collector(&collector));
         for (old, new) in [
             ("actor, &catalog, &records", "actor, &catalog, &other"),
-            ("actor, &catalog, &records", "other, &catalog, &records"),
+            (
+                "actor, &catalog, ceiling, &records",
+                "other, &catalog, ceiling, &records",
+            ),
+            ("&catalog, ceiling, &records", "&catalog, None, &records"),
             ("id: row.id,", "id: alternate.id,"),
             ("scope: row.scope,", "scope: alternate.scope,"),
             ("version: row.version,", "version: alternate.version,"),
@@ -555,9 +563,10 @@ mod tests {
             ("record.scope == scope_key", "true"),
             ("check.markings.is_some()", "true"),
             (
-                "actor_clearance(host, actor, catalog)",
-                "actor_clearance(host, other, catalog)",
+                "actor_clearance(host, actor, catalog, ceiling)",
+                "actor_clearance(host, other, catalog, ceiling)",
             ),
+            ("actor, catalog, ceiling)", "actor, catalog, None)"),
             (
                 "classified_for_read(&authority, &reveals, records)",
                 "classified_for_read(&prior, &reveals, records)",
@@ -646,15 +655,18 @@ mod tests {
                 "RowVisibilityCache::new(host, access, other)",
             ),
             (
-                "scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?",
-                "scan_view_rows(host, access, actor, object_type, None, &mut reduce)?",
+                "actor, ceiling, source, lookup,",
+                "actor, ceiling, source, None,",
             ),
+            ("selected.map(|policy| &policy.reveal)", "None"),
+            ("actor, ceiling, source,", "actor, None, source,"),
             ("reduce(&rows, examined,", "reduce(&raw_rows, examined,"),
             ("let examined = batch.len();", "let examined = rows.len();"),
             (
-                "held_marked_disclosed(host, access, actor, seen",
-                "held_marked_disclosed(host, access, other, seen",
+                "held_marked_disclosed(host, access, actor, ceiling, seen",
+                "held_marked_disclosed(host, access, other, ceiling, seen",
             ),
+            ("actor, ceiling, seen,", "actor, None, seen,"),
             (
                 "ObservedRow::Projected(identity, values, markings)",
                 "ObservedRow::Withheld(identity)",

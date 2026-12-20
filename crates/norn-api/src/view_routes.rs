@@ -490,6 +490,12 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         let can_read_all = !types.is_empty()
             && types.iter().all(|ty| {
                 crate::object_routes::collection(host, scope, Some(actor_raw), ty, access).is_ok()
+            })
+            && initial.views.values().all(|view| {
+                initial
+                    .policies
+                    .select(view, host.scope(), host.authorizer.as_ref(), actor_raw)
+                    .is_ok()
             });
         return Err(if can_read_all {
             not_found(view_id)
@@ -610,8 +616,9 @@ fn run_datafusion_view<E: SqlEngine>(
         aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
         Ok(true)
     };
-    let object_type = view.from.0.as_str();
-    let scan = scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?;
+    let source = view.from.0.as_str();
+    let ceiling = selected.map(|policy| &policy.reveal);
+    let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
@@ -721,6 +728,7 @@ fn scan_view_rows<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
+    ceiling: Option<&BTreeSet<String>>,
     object_type: &str,
     lookup: Option<&NornViewLookup>,
     reduce: &mut impl FnMut(&[pages::SourceRow], usize, u64) -> Result<bool, Refusal>,
@@ -773,7 +781,7 @@ fn scan_view_rows<E: SqlEngine>(
         }
         let examined = batch.len();
         let seen = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        let checked = held_marked_disclosed(host, access, actor, ceiling, seen, &mut start)?;
         for observed in checked.rows {
             let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;

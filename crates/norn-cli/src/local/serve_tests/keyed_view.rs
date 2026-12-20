@@ -35,6 +35,13 @@ fn insert(index: u32) -> String {
 }
 
 fn run(check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test) -> Test {
+    run_with(ARCHIVE, check)
+}
+
+fn run_with(
+    source: &str,
+    check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test,
+) -> Test {
     let issuer = TestHostIssuer::from_seed([8_u8; 32], "lookup");
     let jwks = spawn_jwks_server(issuer.jwks_json())?;
     let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
@@ -48,7 +55,7 @@ fn run(check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test
     );
     let scratch = TempWorkspace::new("view-lookup")?;
     let db = prepare_data_dir(&scratch.path().join("data"))?;
-    let pack = PackInput::Source(scratch.write("archive.ts", ARCHIVE)?);
+    let pack = PackInput::Source(scratch.write("archive.ts", source)?);
     let cell = boot_durable_cell(
         ("org_demo", "dev"),
         None,
@@ -142,6 +149,7 @@ fn signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access()
         let lookup = "/v1/views/archive.reviewed/lookup";
         let total = "/v1/views/archive.audited";
         let desk = "/v1/views/archive.located";
+        let planning = "/v1/views/archive.audited/decision";
         let decision=json!({
             "population":"archive.Record","count":"count","period":"period","through":2,
             "historyBlocks":3,"horizon":1,"maxMae":0,"minCoverageBps":10_000,"capacityPerUnit":1,
@@ -162,20 +170,63 @@ fn signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access()
         assert_eq!(entry.pointer("/rows/0/reference"), Some(&json!("R2")));
         let grouped = call("auditor", total, "", 200)?;
         assert_eq!(grouped.get("snapshotVersion"), entry.get("snapshotVersion"));
-        for (path, body) in [
-            (lookup, KEY),
-            (total, ""),
-            ("/v1/views/archive.audited/decision", decision.as_str()),
-        ] {
+        let advice = call("auditor", planning, &decision, 200)?;
+        let snapshot = grouped
+            .get("snapshotVersion")
+            .and_then(Value::as_u64)
+            .ok_or("missing snapshot")?;
+        assert_eq!(
+            advice.get("snapshotVersion"),
+            Some(&json!(snapshot.to_string()))
+        );
+        assert!(advice.get("certificateId").is_some());
+        let missing = call("clerk", "/v1/views/archive.unknown", "", 403)?;
+        assert_eq!(missing.get("code"), Some(&json!("authz.denied")));
+        for (path, body) in [(lookup, KEY), (total, ""), (planning, decision.as_str())] {
             let denied = call("clerk", path, body, 403)?;
             assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
             assert!(denied.get("snapshotVersion").is_none());
         }
         call("observer", desk, "", 200)?;
-        for (path, body) in [(list, ""), (lookup, KEY), (total, "")] {
+        for (path, body) in [
+            (list, ""),
+            (lookup, KEY),
+            (total, ""),
+            (planning, decision.as_str()),
+        ] {
             let withheld = call("observer", path, body, 403)?;
             assert_eq!(withheld.get("code"), Some(&json!("view.withheld")));
             assert!(withheld.get("rows").is_none());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn the_view_policy_limits_identity_evidence_before_filtering_or_counting() -> Test {
+    let identity = ARCHIVE
+        .replace("{ Agg, E, Norn, T }", "{ Agg, E, Norn, T, marking }")
+        .replace(r#"markings: ["archive.private"],"#, "")
+        .replace(
+            "hidden: T.text({ maxBytes: 32 })",
+            r#"hidden: marking("archive.private", T.text({ maxBytes: 32 }))"#,
+        );
+    assert!(!identity.contains("markings:"));
+    assert!(identity.contains("hidden: marking("));
+    run_with(&identity, |call| {
+        let open = call("observer", LOOKUP, KEY, 200)?;
+        assert_eq!(open.pointer("/rows/0/reference"), Some(&json!("R2")));
+        for (path, body) in [
+            ("/v1/views/archive.reviewed", ""),
+            ("/v1/views/archive.reviewed/lookup", KEY),
+            ("/v1/views/archive.audited", ""),
+        ] {
+            let full = call("auditor", path, body, 200)?;
+            assert!(full.pointer("/rows/0").is_some());
+            let hidden = call("observer", path, body, 200)?;
+            assert_eq!(hidden.get("rows"), Some(&json!([])));
+            assert_eq!(hidden.get("snapshotVersion"), full.get("snapshotVersion"));
+            assert_eq!(full, call("auditor", path, body, 200)?);
         }
         Ok(())
     })
