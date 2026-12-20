@@ -179,6 +179,30 @@ gap = "Cross-version compatibility, total resources, timing and shared-resource 
 [layers.evolution.callers]
 "crates/norn-kernel/src/limits_core.rs#SliceMeterCore::admit_record" = ["crates/norn-kernel/src/limits.rs::SliceMeter::admit_record"]
 
+[mediation."crates/norn-cell/src/history.rs::HostReader::load_snapshot_row -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/history.rs::HostReader::proven_snapshot -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/migration.rs::check_reintroduced_roots -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/migration.rs::check_snapshot_historical_roots -> query_optional_ref"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "migration"
+guard = "crate::history_selection::storage_root"
+
 [mediation."crates/norn-cell/src/migration.rs::installed_column_default -> query_optional"]
 layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
