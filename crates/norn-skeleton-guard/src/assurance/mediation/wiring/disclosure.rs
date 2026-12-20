@@ -609,7 +609,7 @@ mod tests {
             ("check.held ||", "false ||"),
             ("!check.held &&", "true &&"),
             ("row.version != version", "false"),
-            ("markings.get(*f)", "markings.get(another)"),
+            (".get(*f)", ".get(another)"),
             (
                 "is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))",
                 "is_none_or(|ids| self.permits(ids.iter().map(String::as_str)))",

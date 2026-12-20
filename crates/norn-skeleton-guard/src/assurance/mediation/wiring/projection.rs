@@ -180,7 +180,7 @@ fn privacy_project_routes_through_projection_core() {
             "pending.clear(); let key = host.pseudonym_key();",
         ),
         ("mode: mask_mode(mode),", "mode: NornMaskMode::LastN,"),
-        ("markings.get(&property)", "markings.get(actor)"),
+        (".get(&property)", ".get(actor)"),
         (
             ".unwrap_or_else(|| vec![\"norn.unknown-lineage\".to_owned()])",
             ".unwrap_or_default()",
