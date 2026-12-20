@@ -93,11 +93,11 @@ impl<'a> Context<'a> {
         law: &str,
         target: &Program,
         keys: &BTreeSet<&str>,
-        writer: &Writer<'_>,
+        site: &Writer<'_>,
         fuel: &mut TurnFuel,
     ) -> Result<Value> {
-        let action = at(writer.extension, "/action");
-        let binding = direct_binding(self.subject.name, writer, action)?;
+        let action = at(site.extension, "/action");
+        let binding = direct_binding(self.subject.name, site, action)?;
         let mut inputs = input_shape(action)?;
         if let Some(raw) = action.get("systemParams") {
             let system: Shape =

@@ -136,7 +136,7 @@
     "scope": "Verus checks i128 leg arithmetic, negation, funding and settlement. Balanced successful posting or capture rows preserve the partition total. For one key, paired successful folds with opposite legs cancel their nets. A successful reversal from the resulting balance restores the posted amount and retains the holds remaining after the original step. For one original posting, only a live posting that is not itself a reversal is eligible. At most one reversal succeeds across retries assuming a successful commit marks the original as reversed and failed commits leave its state unchanged. Restricted funding assumes nonnegative required and replacement holds. Grouping, key identity, freshness, concurrency and atomic publication remain outside these claims.",
     "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total", "reverse_fold_cancels", "successful_reversal_restores_posted", "one_successful_reversal_at_most"],
     "sha256": {
-      "crates/norn-kernel/src/quantity.rs": "98a4accf4514d13cf5eda0df884594c5f583656cf81103062b45a2c670de3ba2",
+      "crates/norn-kernel/src/quantity.rs": "4b46d65a78045505ab27c8066d383b3c88a7c7d07b100e6f93e02556c6716a00",
       "crates/norn-kernel/src/quantity/amount_core.rs": "2763a4ecf8dee9d07ae3229dd9affc433d900e3246fe936c1a378c17f8d821fb"
     }
   },
