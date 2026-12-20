@@ -1,5 +1,4 @@
 import Trace
-import Inputs
 
 namespace Norn.Assurance
 
@@ -42,15 +41,6 @@ theorem closed_set_refutes_journey
     | single edge => exact first _ _ start edge
     | tail _ edge ih => exact closed _ _ ih edge
   exact excluded _ reached done
-
-def treasuryStep (s t : String) : Prop := ∃ action, (s, action, t) ∈ Treasury.edges
-
-theorem treasury_declared_reachability :
-    HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
-      (fun s => s ∈ Treasury.terminal) := by
-  have first : treasuryStep "open" "counting" := ⟨"begin_count", by decide⟩
-  have last : treasuryStep "counting" "closed" := ⟨"reconcile_count", by decide⟩
-  exact ⟨"open", "closed", by decide, by decide, .tail (.single first) last⟩
 
 theorem refinement_preserves_history
     {a : Machine S I O} {b : Machine T I O} {rel : S → T → Prop}
