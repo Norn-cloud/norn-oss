@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::{Result, check, context, fixture_envelopes};
 
+mod guard_inputs;
 mod optional;
 
 const BASE_GUARD: &str = "Norn.refuseIf(ctx.input.amount > ctx.row.limit, overLimit)";

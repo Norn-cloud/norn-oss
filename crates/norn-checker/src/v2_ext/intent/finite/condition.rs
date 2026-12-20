@@ -59,6 +59,7 @@ struct Bindings<'a> {
 #[derive(Default)]
 struct Formula {
     bounds: Vec<ValueId>,
+    assignments: Vec<ValueId>,
     params: IdxVec<ParamId, Param>,
     allocated: u32,
     terms: Vec<Let>,
@@ -279,9 +280,24 @@ impl Formula {
     fn assignment(&mut self, rule: &Program, value: Operand, target: &CoreType) -> Result<Slot> {
         let mut range = rule.range().clone();
         if let (CoreType::Option { inner }, Operand::Scalar(payload)) = (target, value) {
-            if !crate::ifc::v2::admission::within(&range, &Abs::of(inner)?) {
-                return Err("optional assignment does not fit its payload type".into());
-            }
+            let declared = Abs::of(inner)?;
+            let payload = if crate::ifc::v2::admission::within(&range, &declared) {
+                payload
+            } else {
+                self.check_assignment(payload, inner)?;
+                let stored = self.input(inner)?;
+                let equality = self.bind(
+                    CoreType::Bool,
+                    Op::Bin {
+                        fun: BinOp::Eq,
+                        lhs: stored,
+                        rhs: payload,
+                    },
+                )?;
+                self.assignments.push(equality);
+                range = declared;
+                stored
+            };
             let present = self.bind(
                 CoreType::Bool,
                 Op::Const {
@@ -314,17 +330,7 @@ impl Formula {
         )
     }
 
-    fn imply(mut self, hypotheses: Vec<ValueId>, mut result: ValueId) -> Result<AdmittedCore> {
-        for lhs in std::mem::take(&mut self.bounds) {
-            result = self.bind(
-                CoreType::Bool,
-                Op::Bin {
-                    fun: BinOp::And,
-                    lhs,
-                    rhs: result,
-                },
-            )?;
-        }
+    fn assuming(&mut self, hypotheses: Vec<ValueId>, mut result: ValueId) -> Result<ValueId> {
         for hypothesis in hypotheses {
             let lhs = self.not(hypothesis)?;
             result = self.bind(
@@ -336,6 +342,23 @@ impl Formula {
                 },
             )?;
         }
+        Ok(result)
+    }
+
+    fn imply(mut self, hypotheses: Vec<ValueId>, mut result: ValueId) -> Result<AdmittedCore> {
+        let assignments = std::mem::take(&mut self.assignments);
+        result = self.assuming(assignments, result)?;
+        for lhs in std::mem::take(&mut self.bounds) {
+            result = self.bind(
+                CoreType::Bool,
+                Op::Bin {
+                    fun: BinOp::And,
+                    lhs,
+                    rhs: result,
+                },
+            )?;
+        }
+        result = self.assuming(hypotheses, result)?;
         let program = CoreProgram {
             params: self.params,
             tables: IdxVec::new(),

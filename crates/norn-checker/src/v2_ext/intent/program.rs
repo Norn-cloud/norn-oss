@@ -187,22 +187,22 @@ fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
     if &rule.output == target
         && let Some(result) = body.lets.iter().find(|term| term.id == body.result)
     {
-        if let CoreType::Option { inner } = target
-            && !matches!(inner.as_ref(), CoreType::Option { .. })
-            && !matches!(result.ty, CoreType::Option { .. })
-        {
-            rule.output.clone_from(inner);
-            return rule.output.clone();
-        }
         if matches!(
             result.op,
             Op::Bin {
                 fun: BinOp::Add | BinOp::Sub,
                 ..
             }
-        ) && same_numeric_type(&result.ty, target)
+        ) && same_numeric_type(&result.ty, target.non_optional())
         {
             rule.output.clone_from(&result.ty);
+            return rule.output.clone();
+        }
+        if let CoreType::Option { inner } = target
+            && !matches!(inner.as_ref(), CoreType::Option { .. })
+            && !matches!(result.ty, CoreType::Option { .. })
+        {
+            rule.output.clone_from(inner);
             return rule.output.clone();
         }
     }

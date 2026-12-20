@@ -254,6 +254,7 @@ impl<'a> Context<'a> {
                 rule.include_inputs(&mut used)?;
             }
             let scale = projection::extend_scale(projection::extend_scale(None, &row)?, &used)?;
+            let scale = projection::extend_program_scale(scale, target)?;
             sources.collect(guards, fuel, |rule| {
                 group
                     .guard(rule, &row)
@@ -267,7 +268,7 @@ impl<'a> Context<'a> {
             refusals,
             lifecycle: None,
         };
-        let projected = projection::Projection::new(&row, &proposal, projection::Scope::Proposal)?;
+        let projected = projection::Projection::new(&row, &proposal, [target])?;
         projection::check_size(&projected.inputs)?;
         let core = proposal_condition(&row, target, &projected)?;
         let mut proof = induction::certify(law, core, self.bindings, projected.scale, STEPS, fuel)?;

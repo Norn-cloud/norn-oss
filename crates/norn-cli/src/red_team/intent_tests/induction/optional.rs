@@ -357,3 +357,143 @@ fn scalar_to_optional_cross_scale_metadata_stays_outside_proof_slice() -> Result
     }
     assert_unproved(&scalar_metadata_source([seed, wrong_record], true), true)
 }
+
+const OPTIONAL_ARITH_WRITERS: [&str; 3] = ["cap.adjust", "cap.open", "cap.seed"];
+
+fn optional_arith_source(
+    used_hi: i64,
+    limit_lo: i64,
+    adjust_expr: &str,
+    [seed, open, adjust]: [&[&str]; 3],
+    with_goal: bool,
+) -> String {
+    let (sr, _, sf) = clause(seed, None);
+    let (or, _, of) = clause(open, None);
+    let (ar, _, af) = clause(adjust, None);
+    let actions = format!(
+        r#"export const seed = Norn.action(cap, {{
+  id: "seed",
+  produces: {{ row: Counter }},{sr}
+  input: {{ used: Counter.properties.used, note: Counter.properties.note }},
+  decide: ctx => ({{{sf} write: {{ row: {{ used: ctx.input.used, limit: null, note: ctx.input.note }} }} }}),
+}})
+
+export const open = Norn.action(cap, {{
+  id: "open",
+  produces: {{ row: Counter }},{or}
+  input: {{ used: Counter.properties.used, base: T.int({{ lo: 5, hi: 60 }}), bonus: T.int({{ lo: 5, hi: 60 }}), note: Counter.properties.note }},
+  decide: ctx => ({{{of} write: {{ row: {{ used: ctx.input.used, limit: E.add(ctx.input.base, ctx.input.bonus), note: ctx.input.note }} }} }}),
+}})
+
+export const adjust = Norn.action(cap, {{
+  id: "adjust",
+  pins: {{ row: Counter }},{ar}
+  input: {{ step: T.int({{ lo: 1, hi: 60 }}) }},
+  decide: ctx => ({{{af} write: {{ row: {{ limit: {adjust_expr} }} }} }}),
+}})"#
+    );
+    counter_module(
+        &format!(
+            "used: T.int({{ lo: 0, hi: {used_hi} }}), limit: T.option(T.int({{ lo: {limit_lo}, hi: 100 }})), note: T.option(T.text({{ maxBytes: 48 }})),"
+        ),
+        "r => r.used <= E.orElse(r.limit, 10)",
+        &actions,
+        "seed, open, adjust",
+        with_goal,
+    )
+}
+
+#[test]
+fn optional_arith_induction_proves_guarded_writes_and_rejects_gaps() -> Result<()> {
+    let sub = "E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step)";
+    let seed: &[&str] = &["ctx.input.used > 10"];
+    let seed_wrong: &[&str] = &["ctx.input.used > 11"];
+    let open: &[&str] = &[
+        "E.add(ctx.input.base, ctx.input.bonus) > 100",
+        "ctx.input.used > E.add(ctx.input.base, ctx.input.bonus)",
+    ];
+    let open_no_range: &[&str] = &["ctx.input.used > E.add(ctx.input.base, ctx.input.bonus)"];
+    let open_wrong_hi: &[&str] = &[
+        "E.add(ctx.input.base, ctx.input.bonus) > 101",
+        "ctx.input.used > E.add(ctx.input.base, ctx.input.bonus)",
+    ];
+    let open_no_law: &[&str] = &["E.add(ctx.input.base, ctx.input.bonus) > 100"];
+    let open_blocked: &[&str] = &[
+        "E.add(ctx.input.base, ctx.input.bonus) > 100",
+        "E.add(ctx.input.base, ctx.input.bonus) <= 100",
+    ];
+    let adjust: &[&str] = &[
+        "E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step) < 5",
+        "ctx.row.used > E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step)",
+    ];
+    let adjust_no_range: &[&str] =
+        &["ctx.row.used > E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step)"];
+    let adjust_wrong_lo: &[&str] = &[
+        "E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step) < 4",
+        "ctx.row.used > E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step)",
+    ];
+    let adjust_no_law: &[&str] = &["E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step) < 5"];
+    let adjust_blocked: &[&str] = &[
+        "E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step) < 5",
+        "E.sub(E.orElse(ctx.row.limit, 10), ctx.input.step) >= 5",
+    ];
+    for with_goal in [false, true] {
+        let source = optional_arith_source(100, 5, sub, [seed, open, adjust], with_goal);
+        assert_checked_proof(&source, with_goal, &OPTIONAL_ARITH_WRITERS)?;
+    }
+    for guards in [
+        [NO, open, adjust],
+        [seed_wrong, open, adjust],
+        [seed, NO, adjust],
+        [seed, open_no_range, adjust],
+        [seed, open_wrong_hi, adjust],
+        [seed, open_no_law, adjust],
+        [seed, open_blocked, adjust],
+        [seed, open, NO],
+        [seed, open, adjust_no_range],
+        [seed, open, adjust_wrong_lo],
+        [seed, open, adjust_no_law],
+        [seed, open, adjust_blocked],
+    ] {
+        assert_unproved(&optional_arith_source(100, 5, sub, guards, false), false)?;
+    }
+    assert_unproved(
+        &optional_arith_source(100, 5, sub, [seed, open_no_range, adjust], true),
+        true,
+    )
+}
+
+#[test]
+fn optional_arith_rejects_escaping_sum_even_when_law_holds_on_all_stored_values() -> Result<()> {
+    let add = "E.add(E.orElse(ctx.row.limit, 10), ctx.input.step)";
+    let open: &[&str] = &["E.add(ctx.input.base, ctx.input.bonus) > 100"];
+    let open_wrong_hi: &[&str] = &["E.add(ctx.input.base, ctx.input.bonus) > 101"];
+    let open_blocked: &[&str] = &[
+        "E.add(ctx.input.base, ctx.input.bonus) > 100",
+        "E.add(ctx.input.base, ctx.input.bonus) <= 100",
+    ];
+    let adjust: &[&str] = &["E.add(E.orElse(ctx.row.limit, 10), ctx.input.step) > 100"];
+    let adjust_wrong_hi: &[&str] = &["E.add(E.orElse(ctx.row.limit, 10), ctx.input.step) > 101"];
+    let adjust_blocked: &[&str] = &[
+        "E.add(E.orElse(ctx.row.limit, 10), ctx.input.step) > 100",
+        "E.add(E.orElse(ctx.row.limit, 10), ctx.input.step) <= 100",
+    ];
+    for with_goal in [false, true] {
+        let source = optional_arith_source(10, 10, add, [NO, open, adjust], with_goal);
+        assert_checked_proof(&source, with_goal, &OPTIONAL_ARITH_WRITERS)?;
+    }
+    for guards in [
+        [NO, NO, adjust],
+        [NO, open_wrong_hi, adjust],
+        [NO, open_blocked, adjust],
+        [NO, open, NO],
+        [NO, open, adjust_wrong_hi],
+        [NO, open, adjust_blocked],
+    ] {
+        assert_unproved(&optional_arith_source(10, 10, add, guards, false), false)?;
+    }
+    assert_unproved(
+        &optional_arith_source(10, 10, add, [NO, NO, adjust], true),
+        true,
+    )
+}

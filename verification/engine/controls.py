@@ -370,7 +370,7 @@ CONTROLS = [
     ("accept-violated-integrity", "execution-refinement", LAW_GATE, "check_integrity",
      "Ok(false) => return IntegrityDecision::Violated(i),", "Ok(false) => return IntegrityDecision::Complete,"),
     ("accept-reordered-integrity", "execution-refinement", LAW_GATE, "check_integrity",
-     "if *site != *expected {", "if false {"),
+     "return IntegrityDecision::Misaligned(i);", "return IntegrityDecision::Complete;"),
     ("accept-partial-integrity", "execution-refinement", LAW_GATE, "check_integrity",
      "if i == required.len() {", "if i <= required.len() {"),
     ("misreport-failed-integrity", "execution-refinement", LAW_GATE, "check_integrity",

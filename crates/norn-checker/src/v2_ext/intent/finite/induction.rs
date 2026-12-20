@@ -88,7 +88,7 @@ pub(super) fn analyze(
     let writer_set_digest = binding(subject)?;
     let mut evidence = BTreeMap::new();
     for (name, action) in actions {
-        let projection = projection::Projection::new(&row, action, projection::Scope::Row)
+        let projection = projection::Projection::new(&row, action, laws.values())
             .map_err(|why| format!("{name}: {why}"))?;
         let omitted = action
             .refusals

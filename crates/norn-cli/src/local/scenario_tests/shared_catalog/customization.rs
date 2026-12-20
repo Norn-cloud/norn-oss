@@ -49,7 +49,7 @@ export const editor = "#
         .replace(", activateEntry]", ", activateEntry, schedule]")
 }
 
-fn check_report(source: &str) -> Result<Value> {
+pub(super) fn check_report(source: &str) -> Result<Value> {
     let ws = TempWorkspace::new("catalog-evidence")?;
     let mut args = CheckArgs::default();
     args.output.format = crate::check_render::CheckFormat::Json;
@@ -62,7 +62,7 @@ fn check_report(source: &str) -> Result<Value> {
     Ok(serde_json::from_str(&out.stdout)?)
 }
 
-fn object_preservation<'a>(report: &'a Value, object_type: &str) -> Result<&'a Value> {
+pub(super) fn object_preservation<'a>(report: &'a Value, object_type: &str) -> Result<&'a Value> {
     let entries = report
         .pointer("/obligations/intent/objects")
         .and_then(Value::as_array)
@@ -101,7 +101,7 @@ export const editor = "#;
     replace_once(&added, ", activateEntry]", ", activateEntry, clearCode]")
 }
 
-fn assert_not_full_grade(report: &Value, law: &str) -> Result<()> {
+pub(super) fn assert_not_full_grade(report: &Value, law: &str) -> Result<()> {
     let goals = report
         .pointer("/obligations/goals")
         .and_then(Value::as_array)

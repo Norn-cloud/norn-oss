@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::core::{Block, Op};
 use norn_ir::v2::ty::CoreType;
 
 use super::{Action, Program, Result, Shape};
@@ -59,39 +60,101 @@ pub(super) fn model(
         .collect())
 }
 
+fn type_scale(ty: &CoreType) -> Result<Option<u8>> {
+    let ty = ty.non_optional();
+    if matches!(
+        ty,
+        CoreType::Bool
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Currency
+            | CoreType::Date
+    ) {
+        Ok(None)
+    } else if matches!(ty, CoreType::Int(_)) {
+        Ok(Some(0))
+    } else if let Some((dec, _)) = ty.decimal_parts()
+        && dec.rounding.is_none()
+        && dec.scale <= 18
+    {
+        Ok(Some(dec.scale))
+    } else {
+        Err("unsupported field in a linear row condition".into())
+    }
+}
+
+fn merge_scale(scale: Option<u8>, next: Option<u8>) -> Result<Option<u8>> {
+    match (scale, next) {
+        (Some(a), Some(b)) if a != b => Err("mixed scales in one row condition".into()),
+        (Some(a), _) | (None, Some(a)) => Ok(Some(a)),
+        (None, None) => Ok(None),
+    }
+}
+
 pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
     for ty in fields.values() {
-        let ty = ty.non_optional();
-        let next = if matches!(
-            ty,
-            CoreType::Bool
-                | CoreType::Text { .. }
-                | CoreType::Enum { .. }
-                | CoreType::Currency
-                | CoreType::Date
-        ) {
-            continue;
-        } else if matches!(ty, CoreType::Int(_)) {
-            0
-        } else if let Some((dec, _)) = ty.decimal_parts()
-            && dec.rounding.is_none()
-            && dec.scale <= 18
+        scale = merge_scale(scale, type_scale(ty)?)?;
+    }
+    Ok(scale)
+}
+
+fn extend_block_scale(mut scale: Option<u8>, block: &Block) -> Result<Option<u8>> {
+    for term in &block.lets {
+        scale = merge_scale(scale, type_scale(&term.ty)?)?;
+        if let Op::If {
+            then, otherwise, ..
+        } = &term.op
         {
-            dec.scale
-        } else {
-            return Err("unsupported field in a linear row condition".into());
-        };
-        if scale.replace(next).is_some_and(|s| s != next) {
-            return Err("mixed scales in one row condition".into());
+            scale = extend_block_scale(scale, then)?;
+            scale = extend_block_scale(scale, otherwise)?;
         }
     }
     Ok(scale)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope {
-    Row,
-    Proposal,
+pub(super) fn extend_program_scale(scale: Option<u8>, rule: &Program) -> Result<Option<u8>> {
+    extend_block_scale(scale, &rule.total_program()?.body)
+}
+
+struct Candidate<'a> {
+    index: usize,
+    guard: &'a Program,
+    reads_row: bool,
+    used: Shape,
+    scale: Option<u8>,
+}
+
+fn relevant_mask(
+    candidates: &[Candidate<'_>],
+    seed_inputs: &Shape,
+    scale: Option<u8>,
+) -> Vec<bool> {
+    let mut relevant = vec![false; candidates.len()];
+    let mut active_inputs: BTreeSet<&str> = seed_inputs.keys().map(String::as_str).collect();
+    loop {
+        let mut changed = false;
+        for (slot, candidate) in relevant.iter_mut().zip(candidates) {
+            if *slot || merge_scale(scale, candidate.scale).is_err() {
+                continue;
+            }
+            let connected = candidate.reads_row
+                || candidate
+                    .used
+                    .keys()
+                    .any(|key| active_inputs.contains(key.as_str()));
+            if connected {
+                *slot = true;
+                for key in candidate.used.keys() {
+                    active_inputs.insert(key.as_str());
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    relevant
 }
 
 pub(super) struct Projection<'a> {
@@ -103,7 +166,12 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(row: &Shape, action: &'a Action, scope: Scope) -> Result<Self> {
+    pub(super) fn new<'b>(
+        row: &Shape,
+        action: &'a Action,
+        laws: impl IntoIterator<Item = &'b Program>,
+    ) -> Result<Self> {
+        let creates = action.binding.mode == BindingMode::Produce;
         let mut writes = BTreeMap::new();
         let mut inputs = Shape::new();
         for (field, rule) in &action.writes {
@@ -113,31 +181,82 @@ impl<'a> Projection<'a> {
             }
         }
         let mut scale = extend_scale(extend_scale(None, row)?, &inputs)?;
-        let mut refusals = Vec::new();
+        for rule in writes.values() {
+            scale = extend_program_scale(scale, rule)?;
+        }
+        for law in laws {
+            scale = extend_program_scale(scale, law)?;
+        }
+        if !creates && writes.is_empty() {
+            return Ok(Self {
+                creates,
+                inputs,
+                refusals: Vec::new(),
+                writes,
+                scale: u32::from(scale.unwrap_or(0)),
+            });
+        }
+        let mut candidates = Vec::new();
         for (index, guard) in action.refusals.iter().enumerate() {
             if !guard.read_fields().all(|key| row.contains_key(key)) {
                 continue;
             }
             let mut used = Shape::new();
             guard.include_inputs(&mut used)?;
-            if scope == Scope::Row
-                && used.iter().any(|(key, ty)| {
-                    matches!(ty, CoreType::Option { .. }) && !inputs.contains_key(key)
-                })
-            {
+            let additional = used.keys().filter(|k| !inputs.contains_key(*k)).count();
+            if inputs.len().saturating_add(additional) > MAX_FIELDS {
                 continue;
             }
-            let additional = used.keys().filter(|k| !inputs.contains_key(*k)).count();
+            let Ok(guard_scale) =
+                extend_scale(None, &used).and_then(|s| extend_program_scale(s, guard))
+            else {
+                continue;
+            };
+            if merge_scale(scale, guard_scale).is_err() {
+                continue;
+            }
+            candidates.push(Candidate {
+                index,
+                guard,
+                reads_row: guard.read_fields().next().is_some(),
+                used,
+                scale: guard_scale,
+            });
+        }
+        let initial = relevant_mask(&candidates, &inputs, scale);
+        let target_scale = scale.or_else(|| {
+            candidates
+                .iter()
+                .zip(&initial)
+                .filter_map(|(candidate, &keep)| keep.then_some(candidate.scale).flatten())
+                .min()
+        });
+        let relevant = if target_scale != scale {
+            scale = target_scale;
+            relevant_mask(&candidates, &inputs, scale)
+        } else {
+            initial
+        };
+        let mut refusals = Vec::new();
+        for (candidate, keep) in candidates.into_iter().zip(relevant) {
+            if !keep {
+                continue;
+            }
+            let additional = candidate
+                .used
+                .keys()
+                .filter(|k| !inputs.contains_key(*k))
+                .count();
             if inputs.len().saturating_add(additional) <= MAX_FIELDS
-                && let Ok(compatible) = extend_scale(scale, &used)
+                && let Ok(compatible) = merge_scale(scale, candidate.scale)
             {
                 scale = compatible;
-                inputs.extend(used);
-                refusals.push((index, guard));
+                inputs.extend(candidate.used);
+                refusals.push((candidate.index, candidate.guard));
             }
         }
         Ok(Self {
-            creates: action.binding.mode == BindingMode::Produce,
+            creates,
             inputs,
             refusals,
             writes,
