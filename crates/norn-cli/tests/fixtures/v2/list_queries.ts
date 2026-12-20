@@ -33,21 +33,25 @@ export const revise = Norn.action(archive, {
     refuse: [
       Norn.refuseIf(E.distinctCount(ctx.input.links, ["token"]) !== E.len(ctx.input.links), Conflict),
       Norn.refuseIf(
-        E.fold(ctx.input.after, E.int(0), (position, digest) => E.if(
-          E.orElse(E.at(ctx.input.before, position), "") === digest,
-          position + 1,
-          E.if(E.hasKey(ctx.input.before, digest), position, position + 1),
-        )) !== E.len(ctx.input.after),
+        E.fold(ctx.input.after, E.int(0), (position, digest) => {
+          const previous = E.orElse(E.at(ctx.input.before, position), "")
+          const next = position + 1
+          return E.if(previous === digest, next, E.if(E.hasKey(ctx.input.before, digest), position, next))
+        }) !== E.len(ctx.input.after),
         Conflict,
       ),
       Norn.refuseIf(
-        !E.agreeBy(ctx.input.prior, ["group"], row => ({
-          when: E.eq(E.at(ctx.input.before, row.page - 1), E.at(ctx.input.after, row.page - 1)),
-          value: E.orElse(
-            E.lookup(ctx.input.links, E.record(Key, { token: row.token }), ["owner"]),
-            E.record(Owner, { owner: row.token }),
-          ),
-        })),
+        !E.agreeBy(ctx.input.prior, ["group"], row => {
+          const position = row.page - 1
+          const token = row.token
+          return {
+            when: E.eq(E.at(ctx.input.before, position), E.at(ctx.input.after, position)),
+            value: E.orElse(
+              E.lookup(ctx.input.links, E.record(Key, { token: token }), ["owner"]),
+              E.record(Owner, { owner: token }),
+            ),
+          }
+        }),
         Conflict,
       ),
     ],

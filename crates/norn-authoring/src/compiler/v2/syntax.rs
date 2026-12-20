@@ -203,6 +203,10 @@ impl Scope {
             .or_else(|| self.consts.contains_key(name).then_some(name))
     }
 
+    pub(super) fn imports_name(&self, name: &str) -> bool {
+        self.imports.contains_key(name)
+    }
+
     fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
         let decl = stmt.as_import_declaration();
         let specifier = decl.module_specifier;

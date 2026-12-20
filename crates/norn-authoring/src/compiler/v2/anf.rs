@@ -157,6 +157,12 @@ impl<'a> Core<'a> {
             return self.path(unwrapped);
         }
         let node = self.scope.deref(unwrapped);
+        if !self.folds.is_empty()
+            && unwrapped.kind() == Kind::Identifier
+            && node.kind() != Kind::Identifier
+        {
+            return self.local(unwrapped, node, next);
+        }
         if let Some((negative, text)) = Scope::numeric(node) {
             if text.contains(['.', 'e', 'E']) {
                 let sign = if negative { "-" } else { "" };
@@ -243,7 +249,9 @@ impl<'a> Core<'a> {
             ));
         }
         self.active.push(name);
+        let bindings = std::mem::take(&mut self.folds);
         let lowered = self.lower(init, depth);
+        self.folds = bindings;
         self.active.pop();
         lowered
     }

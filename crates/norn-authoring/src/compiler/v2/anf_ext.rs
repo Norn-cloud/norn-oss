@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{BinOp, CoreProgram, Op, ScaledOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ScaledOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
 use tsrs_ast::Node;
@@ -9,7 +9,7 @@ use tsrs_core::P;
 use super::{Core, Env, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
-use crate::compiler::v2::lambda::step;
+use crate::compiler::v2::lambda::{Step, step};
 use crate::compiler::v2::syntax::Scope;
 use crate::compiler::v2::types::rounding;
 
@@ -110,6 +110,63 @@ impl<'a> Core<'a> {
         Ok((id, ty))
     }
 
+    pub(super) fn list_step<const N: usize>(
+        &mut self,
+        step: &Step<N>,
+        args: [Lowered; N],
+        depth: usize,
+        lower: impl FnOnce(&mut Self, P<Node>, usize) -> Result<Lowered, CompileError>,
+    ) -> Result<(Block, CoreType), CompileError> {
+        let env = self.env;
+        for name in step
+            .params
+            .into_iter()
+            .chain(step.locals.iter().map(|(name, _)| *name))
+        {
+            if Some(name) == env.ctx
+                || env.members.contains_key(name)
+                || env.aliases.contains_key(name)
+                || env.locals.contains_key(name)
+                || self.scope.imports_name(name)
+                || self.fold_param(name).is_some()
+            {
+                return Err(fold_error(
+                    step.node,
+                    format!("list binding {name:?} shadows a name in scope"),
+                ));
+            }
+        }
+        let count = self.folds.len();
+        self.folds.extend(
+            step.params
+                .into_iter()
+                .zip(args)
+                .map(|(name, (id, ty))| (name, id, ty)),
+        );
+        let outer = std::mem::take(&mut self.lets);
+        let mut lets = Vec::new();
+        let lowered = step
+            .locals
+            .iter()
+            .try_for_each(|&(name, init)| {
+                if self.scope.symbol(name).is_some() {
+                    return Err(fold_error(
+                        init,
+                        format!("list binding {name:?} shadows a module declaration"),
+                    ));
+                }
+                let (local, ty) = self.block(init, depth)?;
+                lets.extend(local.lets);
+                self.folds.push((name, local.result, ty));
+                Ok(())
+            })
+            .and_then(|()| lower(self, step.result, depth));
+        lets.extend(std::mem::replace(&mut self.lets, outer));
+        self.folds.truncate(count);
+        let (result, ty) = lowered?;
+        Ok((Block { lets, result }, ty))
+    }
+
     pub(super) fn fold(
         &mut self,
         list: P<Node>,
@@ -127,31 +184,17 @@ impl<'a> Core<'a> {
         };
         let (init, init_ty) = self.lower(init, depth)?;
         let step = step(self.scope, step_node)?;
-        let env = self.env;
-        for name in step.params {
-            if Some(name) == env.ctx
-                || env.members.contains_key(name)
-                || env.aliases.contains_key(name)
-                || env.locals.contains_key(name)
-                || self.fold_param(name).is_some()
-            {
-                return Err(fold_error(
-                    step.node,
-                    format!("fold parameter {name:?} shadows a name in scope"),
-                ));
-            }
-        }
         let mut acc_ty = core_ty::widen(&init_ty).unwrap_or(init_ty);
         for _ in 0..MAX_WIDENINGS {
             let tables = self.tables.clone();
             let acc = self.fresh(at)?;
             let item = self.fresh(at)?;
-            let [acc_name, elem_name] = step.params;
-            self.folds.push((acc_name, acc, acc_ty.clone()));
-            self.folds.push((elem_name, item, (*elem).clone()));
-            let lowered = self.block(step.result, depth);
-            self.folds.truncate(self.folds.len().saturating_sub(2));
-            let (body, ty) = lowered?;
+            let (body, ty) = self.list_step(
+                &step,
+                [(acc, acc_ty.clone()), (item, (*elem).clone())],
+                depth,
+                Self::lower,
+            )?;
             let joined = core_ty::join(&acc_ty, &ty).ok_or_else(|| ill_typed(at, "E.fold"))?;
             if joined == acc_ty {
                 let op = Op::Fold {
