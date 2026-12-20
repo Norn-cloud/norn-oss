@@ -1,3 +1,5 @@
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 
@@ -282,6 +284,20 @@ fn read_active_pack_metadata<E: SqlEngine>(engine: &E) -> Option<(String, String
     ))
 }
 
+const SOURCE_BINDING: &str = "enterpriseSource";
+
+fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
+    if HostStore::read_binding(engine, SOURCE_BINDING)
+        .map_err(Refusal::host)?
+        .is_some()
+    {
+        return Err(Refusal::invalid(
+            "this cell requires its bound enterprise source",
+        ));
+    }
+    Ok(())
+}
+
 fn open_or_provision_store<E: SqlEngine>(
     engine: E,
     seal: Option<&PackSeal>,
@@ -295,10 +311,12 @@ fn open_or_provision_store<E: SqlEngine>(
         && let Some(pack) =
             global_pack_registry().get_by_hashes(&receipt_sha256, &model_hash, &ddl_hash)
     {
+        require_ordinary_cell(&engine)?;
         let store = HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
         return Ok((store, Some(pack)));
     }
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+        require_ordinary_cell(&engine)?;
         let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
         PackSeal::check_reopen(seal, pin.as_deref())?;
         if active.admission_receipt.is_some()

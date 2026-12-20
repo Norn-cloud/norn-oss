@@ -1,0 +1,419 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{Value, json, value::RawValue};
+use tokio::runtime::{Builder, Runtime};
+use zeroize::Zeroizing;
+
+use super::{Client, DriveHost, HttpRequest, HttpResponse, LocalCell};
+use crate::http_server::post_quantum_tls_config;
+use crate::principal::enterprise::MAX_AGE_MS;
+use crate::runtime::LocalCellPacks;
+use crate::scope::demo_scope;
+use provider::{Fault, Provider, SECRET, claims};
+
+mod provider;
+
+const TENANT: &str = "11111111-1111-1111-1111-111111111111";
+const AUDIENCE: &str = "22222222-2222-2222-2222-222222222222";
+const CLIENT: &str = "33333333-3333-3333-3333-333333333333";
+const MAKER: &str = "44444444-4444-4444-4444-444444444444";
+const REVIEWER: &str = "55555555-5555-5555-5555-555555555555";
+const REQUESTERS: &str = "66666666-6666-6666-6666-666666666666";
+const REVIEWERS: &str = "77777777-7777-7777-7777-777777777777";
+const CLEARED: &str = "88888888-8888-8888-8888-888888888888";
+const NOW: u64 = 1_800_000_000_000;
+const QUERY: &str = "orgId=org_demo&environmentId=dev";
+const ITEM: &str = "/v1/drive/item";
+const RECORD: &str = "/v1/objects/drive.Rename/file";
+const VIEW: &str = "/v1/views/drive.pending";
+const PROPOSE: &str = "/v2/actions/drive.propose";
+const APPROVE: &str = "/v2/actions/drive.approve";
+const RELEASE: &str = "/v2/actions/drive.release";
+const PREFLIGHT: &str = "/v2/actions/drive.release/preflight";
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn config() -> Value {
+    json!({
+        "directory":{"scope":demo_scope(),"tenant":TENANT,"audience":AUDIENCE,"client":CLIENT,
+            "groups":{(REQUESTERS):"drive_requester",(REVIEWERS):"drive_reviewer",(CLEARED):"drive_cleared"}},
+        "target":{"drive":"b!demo","parent":"parent-a","item":"item-a","users":[MAKER,REVIEWER]}
+    })
+}
+
+fn intent() -> Value {
+    json!({"revision":"\"v1\"","requested":"reviewed.txt","idempotencyKey":"this-review"})
+}
+
+fn request(path: &str, bearer: &str) -> HttpRequest {
+    let read = path.starts_with("/v1/");
+    HttpRequest {
+        method: if read { "GET" } else { "POST" }.into(),
+        path: path.into(),
+        query: QUERY.into(),
+        headers: [("authorization".into(), vec![format!("Bearer {bearer}")])].into(),
+        body: if read {
+            String::new()
+        } else {
+            intent().to_string()
+        },
+    }
+}
+
+fn approved(response: &HttpResponse) -> Test<Value> {
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(response.header("cache-control"), Some("private, no-store"));
+    assert!(!response.body.contains("private.txt"));
+    assert!(!response.body.contains("delegated-"));
+    Ok(serde_json::from_str(&response.body)?)
+}
+
+fn refused(response: &HttpResponse) {
+    assert!((400..500).contains(&response.status), "{}", response.body);
+    for value in [
+        "private.txt",
+        "reviewed.txt",
+        "receiptHash",
+        "delegated-",
+        SECRET,
+    ] {
+        assert!(!response.body.contains(value));
+    }
+}
+
+struct Fixture {
+    rt: Runtime,
+    directory: tempfile::TempDir,
+    provider: Arc<Mutex<Provider>>,
+    origin: SocketAddr,
+    app: Vec<Box<RawValue>>,
+    maker: String,
+    reviewer: String,
+}
+
+impl Fixture {
+    fn new() -> Test<Self> {
+        let rt = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let (provider, origin) = Provider::start(&rt)?;
+        let directory = tempfile::tempdir()?;
+        let app =
+            serde_json::from_str(include_str!("../../../tests/fixtures/drive.generated.json"))?;
+        let (maker, reviewer) = {
+            let state = provider.lock().map_err(|_err| "provider lock")?;
+            (state.sign(&claims(MAKER)), state.sign(&claims(REVIEWER)))
+        };
+        Ok(Self {
+            rt,
+            directory,
+            provider,
+            origin,
+            app,
+            maker,
+            reviewer,
+        })
+    }
+
+    fn state(&self) -> Test<MutexGuard<'_, Provider>> {
+        self.provider.lock().map_err(|_err| "provider lock".into())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    fn open(&self, name: &str, settings: &Value) -> Test<DriveHost> {
+        let client = Client::fixture(Zeroizing::new(SECRET.to_owned()), self.origin);
+        DriveHost::start(
+            &self.path(name),
+            &demo_scope(),
+            settings.to_string().as_bytes(),
+            &self.app,
+            client,
+            || Some(NOW),
+        )
+        .map_err(|error| format!("{error:?}").into())
+    }
+
+    fn ready(&self, name: &str) -> Test<DriveHost> {
+        self.state()?.fault = Fault::None;
+        let host = self.open(name, &config())?;
+        approved(&host.handle(&request(PROPOSE, &self.maker)))?;
+        approved(&host.handle(&request(APPROVE, &self.reviewer)))?;
+        Ok(host)
+    }
+
+    fn release_over_http(&self, host: DriveHost) -> Test<Value> {
+        let listener = self
+            .rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+        let addr = listener.local_addr()?;
+        let service = DriveHost::router(Arc::new(host));
+        let (stop, closed) = tokio::sync::oneshot::channel::<()>();
+        let task = self.rt.spawn(async move {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(async {
+                    let _closed = closed.await;
+                })
+                .await
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(post_quantum_tls_config())
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut response = agent
+            .post(format!("http://{addr}{RELEASE}?{QUERY}"))
+            .header("authorization", format!("Bearer {}", self.reviewer))
+            .header("connection", "close")
+            .header("content-type", "application/json")
+            .send(intent().to_string().as_str())?;
+        let body = response.body_mut().read_to_string()?;
+        assert_eq!(response.status(), 200, "{body}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("private, no-store")
+        );
+        let _stopped = stop.send(());
+        self.rt.block_on(task)??;
+        Ok(serde_json::from_str(&body)?)
+    }
+}
+
+#[test]
+fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
+    let fixture = Fixture::new()?;
+    let host = fixture.open("auth.db", &config())?;
+    for (field, wrong) in [
+        ("tid", json!(CLIENT)),
+        ("aud", json!(CLIENT)),
+        ("azp", json!(AUDIENCE)),
+        ("iss", json!("https://example.invalid")),
+        ("idp", json!("https://example.invalid")),
+        ("sub", json!("")),
+        ("oid", json!("name@example.invalid")),
+        ("acct", json!(1)),
+        ("idtyp", json!("app")),
+        ("norn", Value::Null),
+        ("scp", json!("Norn.other.dev")),
+        ("scp", json!("Norn.org_demo.stage")),
+        ("exp", json!(NOW / 1000)),
+        ("nbf", json!(NOW / 1000 + 1)),
+        ("iat", json!(NOW / 1000 - 6000)),
+    ] {
+        let mut payload = claims(MAKER);
+        payload[field] = wrong;
+        let signed = fixture.state()?.sign(&payload);
+        refused(&host.handle(&request(ITEM, &signed)));
+    }
+    let mut invalid = fixture.maker.clone();
+    invalid.push('A');
+    refused(&host.handle(&request(ITEM, &invalid)));
+    refused(&host.handle(&request(ITEM, SECRET)));
+    for fault in [Fault::InvalidIssuer, Fault::AmbiguousKey] {
+        fixture.state()?.fault = fault;
+        refused(&host.handle(&request(ITEM, &fixture.maker)));
+    }
+    assert_eq!(fixture.state()?.exchanges, 0);
+    for fault in [
+        Fault::Disabled,
+        Fault::Guest,
+        Fault::WrongAccount,
+        Fault::NoClearance,
+        Fault::GroupRemoved,
+        Fault::PartialGroups,
+        Fault::Link,
+        Fault::PermissionRemoved,
+        Fault::Partial,
+        Fault::Unmapped,
+        Fault::Moved,
+        Fault::Expiring,
+        Fault::OtherTenant,
+    ] {
+        fixture.state()?.fault = fault;
+        refused(&host.handle(&request(ITEM, &fixture.maker)));
+    }
+    fixture.state()?.fault = Fault::Reader;
+    let item = approved(&host.handle(&request(ITEM, &fixture.maker)))?;
+    assert_eq!(item["revision"], "\"v1\"");
+    refused(&host.handle(&request(PROPOSE, &fixture.maker)));
+    fixture.state()?.fault = Fault::None;
+    refused(&host.handle(&request(PROPOSE, &fixture.reviewer)));
+    let auth = host
+        .session(&fixture.maker)
+        .map_err(|error| error.explanation)?;
+    assert!(auth.require_current(NOW + MAX_AGE_MS).is_err());
+    assert!(auth.require_current(NOW - 1).is_err());
+    assert_eq!(fixture.state()?.patches, 0);
+    Ok(())
+}
+
+#[test]
+fn live_policy_controls_marked_rows_dependent_view_dispatch_and_replay() -> Test {
+    let fixture = Fixture::new()?;
+    let host = fixture.open("main.db", &config())?;
+    let maker = &fixture.maker;
+    let reviewer = &fixture.reviewer;
+    let propose = approved(&host.handle(&request(PROPOSE, maker)))?;
+    assert_eq!(propose["outcome"], "committed");
+    let retry = approved(&host.handle(&request(PROPOSE, maker)))?;
+    assert_eq!(retry["outcome"], "replayed");
+    assert_eq!(retry["receipt"], propose["receipt"]);
+    let record = approved(&host.handle(&request(RECORD, reviewer)))?;
+    assert_eq!(record["values"]["status"], "proposed");
+    assert_eq!(record["masked"]["original"]["revealable"], true);
+    #[cfg(feature = "datafusion")]
+    {
+        let view = approved(&host.handle(&request(VIEW, reviewer)))?;
+        assert_eq!(view["rows"][0]["requested"], "reviewed.txt");
+    }
+    refused(&host.handle(&request(APPROVE, maker)));
+    let mut changed = request(APPROVE, reviewer);
+    changed.body = changed.body.replace("reviewed.txt", "altered.txt");
+    refused(&host.handle(&changed));
+    approved(&host.handle(&request(APPROVE, reviewer)))?;
+    refused(&host.handle(&request(RELEASE, maker)));
+    let before = host.cell.head_commit_seq();
+    approved(&host.handle(&request(PREFLIGHT, reviewer)))?;
+    assert_eq!(before, host.cell.head_commit_seq());
+    for fault in [
+        Fault::GroupRemoved,
+        Fault::PermissionRemoved,
+        Fault::NoClearance,
+        Fault::Moved,
+        Fault::OtherVersion,
+    ] {
+        fixture.state()?.fault = fault;
+        for path in [RECORD, VIEW, APPROVE, RELEASE] {
+            refused(&host.handle(&request(path, reviewer)));
+        }
+        assert_eq!(before, host.cell.head_commit_seq());
+    }
+    assert_eq!(fixture.state()?.patches, 0);
+    fixture.state()?.fault = Fault::RevokeAtDispatch;
+    refused(&host.handle(&request(RELEASE, reviewer)));
+    assert_eq!(fixture.state()?.patches, 0);
+    drop(host);
+    assert!(
+        LocalCell::open_file(
+            &fixture.path("main.db"),
+            demo_scope(),
+            NOW,
+            &LocalCellPacks::default()
+        )
+        .is_err()
+    );
+    let mut wrong = config();
+    wrong["target"]["parent"] = json!("parent-b");
+    assert!(fixture.open("main.db", &wrong).is_err());
+    let host = fixture.open("main.db", &config())?;
+    fixture.state()?.fault = Fault::RemoveGroupAtDispatch;
+    refused(&host.handle(&request(RELEASE, reviewer)));
+    assert_eq!(fixture.state()?.patches, 0);
+    fixture.state()?.fault = Fault::None;
+    let sent = fixture.release_over_http(host)?;
+    assert_eq!(sent["delivery"]["revision"], "\"v2\"");
+    assert!(sent["receipt"]["receiptHash"].as_str().is_some());
+    let host = fixture.open("main.db", &config())?;
+    let retry = approved(&host.handle(&request(RELEASE, reviewer)))?;
+    assert_eq!(retry, sent);
+    let status = approved(&host.handle(&request(RECORD, maker)))?;
+    assert_eq!(status["values"]["status"], "released");
+    fixture.state()?.fault = Fault::OtherVersion;
+    refused(&host.handle(&request(RELEASE, reviewer)));
+    fixture.state()?.fault = Fault::PermissionRemoved;
+    refused(&host.handle(&request(RELEASE, reviewer)));
+    fixture.state()?.fault = Fault::GroupRemoved;
+    refused(&host.handle(&request(RELEASE, reviewer)));
+    let state = fixture.state()?;
+    assert_eq!((state.patches, state.effects), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn failed_condition_unknown_answer_and_revocation_never_duplicate_a_write() -> Test {
+    let fixture = Fixture::new()?;
+    for (name, fault, effects) in [
+        ("conditional.db", Fault::Precondition, 0),
+        ("uncertain.db", Fault::LostAnswer, 1),
+        ("revoked.db", Fault::AfterWrite, 1),
+    ] {
+        {
+            let mut state = fixture.state()?;
+            state.patches = 0;
+            state.effects = 0;
+        }
+        let host = fixture.ready(name)?;
+        fixture.state()?.fault = fault;
+        let release = request(RELEASE, &fixture.reviewer);
+        refused(&host.handle(&release));
+        drop(host);
+        fixture.state()?.fault = Fault::None;
+        let host = fixture.open(name, &config())?;
+        let retry = host.handle(&release);
+        if fault == Fault::AfterWrite {
+            assert_eq!(approved(&retry)?["outcome"], "replayed");
+        } else {
+            refused(&retry);
+            assert!(retry.body.contains("drive.reconciliation_required"));
+        }
+        let state = fixture.state()?;
+        assert_eq!((state.patches, state.effects), (1, effects));
+    }
+    Ok(())
+}
+
+#[test]
+fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
+    let fixture = Fixture::new()?;
+    let mut wrong = config();
+    wrong["directory"]["groups"][REVIEWERS] = json!("owner");
+    assert!(fixture.open("not-created.db", &wrong).is_err());
+    wrong = config();
+    wrong["directory"]["scope"]["orgId"] = json!("other");
+    assert!(fixture.open("not-created.db", &wrong).is_err());
+    let host = fixture.open("isolated.db", &config())?;
+    assert!(fixture.open("isolated.db", &config()).is_err());
+    for path in [
+        "/v1/objects/drive.Rename",
+        "/v1/me",
+        "/mcp",
+        "/v1/definitions",
+        "/v1/views/other",
+        "/v1/objects/drive.Rename/file:reveal",
+        "/v2/actions/other",
+    ] {
+        refused(&host.handle(&request(path, &fixture.maker)));
+    }
+    for query in [
+        "",
+        "orgId=org_demo&environmentId=stage",
+        "orgId=other&environmentId=dev",
+        "orgId=org_demo&environmentId=dev&orgId=org_demo",
+    ] {
+        let mut req = request(ITEM, &fixture.maker);
+        req.query = query.into();
+        refused(&host.handle(&req));
+    }
+    for header in [
+        "x-norn-dev-token",
+        "x-norn-actor",
+        "x-norn-roles",
+        "x-norn-guest",
+    ] {
+        let mut req = request(ITEM, &fixture.maker);
+        req.headers.insert(header.into(), vec!["owner".into()]);
+        refused(&host.handle(&req));
+    }
+    assert_eq!(fixture.state()?.exchanges, 0);
+    Ok(())
+}

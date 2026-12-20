@@ -265,7 +265,7 @@ fn validate_endpoint_url(raw: &str, label: &str, forbid_query: bool) -> Result<u
     }
 }
 
-fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, String> {
+pub(crate) fn parse_oidc_discovery(expected_issuer: &str, body: &str) -> Result<String, String> {
     let doc: OidcDiscoveryDocument = serde_json::from_str(body)
         .map_err(|err| format!("invalid OIDC discovery document: {err}"))?;
     if doc.issuer != expected_issuer {
@@ -818,6 +818,13 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
     State(state): State<Arc<ServerState<E>>>,
     request: Request,
 ) -> Response {
+    dispatch_request(request, move |req| state.handle(req)).await
+}
+
+pub(crate) async fn dispatch_request(
+    request: Request,
+    handle: impl FnOnce(&HttpRequest) -> HttpResponse + Send + 'static,
+) -> Response {
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
@@ -858,7 +865,7 @@ async fn axum_dispatch<E: SqlEngine + Send + 'static>(
         headers,
         body,
     };
-    let resp = tokio::task::spawn_blocking(move || state.handle(&http_req))
+    let resp = tokio::task::spawn_blocking(move || handle(&http_req))
         .await
         .unwrap_or_else(|_| HttpResponse::refusal(&Refusal::host("handler panicked")));
     into_axum_response(resp)

@@ -1,0 +1,314 @@
+use std::fs::File;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Request, State};
+use axum::response::{IntoResponse as _, Response};
+use http::StatusCode;
+use norn_cell::{HostStore, JournalMode, StoreOptions};
+use norn_ir::canonical::domain_hash_hex;
+use norn_kernel::authz::SourceAclAccess;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue};
+use zeroize::Zeroizing;
+
+use super::{HttpRequest, HttpResponse, SOURCE_BINDING, decode_base_artifacts, prepare_base};
+use crate::http_server::{
+    dispatch_request, read_scoped_token_file, validate_headers, wall_clock_ms,
+};
+use crate::local_cell::{LocalCell, NativeEngine};
+use crate::principal::enterprise::{Client, Directory, Session, strict_json};
+use crate::refusal::Refusal;
+use crate::scope::{CellScope, ScopeQuery};
+use operation::{Action, Intent};
+
+mod delivery;
+mod operation;
+mod source;
+
+const ROLES: &[&str] = &["drive_requester", "drive_reviewer", "drive_cleared"];
+const SCOPES: &[&str] = &["User.Read", "Files.ReadWrite"];
+const PROCESS: &str =
+    include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json");
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    directory: Directory,
+    target: source::Target,
+}
+
+pub struct DriveHost {
+    cell: LocalCell,
+    config: Config,
+    client: Client,
+    serial: Mutex<()>,
+    _writer: File,
+    clock: fn() -> Option<u64>,
+}
+
+fn denied() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "drive.denied",
+        "access denied",
+        "current identity, source permission and local authorization are required",
+    )
+}
+
+fn moved() -> Refusal {
+    Refusal::new(
+        StatusCode::CONFLICT,
+        "drive.changed",
+        "the reviewed item changed",
+        "the requested name, version and review must match the pinned operation",
+    )
+}
+
+fn unknown() -> Refusal {
+    Refusal::new(
+        StatusCode::CONFLICT,
+        "drive.reconciliation_required",
+        "delivery is unresolved",
+        "reconcile the command against authoritative provider evidence before any further write",
+    )
+}
+
+fn open_cell(
+    db: &Path,
+    config: &Config,
+    app: &[Box<RawValue>],
+    now: u64,
+) -> Result<LocalCell, Refusal> {
+    let scope = &config.directory.scope;
+    let mut artifacts = decode_base_artifacts(app)?;
+    artifacts.push(serde_json::from_str(PROCESS).map_err(Refusal::host)?);
+    let (model, input) = prepare_base(None, scope, &artifacts, now)?;
+    let binding = domain_hash_hex(b"drive.binding/1", &(config, &input.receipt_sha256))
+        .map_err(Refusal::host)?;
+    let engine = NativeEngine::open(
+        db,
+        StoreOptions {
+            journal_mode: JournalMode::Wal,
+            ..StoreOptions::default()
+        },
+    )
+    .map_err(Refusal::host)?;
+    let store =
+        if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
+            if active.version != 1
+                || active.receipt_sha256 != input.receipt_sha256
+                || active.canonical_set != input.canonical_set
+                || HostStore::read_binding(&engine, SOURCE_BINDING)
+                    .map_err(Refusal::host)?
+                    .as_ref()
+                    != Some(&binding)
+            {
+                return Err(Refusal::invalid(
+                    "enterprise source, scope, policy or definitions mismatch",
+                ));
+            }
+            HostStore::from_engine(engine, model).map_err(Refusal::host)?
+        } else {
+            let mut fresh = HostStore::provision_definitions(engine, model, &input, &scope.key())
+                .map_err(Refusal::host)?;
+            fresh
+                .bind(SOURCE_BINDING, &binding)
+                .map_err(Refusal::host)?;
+            fresh
+        };
+    let cell = LocalCell::from_base_store(store, None, scope.clone(), now, None)?;
+    cell.initialize_cell()?;
+    Ok(cell)
+}
+
+impl DriveHost {
+    pub fn open(
+        db: &Path,
+        scope: &CellScope,
+        config: &[u8],
+        secret_file: &Path,
+        app: &[Box<RawValue>],
+    ) -> Result<Self, String> {
+        let secret = Zeroizing::new(read_scoped_token_file(secret_file, scope)?);
+        Self::start(db, scope, config, app, Client::new(secret), wall_clock_ms)
+            .map_err(|error| error.explanation)
+    }
+
+    fn start(
+        db: &Path,
+        scope: &CellScope,
+        bytes: &[u8],
+        app: &[Box<RawValue>],
+        client: Client,
+        clock: fn() -> Option<u64>,
+    ) -> Result<Self, Refusal> {
+        let config: Config = strict_json(bytes)
+            .and_then(|value| serde_json::from_value(value).ok())
+            .ok_or_else(|| Refusal::invalid("invalid enterprise configuration"))?;
+        config.directory.validate(scope, ROLES)?;
+        config.target.validate()?;
+        let writer = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(db.with_extension("drive.lock"))
+            .map_err(Refusal::host)?;
+        writer.try_lock().map_err(Refusal::host)?;
+        let cell = open_cell(db, &config, app, clock().ok_or_else(denied)?)?;
+        Ok(Self {
+            cell,
+            config,
+            client,
+            serial: Mutex::new(()),
+            _writer: writer,
+            clock,
+        })
+    }
+
+    fn current_time(&self) -> Result<u64, Refusal> {
+        let now = (self.clock)().ok_or_else(denied)?;
+        if self.cell.advance_clock_to(now) != now {
+            return Err(denied());
+        }
+        Ok(now)
+    }
+
+    fn scope(&self) -> ScopeQuery {
+        ScopeQuery {
+            org_id: Some(self.cell.scope().org_id.clone()),
+            environment_id: Some(self.cell.scope().environment_id.clone()),
+        }
+    }
+
+    fn session(&self, token: &str) -> Result<Session<'_>, Refusal> {
+        self.config
+            .directory
+            .authenticate(&self.client, token, self.current_time()?, SCOPES)
+    }
+
+    fn route(&self, request: &HttpRequest) -> Result<HttpResponse, Refusal> {
+        validate_headers(request)?;
+        if request.headers.keys().any(|key| key.starts_with("x-norn-")) || request.body.len() > 4096
+        {
+            return Err(denied());
+        }
+        let scope = self.cell.scope();
+        if request.query
+            != format!(
+                "orgId={}&environmentId={}",
+                scope.org_id, scope.environment_id
+            )
+        {
+            return Err(denied());
+        }
+        let path = request.path.as_str();
+        let action = match request.method.as_str() {
+            "GET"
+                if request.body.is_empty()
+                    && matches!(
+                        path,
+                        "/v1/drive/item"
+                            | "/v1/objects/drive.Rename/file"
+                            | "/v1/views/drive.pending"
+                    ) =>
+            {
+                None
+            }
+            "POST" => Some(Action::parse(path, &request.body)?),
+            _ => return Err(denied()),
+        };
+        let token = request
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(denied)?;
+        let _serial = self.serial.try_lock().map_err(|_busy| {
+            Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "drive.busy",
+                "the cell is busy",
+                "retry the same operation later",
+            )
+        })?;
+        let session = self.session(token)?;
+        if let Some(action) = action {
+            return self.execute(&session, token, &action);
+        }
+        let item = self.observe(&session, SourceAclAccess::Read)?;
+        let result = if path == "/v1/drive/item" {
+            HttpResponse::json(
+                200,
+                json!({"item":self.config.target.item,"revision": item.revision}).to_string(),
+            )
+        } else {
+            let record = self.record(&session)?;
+            self.check_snapshot(&record, &item)?;
+            if path == "/v1/views/drive.pending" {
+                let rows = self.cell.query_view(
+                    &self.scope(),
+                    Some(&session.actor),
+                    "drive.pending",
+                    None,
+                )?;
+                HttpResponse::json(200, serde_json::to_string(&rows).map_err(Refusal::host)?)
+            } else {
+                HttpResponse::disclosed(&record)
+            }
+        };
+        session.require_current(self.current_time()?)?;
+        Ok(result)
+    }
+
+    fn handle(&self, request: &HttpRequest) -> HttpResponse {
+        let mut response = self.route(request).unwrap_or_else(|error| {
+            if error.status >= 500 && error.code != "drive.busy" {
+                HttpResponse::refusal(&denied())
+            } else {
+                HttpResponse::refusal(&error)
+            }
+        });
+        response
+            .headers
+            .push(("cache-control".into(), "private, no-store".into()));
+        response
+    }
+
+    pub fn serve(self, addr: SocketAddr) -> Result<(), String> {
+        if !addr.ip().is_loopback() {
+            return Err("the drive listener requires a loopback address".into());
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|error| error.to_string())?;
+            axum::serve(listener, Self::router(Arc::new(self)))
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn router(state: Arc<Self>) -> axum::Router {
+        axum::Router::new()
+            .fallback(axum::routing::any(Self::dispatch))
+            .with_state(state)
+    }
+
+    async fn dispatch(State(state): State<Arc<Self>>, request: Request) -> Response {
+        if request
+            .headers()
+            .values()
+            .any(|value| value.to_str().is_err())
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        dispatch_request(request, move |req| state.handle(req)).await
+    }
+}
+
+#[cfg(test)]
+mod tests;

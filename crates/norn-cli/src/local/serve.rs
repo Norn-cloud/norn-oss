@@ -24,6 +24,8 @@ use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
+mod drive;
+
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
 pub(super) const CELL_DB: &str = "cell.db";
 pub(super) const BACKUPS_DIR: &str = "backups";
@@ -40,6 +42,7 @@ pub(crate) struct ServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ServeAction {
+    Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
     #[doc = " Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API."]
@@ -225,6 +228,7 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         return match action {
             ServeAction::InitSystemd(init) => execute_init_systemd(init),
             ServeAction::Backup(backup) => execute_backup(backup),
+            ServeAction::Drive(args) => drive::execute(args),
         };
     }
     run_serve(&args.run)
