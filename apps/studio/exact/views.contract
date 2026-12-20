@@ -818,7 +818,8 @@ component ReviewEditor
             else
               text t("Include the report reference, currency, totals, receipt and a fingerprint for every page.") font="type.row" color="ink.muted"
             if mode == "correct"
-              text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.row"
+              text t("Include the corrected page. Keep all other pages, totals and repeated lines in their original positions.") font="type.row"
+              text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.meta" color="ink.muted"
             input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
             text t("JSON up to 64 KB. You’ll see a preview before anything is saved.") font="type.meta" color="ink.muted"
         if !recovering

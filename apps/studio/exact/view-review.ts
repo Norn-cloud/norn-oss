@@ -9,10 +9,14 @@ import { digest } from "./work-items.ts"
 type Send = Parameters<typeof workspace>[0]
 type Report = ReturnType<typeof reportRecord>
 type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string;
-  checks?:ReturnType<typeof reportMetrics> }
+  priorReason?:string; checks?:ReturnType<typeof reportMetrics> }
 
 function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[]) {
   return { status,message,proof,receipt,focus,title,checks }
+}
+
+function rejected(code:string) {
+  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code))
 }
 
 function refusal(code:string) {
@@ -21,16 +25,18 @@ function refusal(code:string) {
   if (hint === "missing_reason") return "Explain what needs to change before sending this back."
   if (hint === "not_independent") return "Someone other than the person who submitted this report must review it."
   if (hint === "permission_denied") return "Your current assignment does not allow this action."
-  if (hint === "reused_evidence") return "Use a new report, receipt and evidence reference for the correction."
+  if (code === "core.fuel") return "The host couldn’t check all the evidence. Keep the full summary and ask the workspace maintainer for help."
+  if (hint === "reused_evidence") return "Use new page evidence, a new report and receipt. Keep unchanged pages and their evidence intact."
   if (hint === "stale_case" || hint === "wrong_state" || hint === "revision_mismatch") return "This revision changed. Refresh and review it again."
   if (hint === "missing_evidence") return "The capture is incomplete. Check the report references and page coverage."
   return "This change wasn’t allowed. Check your assignment and the current report revision."
 }
 
-function intake(text:string, previous?:Report):Command {
-  const {ids,input} = parseReport(text,previous ? {
-    id:previous.id, case_ref:previous.case_ref, revision:previous.revision,
-    currency:previous.currency, report_digest:previous.report_digest,
+function intake(text:string, prior?:{item:Report; evidence:Awaited<ReturnType<typeof references>>}):Command {
+  const previous = prior?.item
+  const {ids,input} = parseReport(text,prior ? {
+    id:prior.item.id, case_ref:prior.item.case_ref, revision:prior.item.revision,
+    report_digest:prior.item.report_digest,...prior.evidence,
   } : undefined)
   const currency = String(input.currency)
   const checks = reportMetrics(currency,String(input.printed_total_minor),String(input.line_total_minor))
@@ -42,7 +48,7 @@ function intake(text:string, previous?:Report):Command {
     ? "A reviewer can request a correction. Confirmation is blocked until the evidence agrees."
     : "The totals agree. A different person must review this summary."
   return { ids,input,checks,action:previous ? correctCase : openCase,target:String(input.id),source:String(input.report_digest),
-    version:(previous?.revision ?? 0) + 1,status:"pending",title:String(input.case_ref),explanation }
+    version:(previous?.revision ?? 0) + 1,status:"pending",title:String(input.case_ref),explanation,priorReason:previous?.reason ?? "" }
 }
 
 function decision(item:Report, op:string, text:string):Command {
@@ -61,7 +67,7 @@ type Presented = Awaited<ReturnType<typeof presentViews>>[number]["rows"][number
 
 async function references(send:Send, pin:string, row:Presented) {
   const item = row.reports[0]
-  if (!item) throw Error("Missing report")
+  if (!item || item.incomplete) throw Error("Missing report")
   const record = await installedReport(send,pin,item.id)
   for (const field of row.fields) {
     if (!Object.hasOwn(record,field.id) || field.source.kind !== "field" || field.id !== field.source.field ||
@@ -125,6 +131,10 @@ function verifyChange(command:Command, actor:string, output:Record<string,unknow
     if (!matches(record,expected) || !matches(output.report_case,expected)) throw Error("Unconfirmed decision")
     return command.status === "confirmed" ? "Totals confirmed." : "Correction requested. The discrepancy remains open."
   }
+  if (command.action === correctCase && !matches(output.revision_link,{
+    id:command.ids.revision_link, prior_case_ref:command.title, prior_revision:command.version - 1,
+    next_case_ref:command.title, next_revision:command.version, correction_reason:command.priorReason,
+  })) throw Error("Unconfirmed revision link")
   const created = command.action === correctCase ? output.revised_case : output.report_case
   const fields = opening(command,actor)
   if (!matches(created,{...fields,status:"pending",decision_by:"",decision_reason:""}) || !matches(record,fields))
@@ -154,14 +164,17 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (op === "open" || op === "correct" || op === "recover_correction") {
       if (op !== "open" && item?.status !== "correction_requested")
         return outcome("stale","Select the returned report before attaching corrected evidence.")
-      try { command = intake(text,item) }
+      if (!page.canSubmit) return outcome("refused",refusal("permission_denied"))
+      const prior = item && selection ? {item,evidence:await references(send,pin,selection)} : undefined
+      try { command = intake(text,prior) }
       catch (error) { return outcome("invalid",reportInputMessage(error,op !== "open")) }
     } else if (op === "recover_decision") {
       if (!item?.decidedHere || item.status === "pending" || text !== "")
         return outcome("refused","Select a revision you have already reviewed.")
       command = decision(item,item.status,item.reason)
     } else {
-      if (!item) throw Error("Missing review case")
+      if (!item || !selection) throw Error("Missing review case")
+      if (op === "confirmed" && !item.blocked && page.canDecide) await references(send,pin,selection)
       try { command = decision(item,op,text) }
       catch { return outcome("invalid","Use a short reason when requesting a correction. The limit is 500 bytes.") }
     }
@@ -197,7 +210,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (!submit) {
       const result = await preflightAction(scoped,action,ids,input,token)
       await confirm()
-      if (result.kind === "refused") return outcome("refused",refusal(result.code))
+      if (result.kind === "refused") return rejected(result.code)
       if (result.kind !== "ready") return outcome("unavailable","The check couldn’t finish. Try again.")
       if (retry || result.replay) return outcome("replay","This revision is already on file. Retrieve the original receipt.",
         expected,"","",command.title,command.checks)
@@ -205,7 +218,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     }
     const result = await installedAction(scoped,action,ids,input,token)
     await confirm()
-    if (result.kind === "refused") return outcome("refused",refusal(result.code))
+    if (result.kind === "refused") return rejected(result.code)
     if (result.kind !== "committed") throw Error("Result uncertain")
     const record = await installedReport(send,pin,command.target)
     const message = verifyChange(command,actor,result.output,record)

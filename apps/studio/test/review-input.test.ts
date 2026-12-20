@@ -75,6 +75,7 @@ test("normalizes a correction against the pinned previous version", () => {
     revision: 1,
     report_digest: "b".repeat(64),
     currency: "USD",
+    pages: [hash("1"),hash("4"),hash("3")], totals: [], pairs: [],
   })
 
   expect(parsed.ids).toEqual({ prior_case: "case-1", revised_case: "case-2", revision_link: "link-2" })
@@ -212,6 +213,38 @@ const priorVersion = (): PreviousReportVersion => ({
   revision: 1,
   report_digest: hash("b"),
   currency: "USD",
+  pages: [hash("1"),hash("2"),hash("3")], totals: [], pairs: [{page:1,line:2,duplicate_page:2,duplicate_line:2}],
+})
+
+test("corrections require fresh pages and retain the evidence on every untouched page", () => {
+  const prior = priorVersion()
+  const changed = { ...evidence(), caseId:"case-2", revisionLinkId:"link-2" }
+  const parse = () => parseReport(encode(changed),prior)
+  for (const page of changed.diagnostic.pageEvidence) page.documentDigest = page.documentDigest.slice(7)
+  expect(parse).toThrow("Correction requires new page evidence")
+  changed.diagnostic.pageEvidence[2]!.documentDigest = hash("d")
+  expect(parse().input.repeated_rows).toBe(1)
+  changed.diagnostic.pageEvidence[0]!.documentDigest = hash("2")
+  expect(parse).toThrow("Correction changes an unchanged page")
+  changed.diagnostic.pageEvidence[0]!.documentDigest = hash("1")
+  const cleared = { ...changed, sourceLocation:{page:1,line:2},
+    diagnostic:{...changed.diagnostic,repeatedRows:0,distinctRows:3,repeatedPairs:[],ambiguity:"amount_mismatch"} }
+  expect(() => parseReport(encode(cleared),prior)).toThrow("Correction removes a repeated line")
+  changed.diagnostic.pageEvidence[1]!.documentDigest = hash("e")
+  expect(parseReport(encode(cleared),prior).input.repeated_rows).toBe(0)
+  expect(() => parseReport(encode(cleared),{...prior, pages:[]})).toThrow("Invalid previous report version")
+  expect(() => parseReport(encode(cleared),{...prior, totals:[144000]})).toThrow("Invalid previous report version")
+  expect(() => parseReport(encode(cleared),{...prior, totals:[144000,141000,144000]})).toThrow("omits previous evidence")
+})
+
+test("missing amounts and unknown controls never become zero", () => {
+  const file = evidence()
+  for (const missing of [{singlePrintedTotal:null},{exactObservedRowSum:undefined},{status:"unknown"}]) {
+    const err = captureError(() => parseReport(encode({...file, diagnostic:{...file.diagnostic,...missing}})))
+    expect(reportInputMessage(err,false)).toContain("Missing amounts")
+  }
+  expect(parseReport(encode({...file,diagnostic:{...file.diagnostic,singlePrintedTotal:"0.00",
+    exactObservedRowSum:"0.00",delta:"0.00"}})).input.printed_total_minor).toBe(0)
 })
 
 test("maps known parser failures to concise guidance across all failure categories", () => {

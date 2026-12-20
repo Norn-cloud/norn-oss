@@ -3,6 +3,8 @@ import { generateKeyPairSync, sign, type KeyObject } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { hostedTransport } from "@norn/authoring/client"
+import { parseReport } from "../exact/review-input.ts"
 import { installedViews } from "../exact/installed-views.ts"
 import { presentViews, viewPage } from "../exact/view-present.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
@@ -41,8 +43,8 @@ function evidence(id: string, digestChar: string, corrected = false) {
       repeatedPairs: corrected ? [] : [{ first: { page: 1, line: 2 }, repeated: { page: 2, line: 2 } }],
       repeatedPairsTruncated: false,
       pageEvidence: ["1", "2", "3"].map((page, index) => ({ page, schema: "report-v1",
-        ...(!corrected ? {printedTotal: index === 1 ? "1410.00" : "1440.00"} : {}),
-        documentDigest: "sha256:" + String(index + 1).repeat(64) })),
+        printedTotal: !corrected && index === 1 ? "1410.00" : "1440.00",
+        documentDigest: "sha256:" + (corrected && index === 1 ? "4" : String(index + 1)).repeat(64) })),
       traversalStartedAtOne: true,
       reachedEnd: true,
       windowComplete: true,
@@ -103,6 +105,9 @@ test("signed V2 report review survives retry and restart, while stale actors and
     let loseNextCommit = false
     let hideSavedRow = false
     let changeEvidence = false
+    let hidePriorEvidence = false
+    let changeRevisionLink = false
+    let correctionCalls = 0
     const send = (subject: string) => async (path: string, init: RequestInit = {}) => {
       if (path === "/api/me") {
         if (revoked.has(subject)) return new Response(null, { status: 401 })
@@ -121,7 +126,15 @@ test("signed V2 report review survives retry and restart, while stale actors and
       headers.delete("x-norn-actor")
       headers.delete("x-norn-roles")
       if (init.method === "POST" && /^\/v2\/actions\/[^/]+$/.test(target.pathname)) attemptedWrites++
+      if (target.pathname.startsWith("/v2/actions/report_reconciliation.submit_correction")) correctionCalls++
       const response = await fetch(target, { ...init, headers, redirect: "error" })
+      if (changeRevisionLink && target.pathname.endsWith("/report_reconciliation.submit_correction") && response.ok) {
+        const result = await response.json()
+        result.output.revision_link.next_revision = 99
+        return Response.json(result)
+      }
+      if (hidePriorEvidence && path.includes("/objects/report_reconciliation.ReconciliationCase/case-1?"))
+        return new Response(null, {status:403})
       if (dropDutyAfterPreflight && target.pathname.endsWith("/preflight")) retainedDuty = false
       if (hideSavedRow && path.includes("/views/report_reconciliation.case_status?") && response.ok) {
         const page = await response.json()
@@ -158,6 +171,12 @@ test("signed V2 report review survives retry and restart, while stale actors and
     expect(partial.status).toBe("invalid")
     expect(partial.message).toContain("incomplete")
     expect(partial.receipt).toBe("")
+    const covered = JSON.parse(evidence("case-1", "b"))
+    delete covered.diagnostic.singlePrintedTotal
+    covered.diagnostic.status = "unknown"
+    const unpriced = await submit("synthetic-opener","","open",JSON.stringify(covered))
+    expect(unpriced).toMatchObject({status:"invalid",proof:"",receipt:"",checks:[]})
+    expect(unpriced.message).toContain("Missing amounts")
     const imprecise = JSON.parse(evidence("case-1", "b"))
     imprecise.currency = "EGP"
     imprecise.diagnostic.exactObservedRowSum = "2160.001"
@@ -238,11 +257,58 @@ test("signed V2 report review survives retry and restart, while stale actors and
     expect((await submit("synthetic-opener", reviewerRow.key, "correction_requested", "Recheck the duplicated line", request.proof)).status).toBe("stale")
     const requested = await submit("synthetic-reviewer", reviewerRow.key, "correction_requested", "Recheck the duplicated line", request.proof)
     expect(requested.status).toBe("committed")
-    const returned = (await readRows("synthetic-opener", opener.identity)).rows[0]!
+    const beforeCorrection = await readRows("synthetic-opener", opener.identity)
+    const returned = beforeCorrection.rows[0]!
+    const fingerprint = (n: number) => "sha256:" + String(n).repeat(64)
+    const prior = [1,2,3].map(fingerprint)
+    const correctedText = evidence("case-2", "e", true)
+    const candidate = parseReport(correctedText, {
+      id:"case-1", case_ref:"synthetic-report-1", currency:"USD", revision:1, report_digest:"sha256:" + "b".repeat(64),
+      pages:prior, totals:[144000,141000,144000], pairs:[{page:1,line:2,duplicate_page:2,duplicate_line:2}],
+    })
+    const directActions = hostedTransport("https://studio.example.invalid", (url, init) =>
+      send("synthetic-opener")("/api/host" + new URL(url).pathname + "?orgId=" + org + "&environmentId=" + env, init))
+    const invalidCorrection = async (label:string, pages:string[], totals:number[], expected:string) => {
+      const file = JSON.parse(correctedText)
+      file.diagnostic.pages = pages.length
+      file.diagnostic.pageEvidence = pages.map((documentDigest,index) => ({
+        page:String(index + 1),schema:"report-v1",documentDigest,...(totals.length ? {printedTotal:"1440.00"} : {}),
+      }))
+      const before = correctionCalls
+      const rejected = await submit("synthetic-opener",returned.key,"correct",JSON.stringify(file))
+      expect(rejected).toMatchObject({status:"invalid",proof:"",receipt:""})
+      expect(correctionCalls).toBe(before)
+      const input = {...candidate.input,page_digests:pages,page_printed_totals_minor:totals}
+      const idempotencyKey = "rejected-" + label
+      const result = await directActions.submit("report_reconciliation.submit_correction",
+        {ids:candidate.ids,input,idempotencyKey},{idempotencyKey})
+      expect(result).toMatchObject({ok:false,refusal:{code:"report_reconciliation." + expected}})
+      expect(result).not.toHaveProperty("receiptHash")
+      expect(correctionCalls).toBe(before + 1)
+    }
+    const clean = [144000,144000,144000]
+    await invalidCorrection("relabelled",prior,[],"missing_evidence")
+    await invalidCorrection("same-pages",prior,clean,"reused_evidence")
+    await invalidCorrection("unrelated-page",[1,2,5].map(fingerprint),clean,"reused_evidence")
+    await invalidCorrection("missing-page",[1,4].map(fingerprint),clean.slice(0,2),"missing_evidence")
+    await invalidCorrection("lost-totals",[1,4,3].map(fingerprint),[],"missing_evidence")
+    expect(await readRows("synthetic-opener",opener.identity)).toEqual(beforeCorrection)
+    const beforeAccessLoss = correctionCalls
+    hidePriorEvidence = true
+    expect(await submit("synthetic-opener",returned.key,"correct",correctedText))
+      .toMatchObject({status:"unavailable",proof:"",receipt:""})
+    expect(correctionCalls).toBe(beforeAccessLoss)
+    hidePriorEvidence = false
     const correction = await submit("synthetic-opener", returned.key, "correct", evidence("case-2", "e", true))
     expect(correction.status).toBe("ready")
     const corrected = await submit("synthetic-opener", returned.key, "correct", evidence("case-2", "e", true), correction.proof)
     expect(corrected.status).toBe("committed")
+    changeRevisionLink = true
+    expect(await submit("synthetic-opener",returned.key,"correct",correctedText,correction.proof))
+      .toMatchObject({status:"unknown",receipt:""})
+    changeRevisionLink = false
+    expect(await submit("synthetic-opener",returned.key,"correct",correctedText,correction.proof))
+      .toMatchObject({status:"committed",receipt:corrected.receipt})
     expect(await submit("synthetic-reviewer", reviewerRow.key, "confirmed", ""))
       .toMatchObject({status:"refused",message:"This revision changed. Refresh and review it again."})
     const repeatOpen = await submit("synthetic-opener", "", "open", evidence("case-1", "b"))
@@ -267,7 +333,9 @@ test("signed V2 report review survives retry and restart, while stale actors and
     expect(await reportEvidence(send("synthetic-reviewer"),viewPins.get("synthetic-reviewer")!,reviewer.identity,oldKey))
       .toMatchObject({key:oldKey,hasPageTotals:true,pages:[{id:"1"},{id:"2",total:"1,410.00 USD"},{id:"3"}],pairs:[{id:"2/2"}]})
     expect(await reportEvidence(send("synthetic-reviewer"),viewPins.get("synthetic-reviewer")!,reviewer.identity,correctedRow.key))
-      .toMatchObject({hasPageTotals:false,pairs:[]})
+      .toMatchObject({hasPageTotals:true,pairs:[],pages:[1,4,3].map(n => ({
+        digest:fingerprint(n),total:"1,440.00 USD",differs:false,
+      }))})
     const afterDecision = await submit("synthetic-opener", returned.key, "correct", evidence("case-2", "e", true), correction.proof)
     expect(afterDecision).toMatchObject({status:"committed",receipt:corrected.receipt})
     expect(afterDecision.message).toContain("confirmed the totals")
@@ -292,6 +360,62 @@ test("signed V2 report review survives retry and restart, while stale actors and
     const finalRows = await readRows("synthetic-reviewer", reviewer.identity)
     expect(finalRows.rows).toEqual(afterRestart.rows)
     expect(finalRows.snapshot).toBe(afterRestart.snapshot)
+    const repeatedLines = Array.from({length:5}, (_,i) => ({
+      page:1,line:i + 2,duplicate_page:2,duplicate_line:i + 2,
+    }))
+    const fivePages = (correctedPage: number) => {
+      const file = JSON.parse(evidence(correctedPage ? "five-2" : "five-1",correctedPage ? "9" : "8",!!correctedPage))
+      file.caseRef = "five-page-review"
+      if (correctedPage) file.revisionLinkId = "link-five-2"
+      file.diagnostic.pages = 5
+      file.diagnostic.rows = correctedPage ? 5 : 10
+      file.diagnostic.distinctRows = 5
+      if (!correctedPage) {
+        file.diagnostic.repeatedRows = repeatedLines.length
+        file.diagnostic.repeatedPairs = repeatedLines.map(pair => ({
+          first:{page:pair.page,line:pair.line}, repeated:{page:pair.duplicate_page,line:pair.duplicate_line},
+        }))
+      }
+      file.diagnostic.pageEvidence = [1,2,3,4,5].map(page => ({
+        page,schema:"report-v1",documentDigest:fingerprint(correctedPage === page ? 7 : page),
+        printedTotal:!correctedPage && page === 2 ? "1410.00" : "1440.00",
+      }))
+      return JSON.stringify(file)
+    }
+    const fiveOpen = await submit("synthetic-opener","","open",fivePages(0))
+    expect(fiveOpen.status).toBe("ready")
+    const fiveSaved = await submit("synthetic-opener","","open",fivePages(0),fiveOpen.proof)
+    expect(fiveSaved.status).toBe("committed")
+    const reason = "The second page disagrees and repeats an earlier entry."
+    const fiveReturn = await submit("synthetic-reviewer",fiveSaved.focus,"correction_requested",reason)
+    expect(fiveReturn.status).toBe("ready")
+    const fiveReturned = await submit("synthetic-reviewer",fiveSaved.focus,"correction_requested",reason,fiveReturn.proof)
+    expect(fiveReturned.status).toBe("committed")
+    const returnedFive = fiveReturned.focus
+    const priorFive = [1,2,3,4,5].map(fingerprint)
+    const wrongPage = await submit("synthetic-opener",returnedFive,"correct",fivePages(5))
+    expect(wrongPage).toMatchObject({status:"invalid",proof:"",receipt:""})
+    expect(wrongPage.message).toContain("unchanged page")
+    const draft = parseReport(fivePages(2),{
+      id:"five-1", case_ref:"five-page-review", currency:"USD", revision:1, report_digest:fingerprint(8),
+      pages:priorFive, totals:[144000,141000,144000,144000,144000], pairs:repeatedLines,
+    })
+    const wrongInput = {...draft.input,page_digests:[1,2,3,4,7].map(fingerprint)}
+    const actionId = "report_reconciliation.submit_correction"
+    const refusedFive = await directActions.submit(actionId,
+      {ids:draft.ids,input:wrongInput,idempotencyKey:"unchanged-conflict"},{idempotencyKey:"unchanged-conflict"})
+    expect(refusedFive).toMatchObject({ok:false,refusal:{code:"report_reconciliation.reused_evidence"}})
+    expect(refusedFive).not.toHaveProperty("receiptHash")
+    const submittedFive = await submit("synthetic-opener",returnedFive,"correct",fivePages(2))
+    expect(submittedFive.status).toBe("ready")
+    const fiveResult = await submit("synthetic-opener",returnedFive,"correct",fivePages(2),submittedFive.proof)
+    expect(fiveResult.status).toBe("committed")
+    expect(await submit("synthetic-opener",returnedFive,"correct",fivePages(2),submittedFive.proof))
+      .toMatchObject({status:"committed",receipt:fiveResult.receipt,focus:fiveResult.focus})
+    expect(await reportEvidence(send("synthetic-reviewer"),viewPins.get("synthetic-reviewer")!,reviewer.identity,fiveResult.focus))
+      .toMatchObject({hasPageTotals:true,pairs:[],pages:[1,7,3,4,5].map(n => ({
+        digest:fingerprint(n),total:"1,440.00 USD",differs:false,
+      }))})
     revoked.add("synthetic-reviewer")
     await expect(readRows("synthetic-reviewer", reviewer.identity)).rejects.toThrow()
     expect((await submit("synthetic-reviewer", "", "open", evidence("case-revoked", "f"))).status).toBe("unavailable")

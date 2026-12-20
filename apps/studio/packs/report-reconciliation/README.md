@@ -8,7 +8,15 @@ In **Work → Views → Report reconciliation**, choose **Add report**. Select a
 
 Use [the example summary](examples/report-summary.json) to exercise a disagreement. The line sum matches the first page at USD 1,250.00, but the second page prints USD 1,200.00. Open **Evidence** to see which page differs. The reviewer can request a correction. Confirmation remains blocked until the evidence agrees. A repeated row also blocks confirmation, even when the totals agree.
 
-Open a returned case and choose **Add corrected report**. Keep the same `caseRef` and currency. Supply a new `caseId`, a unique `revisionLinkId`, fresh receipt and evidence references, and the new report and receipt digests. The reviewer can compare revisions in **History**.
+## Correct a returned report
+
+Open the returned case and choose **Add corrected report**. Keep the same `caseRef` and currency. Supply a new `caseId`, a unique `revisionLinkId`, fresh receipt and evidence references, and the new report and receipt digests.
+
+- Replace the affected source page and include its new fingerprint. A new filename, receipt, report digest or extraction label alone cannot clear a discrepancy. This workflow has no separate re-extraction approval.
+- Keep every existing page position. An unchanged page must retain its fingerprint and printed total. If the previous revision included page totals, supply them throughout the correction.
+- Keep each repeated pair with its exact coordinates while both pages are unchanged. Changing an unrelated page cannot remove that pair. A correction may retain unresolved signals for the reviewer. Confirmation stays blocked while any remain.
+
+For the example, keep page 1 and replace page 2 with corrected evidence showing the matching total. The reviewer can compare both revisions in **History**. Work reads the prior revision before checking the file. If that read is unavailable, the correction stays unavailable.
 
 If a save is interrupted, check the same request again. Reuse its original file and identifiers. On a completed decision, the reviewer can recover their receipt. On an earlier returned revision, the person who submitted the correction can recover its receipt with the original correction file. Retrying an identical request returns the original receipt.
 
@@ -21,7 +29,13 @@ Use the [example](examples/report-summary.json) for the JSON shape. The signed w
 - Keep the original line sum, printed total, signed difference, row counts, and all repeated pairs with their first and repeated page and line coordinates. The limit is 100 pairs. Leave duplicates in the observed total.
 - Use decimal strings with at most two fractional digits for AUD, CAD, CHF, EGP, EUR, GBP, NZD and USD. Use whole units for JPY. Retain any higher precision upstream. This workflow refuses unsupported precision without rounding.
 
-The summary binds a review to submitted references. It cannot authenticate an external document or reconstruct missing originals. Retain originals in the authorized source system.
+## Evidence and execution limits
+
+A standalone upload is a submitted summary. Its references do not authenticate a source system or prove external documents. A coverage receipt alone cannot establish page contents or a financial total. Leave an unknown control unknown and retain the original evidence with the authorized source. Only an explicit zero amount counts as zero.
+
+Work normalizes SHA-256 references to `sha256:` plus 64 lowercase hexadecimal digits. The native action checks the length of the supplied 71-character references and compares them literally. It does not validate hexadecimal syntax. Direct clients should use the same canonical representation.
+
+The input schema bounds the file at 100 pages and 100 repeated pairs. Evaluation also depends on the number of comparisons. On the released runtime at `eaf45f0f68`, the signed test accepted a five-page correction with five repeated pairs after replacing just the affected page. In separate local scenarios a change to the last page with one repeated pair worked at 12 pages. The 13-page version and a five-page case with six pairs reached `core.fuel`. These samples illustrate how the evidence affects the size the host can process. If the host cannot check the full summary, Work leaves the action unavailable. Keep all pages and pairs intact.
 
 ## Install editable source
 

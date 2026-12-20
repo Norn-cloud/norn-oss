@@ -253,6 +253,7 @@ const messages = {
   "Change file": "تغيير الملف",
   "JSON up to 64 KB. You’ll see a preview before anything is saved.": "ملف JSON حتى ٦٤ كيلوبايت. ستظهر معاينة قبل الحفظ.",
   "Only the summary is saved. No transactions are posted.": "يُحفظ الملخص فقط. لا تُرحَّل أي معاملات.",
+  "Include the corrected page. Keep all other pages, totals and repeated lines in their original positions.": "أرفق الصفحة المصححة وأبقِ الصفحات الأخرى وإجمالياتها والسطور المكررة في مواضعها الأصلية.",
   "What needs to be corrected?": "ما المطلوب تصحيحه؟",
   "You don’t have permission to read this view in the current workspace.": "ليست لديك صلاحية قراءة هذا العرض في مساحة العمل الحالية.",
   "You submitted this revision. A different reviewer must decide.": "أنت من أرسل هذه النسخة. يلزم أن يتخذ مراجع آخر القرار.",

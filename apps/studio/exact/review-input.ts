@@ -33,6 +33,13 @@ const Diagnostic = Schema.Struct({
   delta: Text.check(Schema.isPattern(/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/)),
   ambiguity: Schema.Literals(["repeated_rows", "amount_mismatch", "none"]),
 })
+const hasControlFields = Schema.is(Schema.Struct({
+  diagnostic: Schema.Struct({
+    singlePrintedTotal: Schema.optional(Schema.NullOr(Text)),
+    exactObservedRowSum: Schema.optional(Schema.NullOr(Text)),
+    status: Schema.optional(Text),
+  }),
+}))
 const ReportEvidence = Schema.Struct({
   caseId: RecordId,
   caseRef: Ref,
@@ -50,24 +57,9 @@ const ReportEvidence = Schema.Struct({
   revisionLinkId: Schema.optional(RecordId),
   diagnostic: Diagnostic,
 })
-const PreviousVersion = Schema.Struct({
-  id: RecordId,
-  case_ref: Ref,
-  revision: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 999999 })),
-  report_digest: Digest,
-  currency: Text.check(Schema.isPattern(/^[A-Z]{3}$/)),
-})
-
 export type ParsedReport = {
   ids: Record<string, string>
   input: Record<string, string | number | boolean | null | string[] | number[] | Occurrence[]>
-}
-export type PreviousReportVersion = {
-  id: string
-  case_ref: string
-  revision: number
-  report_digest: string
-  currency: string
 }
 
 const scales: Record<string, number> = {
@@ -101,6 +93,22 @@ const inputFailures = {
     "Correction must keep the case reference and currency",
     "The corrected report must keep the same case reference and currency as the returned revision.",
   ],
+  unchangedPages: [
+    "Correction requires new page evidence",
+    "All page fingerprints match the returned report. Attach the corrected source pages. Changing the summary alone can’t resolve a discrepancy.",
+  ],
+  lostPages: [
+    "Correction omits previous evidence",
+    "Include all previously reviewed pages and keep per-page printed totals where they were supplied.",
+  ],
+  changedPage: [
+    "Correction changes an unchanged page",
+    "An unchanged page moved or its printed total changed. Keep the original page order and totals for unchanged pages.",
+  ],
+  lostRepeat: [
+    "Correction removes a repeated line from unchanged pages",
+    "Both pages for a repeated line are unchanged. Keep its original coordinates or attach the corrected page.",
+  ],
   revisionLink: [
     "Correction requires a revision link id",
     "The corrected report must include a revision link ID tying it to the returned revision.",
@@ -116,6 +124,10 @@ const inputFailures = {
   rowEvidence: [
     "Report row evidence is incomplete or inconsistent",
     "Row counts and repeated-line coordinates do not match. Include at least one distinct row and list every repeated line without truncation.",
+  ],
+  unknownTotals: [
+    "Report financial control is unknown",
+    "The report has no confirmed control total or line sum. Keep the original evidence. Missing amounts can’t be treated as zero.",
   ],
   totalsMismatch: [
     "Report totals do not reconcile",
@@ -207,6 +219,19 @@ const StoredPageTotals = Schema.Array(
   Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 1000000000000 })),
 ).check(Schema.isMaxLength(100))
 
+const PreviousVersion = Schema.Struct({
+  id: RecordId,
+  case_ref: Ref,
+  revision: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 999999 })),
+  report_digest: Digest,
+  currency: Text.check(Schema.isPattern(/^[A-Z]{3}$/)),
+  pages: StoredPages,
+  totals: StoredPageTotals,
+  pairs: StoredPairs,
+})
+
+export type PreviousReportVersion = typeof PreviousVersion.Type
+
 export function storedPageTotals(value: unknown, pageCount: number, first: string, repeated: string): readonly number[] {
   const totals = Schema.decodeUnknownSync(StoredPageTotals, Strict)(value)
   if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 100 ||
@@ -246,16 +271,45 @@ function validateOccurrences(pairs: readonly Occurrence[], pages: number, rows: 
   }
 }
 
-export function parseReport(text: string, previous?: PreviousReportVersion): ParsedReport {
-  if (text.length > 65536 || new TextEncoder().encode(text).byteLength > 65536) failInput("tooLarge")
-  let report: typeof ReportEvidence.Type
+function validateCorrection(previous: PreviousReportVersion, pages: string[], totals: number[], pairs: Occurrence[]) {
+  const prior = previous.pages.map(canonical)
+  if (previous.totals.length && previous.totals.length !== prior.length) failInput("previousVersion")
+  if (pages.length < prior.length || totals.length < previous.totals.length) failInput("lostPages")
+  const known = new Set(prior)
+  if (pages.every(digest => known.has(digest))) failInput("unchangedPages")
+  for (const [index,digest] of pages.entries()) {
+    if (!known.has(digest)) continue
+    if (digest !== prior[index] || (previous.totals.length && totals[index] !== previous.totals[index]))
+      failInput("changedPage")
+  }
+  for (const pair of previous.pairs) {
+    if (pair.page > prior.length || pair.duplicate_page > prior.length) failInput("previousVersion")
+    if (prior[pair.page - 1] !== pages[pair.page - 1] || prior[pair.duplicate_page - 1] !== pages[pair.duplicate_page - 1]) continue
+    if (!pairs.some(next => pair.page === next.page && pair.line === next.line &&
+        pair.duplicate_page === next.duplicate_page && pair.duplicate_line === next.duplicate_line))
+      failInput("lostRepeat")
+  }
+}
+
+function summaryDocument(text:string) {
   try {
     const { document, numbers } = readDocument<unknown>(text, "recorded")
     if (Array.from(numbers.values()).some(n => !/^(?:0|[1-9][0-9]{0,6})$/.test(n))) throw Error("Invalid report count")
-    report = Schema.decodeUnknownSync(ReportEvidence, Strict)(document)
+    return document
   } catch {
     throw Error("Invalid report evidence")
   }
+}
+
+export function parseReport(text: string, previous?: PreviousReportVersion): ParsedReport {
+  if (text.length > 65536 || new TextEncoder().encode(text).byteLength > 65536) failInput("tooLarge")
+  const document = summaryDocument(text)
+  if (hasControlFields(document) && (document.diagnostic.status === "unknown" ||
+      typeof document.diagnostic.singlePrintedTotal !== "string" || typeof document.diagnostic.exactObservedRowSum !== "string"))
+    failInput("unknownTotals")
+  let report: typeof ReportEvidence.Type
+  try { report = Schema.decodeUnknownSync(ReportEvidence, Strict)(document) }
+  catch { throw Error("Invalid report evidence") }
 
   const scale = reportScale(report.currency)
   if (scale === undefined) failInput("unsupportedCurrency")
@@ -307,6 +361,7 @@ export function parseReport(text: string, previous?: PreviousReportVersion): Par
     duplicate_page:coordinate(repeated.page), duplicate_line:coordinate(repeated.line),
   }))
   validateOccurrences(repeatedPairs,diagnostic.pages,diagnostic.rows)
+  const pageDigests = diagnostic.pageEvidence.map(page => canonical(page.documentDigest))
   const input: ParsedReport["input"] = {
     case_ref: report.caseRef,
     currency: report.currency,
@@ -317,7 +372,7 @@ export function parseReport(text: string, previous?: PreviousReportVersion): Par
     report_digest: canonical(report.source.reportDigest),
     receipt_digest: canonical(report.source.receiptDigest),
     observed_rows: diagnostic.rows,
-    page_digests: diagnostic.pageEvidence.map(page => canonical(page.documentDigest)),
+    page_digests: pageDigests,
     repeated_pairs: repeatedPairs,
     page: coordinate(primaryLocation.page),
     line: coordinate(primaryLocation.line),
@@ -335,6 +390,7 @@ export function parseReport(text: string, previous?: PreviousReportVersion): Par
 
   if (!previous) return { ids: { report_case: report.caseId }, input: { id: report.caseId, ...input } }
   if (!report.revisionLinkId) failInput("revisionLink")
+  validateCorrection(previous,pageDigests,pagePrintedTotals,repeatedPairs)
   return {
     ids: { prior_case: previous.id, revised_case: report.caseId, revision_link: report.revisionLinkId },
     input: {
