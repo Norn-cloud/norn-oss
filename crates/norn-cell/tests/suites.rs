@@ -37,3 +37,9 @@ mod v2_install_laws;
 #[cfg(feature = "native")]
 #[path = "vopr/mod.rs"]
 mod vopr;
+
+#[cfg(feature = "native")]
+#[test]
+fn acyclic_roles_use_the_committed_graph() {
+    dpor_cell_interleavings::acyclic_commit_regression();
+}
