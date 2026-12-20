@@ -326,7 +326,14 @@ fn first_pack_install_checks_the_project_before_publishing_it() {
     assert_eq!(file["scope"]["environmentId"], "staging");
     assert_eq!(file["foundation"], true);
     assert_eq!(file["strictAnchoring"], true);
-    let result = crate::run_check_args_confined(&crate::CheckArgs::default(), &new);
+    let check = crate::CheckArgs {
+        output: crate::CheckOutputArgs {
+            json: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let result = crate::run_check_args_confined(&check, &new);
     assert_eq!(result.exit_code, 0, "{result:?}");
     assert!(result.stdout.contains("demo.Item.entity"), "{result:?}");
     refuses(init(&new, &options), "existing Norn project");
@@ -336,6 +343,32 @@ fn first_pack_install_checks_the_project_before_publishing_it() {
     );
     assert_eq!(root.read("norn.json").unwrap(), Some(manifest));
     assert_eq!(read_lock(&root).unwrap(), lock);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+#[test]
+fn first_install_never_publishes_over_new_files_or_an_incomplete_stage() {
+    let app = world();
+    let dest = app.scratch.path().join("fresh");
+    std::fs::create_dir(&dest).unwrap();
+    let result = Root::stage_project(&dest, "packs", |root, path| {
+        root.write("packs/hr/source.ts", b"copy")?;
+        write(path, "preserve", "unrelated");
+        Ok(String::new())
+    });
+    refuses(result, "empty directory");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("preserve")).unwrap(),
+        "unrelated"
+    );
+    std::fs::remove_file(dest.join("preserve")).unwrap();
+    let result = Root::stage_project(&dest, "packs", |root, _| {
+        root.write("packs/hr/source.ts", b"copy")?;
+        root.write(super::store::LOCK_FILE, b"lock")?;
+        Ok(String::new())
+    });
+    assert!(result.is_err());
+    assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
 }
 
 #[test]

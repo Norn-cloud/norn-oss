@@ -297,7 +297,21 @@ mod imp {
 
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     impl Root {
+        fn verify_location(&self) -> Result<(), String> {
+            let current = crate::authoring::open_dir_components_no_follow(&self.display)?;
+            let held = rustix::fs::fstat(&self.fd).map_err(|e| e.to_string())?;
+            let actual = rustix::fs::fstat(&current).map_err(|e| e.to_string())?;
+            if (actual.st_dev, actual.st_ino) != (held.st_dev, held.st_ino) {
+                return Err(format!(
+                    "{} changed during project creation",
+                    self.display.display()
+                ));
+            }
+            Ok(())
+        }
+
         fn empty_destination(&self, staging: Option<&str>) -> Result<(), String> {
+            self.verify_location()?;
             let dir = crate::authoring::TrustedDir::from_fd(
                 self.fd.try_clone().map_err(|e| e.to_string())?,
                 self.display.clone(),
@@ -350,15 +364,20 @@ mod imp {
             );
             mkdirat(&root.fd, name.as_str(), Mode::RWXU)
                 .map_err(|e| format!("{}: {e}", root.shown(&name)))?;
+            let fd = open_dir_at(root.fd.as_fd(), &name, &root.shown(&name)).inspect_err(|_| {
+                let _ = unlinkat(&root.fd, name.as_str(), AtFlags::REMOVEDIR);
+            })?;
             let staged = Self {
                 display: root.display.join(&name),
-                fd: open_dir_at(root.fd.as_fd(), &name, &root.shown(&name))?,
+                fd,
             };
             let result = build(&staged, &root.display).and_then(|message| {
                 root.empty_destination(Some(&name))?;
+                staged.verify_location()?;
                 root.publish(&staged, top)?;
                 Ok(message)
             });
+            staged.verify_location()?;
             clear(&staged, &staged.fd, ".", 0)?;
             unlinkat(&root.fd, name.as_str(), AtFlags::REMOVEDIR)
                 .map_err(|e| format!("{}: {e}", staged.display.display()))?;
