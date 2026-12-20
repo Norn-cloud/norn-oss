@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ontology::{FieldType, OntologyPack, Shape, Status, Term, TermKind};
-use norn_ir::{ArtifactEnvelope, ArtifactPayload, Diagnostic, JsonValue};
+use norn_ir::{ArtifactEnvelope, ArtifactPayload, Diagnostic, JsonValue, ScopeRef};
 
+use crate::entity_scopes::{ScopeKey, scope_key, scope_visible};
 use crate::envelope::invalid_diagnostic;
 
 mod instance;
@@ -33,6 +34,10 @@ fn ident(value: &str, prefix: &str) -> bool {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         })
     })
+}
+
+fn lower_ident(value: &str, prefix: &str) -> bool {
+    ident(value, prefix) && !value.bytes().any(|c| c.is_ascii_uppercase())
 }
 
 fn instant(value: &str) -> bool {
@@ -112,7 +117,7 @@ fn decode(payload: &JsonValue) -> Checked<OntologyPack> {
 fn term_table(pack: &OntologyPack) -> Checked<BTreeMap<&str, &Term>> {
     let mut terms = BTreeMap::new();
     for term in &pack.terms {
-        if !ident(&term.term_id, "norn.")
+        if !lower_ident(&term.term_id, "norn.")
             || term.label.trim().is_empty()
             || term.definition.trim().is_empty()
             || term.semantic_authority != "semantic_only"
@@ -210,7 +215,7 @@ fn shape_valid(shape: &Shape) -> bool {
                 && fields.insert(field.field_id.as_str())
                 && field.min_count <= field.max_count
                 && match (field.value_type, &field.target_term_id) {
-                    (FieldType::TermRef, Some(id)) => ident(id, "norn."),
+                    (FieldType::TermRef, Some(id)) => lower_ident(id, "norn."),
                     (FieldType::TermRef, None) | (_, Some(_)) => false,
                     (_, None) => true,
                 }
@@ -421,50 +426,100 @@ pub fn ontology_term_is_a(payloads: &[JsonValue], id: &str, target: &str) -> Che
     Ok(Registry::build(&checked_packs(payloads)?)?.member(id, target))
 }
 
+fn scopes_overlap(left: &ScopeKey, right: &ScopeKey) -> bool {
+    left.iter()
+        .zip(right)
+        .all(|(a, b)| a.is_none() || b.is_none() || a == b)
+}
+
+struct ScopedPack<'a> {
+    scope: &'a ScopeRef,
+    key: ScopeKey,
+    pack: OntologyPack,
+}
+
+fn joint_conflict(
+    packs: &[ScopedPack<'_>],
+    candidates: &BTreeMap<ScopeKey, &ArtifactEnvelope>,
+) -> Option<Diagnostic> {
+    let mut owners: BTreeMap<_, Vec<&ScopeKey>> = BTreeMap::new();
+    for entry in packs {
+        let terms = entry
+            .pack
+            .terms
+            .iter()
+            .map(|t| ("payload.terms", t.term_id.as_str()));
+        let pack = ("payload.packId", entry.pack.pack_id.as_str());
+        for (path, id) in std::iter::once(pack).chain(terms) {
+            let previous = owners.entry((path, id)).or_default();
+            for other in previous.iter() {
+                if scopes_overlap(other, &entry.key)
+                    && let Some((_, candidate)) = candidates.iter().find(|(key, _)| {
+                        scopes_overlap(key, other) && scopes_overlap(key, &entry.key)
+                    })
+                {
+                    return Some(invalid_diagnostic(
+                        REGISTRY,
+                        format!("ambiguous ontology identity {id} in jointly visible scopes"),
+                        path,
+                        Some(&candidate.artifact_id),
+                    ));
+                }
+            }
+            previous.push(&entry.key);
+        }
+    }
+    None
+}
+
 pub(crate) fn check_set(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
     let mut issues = Vec::new();
-    let mut scopes = BTreeMap::new();
-    for candidate in artifacts {
-        if !matches_pack(&candidate.payload, Some(&candidate.artifact_id)) {
-            continue;
-        }
-        scopes
-            .entry(crate::entity_scopes::scope_key(&candidate.scope))
-            .or_insert((&candidate.scope, candidate));
-        for local in base {
-            if crate::entity_scopes::scope_visible(&local.scope, &candidate.scope)
-                && matches_pack(&local.payload, Some(&local.artifact_id))
-            {
-                scopes
-                    .entry(crate::entity_scopes::scope_key(&local.scope))
-                    .or_insert((&local.scope, candidate));
-            }
+    let mut candidates = BTreeMap::new();
+    for a in artifacts {
+        if matches_pack(&a.payload, Some(&a.artifact_id)) {
+            candidates.entry(scope_key(&a.scope)).or_insert(a);
         }
     }
-    if scopes.is_empty() {
+    if candidates.is_empty() {
         return issues;
     }
+    let mut scopes = BTreeMap::new();
     let mut packs = Vec::new();
     for (is_base, a) in base
         .iter()
         .map(|a| (true, a))
         .chain(artifacts.iter().map(|a| (false, a)))
     {
-        if !matches_pack(&a.payload, Some(&a.artifact_id))
-            || !scopes
-                .values()
-                .any(|(scope, _)| crate::entity_scopes::scope_visible(scope, &a.scope))
+        if !matches_pack(&a.payload, Some(&a.artifact_id)) {
+            continue;
+        }
+        let key = scope_key(&a.scope);
+        if is_base
+            && !candidates
+                .keys()
+                .any(|candidate| scopes_overlap(candidate, &key))
         {
             continue;
+        }
+        if let Some(candidate) = candidates.get(&key).or_else(|| {
+            candidates
+                .values()
+                .find(|candidate| scope_visible(&a.scope, &candidate.scope))
+        }) {
+            scopes.entry(key.clone()).or_insert((&a.scope, *candidate));
         }
         let usable = decode(&a.payload.to_json_value())
             .ok()
             .filter(|pack| pack.pack_id == a.artifact_id && (!is_base || local(pack).is_ok()));
         if let Some(pack) = usable {
-            packs.push((&a.scope, pack));
+            packs.push(ScopedPack {
+                scope: &a.scope,
+                key,
+                pack,
+            });
         } else if is_base {
             issues.push(invalid_diagnostic(
                 REGISTRY,
@@ -475,15 +530,20 @@ pub(crate) fn check_set(
         }
     }
     for (consumer, a) in scopes.values() {
-        let visible = packs.iter().filter_map(|(scope, pack)| {
-            crate::entity_scopes::scope_visible(consumer, scope).then_some(pack)
-        });
+        let visible = packs
+            .iter()
+            .filter_map(|entry| scope_visible(consumer, entry.scope).then_some(&entry.pack));
         if let Err(mut errors) = Registry::build(visible) {
             for d in &mut errors {
                 d.artifact_id = Some(a.artifact_id.clone());
             }
             issues.extend(errors);
         }
+    }
+    if let Some(conflict) = joint_conflict(&packs, &candidates)
+        && !issues.iter().any(|issue| issue.path == conflict.path)
+    {
+        issues.push(conflict);
     }
     issues
 }

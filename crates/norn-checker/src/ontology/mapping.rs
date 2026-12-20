@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::ontology::{ImportMode, Mapping, OntologyPack, Relation, Source, Status, Term};
 
 use super::mapping_core::{self, MappingFacts};
-use super::{Checked, PACK, evidence, ident, instant, invalid, iri};
+use super::{Checked, PACK, evidence, ident, instant, invalid, iri, lower_ident};
 
 fn date(value: &str) -> bool {
     !value.starts_with("0000-") && norn_core::temporal::validate_date(value).is_ok()
@@ -43,7 +43,7 @@ fn secure_iri(value: &str) -> bool {
 
 fn pinned(source: &Source) -> bool {
     let mut paths = BTreeSet::new();
-    if !ident(&source.source_id, "source.")
+    if !lower_ident(&source.source_id, "source.")
         || !secure_iri(&source.canonical_url)
         || !date(&source.released_at)
         || !date(&source.retrieved_at)
@@ -72,10 +72,9 @@ fn pinned(source: &Source) -> bool {
             source.redistribution == "vendored"
                 && !source.files.is_empty()
                 && matches!(source.license.as_str(), "MIT" | "Apache-2.0" | "CC-BY-4.0")
-                && source
-                    .importer
-                    .as_ref()
-                    .is_some_and(|tool| ident(&tool.name, "") && version(&tool.version))
+                && source.importer.as_ref().is_some_and(|tool| {
+                    tool.name.contains('.') && lower_ident(&tool.name, "") && version(&tool.version)
+                })
         }
         ImportMode::MapOnly | ImportMode::StudyOnly => {
             source.redistribution == "reference_only"

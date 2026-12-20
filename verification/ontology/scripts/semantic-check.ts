@@ -52,7 +52,6 @@ interface BundleReport {
 const isRec = (v: unknown): v is JsonRecord => typeof v === "object" && v !== null && !Array.isArray(v)
 const rec = (v: unknown): JsonRecord => (isRec(v) ? v : {})
 const str = (v: unknown): string => (typeof v === "string" ? v : "")
-const recs = (v: unknown): readonly JsonRecord[] => (Array.isArray(v) ? v.filter(isRec) : [])
 const isRemote = (p: string): boolean => p.startsWith("http://") || p.startsWith("https://")
 const isReviewer = (v: string): boolean => v.startsWith("principal.") || v.startsWith("user:")
 
@@ -85,6 +84,17 @@ export function checkOntologyVerification(
   return Effect.gen(function* () {
     const errors: string[] = []
     const fail = (cond: boolean, msg: string): void => { if (cond) errors.push(msg) }
+    const records = (value: unknown, label: string): readonly JsonRecord[] => {
+      if (!Array.isArray(value)) {
+        errors.push(`${label}: expected object array`)
+        return []
+      }
+      return value.flatMap((item, index) => {
+        if (isRec(item)) return [item]
+        errors.push(`${label}[${index}]: expected object`)
+        return []
+      })
+    }
     const strings = (value: unknown, label: string): readonly string[] =>
       Array.isArray(value)
         ? value.flatMap(item => typeof item === "string" && item.trim() ? [item] : (errors.push(`${label}: invalid entry`), []))
@@ -103,7 +113,7 @@ export function checkOntologyVerification(
 
     const exportedSymbols = parseExportedSymbols(yield* readFileText(join(root, "crates/norn-checker/src/lib.rs")))
     const registry = yield* loadJson(root, join(ontologyRoot, "registry-v0.json"))
-    const sharedFixtures = recs(registry.sharedFixtures)
+    const sharedFixtures = records(registry.sharedFixtures, "registry.sharedFixtures")
     const fixturePaths = new Set(sharedFixtures.map(f => str(f.path)))
     fail(sharedFixtures.length === 0, "registry-v0.json: missing sharedFixtures")
     for (const f of sharedFixtures) yield* pin(join(root, str(f.path)), str(f.sha256), `registry.sharedFixtures[${str(f.path)}]`)
@@ -111,7 +121,7 @@ export function checkOntologyVerification(
     const toolLockRel = str(toolLock.path)
     yield* pin(join(root, toolLockRel), str(toolLock.sha256), "registry.toolLock")
 
-    const bundlesRaw = recs(registry.bundles)
+    const bundlesRaw = records(registry.bundles, "registry.bundles")
     fail(bundlesRaw.length === 0, "registry-v0.json: no bundles declared")
     const reports: BundleReport[] = []
     let totalObligations = 0
@@ -152,19 +162,22 @@ export function checkOntologyVerification(
 
       const lifecycle = str(pack.lifecycle)
       fail(!lifecycle || str(bundle.lifecycle) !== lifecycle, `${packId}: registry lifecycle disagrees with pack.json`)
-      const sourcesArr = recs(payload.sources)
+      const sourcesArr = records(payload.sources, `${packId}.sources`)
       const sourcesById = new Map(sourcesArr.map(s => [str(s.sourceId), s]))
       const unauthenticatedRemoteSources: string[] = []
       for (const s of sourcesArr) {
         let hasLocal = false
-        for (const f of recs(s.files)) {
+        for (const f of records(s.files === undefined ? [] : s.files, `${packId}.source[${str(s.sourceId)}].files`)) {
           const p = str(f.path)
           if (!isRemote(p)) { hasLocal = true; yield* pin(join(root, p), str(f.sha256), `${packId}.source[${str(s.sourceId)}].${p}`) }
         }
         if (str(s.importMode) === "map_only" && !hasLocal) unauthenticatedRemoteSources.push(str(s.sourceId))
       }
 
-      const [termsArr, shapesArr, idArr, mappingsArr] = [recs(payload.terms), recs(payload.shapes), recs(contract.identityMappings), recs(payload.mappings)]
+      const termsArr = records(payload.terms, `${packId}.terms`)
+      const shapesArr = records(payload.shapes, `${packId}.shapes`)
+      const idArr = records(contract.identityMappings, `${packId}.identityMappings`)
+      const mappingsArr = records(payload.mappings, `${packId}.mappings`)
       const [terms, shapes, identity] = [new Map(termsArr.map(t => [str(t.termId), t])), new Map(shapesArr.map(s => [str(s.termId), s])), new Map(idArr.map(i => [str(i.termId), i]))]
       fail(
         termsArr.length !== terms.size || shapesArr.length !== shapes.size || idArr.length !== identity.size || identity.size !== terms.size || identity.size !== shapes.size ||
@@ -196,7 +209,7 @@ export function checkOntologyVerification(
       }
       if (packId === "norn.ontology-pack.company-commerce") {
         for (const [termId, iri] of REQUIRED_COMMERCE) fail(!terms.has(termId) || !shapes.has(termId) || !mappingsArr.some(m => m.termId === termId && m.externalIri === iri), `${packId}: missing required mapping ${termId} -> ${iri}`)
-        const li = recs(shapes.get("norn.commerce.order")?.fields).find(f => f.fieldId === "lineItems")
+        const li = records(shapes.get("norn.commerce.order")?.fields, `${packId}.order.fields`).find(f => f.fieldId === "lineItems")
         fail(!li || li.valueType !== "term_ref" || li.minCount !== 1 || li.maxCount !== 100 || li.targetTermId !== "norn.commerce.order-item", `${packId}: Order.lineItems must require 1..=100 OrderItem term_ref values`)
         for (const name of ["shopify-categories.toy-1.json", "shopify-attributes.toy-1.json"]) {
           const abs = join(dir, name)
@@ -208,7 +221,7 @@ export function checkOntologyVerification(
       const vocabList = strings(obligationsDoc.statusVocabulary, `${packId}.statusVocabulary`)
       fail(vocabList.length === 0, `${packId}: empty statusVocabulary`)
       for (const s of vocabList) fail(!ALLOWED_STATUSES.has(s), `${packId}: unsupported statusVocabulary entry ${s}`)
-      const [vocab, obligations] = [new Set(vocabList), recs(obligationsDoc.obligations)]
+      const [vocab, obligations] = [new Set(vocabList), records(obligationsDoc.obligations, `${packId}.obligations`)]
       fail(obligations.length === 0, `${packId}: proof-obligations.json has no obligations`)
       totalObligations += obligations.length
 

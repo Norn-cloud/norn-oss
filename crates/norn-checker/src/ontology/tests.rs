@@ -3,7 +3,7 @@ use super::{
     validate_ontology_pack, validate_ontology_registry,
 };
 use crate::{EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, JsonValue};
+use norn_ir::{ArtifactEnvelope, JsonValue, ScopeRef};
 use serde_json::{Value, json};
 
 const COMMERCE: &str =
@@ -426,5 +426,247 @@ fn global_changes_recheck_narrower_ontology_registries() -> TestResult {
     assert!(check(&document).iter().any(|d| d.code == REGISTRY));
     document.scope.workspace_id = Some("w2".into());
     assert_eq!(check(&document), []);
+    Ok(())
+}
+
+fn scoped_pack(
+    doc: &Value,
+    id: &str,
+    org: Option<&str>,
+    workspace: Option<&str>,
+    business_unit: Option<&str>,
+) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
+    let mut raw = doc.clone();
+    raw["artifactId"] = json!(id);
+    raw["payload"]["packId"] = json!(id);
+    let mut envelope: ArtifactEnvelope = serde_json::from_value(raw)?;
+    envelope.scope = ScopeRef {
+        org_id: org.map(str::to_owned),
+        workspace_id: workspace.map(str::to_owned),
+        business_unit_id: business_unit.map(str::to_owned),
+        ..ScopeRef::default()
+    };
+    Ok(envelope)
+}
+
+#[test]
+fn lowercase_schema_identifiers_reject_uppercase_without_restricting_mappings() -> TestResult {
+    let [commerce, units] = fixtures()?;
+    let mut mixed_mapping = units.get("payload").ok_or("unit payload")?.clone();
+    *mixed_mapping
+        .pointer_mut("/mappings/0/mappingId")
+        .ok_or("mapping id")? = json!("map.Units.Local-Identity");
+    validate_ontology_pack(&serde_json::from_value(mixed_mapping)?)
+        .map_err(|why| format!("{why:?}"))?;
+
+    let mut bad_source = units.get("payload").ok_or("unit payload")?.clone();
+    *bad_source
+        .pointer_mut("/sources/0/sourceId")
+        .ok_or("source id")? = json!("source.Schema");
+    for mapping in bad_source
+        .pointer_mut("/mappings")
+        .and_then(Value::as_array_mut)
+        .ok_or("unit mappings")?
+    {
+        if mapping.get("sourceId").and_then(Value::as_str) == Some("source.qudt") {
+            *mapping.get_mut("sourceId").ok_or("mapping source")? = json!("source.Schema");
+        }
+    }
+    let source_err = validate_ontology_pack(&serde_json::from_value(bad_source)?)
+        .err()
+        .ok_or("uppercase sourceId accepted")?;
+    assert!(
+        source_err
+            .iter()
+            .any(|d| d.code == PACK && d.path.as_deref() == Some("payload.sources[0]")),
+        "{source_err:?}"
+    );
+
+    let mut bad_term = commerce.get("payload").ok_or("commerce payload")?.clone();
+    bad_term
+        .get_mut("terms")
+        .and_then(Value::as_array_mut)
+        .ok_or("commerce terms")?
+        .push(json!({"termId":"norn.Example.party","termKind":"predicate","label":"party","definition":"party predicate","status":"active","semanticAuthority":"semantic_only"}));
+    let term_err = validate_ontology_pack(&serde_json::from_value(bad_term.clone())?)
+        .err()
+        .ok_or("uppercase termId accepted")?;
+    assert!(
+        term_err
+            .iter()
+            .any(|d| d.code == PACK && d.path.as_deref() == Some("payload.terms")),
+        "{term_err:?}"
+    );
+    let terms = bad_term
+        .get_mut("terms")
+        .and_then(Value::as_array_mut)
+        .ok_or("commerce terms")?;
+    terms.last_mut().ok_or("added term")?["termId"] = json!("norn.example.party");
+    validate_ontology_pack(&serde_json::from_value(bad_term)?).map_err(|why| format!("{why:?}"))?;
+
+    for (path, bad, expected_path) in [
+        (
+            "/shapes/5/fields/8/targetTermId",
+            "norn.Example.party",
+            "payload.shapes",
+        ),
+        (
+            "/sources/1/importer/name",
+            "norn.Ontology.Builder",
+            "payload.sources[1]",
+        ),
+        ("/sources/1/importer/name", "builder", "payload.sources[1]"),
+    ] {
+        let mut payload = commerce.get("payload").ok_or("commerce payload")?.clone();
+        *payload.pointer_mut(path).ok_or("fixture field")? = json!(bad);
+        let err = validate_ontology_pack(&serde_json::from_value(payload)?)
+            .err()
+            .ok_or_else(|| format!("uppercase {path} accepted"))?;
+        assert!(
+            err.iter()
+                .any(|d| d.code == PACK && d.path.as_deref() == Some(expected_path)),
+            "{path}: {err:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() -> TestResult {
+    use std::slice::from_ref;
+    let [commerce, units] = fixtures()?;
+    let w1 = scoped_pack(&units, "norn.ontology-pack.w1", None, Some("w1"), None)?;
+    let w2 = scoped_pack(&units, "norn.ontology-pack.w2", None, Some("w2"), None)?;
+    let b1 = scoped_pack(&units, "norn.ontology-pack.b1", None, None, Some("b1"))?;
+    let o1_w1 = scoped_pack(
+        &units,
+        "norn.ontology-pack.o1-w1",
+        Some("o1"),
+        Some("w1"),
+        None,
+    )?;
+    let o1_b1 = scoped_pack(
+        &units,
+        "norn.ontology-pack.o1-b1",
+        Some("o1"),
+        None,
+        Some("b1"),
+    )?;
+    let shared_w1 = scoped_pack(&units, "norn.ontology-pack.shared", None, Some("w1"), None)?;
+    let shared_b1 = scoped_pack(
+        &commerce,
+        "norn.ontology-pack.shared",
+        None,
+        None,
+        Some("b1"),
+    )?;
+
+    let check = |artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope], path: &str| {
+        let findings = super::check_set(artifacts, base);
+        assert!(
+            findings
+                .iter()
+                .any(|d| d.code == REGISTRY && d.path.as_deref() == Some(path)),
+            "{findings:?}"
+        );
+    };
+    check(from_ref(&b1), from_ref(&w1), "payload.terms");
+    check(from_ref(&w1), from_ref(&b1), "payload.terms");
+    check(&[w1.clone(), b1.clone()], &[], "payload.terms");
+    check(&[b1.clone(), w1.clone()], &[], "payload.terms");
+    check(from_ref(&o1_b1), from_ref(&o1_w1), "payload.terms");
+    check(&[o1_w1, o1_b1], &[], "payload.terms");
+    check(from_ref(&shared_b1), from_ref(&shared_w1), "payload.packId");
+    check(from_ref(&shared_w1), from_ref(&shared_b1), "payload.packId");
+    check(&[shared_w1, shared_b1], &[], "payload.packId");
+
+    let mut self_contained = commerce;
+    *self_contained
+        .pointer_mut("/payload/shapes/5/fields/8/targetTermId")
+        .ok_or("measurement unit")? = json!("norn.company.party");
+    let site =
+        |work, unit| scoped_pack(&self_contained, "norn.ontology-pack.site", None, work, unit);
+    let global = site(None, None)?;
+    let installed = [w1.clone(), b1];
+    check(from_ref(&global), &installed, "payload.terms");
+    let separate = [site(Some("w1"), Some("b2"))?, site(Some("w2"), Some("b1"))?];
+    assert_eq!(super::check_set(&separate, &installed), []);
+
+    let ctx = EntityArtifactSetContext {
+        base: from_ref(&w1),
+        registry: &std::collections::BTreeSet::new(),
+        tenant: None,
+    };
+    assert!(
+        check_artifact_set(from_ref(&b1), &ctx)
+            .iter()
+            .any(|d| d.code == REGISTRY)
+    );
+    assert!(check_artifact_set(from_ref(&w2), &ctx).is_empty());
+    Ok(())
+}
+
+#[test]
+fn disjoint_scopes_and_visible_references_are_preserved_under_overlap_checks() -> TestResult {
+    use std::slice::from_ref;
+    let [commerce, units] = fixtures()?;
+    let w1 = scoped_pack(&units, "norn.ontology-pack.w1", None, Some("w1"), None)?;
+    let w2 = scoped_pack(&units, "norn.ontology-pack.w2", None, Some("w2"), None)?;
+    let b1 = scoped_pack(&units, "norn.ontology-pack.b1", None, None, Some("b1"))?;
+    let w1_b1 = scoped_pack(
+        &units,
+        "norn.ontology-pack.w1-b1",
+        None,
+        Some("w1"),
+        Some("b1"),
+    )?;
+    let w1_b2 = scoped_pack(
+        &units,
+        "norn.ontology-pack.w1-b2",
+        None,
+        Some("w1"),
+        Some("b2"),
+    )?;
+    let o1_w1 = scoped_pack(
+        &units,
+        "norn.ontology-pack.o1-w1",
+        Some("o1"),
+        Some("w1"),
+        None,
+    )?;
+    let o2_b1 = scoped_pack(
+        &units,
+        "norn.ontology-pack.o2-b1",
+        Some("o2"),
+        None,
+        Some("b1"),
+    )?;
+    let c_w1 = scoped_pack(&commerce, "norn.ontology-pack.c-w1", None, Some("w1"), None)?;
+    let c_w1_b1 = scoped_pack(
+        &commerce,
+        "norn.ontology-pack.c-w1-b1",
+        None,
+        Some("w1"),
+        Some("b1"),
+    )?;
+
+    assert_eq!(super::check_set(from_ref(&w2), from_ref(&w1)), []);
+    assert_eq!(super::check_set(from_ref(&w1), from_ref(&w2)), []);
+    assert_eq!(super::check_set(&[w1.clone(), w2.clone()], &[]), []);
+    assert_eq!(super::check_set(&[w1_b1, w1_b2], &[]), []);
+    assert_eq!(super::check_set(&[o1_w1, o2_b1], &[]), []);
+    assert_eq!(super::check_set(from_ref(&c_w1_b1), from_ref(&b1)), []);
+    assert_eq!(super::check_set(from_ref(&c_w1), &[w1, w2]), []);
+
+    for findings in [
+        super::check_set(from_ref(&c_w1), from_ref(&b1)),
+        super::check_set(&[b1, c_w1], &[]),
+    ] {
+        assert!(findings.iter().any(|d| {
+            d.code == REGISTRY
+                && d.path.as_deref() == Some("payload.shapes.fields.targetTermId")
+                && d.artifact_id.as_deref() == Some("norn.ontology-pack.c-w1")
+        }));
+    }
     Ok(())
 }
