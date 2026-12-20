@@ -175,6 +175,9 @@ fn resolve_pair<'a>(
     let (primary, peer) = if first.object_type.0 == name && second.object_type.0 == target {
         (first, second)
     } else if second.object_type.0 == name && first.object_type.0 == target {
+        if second.mode == BindingMode::Pin {
+            return Err("link source must be bound before the target".to_owned());
+        }
         (second, first)
     } else {
         return Err("linked action must bind primary and target types".to_owned());
@@ -322,23 +325,24 @@ mod tests {
     }
 
     fn linked_entity(stored_links: Value, typed_links: Value) -> Value {
-        json!({
+        let mut entity = json!({
             "entityVersion": "2.0",
             "objectType": {
                 "name": "demo.Record",
                 "properties": [{"id": "code", "type": {"kind": "text"}}],
-                "links": stored_links,
             },
             "extensions": {
                 "norn.v2/1.0.0": {
                     "object": {
                         "name": "demo.Record",
                         "properties": {"code": {"type": {"kind": "text", "maxBytes": 64}}},
-                        "links": typed_links,
                     }
                 }
             }
-        })
+        });
+        entity["objectType"]["links"] = stored_links;
+        entity["extensions"]["norn.v2/1.0.0"]["object"]["links"] = typed_links;
+        entity
     }
 
     fn binding(name: &str, object_type: &str, mode: BindingMode) -> ResourceBinding {
@@ -459,7 +463,6 @@ mod tests {
         let req = json!({"from": "many", "to": "one", "required": true});
         let opt = json!({"from": "many", "to": "one"});
         let card = |from: &str, to: &str, required: bool| json!({"from": from, "to": to, "required": required});
-        let stored_ok = json!([{"id": "group", "target": "demo.Group", "cardinality": req}]);
         let typed_ok = json!({"group": {"target": "demo.Group", "cardinality": req}});
 
         for bad in [
@@ -506,12 +509,24 @@ mod tests {
             ),
             linked_entity(
                 json!([{"id": "group", "target": "demo.Group", "cardinality": req, "properties": []}]),
-                typed_ok.clone(),
+                typed_ok,
             ),
             linked_entity(
                 json!([{"id": "code", "target": "demo.Group", "cardinality": req}]),
                 json!({"code": {"target": "demo.Group", "cardinality": req}}),
             ),
+        ] {
+            assert!(inspect(&subject("demo.Record", &bad, vec![])).is_err());
+        }
+    }
+
+    #[test]
+    fn inspect_refuses_conflicting_typed_and_ancestor_links() {
+        let req = json!({"from": "many", "to": "one", "required": true});
+        let opt = json!({"from": "many", "to": "one"});
+        let stored_ok = json!([{"id": "group", "target": "demo.Group", "cardinality": req}]);
+        let typed_ok = json!({"group": {"target": "demo.Group", "cardinality": req}});
+        for bad in [
             linked_entity(stored_ok.clone(), json!({})),
             linked_entity(stored_ok.clone(), Value::Null),
             linked_entity(
@@ -552,7 +567,8 @@ mod tests {
     }
 
     #[test]
-    fn bindings_accepts_constructor_and_edit_in_either_binding_order() -> Result<()> {
+    fn constructors_accept_either_binding_order_but_edits_need_the_link_source_first() -> Result<()>
+    {
         let link = Link {
             name: "group",
             target: "demo.Group",
@@ -600,31 +616,32 @@ mod tests {
         );
 
         let edit = valid_edit_action();
-        for pair in [[pin.clone(), peer.clone()], [peer, pin]] {
-            let (writer, linked_peer, slice) = bindings("demo.Record", link, &edit, &pair)?;
-            assert_eq!(writer.name, "rec");
-            assert_eq!(linked_peer.name, "grp");
-            assert_eq!(
-                slice,
-                vec![
-                    SliceDeclaration {
-                        name: "rec".to_owned(),
-                        object_type: ObjectTypeName("demo.Record".to_owned()),
-                        key: SliceKey::TriggerObject,
-                        optional: false,
+        let mut pair = [pin, peer];
+        let (writer, linked_peer, slice) = bindings("demo.Record", link, &edit, &pair)?;
+        assert_eq!(writer.name, "rec");
+        assert_eq!(linked_peer.name, "grp");
+        assert_eq!(
+            slice,
+            vec![
+                SliceDeclaration {
+                    name: "rec".to_owned(),
+                    object_type: ObjectTypeName("demo.Record".to_owned()),
+                    key: SliceKey::TriggerObject,
+                    optional: false,
+                },
+                SliceDeclaration {
+                    name: "grp".to_owned(),
+                    object_type: ObjectTypeName("demo.Group".to_owned()),
+                    key: SliceKey::Link {
+                        from: "rec".to_owned(),
+                        link: "group".to_owned(),
                     },
-                    SliceDeclaration {
-                        name: "grp".to_owned(),
-                        object_type: ObjectTypeName("demo.Group".to_owned()),
-                        key: SliceKey::Link {
-                            from: "rec".to_owned(),
-                            link: "group".to_owned(),
-                        },
-                        optional: false,
-                    },
-                ]
-            );
-        }
+                    optional: false,
+                },
+            ]
+        );
+        pair.reverse();
+        assert!(bindings("demo.Record", link, &edit, &pair).is_err());
         Ok(())
     }
 

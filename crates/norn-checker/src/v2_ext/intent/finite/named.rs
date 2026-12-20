@@ -139,7 +139,7 @@ fn runtime_value(property: &EffectiveProperty, cell: &Cell) -> Option<RuntimeVal
         | Cell::Duration(_)
         | Cell::List(_)
         | Cell::Record(_)
-        | Cell::Json(_) => cell,
+        | Cell::Json(_) => (!property.nullable).then_some(cell)?,
     };
     match base {
         PropertyType::Boolean {} => {
@@ -732,14 +732,12 @@ mod tests {
             .ok_or_else(|| "missing effective object type".into())
     }
 
-    pub(super) fn run_enrich(
-        name: &str,
-        body: &Value,
-        ancestors: Vec<&Value>,
-        effective: &EffectiveObjectType,
-        mut fields: Shape,
-    ) -> Shape {
-        let subject = Subject {
+    pub(super) fn subject<'a>(
+        name: &'a str,
+        body: &'a Value,
+        ancestors: Vec<&'a Value>,
+    ) -> Subject<'a> {
+        Subject {
             name,
             artifact: "demo.artifact",
             payload: body,
@@ -750,8 +748,17 @@ mod tests {
             writers: BTreeMap::new(),
             reads: BTreeSet::new(),
             boundaries: BTreeSet::new(),
-        };
-        enrich(&subject, effective, &mut fields);
+        }
+    }
+
+    pub(super) fn run_enrich(
+        name: &str,
+        body: &Value,
+        ancestors: Vec<&Value>,
+        effective: &EffectiveObjectType,
+        mut fields: Shape,
+    ) -> Shape {
+        enrich(&subject(name, body, ancestors), effective, &mut fields);
         fields
     }
 

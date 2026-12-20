@@ -416,6 +416,7 @@ fn declared_fields(
         return Err("missing or inconsistent row fields".to_owned());
     }
     let mut seen = BTreeSet::new();
+    let mut annotated = Vec::new();
     for field in stored {
         let key = field
             .get("id")
@@ -433,17 +434,16 @@ fn declared_fields(
             continue;
         }
         if plain.is_err()
-            || !shape.get(key).is_some_and(|ty| {
-                matches_stored(field, ty, project)
-                    || (!project && annotations::money_matches(field, ty, &shape))
-            })
+            || !shape
+                .get(key)
+                .is_some_and(|ty| matches_stored(field, ty, project))
         {
             if project {
                 shape.remove(key);
                 continue;
             }
             plain?;
-            return Err(format!("{key} needs a matching plain Core and stored type"));
+            annotated.push((key, field));
         }
     }
     if project || !subject.ancestors.is_empty() {
@@ -451,6 +451,14 @@ fn declared_fields(
     }
     if let Some(effective) = effective {
         named::enrich(subject, effective, &mut shape);
+    }
+    for (key, field) in annotated {
+        if !shape
+            .get(key)
+            .is_some_and(|ty| annotations::money_matches(field, ty, &shape))
+        {
+            return Err(format!("{key} needs a matching plain Core and stored type"));
+        }
     }
     if !project && shape.len() != fields.len() {
         return Err("row proofs need matching storage for every field".to_owned());

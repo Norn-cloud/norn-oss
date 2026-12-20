@@ -6,7 +6,8 @@ use norn_ir::v2::ty::{CoreType, IntRange};
 use serde_json::{Value, json};
 
 use super::super::ancestry_tests::entity;
-use super::tests::{TestResult, decimal_ty, foundation_catalog, resolve, run_enrich};
+use super::super::{EXT, at, declared_fields};
+use super::tests::{TestResult, decimal_ty, foundation_catalog, resolve, run_enrich, subject};
 use super::{Row, Shape, accepts};
 
 fn dec(mantissa: i128, scale: u8) -> TestResult<Dec> {
@@ -106,6 +107,55 @@ fn accepts_valid_named_rows_and_ignores_plain_fields() -> TestResult {
     );
     let plain_effective = resolve(&[&plain_only], &[], &[])?;
     assert!(accepts(&plain_effective, &Row::new()));
+    Ok(())
+}
+
+#[test]
+fn price_source_uses_the_resolved_required_currency_in_either_storage_order() -> TestResult {
+    let price = decimal_ty(2, "0.01", "100.00", None);
+    let mut stored = [
+        json!({
+            "id": "amount",
+            "type": { "kind": "decimal", "scale": 2, "additivity": { "kind": "non_additive" },
+                "currencySource": { "property": "currency" } },
+            "constraints": { "min": "0.01", "max": "100.00" }
+        }),
+        ref_field("currency", "core.code", None),
+    ];
+    for _ in 0..2 {
+        for ty in [CoreType::Currency, CoreType::Text { max_bytes: 3 }] {
+            let body = entity(
+                "demo.Amount",
+                None,
+                json!(stored),
+                Some(json!({
+                    "currency": { "named": "core.code", "type": ty },
+                    "amount": { "type": price }
+                })),
+            );
+            let effective = resolve(&[&body], &foundation_catalog(), &[])?;
+            let info = subject("demo.Amount", &body, vec![]);
+            let shape = declared_fields(
+                &info,
+                at(at(&body, EXT), "/object"),
+                at(&body, "/objectType"),
+                false,
+                Some(&effective),
+            );
+            if ty == CoreType::Currency {
+                assert_eq!(
+                    shape?,
+                    Shape::from([
+                        ("currency".to_owned(), ty),
+                        ("amount".to_owned(), price.clone())
+                    ])
+                );
+            } else {
+                assert!(shape.is_err());
+            }
+        }
+        stored.reverse();
+    }
     Ok(())
 }
 
@@ -228,6 +278,7 @@ fn fails_closed_on_missing_duplicate_and_mismatched_cells() -> TestResult {
         ("day", text("2026-01-01")),
         ("code", Cell::Date(date(2026, 1, 1)?)),
         ("code", some(text("ok"))),
+        ("unit", text("g")),
         ("unit", some(Cell::None)),
         ("unit", some(some(text("g")))),
         ("code", Cell::Instant(0)),
