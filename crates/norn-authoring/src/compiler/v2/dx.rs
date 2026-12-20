@@ -70,7 +70,7 @@ pub(super) struct LocalNames {
     pub(super) references: super::dx_intent::References,
     objects: BTreeSet<String>,
     pub(super) domains: BTreeMap<String, DomainDecl>,
-    object_bindings: BTreeMap<String, ObjectTypeName>,
+    pub(super) object_bindings: BTreeMap<String, ObjectTypeName>,
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
     pub(super) actions: BTreeMap<String, String>,
     pub(super) failed_actions: BTreeSet<String>,

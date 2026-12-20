@@ -200,8 +200,10 @@ impl Graph<'_> {
                     "links":{"goal":goal}, "law":law, "on":subject.name,
                     "status":assessments.get(subject.name).map_or("unknown",|a|a.law_status(law))
                 });
-                if let Some(origin) = subject.inherited.get(law) {
-                    constraint["inheritedFrom"] = json!(origin.artifact_id);
+                if let Some(origin) = subject.inherited.get(law)
+                    && let Some(fields) = constraint.as_object_mut()
+                {
+                    fields.insert("inheritedFrom".to_owned(), json!(origin.artifact_id));
                 }
                 constraint
             }

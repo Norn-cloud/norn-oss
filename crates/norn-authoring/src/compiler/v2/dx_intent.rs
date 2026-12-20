@@ -113,14 +113,13 @@ fn constraint_law(
     if scope.deref(node).kind() == Kind::ObjectLiteralExpression {
         let keys = ["on", "inherited"];
         let spec = scope.record(node, &keys, &keys)?;
-        let target = Scope::unwrap(spec.require("on")?);
-        if target.kind() != Kind::Identifier {
-            return Err(error(
-                target,
-                "bind the inherited law to a declared Norn.object",
-            ));
-        }
-        let object = super::dx::object_ref(scope, registry, target)?;
+        let object = reference(
+            scope,
+            spec.require("on")?,
+            &registry.locals.object_bindings,
+            "Norn.object",
+        )?
+        .clone();
         let id = scope.string(spec.require("inherited")?)?;
         Ok((id.to_owned(), Some(object)))
     } else {
