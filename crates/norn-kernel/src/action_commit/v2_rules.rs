@@ -456,8 +456,19 @@ impl V2Policy {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ActionExt {
     pub(super) action: ActionDecl,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_refusals")]
     pub(super) refusals: Vec<RefusalDecl>,
+}
+
+fn unique_refusals<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<RefusalDecl>, D::Error> {
+    let items = Vec::<RefusalDecl>::deserialize(input)?;
+    let mut codes = BTreeSet::new();
+    if items.iter().any(|decl| !codes.insert(&decl.code)) {
+        return Err(serde::de::Error::custom("duplicate action refusal code"));
+    }
+    Ok(items)
 }
 
 #[derive(Deserialize)]
@@ -502,9 +513,17 @@ pub(super) struct GuardDecl {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RefusalDecl {
     pub(super) code: String,
     pub(super) category: RefusalCategory,
+    #[serde(
+        default,
+        deserialize_with = "norn_ir::v2::refusal::deserialize_optional_refusal_message"
+    )]
+    pub(super) message: Option<String>,
+    #[serde(default, rename = "payload")]
+    _payload: BTreeMap<String, CoreType>,
 }
 
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;

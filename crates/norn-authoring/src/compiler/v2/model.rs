@@ -104,6 +104,8 @@ pub(super) struct InheritedMembers {
 #[serde(rename_all = "camelCase")]
 pub struct ObjectDecl {
     pub name: ObjectTypeName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<norn_ir::v2::presentation::Presentation>,
     pub implements: Vec<InterfaceName>,
     #[serde(skip_serializing_if = "ConsumptionMode::is_unrestricted")]
     pub consumption: ConsumptionMode,
@@ -169,6 +171,8 @@ pub struct OwnedRowsWriteDecl {
 pub struct RefusalDecl {
     pub code: String,
     pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub payload: BTreeMap<String, CoreType>,
 }

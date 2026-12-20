@@ -38,6 +38,15 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
             ),
         );
     }
+    if let Some(display) = &view.presentation
+        && let Err(error) = display.validate(
+            view.select
+                .iter()
+                .map(|column| (column.name.as_str(), &column.ty)),
+        )
+    {
+        site.push(codes::CORE_ADMIT, &format!("{pointer}/presentation"), error);
+    }
     let mut names = BTreeSet::new();
     for (col_index, column) in view.select.iter().enumerate() {
         if !names.insert(&column.name) {

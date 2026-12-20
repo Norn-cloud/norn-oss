@@ -2,9 +2,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::core::RulePayloadV3;
-use super::ty::CoreType;
+use super::ty::{CoreType, QuantityTy, widest_decimal};
 use crate::entity_v2::link::LinkId;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
+use crate::{Rounding, UnitRef};
 
 #[doc = " A canonical Tier-2 view over one object type."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -12,6 +13,8 @@ use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 pub struct ViewIrV2 {
     #[doc = " `namespace.view_name`."]
     pub view_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<super::presentation::Presentation>,
     #[doc = " The object type whose rows the view reads."]
     pub from: ObjectTypeName,
     #[doc = " Every declared link chain a column or the filter reads through."]
@@ -65,6 +68,22 @@ pub struct ViewColumn {
     pub name: String,
     pub ty: CoreType,
     pub value: ViewValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_source: Option<crate::metric::DimensionPath>,
+}
+
+impl ViewColumn {
+    #[must_use]
+    pub fn stored_path(&self) -> Option<&ViewPath> {
+        match &self.value {
+            ViewValue::Field { path } => Some(path),
+            ViewValue::Aggregate {
+                fun: AggFn::Avg | AggFn::Sum | AggFn::Max | AggFn::Min,
+                path: Some(path),
+            } if path.hops.is_empty() => Some(path),
+            ViewValue::Computed { .. } | ViewValue::Aggregate { .. } => None,
+        }
+    }
 }
 
 #[doc = " What an output column holds, tagged by `kind`."]
@@ -96,6 +115,7 @@ pub enum ViewValue {
 pub enum AggFn {
     Count,
     Sum,
+    Avg,
     Min,
     Max,
 }
@@ -114,6 +134,29 @@ pub struct OrderSpec {
 pub enum SortDirection {
     Asc,
     Desc,
+}
+
+pub const AVG_MIN_SCALE: u8 = 6;
+
+#[must_use]
+pub fn average_type(source_scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
+    let scale = source_scale.max(AVG_MIN_SCALE);
+    let mut amount = widest_decimal(scale);
+    if amount.scale != scale {
+        return None;
+    }
+    amount.rounding = Some(Rounding::HalfEven);
+    let result = if let Some(unit) = unit {
+        CoreType::Quantity(Box::new(QuantityTy {
+            amount,
+            unit: unit.clone(),
+        }))
+    } else {
+        CoreType::Decimal(Box::new(amount))
+    };
+    Some(CoreType::Option {
+        inner: Box::new(result),
+    })
 }
 
 #[must_use]
@@ -142,6 +185,20 @@ pub fn is_view_scalar(ty: &CoreType) -> bool {
 }
 
 impl ViewIrV2 {
+    #[must_use]
+    pub fn uses_measure_sources(&self) -> bool {
+        self.presentation.is_some()
+            || self.select.iter().any(|column| {
+                matches!(
+                    column.value,
+                    ViewValue::Aggregate {
+                        fun: AggFn::Avg,
+                        ..
+                    }
+                )
+            })
+    }
+
     #[must_use]
     pub fn rules(&self) -> Vec<(String, &RulePayloadV3)> {
         let filter = self.filter.iter().map(|rule| ("/filter".to_owned(), rule));

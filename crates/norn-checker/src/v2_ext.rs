@@ -11,6 +11,7 @@ mod fuel;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 mod obligations;
+mod presentation;
 pub(crate) use obligations::laws;
 mod view;
 
@@ -134,6 +135,17 @@ pub(crate) fn check_scoped(
     let world = World::from_declared(&declared);
     let mut out = Vec::new();
     let mut named: BTreeSet<&str> = BTreeSet::new();
+    let mut refusal_owners = BTreeMap::new();
+    for (artifact, payload) in declared.iter().take(candidate_start) {
+        for item in array(at(payload, "/extensions/norn.v2~11.0.0/refusals")) {
+            if let Some(code) = item.get("code").and_then(Value::as_str) {
+                refusal_owners.insert(
+                    (crate::entity_scopes::scope_key(&artifact.scope), code),
+                    item,
+                );
+            }
+        }
+    }
     for (artifact, payload) in declared.get(candidate_start..).unwrap_or(&[]) {
         if !is_v2_candidate(artifact, payload) {
             continue;
@@ -144,6 +156,7 @@ pub(crate) fn check_scoped(
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        presentation::check(&mut site, ext);
         if ext.pointer("/object/invariants").is_some() {
             site.push(
                 codes::CORE_ADMIT,
@@ -154,6 +167,7 @@ pub(crate) fn check_scoped(
         for (suffix, msg) in law_flow::bad_timezones(ext) {
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
+        check_refusals(&mut site, ext, artifact, &mut refusal_owners);
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action, None);
         }
@@ -1238,4 +1252,116 @@ fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
         }
     });
     out
+}
+
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "visibility",
+    "permission",
+    "precondition",
+    "conflict",
+    "invalid",
+    "limit",
+    "internal",
+];
+const REFUSAL_FIELDS: [&str; 4] = ["code", "category", "message", "payload"];
+
+fn check_refusals<'a>(
+    site: &mut Site<'_>,
+    ext: &'a Value,
+    artifact: &ArtifactEnvelope,
+    owners: &mut BTreeMap<(crate::entity_scopes::ScopeKey, &'a str), &'a Value>,
+) {
+    let Some(raw) = ext.get("refusals") else {
+        return;
+    };
+    let Some(items) = raw.as_array() else {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{SLOT}/refusals"),
+            "refusals must be an array of refusal declarations".to_owned(),
+        );
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let base = format!("{SLOT}/refusals/{index}");
+        let Some(object) = item.as_object() else {
+            site.push(
+                codes::CORE_ADMIT,
+                &base,
+                "each refusal declaration must be an object".to_owned(),
+            );
+            continue;
+        };
+        for key in object.keys() {
+            if !REFUSAL_FIELDS.contains(&key.as_str()) {
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{base}/{escaped}"),
+                    format!("unknown refusal declaration member {key:?}"),
+                );
+            }
+        }
+        match object.get("code").and_then(Value::as_str) {
+            Some(code) if !code.trim().is_empty() && code.trim() == code => {
+                let key = (crate::entity_scopes::scope_key(&artifact.scope), code);
+                if owners.insert(key, item).is_some_and(|prior| prior != item) {
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &base,
+                        format!("conflicting refusal declarations for {code}"),
+                    );
+                }
+                if !seen.insert(code) {
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &format!("{base}/code"),
+                        format!("duplicate refusal declaration {code:?}"),
+                    );
+                }
+            }
+            Some(_) | None => site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/code"),
+                "refusal code must be a non-empty string without outer whitespace".to_owned(),
+            ),
+        }
+        match object.get("category").and_then(Value::as_str) {
+            Some(category) if REFUSAL_CATEGORIES.contains(&category) => {}
+            Some(_) | None => site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/category"),
+                "refusal category must be a valid norn/refusal@2 category".to_owned(),
+            ),
+        }
+        if let Some(raw_message) = object.get("message") {
+            let pointer = format!("{base}/message");
+            match raw_message.as_str() {
+                Some(text) => {
+                    if let Err(error) = norn_ir::v2::refusal::check_refusal_message(text) {
+                        site.push(codes::CORE_ADMIT, &pointer, error.to_string());
+                    }
+                }
+                None => site.push(
+                    codes::CORE_ADMIT,
+                    &pointer,
+                    "refusal message must be a plain text string".to_owned(),
+                ),
+            }
+        }
+        if let Some(raw_payload) = object.get("payload")
+            && (!raw_payload.is_object()
+                || serde_json::from_value::<BTreeMap<String, norn_ir::v2::ty::CoreType>>(
+                    raw_payload.clone(),
+                )
+                .is_err())
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/payload"),
+                "refusal payload must be an object of valid CoreType fields".to_owned(),
+            );
+        }
+    }
 }

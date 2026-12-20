@@ -26,6 +26,7 @@ export function checkProtocols() {
     ["approval", "stale_approval", "invariant", 0],
     ["visibility", "visibility_paths", "ok", 4],
     ["visibility", "leaked_count", "invariant", 0],
+    ["visibility", "unmasked_secret", "invariant", 0],
     ["visibility", "lost_marking", "invariant", 0],
     ["timers", "timer_paths", "ok", 5],
     ["timers", "cancelled_fire", "step_property", 0],

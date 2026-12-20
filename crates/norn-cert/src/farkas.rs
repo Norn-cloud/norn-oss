@@ -1,5 +1,5 @@
-use crate::cert_core::{self, Evidence};
-use crate::{CertError, LinearInequality, count};
+use crate::cert_core;
+use crate::{CertError, LinearInequality};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Multiplier {
@@ -105,13 +105,11 @@ pub(crate) fn check(
             lcm(acc, multiplier.denominator)
         }
     })?;
-    let mut columns = vec![0_i128; variables];
-    let mut constant = 0_i128;
-    for (multiplier, inequality) in parsed.iter().zip(inequalities) {
-        if multiplier.numerator == 0 {
-            continue;
-        }
-        let scaled = if multiplier.denominator == 1 {
+    let mut scaled = Vec::with_capacity(parsed.len());
+    for multiplier in &parsed {
+        let value = if multiplier.numerator == 0 {
+            0_i128
+        } else if multiplier.denominator == 1 {
             common
                 .checked_mul(multiplier.numerator)
                 .ok_or(CertError::ArithmeticOverflow)?
@@ -121,36 +119,51 @@ pub(crate) fn check(
                 .and_then(|factor| factor.checked_mul(multiplier.numerator))
                 .ok_or(CertError::ArithmeticOverflow)?
         };
-        for (column, &coefficient) in columns.iter_mut().zip(&inequality.coefficients) {
-            if coefficient != 0 {
-                *column = multiply_add(*column, scaled, coefficient)?;
-            }
-        }
-        if inequality.constant != 0 {
-            constant = multiply_add(constant, scaled, inequality.constant)?;
-        }
+        scaled.push(value);
     }
-    let negatives = parsed.iter().filter(|multiplier| multiplier.numerator < 0);
-    let nonzero = columns.iter().filter(|column| **column != 0);
-    let evidence =
-        cert_core::farkas_evidence(count(negatives.count()), count(nonzero.count()), constant);
-    if evidence == Evidence::Checked {
+    let rows: Vec<Vec<i128>> = inequalities
+        .iter()
+        .map(|inequality| {
+            inequality
+                .coefficients
+                .iter()
+                .copied()
+                .map(i128::from)
+                .collect()
+        })
+        .collect();
+    let rhs: Vec<i128> = inequalities
+        .iter()
+        .map(|inequality| i128::from(inequality.constant))
+        .collect();
+    if rows.iter().any(|row| row.len() != variables) {
+        return Err(CertError::MalformedShape);
+    }
+    if cert_core::verify_farkas_matrix(&rows, &rhs, &scaled) {
         return Ok(());
     }
-    let first_negative = parsed
-        .iter()
-        .position(|multiplier| multiplier.numerator < 0);
-    let uncancelled = columns.iter().position(|column| *column != 0);
+    if rows.is_empty() {
+        return Err(CertError::NonNegativeConstant);
+    }
+    if rows.len() != scaled.len() {
+        return Err(CertError::MalformedShape);
+    }
+    let mut uncancelled = None;
+    for variable in 0..variables {
+        let Some(sum) = cert_core::farkas_column_sum(&rows, &scaled, variable) else {
+            return Err(CertError::ArithmeticOverflow);
+        };
+        if sum != 0 && uncancelled.is_none() {
+            uncancelled = Some(variable);
+        }
+    }
+    if cert_core::farkas_weighted_sum(&rhs, &scaled).is_none() {
+        return Err(CertError::ArithmeticOverflow);
+    }
+    let first_negative = scaled.iter().position(|multiplier| *multiplier < 0);
     Err(match (first_negative, uncancelled) {
         (Some(index), _) => CertError::NegativeMultiplier { index },
         (None, Some(variable)) => CertError::VariableNotCancelled { variable },
         (None, None) => CertError::NonNegativeConstant,
     })
-}
-
-fn multiply_add(acc: i128, multiplier: i128, value: i64) -> Result<i128, CertError> {
-    multiplier
-        .checked_mul(i128::from(value))
-        .and_then(|product| acc.checked_add(product))
-        .ok_or(CertError::ArithmeticOverflow)
 }

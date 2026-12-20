@@ -18,7 +18,6 @@ filter = '''
   test(=suites::link_claim_frontier::frontier_stays_bounded_after_thousand_updates) |
   test(=cell_host::sqlite_and_durable_object_hosts_refine_the_cell_model) |
   test(=object_query::selective_grid_and_inbox_reads_use_bounded_sql_batches) |
-  test(=suites::kernel_quint::quantity_v2_quint_traces) |
   test(=pull_cursor_atomicity_quint::tests::sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants) |
   test(=mapping_links::obs_page_equiv_pages_equal_one_by_one) |
   test(=suites::definitions_install::observations::obs_recovery_upgrade_idempotent_cutoff_and_legacy_candidates) |
