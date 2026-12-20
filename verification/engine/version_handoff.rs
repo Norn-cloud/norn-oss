@@ -10,7 +10,12 @@ mod history_selection;
 mod replay;
 
 use commit_versions::compare_version;
-use counter_identity::{Level, canonical_fact, complete, rooted_chain, shared_definitions};
+use counter_identity::{
+    Level, ParentCompatibility, TypeParent, canonical_fact, catalog_lookup, catalog_path,
+    check_parent_compatibility, complete, defined_in, entry_matches, has_catalog_path, has_name,
+    level_in, parent_closed, parent_compatibility_preserved, rooted_chain, same_parent,
+    shared_definitions, walk_ancestry,
+};
 use history_selection::{decode_high_water, storage_root};
 use replay::{SourceCheck, check_publication_sources, reusable_source_version};
 use vstd::prelude::*;
@@ -198,6 +203,196 @@ verus! {
         let path = source.path@;
         assert(path[path.len() - 1].0@ == canonical.path@[0].0@);
         counter_identity::shared_ancestor_has_one_root(path, canonical.path@, path.len() - 1, 0);
+    }
+
+    #[verifier::verify]
+    proof fn compatible_migration_preserves_storage_counter(
+        previous: Seq<Level>,
+        candidate: Seq<Level>,
+        before: Source,
+        after: Source,
+        canonical: Source,
+    )
+        requires
+            shared_definitions(previous, candidate),
+            parent_closed(candidate),
+            shared_definitions(candidate, candidate),
+            well_rooted(before),
+            well_rooted(after),
+            well_rooted(canonical),
+            defined_in(before.path@, previous),
+            defined_in(after.path@, candidate),
+            defined_in(canonical.path@, candidate),
+            after.world@ == before.world@,
+            after.key.0@ == before.key.0@,
+            after.key.1@ == before.key.1@,
+            canonical.world@ == before.world@,
+            canonical.key.0@ == before.path@.last().0@,
+            canonical.key.1@ == before.key.1@,
+        ensures
+            defined_in(before.path@, candidate),
+            has_name(candidate, before.path@.last().0@),
+            address(after) == address(before),
+            canonical.path@.len() == 1,
+            address(canonical) == address(before),
+    {
+        assert(level_in(candidate, after.path@[0]));
+        let retained_idx = choose |c: int| 0 <= c < candidate.len()
+            && candidate[c].0@ == after.path@[0].0@
+            && same_parent(candidate[c], after.path@[0]);
+        assert(candidate[retained_idx].0@ == before.key.0@);
+        assert(has_name(candidate, before.key.0@));
+        counter_identity::retained_ancestry_stays_in_candidate(
+            previous,
+            candidate,
+            before.key.0@,
+            before.path@,
+        );
+        counter_identity::retained_type_keeps_root(
+            previous,
+            candidate,
+            before.key.0@,
+            before.path@,
+            after.path@,
+        );
+        counter_identity::defined_paths_share_definitions(
+            candidate,
+            candidate,
+            after.path@,
+            canonical.path@,
+        );
+        canonical_lookup_preserves_address(after, canonical);
+    }
+
+    #[verifier::verify]
+    fn admitted_migration_preserves_resolved_counter<'a>(
+        previous: &[TypeParent<'a>],
+        candidate: &[TypeParent<'a>],
+        before: &Source<'a>,
+        after: &Source<'a>,
+        canonical: &Source<'a>,
+    ) -> (result: Option<(&'a str, &'a str, &'a str)>)
+        requires
+            defined_in(before.path@, previous@),
+            defined_in(after.path@, candidate@),
+            defined_in(canonical.path@, candidate@),
+            after.world@ == before.world@,
+            after.key.0@ == before.key.0@,
+            after.key.1@ == before.key.1@,
+            canonical.world@ == before.world@,
+            canonical.key.0@ == before.path@.last().0@,
+            canonical.key.1@ == before.key.1@,
+        ensures
+            result.is_some() <==> (
+                parent_compatibility_preserved(previous@, candidate@)
+                    && well_rooted(*before)
+                    && well_rooted(*after)
+                    && well_rooted(*canonical)
+            ),
+            result.is_some() ==> (
+                defined_in(before.path@, candidate@)
+                    && has_name(candidate@, before.path@.last().0@)
+                    && address(*after) == address(*before)
+                    && canonical.path@.len() == 1
+                    && address(*canonical) == address(*before)
+                    && (result.unwrap().0@, result.unwrap().1@, result.unwrap().2@)
+                        == address(*before)
+            ),
+    {
+        match check_parent_compatibility(previous, candidate) {
+            ParentCompatibility::Preserved => {},
+            ParentCompatibility::ParentChanged { .. }
+            | ParentCompatibility::MissingParent { .. }
+            | ParentCompatibility::UnorderedDefinitions => return None,
+        }
+        let before_key = match resolve_version_key(before) {
+            Some(key) => key,
+            None => return None,
+        };
+        let after_key = match resolve_version_key(after) {
+            Some(key) => key,
+            None => return None,
+        };
+        let canonical_key = match resolve_version_key(canonical) {
+            Some(key) => key,
+            None => return None,
+        };
+        proof {
+            counter_identity::strictly_ordered_implies_unique_definitions(candidate@);
+            compatible_migration_preserves_storage_counter(
+                previous@,
+                candidate@,
+                *before,
+                *after,
+                *canonical,
+            );
+            assert((before_key.0@, before_key.1@, before_key.2@) == address(*before));
+            assert((after_key.0@, after_key.1@, after_key.2@) == address(*after));
+            assert((canonical_key.0@, canonical_key.1@, canonical_key.2@) == address(*canonical));
+        }
+        Some(after_key)
+    }
+
+    #[verifier::verify]
+    fn walk_ancestry_catalog_witness<'a>(
+        root: &'a str,
+        child: &'a str,
+    ) -> (result: Option<Vec<Level<'a>>>)
+        requires
+            root@ != child@,
+        ensures
+            result.is_some(),
+            complete(child@, result.unwrap()@),
+            result.unwrap()@.len() == 2,
+            result.unwrap()@.last().0@ == root@,
+    {
+        let root_level: Level<'a> = (root, None);
+        let child_level: Level<'a> = (child, Some(root));
+        let lookup = |name: &str| -> (res: Option<(Level<'a>, Level<'a>)>)
+            ensures
+                name@ == child@ ==> res == Some((child_level, child_level)),
+                name@ == root@ ==> res == Some((root_level, root_level)),
+                name@ != child@ && name@ != root@ ==> res is None,
+        {
+            if name == child {
+                Some((child_level, child_level))
+            } else if name == root {
+                Some((root_level, root_level))
+            } else {
+                None
+            }
+        };
+        let ghost catalog: Map<Seq<char>, (Seq<char>, Option<Seq<char>>)> = Map::empty()
+            .insert(root@, (root@, None))
+            .insert(child@, (child@, Some(root@)));
+        proof {
+            assert(catalog.dom() =~= Set::empty().insert(root@).insert(child@));
+            assert(catalog.dom().finite());
+            assert(catalog.dom().len() == 2);
+            assert(catalog_lookup(catalog, 2usize, lookup));
+        }
+        let result = walk_ancestry(child, 2, lookup);
+        proof {
+            let expected_path: Seq<Seq<char>> = seq![child@, root@];
+            assert(catalog_path(catalog, child@, expected_path));
+            assert(has_catalog_path(catalog, child@));
+            assert(result.is_some());
+            let levels = result.unwrap()@;
+            counter_identity::walked_levels_are_complete(catalog, 2usize, lookup, child@, levels);
+            let path = choose |path: Seq<Seq<char>>|
+                #[trigger] catalog_path(catalog, child@, path)
+                && levels.len() == path.len()
+                && forall |i: int| 0 <= i < path.len() ==>
+                    #[trigger] entry_matches(lookup, path[i], levels[i]);
+            counter_identity::catalog_path_is_unique(catalog, child@, path, expected_path);
+            assert(levels.len() == 2);
+            assert(entry_matches(lookup, path[1], levels[1]));
+            let root_witness = choose |w: (&str, Level<'a>)|
+                #[trigger] counter_identity::entry_witness(lookup, path[1], levels[1], w);
+            assert(lookup.ensures((root_witness.0,), Some((levels[1], root_witness.1))));
+            assert(levels[1].0@ == root@);
+        }
+        result
     }
 
     spec fn read_from(row: Source, snapshot: spec_fn(Address) -> Result<Option<i64>, ()>) -> bool {
