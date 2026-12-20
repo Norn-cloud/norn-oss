@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     BTreeMap, BTreeSet, CellError, OriginalPostingState, QuantityError, QuantityOperation,
-    QuantityPosting, QuantityReservation, QuantityState, Receipt, SqlEngine, SqlValue,
-    canonical_json, prepare_quantity, to_i64,
+    QuantityPosting, QuantityRequest, QuantityReservation, QuantityResult, QuantityState, Receipt,
+    SqlEngine, SqlValue, canonical_json, prepare_quantity, to_i64,
 };
 
 impl<T> std::ops::Deref for crate::store::QuantityBatch<T> {
@@ -44,17 +44,24 @@ impl crate::store::ReceiptBody {
     pub(crate) fn quantity_requests(&self) -> &[norn_ir::quantity_ledger::QuantityRequest] {
         self.quantity.as_ref().map_or(&[], |r| &r.0)
     }
-    pub(crate) fn quantity_result(
+    fn quantity_pairs(
         &self,
-        ledger: &str,
-    ) -> Option<&norn_kernel::quantity::QuantityResult> {
-        let (requests, results) = (self.quantity.as_ref()?, self.quantity_result.as_ref()?);
-        (requests.len() == results.len()).then(|| {
-            requests
-                .iter()
-                .zip(results.iter())
-                .find_map(|(q, r)| (q.ledger_id == ledger).then_some(r))
-        })?
+    ) -> Result<impl Iterator<Item = (&QuantityRequest, &QuantityResult)>, QuantityError> {
+        let requests = self.quantity.as_ref().ok_or(QuantityError::Corrupt)?;
+        let results = self
+            .quantity_result
+            .as_ref()
+            .ok_or(QuantityError::Corrupt)?;
+        if requests.len() != results.len() || !super::distinct_batch(requests) {
+            return Err(QuantityError::Corrupt);
+        }
+        Ok(requests.iter().zip(results.iter()))
+    }
+
+    pub(crate) fn quantity_result(&self, ledger: &str) -> Option<&QuantityResult> {
+        self.quantity_pairs()
+            .ok()?
+            .find_map(|(q, r)| (q.ledger_id == ledger).then_some(r))
     }
 }
 
@@ -270,27 +277,11 @@ impl QuantityReplay {
             return Err(QuantityError::Corrupt.into());
         }
         self.floor = body.logical_time;
-        let Some(reqs) = body.quantity.as_ref() else {
+        if body.quantity.is_none() && body.quantity_result.is_none() {
             return Ok(());
-        };
-        let results = body
-            .quantity_result
-            .as_ref()
-            .ok_or(QuantityError::Corrupt)?;
-        if reqs.is_empty()
-            || reqs.len() > 100
-            || reqs.len() != results.len()
-            || reqs
-                .iter()
-                .map(|r| &r.ledger_id)
-                .collect::<BTreeSet<_>>()
-                .len()
-                != reqs.len()
-        {
-            return Err(QuantityError::Corrupt.into());
         }
         let mut timers = Vec::new();
-        for (req, res) in reqs.iter().zip(results.iter()) {
+        for (req, res) in body.quantity_pairs()? {
             self.apply_request(body, req, res)?;
             if let Some((id, v)) = &res.reservation
                 && v.status.is_open()

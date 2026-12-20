@@ -1987,7 +1987,7 @@ impl<E: SqlEngine> HostStore<E> {
                     row.fork_world = Some(pin.world.clone());
                 }
             }
-            let quantity_result = writer.apply_quantity()?;
+            let applied_quantity = writer.apply_quantity()?;
             probe(CommitPoint::FactsApplied)?;
             let guard_origin = match origin {
                 CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
@@ -2014,16 +2014,14 @@ impl<E: SqlEngine> HostStore<E> {
                 .filter_map(|e| if let EffectRow::Schedule { timer } = e { Some(timer.timer_id.clone()) } else { None })
                 .collect();
             let quantity = ReceiptQuantityRequests::from_option(effective_batch.quantity.clone());
-            let quantity_result = ReceiptQuantityResults::from_option(quantity_result);
-            if let (Some(requests), Some(results)) = (quantity.as_ref(), quantity_result.as_ref()) {
-                for (req, res) in requests.iter().zip(results.iter()) {
-                    if let Some((id, r)) = &res.reservation
-                        && r.status.is_open()
-                    {
-                        scheduled.push(crate::quantity::expiry_timer_id(&effective_batch.world, &req.ledger_id, id)?);
-                    }
+            let quantity_result = match applied_quantity {
+                Some(applied) => {
+                    let (results, expiry_timers) = applied.into_parts();
+                    scheduled.extend(expiry_timers);
+                    ReceiptQuantityResults::Recorded(results)
                 }
-            }
+                None => ReceiptQuantityResults::None,
+            };
             let event_count = u64::try_from(effective_batch.events.len())
                 .map_err(|_overflow| CellError::OutOfRange("event count"))?;
             let next_ledger_seq =

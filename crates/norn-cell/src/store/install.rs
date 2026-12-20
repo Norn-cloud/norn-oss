@@ -130,17 +130,13 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     );
     crate::definition_scope::check_candidate_in_scope(cand_set, candidate, &scope_ref)?;
     candidate.check_governing_laws(cand_set)?;
-    let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
-    if let Some(requests) = &quantity {
-        let batch = CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            logical_time: install.input.installed_at,
-            ..CommitBatch::default()
-        };
-        for request in requests.iter() {
-            crate::quantity::plan(engine, &batch, request)?;
-        }
-    }
+    let batch = CommitBatch {
+        world: MAIN_WORLD.to_owned(),
+        logical_time: install.input.installed_at,
+        quantity: crate::quantity::install::additions(prev_set, cand_set)?,
+        ..CommitBatch::default()
+    };
+    let _planned = crate::quantity::plan_batch(engine, &batch)?;
     let migration = crate::migration::preflight_model_migration(
         engine,
         previous_model,
@@ -158,7 +154,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .ok_or(CellError::OutOfRange("definitions version"))?;
     let commit_seq = HostReader::new(engine, previous_model).next_commit_seq()?;
     Ok(DefinitionPreflight {
-        quantity,
+        quantity: batch.quantity,
         installed: InstalledDefinitionSet {
             version,
             receipt_sha256: install.input.receipt_sha256.clone(),

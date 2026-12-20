@@ -16,6 +16,8 @@ use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 pub(crate) mod install;
 mod replay;
 pub(crate) use replay::QuantityReplay;
+#[cfg(all(test, feature = "native"))]
+mod tests;
 
 pub(crate) const EXPIRY_TIMER_PREFIX: &str = "norn.quantity.expiry/";
 const MAX_RECORD_BYTES: usize = norn_kernel::quantity::MAX_QUANTITY_RECORD_BYTES;
@@ -281,6 +283,20 @@ pub(crate) fn retry_identity(
     hash_json(&("norn.quantity.retry/2", definitions_version, input))
 }
 
+fn distinct_batch(requests: &[QuantityRequest]) -> bool {
+    let mut ledgers = BTreeSet::new();
+    (1..=100).contains(&requests.len()) && requests.iter().all(|r| ledgers.insert(&r.ledger_id))
+}
+
+fn check_batch_eligibility(
+    requests: &crate::store::QuantityBatch<QuantityRequest>,
+) -> Result<(), CellError> {
+    if !distinct_batch(requests) || canonical_json(requests)?.len() > MAX_RECORD_BYTES {
+        return Err(QuantityError::InvalidContract.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn admit_events<S: SqlEngine>(
     engine: &S,
     model: &Model,
@@ -313,17 +329,8 @@ pub(crate) fn admit_events<S: SqlEngine>(
         }
         return Ok((candidate, None));
     };
-    let mut ledgers = BTreeSet::new();
-    if requests.is_empty()
-        || requests.len() > 100
-        || canonical_json(requests)?.len() > MAX_RECORD_BYTES
-    {
-        return Err(QuantityError::InvalidContract.into());
-    }
+    check_batch_eligibility(requests)?;
     for req in requests.iter() {
-        if !ledgers.insert(&req.ledger_id) {
-            return Err(QuantityError::InvalidContract.into());
-        }
         check_request(engine, batch, req)?;
     }
     let new_boundary = if boundary.is_none() {
@@ -826,95 +833,133 @@ fn state<S: SqlEngine>(
     Ok(state)
 }
 
-pub(crate) struct PlannedQuantity<'a, S> {
-    engine: &'a S,
-    batch: &'a CommitBatch,
+struct PlannedQuantityStep<'a> {
     request: &'a QuantityRequest,
     plan: QuantityPlan,
 }
 
-pub(crate) fn plan<'a, S: SqlEngine>(
+pub(crate) struct PlannedQuantityBatch<'a, S> {
     engine: &'a S,
     batch: &'a CommitBatch,
-    request: &'a QuantityRequest,
-) -> Result<PlannedQuantity<'a, S>, CellError> {
-    let plan = prepare_quantity(
+    steps: Vec<PlannedQuantityStep<'a>>,
+}
+
+pub(crate) struct AppliedQuantityBatch {
+    results: crate::store::QuantityBatch<QuantityResult>,
+    expiry_timers: Vec<String>,
+}
+
+impl AppliedQuantityBatch {
+    pub(crate) fn into_parts(self) -> (crate::store::QuantityBatch<QuantityResult>, Vec<String>) {
+        (self.results, self.expiry_timers)
+    }
+}
+
+fn plan_request<S: SqlEngine>(
+    engine: &S,
+    world: &str,
+    logical_time: u64,
+    request: &QuantityRequest,
+) -> Result<QuantityPlan, CellError> {
+    Ok(prepare_quantity(
         request,
-        &state(engine, &batch.world, request)?,
-        batch.logical_time,
-    )?;
-    Ok(PlannedQuantity {
+        &state(engine, world, request)?,
+        logical_time,
+    )?)
+}
+
+pub(crate) fn plan_batch<'a, S: SqlEngine>(
+    engine: &'a S,
+    batch: &'a CommitBatch,
+) -> Result<Option<PlannedQuantityBatch<'a, S>>, CellError> {
+    let Some(requests) = batch.quantity.as_ref() else {
+        return Ok(None);
+    };
+    check_batch_eligibility(requests)?;
+    let steps = requests
+        .iter()
+        .map(|request| {
+            let plan = plan_request(engine, &batch.world, batch.logical_time, request)?;
+            Ok(PlannedQuantityStep { request, plan })
+        })
+        .collect::<Result<Vec<_>, CellError>>()?;
+    Ok(Some(PlannedQuantityBatch {
         engine,
         batch,
-        request,
-        plan,
-    })
+        steps,
+    }))
 }
 
 pub(crate) fn apply<S: SqlEngine>(
-    planned: PlannedQuantity<'_, S>,
+    planned: PlannedQuantityBatch<'_, S>,
     commit_seq: u64,
-) -> Result<QuantityResult, CellError> {
-    let PlannedQuantity {
+) -> Result<AppliedQuantityBatch, CellError> {
+    let PlannedQuantityBatch {
         engine,
         batch,
-        request,
-        plan,
+        steps,
     } = planned;
-    let (version, seq) = (
-        to_i64(plan.version(), "quantity version")?,
-        to_i64(commit_seq, "quantity commit seq")?,
-    );
-    if let QuantityOperation::Define {
-        pack,
-        unrestricted_accounts,
-        ..
-    } = &request.operation
-    {
-        engine.execute(
-            r#"INSERT INTO "_norn_quantity_ledger" ("world", "ledger", "version", "pack", "unrestricted", "defined_at") VALUES (?1,?2,?3,?4,?5,?6)"#,
-            params![batch.world, request.ledger_id, version, canonical_json(pack)?, canonical_json(unrestricted_accounts)?, seq],
-        )?;
-    } else {
-        engine.execute(
-            r#"UPDATE "_norn_quantity_ledger" SET "version"=?3 WHERE "world"=?1 AND "ledger"=?2"#,
-            params![batch.world, request.ledger_id, version],
-        )?;
-    }
-    for (key, val) in plan.balances() {
-        let bv = to_i64(val.version, "quantity balance version")?;
-        engine.execute(
-            r#"INSERT INTO "_norn_quantity_balance" ("world","ledger","account","unit","layer","posted","held","version") VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT ("world","ledger","account","unit","layer") DO UPDATE SET "posted"=excluded."posted", "held"=excluded."held", "version"=excluded."version""#,
-            params![batch.world, request.ledger_id, key.account, key.unit, key.layer, val.posted, val.held, bv],
-        )?;
-        engine.execute(
-            r#"INSERT INTO "_norn_quantity_history" ("world","ledger","account","unit","layer","posted","held","version","commit_seq") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
-            params![batch.world, request.ledger_id, key.account, key.unit, key.layer, val.posted, val.held, bv, seq],
-        )?;
-    }
-    if let Some((id, res)) = plan.reservation() {
-        if matches!(request.operation, QuantityOperation::Reserve { .. }) {
-            engine.execute(r#"INSERT INTO "_norn_quantity_reservation" ("world","ledger","id","record","version","commit_seq","created_at") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(res)?, version, seq, seq])?;
-        } else {
-            engine.execute(r#"UPDATE "_norn_quantity_reservation" SET "record"=?4, "version"=?5, "commit_seq"=?6 WHERE "world"=?1 AND "ledger"=?2 AND "id"=?3"#, params![batch.world, request.ledger_id, id, canonical_json(res)?, version, seq])?;
-        }
-        let timer_id = expiry_timer_id(&batch.world, &request.ledger_id, id)?;
-        if res.status.is_open() {
+    let seq = to_i64(commit_seq, "quantity commit seq")?;
+    let mut results = Vec::with_capacity(steps.len());
+    let mut expiry_timers = Vec::new();
+    for PlannedQuantityStep { request, plan } in steps {
+        let version = to_i64(plan.version(), "quantity version")?;
+        if let QuantityOperation::Define {
+            pack,
+            unrestricted_accounts,
+            ..
+        } = &request.operation
+        {
             engine.execute(
-                r#"INSERT INTO "_norn_timer" ("timer_id","due","timer","commit_seq") VALUES (?1,?2,?3,?4) ON CONFLICT ("timer_id") DO UPDATE SET "due"=excluded."due", "timer"=excluded."timer", "commit_seq"=excluded."commit_seq""#,
-                params![timer_id, to_i64(res.expires_at, "quantity expiry")?, canonical_json(&expiry_timer(&batch.world, &request.ledger_id, id, res.expires_at)?)?, seq],
+                r#"INSERT INTO "_norn_quantity_ledger" ("world", "ledger", "version", "pack", "unrestricted", "defined_at") VALUES (?1,?2,?3,?4,?5,?6)"#,
+                params![batch.world, request.ledger_id, version, canonical_json(pack)?, canonical_json(unrestricted_accounts)?, seq],
             )?;
         } else {
             engine.execute(
-                r#"DELETE FROM "_norn_timer" WHERE "timer_id"=?1"#,
-                params![timer_id],
+                r#"UPDATE "_norn_quantity_ledger" SET "version"=?3 WHERE "world"=?1 AND "ledger"=?2"#,
+                params![batch.world, request.ledger_id, version],
             )?;
         }
+        for (key, val) in plan.balances() {
+            let bv = to_i64(val.version, "quantity balance version")?;
+            engine.execute(
+                r#"INSERT INTO "_norn_quantity_balance" ("world","ledger","account","unit","layer","posted","held","version") VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT ("world","ledger","account","unit","layer") DO UPDATE SET "posted"=excluded."posted", "held"=excluded."held", "version"=excluded."version""#,
+                params![batch.world, request.ledger_id, key.account, key.unit, key.layer, val.posted, val.held, bv],
+            )?;
+            engine.execute(
+                r#"INSERT INTO "_norn_quantity_history" ("world","ledger","account","unit","layer","posted","held","version","commit_seq") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"#,
+                params![batch.world, request.ledger_id, key.account, key.unit, key.layer, val.posted, val.held, bv, seq],
+            )?;
+        }
+        if let Some((id, res)) = plan.reservation() {
+            if matches!(request.operation, QuantityOperation::Reserve { .. }) {
+                engine.execute(r#"INSERT INTO "_norn_quantity_reservation" ("world","ledger","id","record","version","commit_seq","created_at") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(res)?, version, seq, seq])?;
+            } else {
+                engine.execute(r#"UPDATE "_norn_quantity_reservation" SET "record"=?4, "version"=?5, "commit_seq"=?6 WHERE "world"=?1 AND "ledger"=?2 AND "id"=?3"#, params![batch.world, request.ledger_id, id, canonical_json(res)?, version, seq])?;
+            }
+            let timer_id = expiry_timer_id(&batch.world, &request.ledger_id, id)?;
+            if res.status.is_open() {
+                engine.execute(
+                    r#"INSERT INTO "_norn_timer" ("timer_id","due","timer","commit_seq") VALUES (?1,?2,?3,?4) ON CONFLICT ("timer_id") DO UPDATE SET "due"=excluded."due", "timer"=excluded."timer", "commit_seq"=excluded."commit_seq""#,
+                    params![timer_id, to_i64(res.expires_at, "quantity expiry")?, canonical_json(&expiry_timer(&batch.world, &request.ledger_id, id, res.expires_at)?)?, seq],
+                )?;
+                expiry_timers.push(timer_id);
+            } else {
+                engine.execute(
+                    r#"DELETE FROM "_norn_timer" WHERE "timer_id"=?1"#,
+                    params![timer_id],
+                )?;
+            }
+        }
+        if let Some((id, p)) = plan.posting() {
+            engine.execute(r#"INSERT INTO "_norn_quantity_posting" ("world","ledger","id","record","reverses","version","commit_seq") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(p)?, p.reverses.as_deref(), version, seq])?;
+        }
+        results.push(plan.into_result());
     }
-    if let Some((id, p)) = plan.posting() {
-        engine.execute(r#"INSERT INTO "_norn_quantity_posting" ("world","ledger","id","record","reverses","version","commit_seq") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(p)?, p.reverses.as_deref(), version, seq])?;
-    }
-    Ok(plan.into_result())
+    Ok(AppliedQuantityBatch {
+        results: crate::store::QuantityBatch(results),
+        expiry_timers,
+    })
 }
 
 pub(crate) fn verify_replay<S: SqlEngine>(

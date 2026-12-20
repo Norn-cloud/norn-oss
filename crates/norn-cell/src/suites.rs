@@ -3,7 +3,7 @@ mod builders;
 #[path = "../tests/common/mod.rs"]
 mod common;
 #[path = "../tests/quantity_support/mod.rs"]
-mod quantity_support;
+pub(super) mod quantity_support;
 
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;

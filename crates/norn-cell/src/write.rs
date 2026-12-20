@@ -532,22 +532,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     pub(crate) fn apply_quantity(
         &self,
-    ) -> Result<Option<crate::store::QuantityBatch<norn_kernel::quantity::QuantityResult>>, CellError>
-    {
-        self.batch
-            .quantity
-            .as_ref()
-            .map(|reqs| {
-                let plans = reqs
-                    .iter()
-                    .map(|r| crate::quantity::plan(self.conn, self.batch, r))
-                    .collect::<Result<Vec<_>, _>>()?;
-                plans
-                    .into_iter()
-                    .map(|plan| crate::quantity::apply(plan, self.commit_seq))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(crate::store::QuantityBatch)
-            })
+    ) -> Result<Option<crate::quantity::AppliedQuantityBatch>, CellError> {
+        crate::quantity::plan_batch(self.conn, self.batch)?
+            .map(|planned| crate::quantity::apply(planned, self.commit_seq))
             .transpose()
     }
 
