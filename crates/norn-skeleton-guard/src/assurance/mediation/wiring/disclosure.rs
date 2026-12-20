@@ -266,7 +266,7 @@ fn projected_scan(file: &syn::File) -> bool {
     ) || !projected_reader(
         file,
         "run_datafusion_view",
-        "let scan = scan_view_rows(host, access, actor, object_type, lookup)?;",
+        "let scan = scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?;",
     ) || !has_call(block, "governed_objects_by_text_key")
         || !has_call(block, "governed_objects_after")
         || !has_call(block, "rows_with_sources")
@@ -277,6 +277,7 @@ fn projected_scan(file: &syn::File) -> bool {
         return false;
     };
     let expected = r"{
+        let examined = batch.len();
         let seen = grid_visibility_cached(&mut visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
         for observed in checked.rows {
@@ -294,6 +295,10 @@ fn projected_scan(file: &syn::File) -> bool {
                     revision: revision.flatten(),
                 });
             }
+        }
+        if lookup.is_none() && reduce(&rows, examined, start.map_or(0, |(version, _)| version))? {
+            rows.clear();
+            row_keys.clear();
         }
     }";
     syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| {
@@ -641,9 +646,11 @@ mod tests {
                 "RowVisibilityCache::new(host, access, other)",
             ),
             (
-                "scan_view_rows(host, access, actor, object_type, lookup)?",
-                "scan_view_rows(host, access, actor, object_type, None)?",
+                "scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?",
+                "scan_view_rows(host, access, actor, object_type, None, &mut reduce)?",
             ),
+            ("reduce(&rows, examined,", "reduce(&raw_rows, examined,"),
+            ("let examined = batch.len();", "let examined = rows.len();"),
             (
                 "held_marked_disclosed(host, access, actor, seen",
                 "held_marked_disclosed(host, access, other, seen",

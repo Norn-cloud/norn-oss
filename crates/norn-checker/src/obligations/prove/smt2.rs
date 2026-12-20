@@ -226,7 +226,9 @@ fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Record { .. }
             | Op::List { .. }
             | Op::Field { .. }
@@ -418,7 +420,9 @@ impl Encoder<'_> {
             Op::Take { .. } => Err(unsupported(at, "text prefix slice")),
             Op::Tokens { .. } => Err(unsupported(at, "text tokenization")),
             Op::ListConcat { .. } => Err(unsupported(at, "list concatenation")),
+            Op::ListQuery { .. } => Err(unsupported(at, "keyed list query")),
             Op::Tally { .. } => Err(unsupported(at, "list tally")),
+            Op::AgreeBy { .. } => Err(unsupported(at, "group agreement")),
             Op::Fold { .. } => Err(unsupported(at, "fold")),
             Op::Record { .. } | Op::List { .. } => Err(unsupported(at, "collection construction")),
             Op::Field { .. } => Err(unsupported(at, "record field")),

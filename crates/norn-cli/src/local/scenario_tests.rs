@@ -123,6 +123,61 @@ fn list_rule_refuses_only_executions_that_exhaust_the_meter() -> Result<(), Box<
 }
 
 #[test]
+fn keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass() -> Result<(), Box<dyn Error>>
+{
+    let workspace = TempWorkspace::new("keyed-correction")?;
+    let source = workspace.write(
+        "model.ts",
+        include_str!("../../tests/fixtures/v2/list_queries.ts"),
+    )?;
+    let prior = (1..=100)
+        .map(|i| json!({"page":i,"token":i,"group":1}))
+        .collect::<Vec<_>>();
+    let pages = (1..=100).map(|i| format!("{i:071}")).collect::<Vec<_>>();
+    let mut revision = pages.clone();
+    *revision.first_mut().ok_or("pages")? = "z".repeat(71);
+    let links = (3..=100)
+        .map(|i| json!({"token":i,"owner":2}))
+        .collect::<Vec<_>>();
+    let revise = |key: &str, role: &str, after: &[String], groups: &[Value], expect: Value| {
+        json!({
+            "op": "action", "actionId": "archive.revise",
+            "actor": { "userId":"reader", "roles":[role] }, "idempotencyKey":key,
+            "input":{"ids":{"batch":key},"input":{"prior":prior,"before":pages,"after":after,"links":groups}},
+            "expect": expect,
+        })
+    };
+    let refused = json!({"refusalCode":"archive.inconsistent"});
+    let accepted = revise(
+        "good",
+        "clerk",
+        &revision,
+        &links,
+        json!({"assertReceipt":true}),
+    );
+    let mut moved = pages.clone();
+    moved.reverse();
+    let mut duplicate = links.clone();
+    duplicate.push(json!({"token":3,"owner":2}));
+    let path = workspace.write("correction.scenario.json", &json!({
+        "name":"retained groups","org":"org_demo","env":"dev",
+        "steps":[
+            revise("split","clerk",&revision,&[],refused.clone()),
+            revise("moved","clerk",&moved,&links,refused.clone()),
+            revise("duplicate","clerk",&revision,&duplicate,refused),
+            revise("good","viewer",&revision,&links,json!({"refusalCode":"action.permission_denied"})),
+            accepted, accepted
+        ]
+    }).to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn live_count_pins_scopes_and_records_once() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v2/count_recording.scenario.json");
@@ -439,6 +494,56 @@ fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
     let path = ws.write("linked.json", &doc.to_string())?;
     let output = execute_test(&args_for(vec![path]));
     assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn snapshot_text_invariant_meters_declared_bytes_and_still_refuses_invalid_values()
+-> Result<(), Box<dyn Error>> {
+    let workspace = TempWorkspace::new("snapshot-text")?;
+    let source = workspace.write(
+        "meter.ts",
+        include_str!("../../tests/fixtures/v2/snapshot_text.ts"),
+    )?;
+    let record = |key: &str, id: &str, code: &str, label: &str, expect: Value| {
+        json!({
+            "op": "action", "actionId": "meter.record",
+            "actor": { "userId": "one", "roles": ["clerk"] },
+            "idempotencyKey": key,
+            "input": { "ids": { "entry": key }, "input": { "id": id, "code": code, "label": label } },
+            "expect": expect,
+        })
+    };
+    let allowed = json!({"assertReceipt": true});
+    let violates_invariant = json!({"refusalCode": "meter.cost.clean"});
+    let too_long = json!({"refusalCode": "action.invalid_input"});
+    let edge = "é".repeat(32);
+    let label = "é".repeat(64);
+    let first = record(
+        "first",
+        "base-cost",
+        "base-cost",
+        "Default cost",
+        allowed.clone(),
+    );
+    let scenario = json!({
+        "name": "typed snapshot limits", "org": "org_demo", "env": "dev",
+        "steps": [
+            first,
+            record("second", &edge, "other", &label, violates_invariant.clone()),
+            record("second", &edge, &edge, " trailing ", violates_invariant),
+            record("second", &format!("{edge}x"), &edge, &label, too_long.clone()),
+            record("second", &edge, &edge, &format!("{label}x"), too_long),
+            record("second", &edge, &edge, &label, allowed),
+            first
+        ]
+    });
+    let path = workspace.write("text.scenario.json", &scenario.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
     Ok(())
 }
 

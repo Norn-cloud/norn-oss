@@ -14,6 +14,26 @@ mod limit_profile;
 mod osi;
 #[path = "runtime_values.rs"]
 mod runtime_values;
+mod typed_payload_roots_schema {
+    #[test]
+    fn payload_root_schemas_are_checked_in_and_current() {
+        crate::support::assert_oracle(
+            [
+                ("interface_def.schema.json", norn_ir::interface_def_schema()),
+                (
+                    "object_type_def.schema.json",
+                    norn_ir::object_type_def_schema(),
+                ),
+                (
+                    "object_type_extension.schema.json",
+                    norn_ir::object_type_extension_schema(),
+                ),
+            ],
+            "typed_payload_roots_schema::payload_root_schemas_are_checked_in_and_current",
+        );
+    }
+}
+
 #[path = "v2_contracts.rs"]
 mod v2_contracts;
 

@@ -1,5 +1,4 @@
 use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3};
-use norn_ir::v2::ty::CoreType;
 use norn_ir::{ConstraintClass, Invariant, InvariantId};
 
 pub(super) fn classify_invariant(source: &RulePayloadV3) -> Invariant {
@@ -28,21 +27,14 @@ fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
     fn visit(current: &mut Block, alias: &str) {
         for binding in &mut current.lets {
             match &mut binding.op {
-                Op::Read { path } => {
-                    alias.clone_into(&mut path.alias);
-                    if let CoreType::Text { max_bytes } = &mut binding.ty {
-                        let limit = norn_ir::ValueLimits::DEFAULT.effective_string_max_bytes(None);
-                        *max_bytes = (*max_bytes).max(u32::try_from(limit).unwrap_or(u32::MAX));
-                    }
-                }
-                Op::Exists { path } => alias.clone_into(&mut path.alias),
+                Op::Read { path } | Op::Exists { path } => alias.clone_into(&mut path.alias),
                 Op::If {
                     then, otherwise, ..
                 } => {
                     visit(then, alias);
                     visit(otherwise, alias);
                 }
-                Op::Fold { step, .. } => visit(step, alias),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => visit(step, alias),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Un { .. }
@@ -57,6 +49,7 @@ fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
                 | Op::DaysBetween { .. }
                 | Op::SecondsBetween { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::AddDays { .. }
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }

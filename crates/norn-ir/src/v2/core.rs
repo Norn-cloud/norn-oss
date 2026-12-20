@@ -217,7 +217,7 @@ impl CoreProgram {
                 Op::If {
                     then, otherwise, ..
                 } => allowed(then) && allowed(otherwise),
-                Op::Fold { step, .. } => allowed(step),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => allowed(step),
                 Op::Const { .. }
                 | Op::Un { .. }
                 | Op::Bin { .. }
@@ -235,6 +235,7 @@ impl CoreProgram {
                 | Op::ListConcat { .. }
                 | Op::ScaledBinary { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
@@ -266,7 +267,7 @@ impl CoreProgram {
                         visit(then, out);
                         visit(otherwise, out);
                     }
-                    Op::Fold { step, .. } => visit(step, out),
+                    Op::Fold { step, .. } | Op::AgreeBy { step, .. } => visit(step, out),
                     Op::Const { .. }
                     | Op::Param { .. }
                     | Op::Un { .. }
@@ -285,6 +286,7 @@ impl CoreProgram {
                     | Op::ListConcat { .. }
                     | Op::ScaledBinary { .. }
                     | Op::Tally { .. }
+                    | Op::ListQuery { .. }
                     | Op::Match { .. }
                     | Op::Unwrap { .. }
                     | Op::Record { .. }
@@ -541,6 +543,16 @@ pub enum Op {
         scale: u8,
         rounding: Rounding,
     },
+    ListQuery {
+        list: ValueId,
+        query: ListQuery,
+    },
+    AgreeBy {
+        list: ValueId,
+        fields: Vec<String>,
+        elem: ValueId,
+        step: Block,
+    },
     #[doc = " Exact aggregate over bounded `list`, restricted to items admitted by"]
     #[doc = " `filter`. Terms are compared at one shared scale without rounding or"]
     #[doc = " intermediate narrowing. [`TallyMeasure::Count`] yields `Int`;"]
@@ -617,6 +629,31 @@ pub struct TallyFilter {
     pub field: String,
     pub cmp: RowComparison,
     pub rhs: ValueId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ListQuery {
+    At { index: ValueId },
+    HasKey { key: ValueId },
+    Lookup { key: ValueId, select: Vec<String> },
+    DistinctCount { fields: Vec<String> },
+}
+
+impl ListQuery {
+    #[must_use]
+    pub const fn operand(&self) -> Option<ValueId> {
+        match self {
+            Self::At { index } => Some(*index),
+            Self::HasKey { key } | Self::Lookup { key, .. } => Some(*key),
+            Self::DistinctCount { .. } => None,
+        }
+    }
 }
 
 #[doc = " What [`Op::Tally`] computes over the admitted items."]

@@ -351,6 +351,48 @@ fn qualified_pins_and_invariant_links_stay_fully_typed_across_independent_compon
 }
 
 #[test]
+fn snapshot_alias_preserves_local_and_linked_text_limits() {
+    let orders = ORDERS_READ_COMPOSITION
+        .replace("qty: T.int", "tag: T.text({ maxBytes: 64 }), qty: T.int")
+        .replace(
+            "has_start: (row)",
+            "tags: (row) => row.tag === row.shift.reference,\n    has_start: (row)",
+        )
+        .replace("qty: ctx.shift.cap", "tag: \"initial\", qty: ctx.shift.cap");
+    let roster = ROSTER_INDEPENDENT.replace(
+        "active: T.bool()",
+        "active: T.bool(), reference: T.text({ maxBytes: 128 })",
+    );
+    let files = [
+        ("/orders/order.ts", orders.as_str()),
+        ("/roster/shift.ts", roster.as_str()),
+    ];
+    let output = expect_ok(&files, &Options::default());
+    let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+    let entity = find_artifact(&docs, "orders.Order.entity");
+    let rule = entity
+        .pointer("/payload/objectType/invariants")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|inv| inv["id"] == "tags")
+        .unwrap();
+    let reads: Vec<_> = rule
+        .pointer("/rule/program/body/lets")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter(|binding| binding["op"]["kind"] == "read")
+        .map(|binding| {
+            let path = &binding["op"]["path"];
+            assert_eq!(path["alias"], "self");
+            json!([path["property"], binding["ty"]["maxBytes"]])
+        })
+        .collect();
+    assert_eq!(reads, [json!(["tag", 64]), json!(["reference", 128])]);
+}
+
+#[test]
 fn invariant_and_view_links_to_independent_objects_reject_bad_fields_and_types() {
     let cases = [
         (

@@ -464,10 +464,12 @@ fn validate_constant_deadline_dates(block: &Block, node: P<Node>) -> Result<(), 
         | Op::DaysBetween { .. }
         | Op::SecondsBetween { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Match { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }

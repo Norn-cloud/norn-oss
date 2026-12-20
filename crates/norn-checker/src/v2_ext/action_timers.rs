@@ -495,10 +495,12 @@ fn check_constant_dates<'a>(
         | Op::DaysBetween { .. }
         | Op::SecondsBetween { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }

@@ -51,7 +51,7 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         Op::If {
             then, otherwise, ..
         } => block_reads_settings(then, program) || block_reads_settings(otherwise, program),
-        Op::Fold { step, .. } => block_reads_settings(step, program),
+        Op::Fold { step, .. } | Op::AgreeBy { step, .. } => block_reads_settings(step, program),
         Op::Match { table, .. } => program
             .tables
             .get(*table)
@@ -88,6 +88,7 @@ pub(crate) fn block_reads_settings(block: &Block, program: &CoreProgram) -> bool
         | Op::List { .. }
         | Op::ListConcat { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::Field { .. } => false,
     })
 }
@@ -199,7 +200,7 @@ fn footprint(
                 footprint(then, program, paths);
                 footprint(otherwise, program, paths);
             }
-            Op::Fold { step, .. } => footprint(step, program, paths),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => footprint(step, program, paths),
             Op::Match { table, .. } => {
                 for arm in program
                     .tables
@@ -237,6 +238,7 @@ fn footprint(
             | Op::List { .. }
             | Op::ListConcat { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. } => {}
         }
     }

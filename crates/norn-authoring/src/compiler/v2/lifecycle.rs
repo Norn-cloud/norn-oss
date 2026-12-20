@@ -548,9 +548,11 @@ fn eval_status_expr<'a>(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
