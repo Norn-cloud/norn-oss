@@ -119,9 +119,18 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   })
   expect(supervisorActivation.status).toBe(200)
   const supervisorMe = await request("/api/me", { headers: { cookie: supervisorCookie } }).then(response => response.json())
-  expect(supervisorMe.assignees).toEqual([{ id: "cashier-1", name: "Cashier" }])
+  expect(supervisorMe.assignees).toEqual([{ principal: "user:cashier-1", name: "Cashier" }])
 
   const query = "orgId=practice-1&environmentId=dev"
+  const report = "/api/host/v1/views/purchasing.balances"
+  const hidden = await request(report + "?" + query, { headers:{cookie} })
+  expect(hidden.status).toBe(403)
+  expect(await hidden.text()).toBe("")
+  const decision = await request(report + "/decision?" + query, {
+    method:"POST", headers:headers(first.host.url,{cookie,"content-type":"application/json",
+      "x-norn-session":active.sessionPin,"x-norn-revision":active.revision}), body:"{}",
+  })
+  expect(decision.status).toBe(404)
   const action = {
     ids: { order: "ORD-1045" },
     input: { id: "ORD-1045", customer: "Northwind Trading", placed: "2026-12-06", reported: 20000, reference: "7781", amount: 48200, received: 0 },

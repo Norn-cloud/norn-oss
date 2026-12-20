@@ -9,7 +9,7 @@ export function duplicateProjection(app:AppDesign,id:string,title:string,space:s
   return structuredClone({...page,id,title,space})
 }
 
-export function reuse(f: Form,{project,editor,people}: Context,app:AppDesign|undefined,
+export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign|undefined,
   checkAddresses:(before:Blueprint,next:Blueprint)=>void) {
   const personal = "Records, people, grants, shared pages and test inputs stay in the original workspace."
   const mode = f.list("Reuse app","Duplicate a page over the same company object or import a design as a separate object.","Designs",[
@@ -50,7 +50,7 @@ export function reuse(f: Form,{project,editor,people}: Context,app:AppDesign|und
     const next = structuredClone(project)
     const design = copying ? resolveApp(next,duplicateProjection(app,id,title,space)) :
       importStudioApp(fieldValue(v,"importText"),{id,title,space,...(v.objectKey ? {objectKey:v.objectKey} : {}),
-        existingSources:project.objects.map(item=>item.source),existingIds:project.apps.flatMap(a=>[a.id,...(a.surfaces ?? []).map(p=>p.id)])},people)
+        existingSources:project.objects.map(item=>item.source),existingIds:project.apps.flatMap(a=>[a.id,...(a.surfaces ?? []).map(p=>p.id)])},people,dir)
     if (copying) next.apps.push(projectionOf(design))
     else addDesign(next,design)
     checkBlueprint(next,people)

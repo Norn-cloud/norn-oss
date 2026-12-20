@@ -288,9 +288,12 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   return row
 }
 
+const importedActions = ["open_receivable", "record_report", "record_credit", "correct_credit"] as const
+
 export const receivables: WorkAdapter = {
   id: "receivables", namespace: "receivables", roles: ["collector","reviewer"],
-  actions: ["open_receivable","record_report","record_credit","correct_credit","request_evidence","resolve_evidence_request",
+  origins: { imports: importedActions },
+  actions: [...importedActions,"request_evidence","resolve_evidence_request",
     "choose_credit","propose_allocation","decide_allocation","apply_allocation"].map(name => "receivables." + name),
   async load(context): Promise<WorkList> {
     const [orders, reports, requests, credits, sources, proposals] = await Promise.all([
