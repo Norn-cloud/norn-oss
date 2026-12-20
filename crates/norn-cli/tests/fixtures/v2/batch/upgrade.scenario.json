@@ -1,0 +1,95 @@
+{
+  "name": "v2 batch upgrade",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "upgrade_v1.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "batch.open",
+      "idempotencyKey": "open-1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "note": "n1" }, "input": { "title": "v1" } },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "batch.open",
+      "idempotencyKey": "open-1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "note": "n1" }, "input": { "title": "v1" } },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "advance_clock",
+      "ms": 1000
+    },
+    {
+      "op": "defs",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "expect": { "version": 2 }
+    },
+    {
+      "op": "plan",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_v1.ts",
+      "expect": { "unchanged": true, "baseVersion": 2, "nextVersion": 2 }
+    },
+    {
+      "op": "plan",
+      "actor": { "userId": "v1", "roles": ["viewer"] },
+      "source": "upgrade_v2.ts",
+      "expect": { "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "plan",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_bad.ts",
+      "expect": { "refusalCode": "defs.migration_refused" }
+    },
+    {
+      "op": "apply",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_bad.ts",
+      "expectedVersion": 2,
+      "expect": { "refusalCode": "defs.migration_refused" }
+    },
+    {
+      "op": "apply",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_v2.ts",
+      "expectedVersion": 99,
+      "expect": { "refusalCode": "defs.stale" }
+    },
+    {
+      "op": "plan",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_v2.ts",
+      "expect": { "unchanged": false, "baseVersion": 2, "nextVersion": 3 }
+    },
+    {
+      "op": "apply",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "source": "upgrade_v2.ts",
+      "expectedVersion": 2,
+      "expect": { "unchanged": false, "definitionsVersion": 3 }
+    },
+    {
+      "op": "action",
+      "actionId": "batch.retitle",
+      "idempotencyKey": "retitle-1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "note": "n1" }, "input": { "title": "v2" } },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "batch.Note",
+      "id": "n1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "version": 2, "fields": { "title": "v2" } }
+    }
+  ]
+}

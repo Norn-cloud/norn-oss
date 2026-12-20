@@ -224,6 +224,122 @@ fn token_files_admit_only_owner_only_single_line_secrets() {
 }
 
 #[cfg(unix)]
+const Q_OTHER: &str = "orgId=org_other&environmentId=dev";
+
+#[cfg(unix)]
+const SERVE_REV_V2_TS: &str = r#"
+import { Norn, T, marking } from "@norn/authoring/v2"
+
+export const rev = Norn.domain({
+  namespace: "rev",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "rev.desk",
+})
+
+export const Item = Norn.object(rev, {
+  name: "Item",
+  implements: ["inventory.Item"],
+  properties: {
+    label: T.text({ maxBytes: 64 }),
+    secret: marking("rev.secret", T.text({ maxBytes: 64 })),
+  },
+})
+
+export const seed = Norn.action(rev, {
+  id: "seed",
+  produces: { item: Item },
+  input: {
+    label: Item.properties.label,
+    secret: Item.properties.secret,
+  },
+  decide: (ctx) => ({
+    write: { item: { label: ctx.input.label, secret: ctx.input.secret } },
+  }),
+})
+
+export const rename = Norn.action(rev, {
+  id: "rename",
+  pins: { item: Item },
+  input: {
+    label: Item.properties.label,
+  },
+  decide: (ctx) => ({
+    write: { item: { label: ctx.input.label } },
+  }),
+})
+
+export const desk = Norn.access(rev, {
+  id: "desk",
+  grants: {
+    cleared: [seed],
+    member: [rename],
+  },
+  reveal: {
+    cleared: ["rev.secret"],
+  },
+})
+"#;
+
+#[cfg(unix)]
+const SERVE_REV_BAD_V2_TS: &str = r#"
+import { Norn, T } from "@norn/authoring/v2"
+
+export const rev = Norn.domain({
+  namespace: "rev",
+  version: "2.0.0",
+  scope: ["org", "environment"],
+  access: "rev.desk",
+})
+
+export const Item = Norn.object(rev, {
+  name: "Item",
+  implements: ["inventory.Item"],
+  properties: {
+    label: T.text({ maxBytes: 64 }),
+  },
+})
+
+export const rename = Norn.action(rev, {
+  id: "rename",
+  pins: { item: Item },
+  input: {
+    label: Item.properties.label,
+  },
+  decide: (ctx) => ({
+    write: { item: { label: ctx.input.label } },
+  }),
+})
+
+export const desk = Norn.access(rev, {
+  id: "desk",
+  grants: {
+    member: [rename],
+  },
+})
+"#;
+
+#[cfg(unix)]
+fn compile_v2(
+    scratch: &TempWorkspace,
+    name: &str,
+    source: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let path = scratch.write(name, source)?;
+    crate::authoring::compile_source_to_json(&path, "org_demo", "dev", false, None).map_err(
+        |failure| {
+            let out = failure.into_output();
+            let text = if out.stdout.is_empty() {
+                out.stderr
+            } else {
+                out.stdout
+            };
+            text.into()
+        },
+    )
+}
+
+#[cfg(unix)]
 struct Served {
     state: ServeState,
     dev: DevAuth,
@@ -231,6 +347,17 @@ struct Served {
 
 #[cfg(unix)]
 impl Served {
+    fn call_scoped(
+        &self,
+        cell: &LocalCell,
+        q: &str,
+        (m, p): (&str, &str),
+        h: &[(&str, &str)],
+        b: &str,
+    ) -> HttpResponse {
+        dispatch_serve(cell, &self.state, &make_http_request(m, p, q, h, b))
+    }
+
     fn call(
         &self,
         cell: &LocalCell,
@@ -239,18 +366,29 @@ impl Served {
         h: &[(&str, &str)],
         b: &str,
     ) -> HttpResponse {
-        dispatch_serve(cell, &self.state, &make_http_request(m, p, Q, h, b))
+        self.call_scoped(cell, Q, (m, p), h, b)
     }
 
-    fn parity(&self, cell: &LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str) -> u16 {
-        let served = self.call(cell, m, p, h, b);
-        let local = dispatch_http_request(cell, &self.dev, &make_http_request(m, p, Q, h, b));
+    fn parity_scoped(
+        &self,
+        cell: &LocalCell,
+        q: &str,
+        (m, p): (&str, &str),
+        h: &[(&str, &str)],
+        b: &str,
+    ) -> u16 {
+        let served = self.call_scoped(cell, q, (m, p), h, b);
+        let local = dispatch_http_request(cell, &self.dev, &make_http_request(m, p, q, h, b));
         assert_eq!(
             (served.status, &served.body),
             (local.status, &local.body),
-            "{m} {p} {h:?}"
+            "{m} {p}?{q} {h:?}"
         );
         served.status
+    }
+
+    fn parity(&self, cell: &LocalCell, m: &str, p: &str, h: &[(&str, &str)], b: &str) -> u16 {
+        self.parity_scoped(cell, Q, (m, p), h, b)
     }
 
     fn json(
@@ -268,31 +406,329 @@ impl Served {
         }
     }
 
-    fn install(&self, cell: &LocalCell, admin: &[(&str, &str)]) -> Result<Value, String> {
-        let staging = "/v1/definitions:stage";
-        let bundle = format!(r#"{{"artifacts":{REVEAL_ROUTE_PACK}}}"#);
-        let digest = norn_api::uploads::sha256_hex(bundle.as_bytes());
-        let begin = format!(r#"{{"totalParts":1,"expectedSha256":"{digest}"}}"#);
-        let sid = self.json(cell, "POST", staging, admin, &begin)?["stageId"].clone();
-        let stage = format!("{staging}/{}", sid.as_str().ok_or("stageId")?);
-        let part = json!({ "data": bundle }).to_string();
-        self.json(cell, "PUT", &format!("{stage}/parts/0"), admin, &part)?;
-        let admitted = self.json(cell, "POST", &format!("{stage}:admit"), admin, "")?;
-        let install = json!({ "expectedVersion": admitted.pointer("/plan/baseVersion") });
-        let installed = self.json(
-            cell,
-            "POST",
-            &format!("{stage}:install"),
-            admin,
-            &install.to_string(),
-        )?;
-        Ok(installed["installed"].clone())
+    fn install(
+        &self,
+        cell: &LocalCell,
+        admin: &[(&str, &str)],
+        artifacts: &str,
+    ) -> Result<u64, String> {
+        let plan_path = "/v1/cell/definitions:plan";
+        let apply_path = "/v1/cell/definitions:apply";
+        let plan_body = format!(r#"{{"artifacts":{artifacts}}}"#);
+        assert_eq!(self.parity(cell, "POST", plan_path, admin, &plan_body), 200);
+        let plan = self.json(cell, "POST", plan_path, admin, &plan_body)?;
+        let base_version = plan["baseVersion"].as_u64().ok_or("baseVersion")?;
+        assert_eq!(plan["unchanged"], json!(false));
+        assert_eq!(plan["newObjectTypes"], json!(["rev.Item"]));
+        let stale_body = format!(r#"{{"artifacts":{artifacts},"expectedVersion":999}}"#);
+        assert_eq!(
+            [
+                self.parity(cell, "POST", apply_path, admin, &plan_body),
+                self.parity(cell, "POST", apply_path, admin, &stale_body),
+                self.parity_scoped(cell, Q_OTHER, ("POST", plan_path), admin, &plan_body),
+            ],
+            [400, 409, 403]
+        );
+        let apply_body = format!(r#"{{"artifacts":{artifacts},"expectedVersion":{base_version}}}"#);
+        let applied = self.json(cell, "POST", apply_path, admin, &apply_body)?;
+        assert_eq!(applied["outcome"], json!("installed"));
+        let version = applied["definitionsVersion"]
+            .as_u64()
+            .ok_or("definitionsVersion")?;
+        let unchanged_body = format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}}}"#);
+        let unchanged = self.json(cell, "POST", apply_path, admin, &unchanged_body)?;
+        assert_eq!(
+            (
+                &unchanged["outcome"],
+                unchanged["definitionsVersion"].as_u64()
+            ),
+            (&json!("unchanged"), Some(version))
+        );
+        Ok(version)
     }
 }
 
 #[cfg(unix)]
 fn reopen(path: &std::path::Path) -> Result<LocalCell, String> {
     boot_durable_cell(("org_demo", "dev"), None, path, &[], None, None).map_err(boot_err)
+}
+
+#[cfg(unix)]
+struct ServedActors<'a> {
+    admin: [(&'a str, &'a str); 3],
+    viewer: [(&'a str, &'a str); 3],
+    cleared: [(&'a str, &'a str); 3],
+    member: [(&'a str, &'a str); 3],
+    bare: [(&'a str, &'a str); 1],
+}
+
+#[cfg(unix)]
+struct PersistedExpect {
+    version: u64,
+    seed_body: String,
+    committed: Value,
+    reveal_body: String,
+    revealed: Value,
+}
+
+#[cfg(unix)]
+fn assert_pre_install_routes(
+    s: &Served,
+    cell: &LocalCell,
+    actors: &ServedActors<'_>,
+    forged: &str,
+    item: &str,
+) {
+    let with_actor = [
+        actors.bare[0],
+        ("x-norn-actor", "op"),
+        ("x-norn-roles", "admin"),
+    ];
+    let with_rep = [
+        actors.bare[0],
+        ("x-norn-represents-type", "rev.Item"),
+        ("x-norn-represents-key", item),
+    ];
+    let openapi = "/v1/openapi.json";
+    let probes: [(&str, &[(&str, &str)]); 7] = [
+        ("/healthz", &[]),
+        ("/readyz", &[]),
+        (openapi, &[]),
+        (openapi, &[("authorization", "Bearer x")]),
+        (openapi, &[("x-norn-dev-token", forged)]),
+        (openapi, &actors.bare),
+        (openapi, &actors.admin),
+    ];
+    let statuses = probes.map(|(p, h)| s.call(cell, "GET", p, h, "").status);
+    assert_eq!(statuses, [200, 503, 401, 401, 401, 200, 200]);
+    assert_eq!(
+        [
+            s.parity(cell, "GET", "/v1/capabilities", &actors.admin, ""),
+            s.parity(cell, "POST", "/v1/definitions:stage", &actors.admin, "{}"),
+            s.parity(cell, "GET", "/v1/actions", &actors.cleared, ""),
+            s.parity(
+                cell,
+                "POST",
+                "/v1/actions/rev.seed:call",
+                &actors.cleared,
+                "{}"
+            ),
+        ],
+        [404, 404, 404, 404]
+    );
+    for route in ["/v1/cell/definitions:plan", "/v1/cell/definitions:apply"] {
+        let refused: [(&str, &[(&str, &str)]); 5] = [
+            ("POST", &actors.bare),
+            ("POST", &actors.viewer),
+            ("POST", &with_actor),
+            ("POST", &with_rep),
+            ("GET", &actors.admin),
+        ];
+        let refused = refused.map(|(m, h)| s.parity(cell, m, route, h, "{}"));
+        assert_eq!(refused, [403, 403, 400, 400, 405], "{route}");
+    }
+}
+
+#[cfg(unix)]
+fn assert_action_and_failed_upgrade(
+    s: &Served,
+    cell: &LocalCell,
+    actors: &ServedActors<'_>,
+    version: u64,
+    bad_artifacts: &str,
+    (item, secret_text, req_key): (&str, &str, &str),
+) -> Result<(String, Value), String> {
+    let seed_route = "/v2/actions/rev.seed";
+    let seed = json!({"ids": {"item": item}, "input": {"label": "alpha", "secret": secret_text}, "idempotencyKey": req_key}).to_string();
+    assert_eq!(
+        [
+            s.parity(
+                cell,
+                "POST",
+                "/v2/actions/rev.seed/preflight",
+                &actors.cleared,
+                &seed
+            ),
+            s.parity(cell, "POST", seed_route, &actors.member, &seed),
+            s.parity(cell, "POST", seed_route, &actors.viewer, &seed),
+            s.parity(cell, "POST", seed_route, &actors.bare, &seed),
+            s.parity_scoped(cell, Q_OTHER, ("POST", seed_route), &actors.cleared, &seed),
+        ],
+        [200, 403, 403, 403, 403]
+    );
+    let committed = s.json(cell, "POST", seed_route, &actors.cleared, &seed)?;
+    assert_eq!(committed["ok"], json!(true));
+    assert_eq!(
+        committed.pointer("/output/item/label"),
+        Some(&json!("alpha"))
+    );
+    assert!(committed.pointer("/output/item/secret").is_none());
+    assert!(
+        committed["receiptHash"]
+            .as_str()
+            .is_some_and(|hash| hash.starts_with("sha256:")),
+        "{committed}"
+    );
+    assert_eq!(
+        s.parity(cell, "POST", seed_route, &actors.cleared, &seed),
+        200
+    );
+    assert_eq!(
+        s.json(cell, "POST", seed_route, &actors.cleared, &seed)?,
+        committed
+    );
+    let bad_plan = format!(r#"{{"artifacts":{bad_artifacts}}}"#);
+    let bad_apply = format!(r#"{{"artifacts":{bad_artifacts},"expectedVersion":{version}}}"#);
+    assert_eq!(
+        [
+            s.parity(
+                cell,
+                "POST",
+                "/v1/cell/definitions:plan",
+                &actors.admin,
+                &bad_plan
+            ),
+            s.parity(
+                cell,
+                "POST",
+                "/v1/cell/definitions:apply",
+                &actors.admin,
+                &bad_apply
+            ),
+        ],
+        [409, 409]
+    );
+    Ok((seed, committed))
+}
+
+#[cfg(unix)]
+fn assert_objects_and_reveal(
+    s: &Served,
+    cell: &LocalCell,
+    actors: &ServedActors<'_>,
+    object: &str,
+    (secret_text, req_key): (&str, &str),
+) -> Result<(String, Value), String> {
+    let probes: [(&str, &[(&str, &str)]); 7] = [
+        ("/v1/defs", &actors.admin),
+        ("/v1/definitions", &actors.admin),
+        ("/v1/defs", &actors.bare),
+        ("/v1/objects/rev.Item", &actors.cleared),
+        (object, &actors.cleared),
+        (object, &actors.member),
+        (object, &actors.viewer),
+    ];
+    let statuses = probes.map(|(p, h)| s.parity(cell, "GET", p, h, ""));
+    assert_eq!(statuses, [200, 200, 403, 200, 200, 200, 403]);
+    assert_eq!(
+        s.parity_scoped(cell, Q_OTHER, ("GET", object), &actors.cleared, ""),
+        403
+    );
+    let cleared_obj = s.json(cell, "GET", object, &actors.cleared, "")?;
+    let member_obj = s.json(cell, "GET", object, &actors.member, "")?;
+    assert_eq!(
+        (
+            cleared_obj.pointer("/values/label"),
+            cleared_obj.pointer("/masked/secret/revealable"),
+            member_obj.pointer("/masked/secret/revealable"),
+        ),
+        (
+            Some(&json!("alpha")),
+            Some(&json!(true)),
+            Some(&json!(false))
+        )
+    );
+    let reveal_route = format!("{object}:reveal");
+    let reveal_body = json!({"property": "secret", "purpose": "audit", "expectedVersion": 1, "idempotencyKey": format!("rev-{req_key}")}).to_string();
+    let stale_reveal = json!({"property": "secret", "purpose": "audit", "expectedVersion": 2, "idempotencyKey": format!("stale-{req_key}")}).to_string();
+    assert_eq!(
+        [
+            s.parity(cell, "POST", &reveal_route, &actors.member, &reveal_body),
+            s.parity(cell, "POST", &reveal_route, &actors.viewer, &reveal_body),
+            s.parity(cell, "POST", &reveal_route, &actors.cleared, &stale_reveal),
+        ],
+        [403, 403, 412]
+    );
+    let revealed = s.json(cell, "POST", &reveal_route, &actors.cleared, &reveal_body)?;
+    assert_eq!(
+        (
+            &revealed["value"],
+            revealed.pointer("/receipt/replayed"),
+            revealed.pointer("/receipt/markings"),
+        ),
+        (
+            &json!(secret_text),
+            Some(&json!(false)),
+            Some(&json!(["rev.secret"]))
+        )
+    );
+    assert_eq!(
+        s.parity(cell, "POST", &reveal_route, &actors.cleared, &reveal_body),
+        200
+    );
+    let replayed = s.json(cell, "POST", &reveal_route, &actors.cleared, &reveal_body)?;
+    assert_eq!(
+        (
+            replayed.pointer("/receipt/replayed"),
+            replayed.pointer("/receipt/receiptHash")
+        ),
+        (Some(&json!(true)), revealed.pointer("/receipt/receiptHash"))
+    );
+    Ok((reveal_body, revealed))
+}
+
+#[cfg(unix)]
+fn assert_restart_durability(
+    s: &Served,
+    paths: &[&std::path::Path],
+    actors: &ServedActors<'_>,
+    object: &str,
+    secret_text: &str,
+    expect: &PersistedExpect,
+) -> Result<(), String> {
+    let reveal_route = format!("{object}:reveal");
+    for &path in paths {
+        let reopened = reopen(path)?;
+        let ready_ver = s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
+        let obj = s.json(&reopened, "GET", object, &actors.cleared, "")?;
+        let viewer_status = s.call(&reopened, "GET", object, &actors.viewer, "").status;
+        let replay = s.json(
+            &reopened,
+            "POST",
+            "/v2/actions/rev.seed",
+            &actors.cleared,
+            &expect.seed_body,
+        )?;
+        let rev_replay = s.json(
+            &reopened,
+            "POST",
+            &reveal_route,
+            &actors.cleared,
+            &expect.reveal_body,
+        )?;
+        assert_eq!(
+            (
+                ready_ver,
+                obj.pointer("/values/label"),
+                viewer_status,
+                replay,
+                &rev_replay["value"],
+                rev_replay.pointer("/receipt/replayed"),
+                rev_replay.pointer("/receipt/receiptHash"),
+            ),
+            (
+                json!(expect.version),
+                Some(&json!("alpha")),
+                403,
+                expect.committed.clone(),
+                &json!(secret_text),
+                Some(&json!(true)),
+                expect.revealed.pointer("/receipt/receiptHash"),
+            ),
+            "{path:?}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -305,6 +741,8 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
         let req_key = tc.draw(gs::from_regex("k[a-z0-9]{2,8}").fullmatch(true));
         let object = format!("/v1/objects/rev.Item/{item}");
         let scratch = TempWorkspace::new("sqlite-persist")?;
+        let v2_artifacts = compile_v2(&scratch, "rev.ts", SERVE_REV_V2_TS)?;
+        let bad_artifacts = compile_v2(&scratch, "rev_bad.ts", SERVE_REV_BAD_V2_TS)?;
         let db_path = prepare_data_dir(&scratch.path().join("data"))?;
         let secret = super::dev_auth::generate_random_hex_token()?;
         let tok = scratch.write("token", &format!("{secret}\n"))?;
@@ -314,65 +752,51 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
         let state = ServeState::new(ServeAuth { token, host }, "0.0.0.0:1".parse()?);
         let s = Served { state, dev };
         let as_ = |actor, roles| who(&secret, actor, roles);
-        let (admin, viewer) = (as_("op", "admin"), as_("v1", "viewer"));
-        let cleared = as_("c1", "cleared,member");
         let bearer = format!("Bearer {secret}");
-        let bare = [("authorization", bearer.as_str())];
-        let with_actor = [bare[0], ("x-norn-actor", "op"), ("x-norn-roles", "admin")];
-        let rep = [
-            ("x-norn-represents-type", "rev.Item"),
-            ("x-norn-represents-key", item.as_str()),
-        ];
-        let with_rep = [bare[0], rep[0], rep[1]];
+        let actors = ServedActors {
+            admin: as_("op", "admin"),
+            viewer: as_("v1", "viewer"),
+            cleared: as_("c1", "cleared,member"),
+            member: as_("m1", "member"),
+            bare: [("authorization", bearer.as_str())],
+        };
         let forged = secret.chars().skip(1).collect::<String>();
         let cell = reopen(&db_path)?;
-        let caps = "/v1/capabilities";
-        let probes: [(&str, &[(&str, &str)]); 7] = [
-            ("/healthz", &[]),
-            ("/readyz", &[]),
-            (caps, &[]),
-            (caps, &[("authorization", "Bearer x")]),
-            (caps, &[("x-norn-dev-token", forged.as_str())]),
-            (caps, &bare),
-            (caps, &admin),
-        ];
-        let statuses = probes.map(|(p, h)| s.call(&cell, "GET", p, h, "").status);
-        assert_eq!(statuses, [200, 503, 401, 401, 401, 200, 200]);
-        let refused: [(&str, &[(&str, &str)]); 5] = [
-            ("POST", &bare),
-            ("POST", &viewer),
-            ("POST", &with_actor),
-            ("POST", &with_rep),
-            ("GET", &admin),
-        ];
-        let refused = refused.map(|(m, h)| s.parity(&cell, m, "/v1/definitions:stage", h, "{}"));
-        assert_eq!(refused, [403, 403, 400, 400, 405]);
-        assert_eq!(s.install(&cell, &admin)?, json!(true));
-        let seed = json!({"input":{"item_id":item,"secret":secret_text},"idempotencyKey":req_key});
-        let (endpoint, seed) = ("/v1/actions/rev.seed:call", seed.to_string());
-        s.json(&cell, "POST", endpoint, &cleared, &seed)?;
-        let version = s.json(&cell, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
-        assert!(version.is_u64(), "{version}");
-        let probes: [(&str, &[(&str, &str)]); 5] = [
-            ("/v1/defs", &admin),
-            ("/v1/actions", &cleared),
-            (object.as_str(), &cleared),
-            (object.as_str(), &viewer),
-            ("/v1/defs", &bare),
-        ];
-        let statuses = probes.map(|(p, h)| s.parity(&cell, "GET", p, h, ""));
-        assert_eq!(statuses, [200, 200, 200, 403, 403]);
+        assert_pre_install_routes(&s, &cell, &actors, &forged, &item);
+        let version = s.install(&cell, &actors.admin, &v2_artifacts)?;
+        assert_eq!(
+            s.json(&cell, "GET", "/readyz", &[], "")?["definitionsVersion"],
+            json!(version)
+        );
+        let (seed_body, committed) = assert_action_and_failed_upgrade(
+            &s,
+            &cell,
+            &actors,
+            version,
+            &bad_artifacts,
+            (&item, &secret_text, &req_key),
+        )?;
+        let (reveal_body, revealed) =
+            assert_objects_and_reveal(&s, &cell, &actors, &object, (&secret_text, &req_key))?;
         let backup = scratch.path().join("data/backups/cell-0.db");
         LocalCell::backup_file(&db_path, &backup).map_err(|r| format_refusal(&r))?;
         assert_eq!(finish(&cell)?.exit_code, 0);
         drop(cell);
-        for path in [&backup, &db_path] {
-            let reopened = reopen(path)?;
-            let ready_ver =
-                s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
-            let obj_status = s.call(&reopened, "GET", &object, &cleared, "").status;
-            assert_eq!((ready_ver, obj_status), (version.clone(), 200), "{path:?}");
-        }
+        let expect = PersistedExpect {
+            version,
+            seed_body,
+            committed,
+            reveal_body,
+            revealed,
+        };
+        assert_restart_durability(
+            &s,
+            &[backup.as_path(), db_path.as_path()],
+            &actors,
+            &object,
+            &secret_text,
+            &expect,
+        )?;
         s.state.begin_shutdown();
         let reopened = reopen(&db_path)?;
         let stopping = s.call(&reopened, "GET", "/readyz", &[], "").status;
