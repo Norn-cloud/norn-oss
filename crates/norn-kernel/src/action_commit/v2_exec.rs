@@ -487,7 +487,7 @@ where
     };
     let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
     record.attribution.rule_binding = if let Some(grant) = &eligibility {
-        Some(grant.rule.clone())
+        Some(grant.rule_binding().to_owned())
     } else {
         issuance::binding(
             policy,
@@ -666,11 +666,8 @@ where
             (row.key.clone(), row.state.version),
         );
     }
-    if let Some(source) = grant.map(|permit| &permit.source) {
-        snapshot.0.insert(
-            liveness_path(eligibility::LIVENESS),
-            (source.key.clone(), source.expected),
-        );
+    if let Some(permit) = grant {
+        permit.pin(&mut snapshot);
     }
     let (mut owned, deferred) = owned::Owned::load(
         raw,

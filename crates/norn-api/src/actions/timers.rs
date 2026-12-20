@@ -98,9 +98,10 @@ fn timer_contract(action: &ActionRoot) -> Result<ActionContractV2, &'static str>
     match TimerTargetRestriction::for_action(&declaration) {
         Some(TimerTargetRestriction::Review) => Err("timer.review_target"),
         Some(TimerTargetRestriction::CountEligibility) => Err("timer.count_eligibility_target"),
-        None => serde_json::from_value::<V2ActionDecl>(declaration)
-            .map(|decl| decl.contract)
-            .map_err(|_| "timer.declaration_removed"),
+        None => match serde_json::from_value::<V2ActionDecl>(declaration) {
+            Ok(decl) => Ok(decl.contract),
+            Err(_) => Err("timer.invalid_declaration"),
+        },
     }
 }
 
@@ -1672,6 +1673,7 @@ mod tests {
                 Some("timer.count_eligibility_target"),
             ),
             (json!({"review":{}}), Some("timer.review_target")),
+            (json!({"contract":null}), Some("timer.invalid_declaration")),
         ] {
             let mut document = day_pass_simple_action(
                 "expire",

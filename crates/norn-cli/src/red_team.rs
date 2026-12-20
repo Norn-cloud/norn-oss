@@ -1019,6 +1019,65 @@ mod tests {
     }
 
     #[test]
+    fn client_generation_keeps_a_single_explicit_pin_on_each_count_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_recording.ts");
+        let documents: Vec<serde_json::Value> =
+            serde_json::from_str(&fixture_envelopes("count_recording.ts", source)?)?;
+        let client = v2::render_client(&documents, "count_recording.ts")?;
+        for call in ["BeginCountCall", "RecordCountCall"] {
+            let header = format!("export interface {call} {{");
+            let (_, rest) = client.split_once(header.as_str()).ok_or(call)?;
+            let (body, _) = rest.split_once("\n}").ok_or("unfinished call")?;
+            assert_eq!(
+                body.matches(r#"readonly auth: ObjectId<"survey.Authorization">"#)
+                    .count(),
+                1,
+                "{body}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn client_generation_refuses_missing_malformed_or_readable_authority_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let documents: Vec<serde_json::Value> =
+            serde_json::from_str(&fixture_envelopes("count_eligibility.ts", source)?)?;
+        for (replacement, expected) in [
+            (None, "invalid count binding"),
+            (Some(json!(17)), "invalid count binding"),
+            (
+                Some(json!("visit")),
+                "an eligibility id cannot be a readable binding",
+            ),
+        ] {
+            let mut mutated = documents.clone();
+            let binding = mutated
+                .iter_mut()
+                .find(|row| {
+                    row.get("artifactId").and_then(serde_json::Value::as_str)
+                        == Some("survey.begin_count.action")
+                })
+                .and_then(|row| {
+                    row.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/countBinding")
+                })
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or("missing count binding")?;
+            assert_eq!(binding.remove("authority"), Some(json!("mandate")));
+            if let Some(value) = replacement {
+                binding.insert("authority".to_owned(), value);
+            }
+            let error = v2::render_client(&mutated, "count_eligibility.ts")
+                .err()
+                .ok_or("invalid count client was generated")?;
+            assert!(error.contains(expected), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn count_eligibility_keeps_authority_out_of_counter_bindings_and_reads()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");

@@ -18,12 +18,31 @@ use super::effects::MAX_PREDICATE_BYTES;
 pub(super) const LIVENESS: &str = "$count-eligibility";
 
 pub(super) struct VerifiedGrant {
-    pub(super) source: FactExpectation,
-    pub(super) claim: CanonicalKey,
-    pub(super) rule: String,
+    source: FactExpectation,
+    claim: CanonicalKey,
+    rule: String,
 }
 
 impl VerifiedGrant {
+    pub(super) const fn claim(&self) -> &CanonicalKey {
+        &self.claim
+    }
+
+    pub(super) const fn version(&self) -> crate::cell_host::FactVersion {
+        self.source.expected
+    }
+
+    pub(super) fn rule_binding(&self) -> &str {
+        &self.rule
+    }
+
+    pub(super) fn pin(&self, snapshot: &mut super::Snapshot) {
+        snapshot.0.insert(
+            super::liveness_path(LIVENESS),
+            (self.source.key.clone(), self.version()),
+        );
+    }
+
     pub(super) fn confirm<H: CellHost + ?Sized>(&self, host: &H) -> Result<(), Refused<H::Error>> {
         let row = host
             .load_reference(&self.source.key, MAX_PREDICATE_BYTES)

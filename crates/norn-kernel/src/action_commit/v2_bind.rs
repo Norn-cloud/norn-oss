@@ -913,9 +913,9 @@ pub(super) fn claims<H: CellHost + ?Sized>(
     if let Some(grant) = eligibility {
         refs.push((
             BindingMode::Pin,
-            grant.claim.clone(),
-            grant.claim.to_claim_ref(),
-            grant.source.expected,
+            grant.claim().clone(),
+            grant.claim().to_claim_ref(),
+            grant.version(),
             true,
         ));
     }
@@ -934,7 +934,7 @@ pub(super) fn claims<H: CellHost + ?Sized>(
                 break;
             }
         }
-        if spent && eligibility.is_some_and(|grant| grant.claim == canonical) {
+        if spent && eligibility.is_some_and(|grant| grant.claim() == &canonical) {
             return Err(ActionRefusal::TargetNotFound);
         }
         let state = match (spent, live) {
