@@ -573,6 +573,13 @@ impl<'a> Module<'a> {
             if let Some(review) = &action.review {
                 targets.insert((review.subject_type.as_str(), "entity"));
             }
+            if let Some(owner) = action
+                .count_binding
+                .as_ref()
+                .and_then(|binding| binding.eligibility.as_ref())
+            {
+                targets.insert((owner.as_str(), "entity"));
+            }
             targets.insert((action.access.as_str(), "policy"));
         }
         targets

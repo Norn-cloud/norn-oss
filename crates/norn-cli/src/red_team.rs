@@ -972,6 +972,63 @@ mod tests {
     }
 
     #[test]
+    fn a_count_depends_on_its_authority_even_without_a_row_binding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use norn_authoring::{AuthoringProgram, BoundedVfs, Profile};
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let (survey, rest) = source
+            .split_once("export const authority =")
+            .ok_or("authority namespace")?;
+        let (scope, rest) = rest.split_once("const drawerCode =").ok_or("drawer type")?;
+        let (forms, rest) = rest
+            .split_once("export const Authorization =")
+            .ok_or("authorization")?;
+        let (grant, commands) = rest.split_once("export const Reading =").ok_or("reading")?;
+        let owner = format!(
+            "import {{ Norn, T }} from \"@norn/authoring/v2\"\nexport const authority ={}export const Authorization ={grant}",
+            scope.replace("\nconst ", "\nexport const ")
+        );
+        let consumer = format!(
+            "import {{ authority, Authorization, code, text96, text256 }} from \"./owner.ts\"\n{survey}const drawerCode ={forms}export const Reading ={commands}"
+        );
+        let mut files = BoundedVfs::default();
+        let issuer = files.add_file("owner.ts", owner)?;
+        let visits = files.add_file("visits.ts", consumer)?;
+        let roots = [visits.as_str(), issuer.as_str()];
+        let program = AuthoringProgram::new(files, &roots, Profile::load()?)?;
+        let v2::Outcome::Ok(output) =
+            v2::compile_project(&program, &roots, &v2::Options::default())?
+        else {
+            return Err("the separate authority and survey must compile together".into());
+        };
+        let artifacts = v2::envelopes(
+            &output,
+            &EnvelopeOptions {
+                source_path: "visits.ts".to_owned(),
+                scope: [
+                    ("orgId".into(), "org_demo".into()),
+                    ("environmentId".into(), "dev".into()),
+                ]
+                .into(),
+                ..EnvelopeOptions::default()
+            },
+        )?;
+        for id in ["survey.begin_count.action", "survey.record_count.action"] {
+            let action = artifacts
+                .iter()
+                .find(|action| action["artifactId"] == id)
+                .ok_or(id)?;
+            assert_eq!(
+                action["dependencies"],
+                json!([{
+                    "artifactId": "authority.Authorization.entity", "kind": "entity", "version":"1.0.0", "required": true
+                }])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn count_eligibility_keeps_authority_out_of_counter_bindings_and_reads()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
