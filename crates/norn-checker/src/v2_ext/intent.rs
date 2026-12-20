@@ -109,8 +109,43 @@ impl Assessment {
     }
 }
 
+type ResolvedTypes<'a, 'v> = BTreeMap<&'a str, &'v EffectiveObjectType>;
+
 impl<'a> Graph<'a> {
-    fn assess(&self, required: &BTreeSet<&str>, all: bool) -> BTreeMap<&'a str, Assessment> {
+    fn named_types<'v>(
+        &self,
+        pool: &[(&ArtifactEnvelope, Value)],
+        views: &'v ScopedViews<'_>,
+    ) -> ResolvedTypes<'a, 'v> {
+        let owners = pool
+            .iter()
+            .map(|(artifact, _)| (artifact.artifact_id.as_str(), *artifact))
+            .collect::<BTreeMap<_, _>>();
+        self.subjects
+            .values()
+            .filter(|s| s.boundaries.is_empty())
+            .filter_map(|s| {
+                let fields = at(at(s.payload, EXT), "/object/properties").as_object()?;
+                if !fields.values().any(|prop| prop.get("named").is_some()) {
+                    return None;
+                }
+                let owner = owners.get(s.artifact)?;
+                let effective = views
+                    .known(owner)
+                    .catalog()
+                    .object_type_named(s.name)?
+                    .ok()?;
+                Some((s.name, effective))
+            })
+            .collect()
+    }
+
+    fn assess(
+        &self,
+        required: &BTreeSet<&str>,
+        all: bool,
+        named: &ResolvedTypes<'_, '_>,
+    ) -> BTreeMap<&'a str, Assessment> {
         let mut fuel = TurnFuel::new(PROJECT_FUEL);
         let mut results = BTreeMap::new();
         for mandatory in [true, false] {
@@ -123,8 +158,9 @@ impl<'a> Graph<'a> {
                 {
                     continue;
                 }
-                let assessment = finite::analyze(subject, &mut fuel)
-                    .unwrap_or_else(program::Incomplete::assessment);
+                let assessment =
+                    finite::analyze(subject, named.get(subject.name).copied(), &mut fuel)
+                        .unwrap_or_else(program::Incomplete::assessment);
                 results.insert(subject.name, assessment);
             }
         }
@@ -270,7 +306,7 @@ pub(super) fn check(
             invalid.reason.clone(),
         );
     }
-    let assessments = graph.assess(&graph.required(), false);
+    let assessments = graph.assess(&graph.required(), false, &graph.named_types(pool, views));
     for (id, decl) in &graph.declarations {
         let mut site = Site {
             artifact: decl.owner,

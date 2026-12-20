@@ -17,6 +17,7 @@ type Writer<'a> = (&'a str, &'a Action, Vec<Row>);
 
 struct Search<'a> {
     laws: &'a BTreeMap<String, Program>,
+    effective: Option<&'a super::EffectiveObjectType>,
     target: usize,
     trials: usize,
     reached: Vec<Row>,
@@ -51,6 +52,12 @@ impl<'a> Search<'a> {
                 else {
                     continue;
                 };
+                if self
+                    .effective
+                    .is_some_and(|ty| !super::named::accepts(ty, &after))
+                {
+                    continue;
+                }
                 for (law_id, law) in self.laws {
                     if !law.test(&after, &empty, fuel)? {
                         return Err(
@@ -222,6 +229,7 @@ fn sample_shape(shape: &Shape, hints: &[Cell]) -> Analysis<Vec<Row>> {
 pub(super) fn establish(
     laws: &BTreeMap<String, Program>,
     actions: &BTreeMap<String, Action>,
+    effective: Option<&super::EffectiveObjectType>,
     fuel: &mut TurnFuel,
 ) -> Analysis<usize> {
     if fuel.remaining() == 0 {
@@ -246,6 +254,7 @@ pub(super) fn establish(
     }
     let mut search = Search {
         laws,
+        effective,
         target: actions.len(),
         trials: 0,
         reached: Vec::new(),

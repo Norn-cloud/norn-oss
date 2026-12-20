@@ -68,6 +68,7 @@ fn infer<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, Strin
         at(at(child, EXT), "/object"),
         at(child, "/objectType"),
         true,
+        None,
     )
 }
 

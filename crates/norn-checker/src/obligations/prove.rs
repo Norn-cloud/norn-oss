@@ -144,10 +144,10 @@ pub fn prove_artifact_set_with_tenant(
 pub fn prove_admitted_artifact_set(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-    _registry: &BTreeSet<PropertyTypeName>,
+    registry: &BTreeSet<PropertyTypeName>,
     _solver: Option<&mut dyn Solver>,
 ) -> ProofReport {
     let mut report = ProofReport::default();
-    crate::v2_ext::intent::record_proofs(artifacts, base, &mut report);
+    crate::v2_ext::intent::record_proofs(artifacts, base, registry, &mut report);
     report
 }

@@ -83,25 +83,21 @@ impl Group<'_> {
 
 pub(in super::super) fn shapes<'a>(
     subjects: impl Iterator<Item = &'a Subject<'a>>,
-    views: &crate::entity_scopes::ScopedViews<'_>,
-    pool: &[(&norn_ir::ArtifactEnvelope, Value)],
+    named: &super::super::ResolvedTypes<'_, '_>,
 ) -> BTreeMap<&'a str, Shape> {
-    let owners = pool
-        .iter()
-        .map(|(artifact, _)| (artifact.artifact_id.as_str(), *artifact))
-        .collect::<BTreeMap<_, _>>();
     subjects
         .filter(|s| s.boundaries.is_empty())
         .filter_map(|subject| {
             let object = at(at(subject.payload, EXT), "/object");
             let stored = at(subject.payload, "/objectType");
-            let mut fields = declared_fields(subject, object, stored, true).ok()?;
-            if let Some(owner) = owners.get(subject.artifact)
-                && let Some(Ok(effective)) =
-                    views.known(owner).catalog().object_type_named(subject.name)
-            {
-                super::named::enrich(subject, effective, &mut fields);
-            }
+            let fields = declared_fields(
+                subject,
+                object,
+                stored,
+                true,
+                named.get(subject.name).copied(),
+            )
+            .ok()?;
             Some((subject.name, fields))
         })
         .collect()

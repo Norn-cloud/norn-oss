@@ -12,6 +12,7 @@ use super::{Assessment, Subject, repair};
 
 #[cfg(test)]
 mod ancestry_tests;
+mod annotations;
 mod condition;
 mod induction;
 mod lifecycle;
@@ -20,6 +21,7 @@ mod named;
 pub(super) mod preservation;
 mod projection;
 mod reach;
+use crate::entity_instance::EffectiveObjectType;
 use crate::v2_ext::{EXT, array, at, trigger};
 
 const MAX_CASES: usize = 4096;
@@ -201,7 +203,7 @@ fn matches_stored(field: &Value, ty: &CoreType, project: bool) -> bool {
     }
 }
 
-fn properties(subject: &Subject<'_>) -> Result<Shape> {
+fn properties(subject: &Subject<'_>, effective: Option<&EffectiveObjectType>) -> Result<Shape> {
     let ext = at(subject.payload, EXT);
     limited(ext, &["object", "views", "laws", "intents"])?;
     let object = at(ext, "/object");
@@ -237,7 +239,7 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "lifecycles",
         ],
     )?;
-    let shape = declared_fields(subject, object, object_type, false)?;
+    let shape = declared_fields(subject, object, object_type, false, effective)?;
     lineage::check_metadata(subject, &shape)?;
     Ok(shape)
 }
@@ -297,6 +299,7 @@ fn retain_supported_fields(
     subject: &Subject<'_>,
     shape: &mut Shape,
     local: &BTreeSet<&str>,
+    named: &BTreeSet<&str>,
     project: bool,
 ) -> Result<()> {
     let mut inherited = BTreeSet::new();
@@ -310,6 +313,10 @@ fn retain_supported_fields(
                 return Err(format!("unsupported computed parent field {key}"));
             }
             let Some(ty) = shape.get(key) else {
+                if named.contains(key) && inherited.insert(key) {
+                    limited(field, &["id", "type", "constraints"])?;
+                    continue;
+                }
                 if project {
                     continue;
                 }
@@ -373,13 +380,20 @@ fn declared_fields(
     object: &Value,
     object_type: &Value,
     project: bool,
+    effective: Option<&EffectiveObjectType>,
 ) -> Result<Shape> {
     let fields = object
         .get("properties")
         .and_then(Value::as_object)
         .ok_or("missing row properties")?;
     let mut shape = Shape::new();
+    let mut named = BTreeSet::new();
     for (name, prop) in fields {
+        if !project && prop.get("named").is_some() {
+            limited(prop, &["type", "named"])?;
+            named.insert(name.as_str());
+            continue;
+        }
         if let Err(reason) = limited(prop, &["type"]) {
             if project {
                 continue;
@@ -411,10 +425,15 @@ fn declared_fields(
             return Err(format!("unknown stored property {key}"));
         }
         let plain = limited(field, &["id", "type", "constraints"]);
+        if named.contains(key) {
+            plain?;
+            continue;
+        }
         if plain.is_err()
-            || !shape
-                .get(key)
-                .is_some_and(|ty| matches_stored(field, ty, project))
+            || !shape.get(key).is_some_and(|ty| {
+                matches_stored(field, ty, project)
+                    || (!project && annotations::money_matches(field, ty, &shape))
+            })
         {
             if project {
                 shape.remove(key);
@@ -425,7 +444,10 @@ fn declared_fields(
         }
     }
     if project || !subject.ancestors.is_empty() {
-        retain_supported_fields(subject, &mut shape, &seen, project)?;
+        retain_supported_fields(subject, &mut shape, &seen, &named, project)?;
+    }
+    if let Some(effective) = effective {
+        named::enrich(subject, effective, &mut shape);
     }
     if !project && shape.len() != fields.len() {
         return Err("row proofs need matching storage for every field".to_owned());
@@ -447,12 +469,16 @@ fn check_writers(subject: &Subject<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<Assessment> {
+pub(super) fn analyze(
+    subject: &Subject<'_>,
+    effective: Option<&EffectiveObjectType>,
+    fuel: &mut TurnFuel,
+) -> Analysis<Assessment> {
     if fuel.remaining() == 0 {
         return Err("the project exhausted its finite analysis budget".into());
     }
     check_writers(subject)?;
-    let shape = properties(subject)?;
+    let shape = properties(subject, effective)?;
     let lifecycle = lifecycle::Lifecycle::load(
         at(at(subject.payload, EXT), "/object"),
         at(subject.payload, "/objectType"),
@@ -488,8 +514,11 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
         }
         actions.insert((*id).to_owned(), action);
     }
-    if !enumerable(&shape) || actions.values().any(|a| !enumerable(&a.inputs)) {
-        return induction::analyze(subject, &shape, &laws, &actions, fuel);
+    if effective.is_some()
+        || !enumerable(&shape)
+        || actions.values().any(|a| !enumerable(&a.inputs))
+    {
+        return induction::analyze(subject, &shape, &laws, &actions, effective, fuel);
     }
     let states = rows(&shape)?;
     let mut permitted: BTreeSet<_> = (0..states.len()).collect();

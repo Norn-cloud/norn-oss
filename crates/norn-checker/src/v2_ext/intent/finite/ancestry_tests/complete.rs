@@ -19,7 +19,7 @@ fn resolve<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, Str
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),
     };
-    super::super::properties(&subject)
+    super::super::properties(&subject, None)
 }
 
 fn default_bool(id: &str) -> Value {
@@ -107,7 +107,7 @@ fn accepts_complete_inherited_scalar_row_and_chain() {
         Ok(chain_expected.clone())
     );
 
-    let mut omitted_storage = child.clone();
+    let mut omitted_storage = child;
     assert!(
         omitted_storage
             .get_mut("objectType")
@@ -631,7 +631,7 @@ fn rejects_unsupported_ancestor_metadata() {
         assert!(resolve(&child, vec![&mutated]).is_err());
     }
 
-    let mut base_ext = base.clone();
+    let mut base_ext = base;
     base_ext["extensions"] = json!({ "norn.v2/1.0.0": { "extra": true } });
     assert!(resolve(&child, vec![&base_ext]).is_err());
 
@@ -671,7 +671,7 @@ fn rejects_unsupported_ancestor_metadata() {
     parent_ext["extensions"]["norn.v2/1.0.0"]["extra"] = json!(true);
     assert!(resolve(&chain_child, vec![&parent_ext, &root]).is_err());
 
-    let mut parent_prop = parent.clone();
+    let mut parent_prop = parent;
     parent_prop["extensions"]["norn.v2/1.0.0"]["object"]["properties"]["mid"]["extra"] =
         json!(true);
     assert!(resolve(&chain_child, vec![&parent_prop, &root]).is_err());

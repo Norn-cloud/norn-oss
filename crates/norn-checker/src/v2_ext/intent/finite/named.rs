@@ -1,21 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::Abs;
+use norn_core::{Abs, Value as Cell};
 use norn_ir::v2::ty::{CoreType, DecimalTy};
 use norn_ir::{
-    ISO_4217, ObjectTypeName, PropertyAdditivity, PropertyConstraints, PropertyType,
+    Decimal, ISO_4217, ObjectTypeName, PropertyAdditivity, PropertyConstraints, PropertyType,
     PropertyTypeName, Rounding, RuntimeValue,
 };
 use serde_json::{Map, Value, json};
 
 use super::{
-    EXT, Shape, Subject, at, limited, matches_constraints, plain_text_within_stored_ceiling,
+    EXT, Row, Shape, Subject, at, limited, matches_constraints, plain_text_within_stored_ceiling,
 };
 use crate::entity_artifacts::named::compatible;
 use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty, PropertyKind};
 
 #[cfg(test)]
 mod inherited_tests;
+#[cfg(test)]
+mod witness_tests;
 
 #[derive(Default)]
 enum StoredSlot<'a> {
@@ -79,6 +81,105 @@ pub(super) fn enrich(subject: &Subject<'_>, effective: &EffectiveObjectType, fie
         if let Some(ty) = resolved {
             fields.insert(name.clone(), ty);
         }
+    }
+}
+
+pub(super) fn accepts(effective: &EffectiveObjectType, row: &Row) -> bool {
+    effective.properties.iter().all(|property| {
+        if property.named_type.is_none() {
+            return true;
+        }
+        if unique_effective_property(effective, property.id.as_str()).is_none()
+            || !matches!(property.property_kind, PropertyKind::Stored { .. })
+        {
+            return false;
+        }
+        let Some(cell) = row.get(property.id.as_str()) else {
+            return false;
+        };
+        let Some(value) = runtime_value(property, cell) else {
+            return false;
+        };
+        property.check_runtime_value(&value).is_ok()
+    })
+}
+
+fn runtime_value(property: &EffectiveProperty, cell: &Cell) -> Option<RuntimeValue> {
+    let EffectiveKind::Base(base) = &property.kind else {
+        return None;
+    };
+    if !matches!(base, PropertyType::Decimal { .. }) && property.unsupported().is_some() {
+        return None;
+    }
+    let inner = match cell {
+        Cell::None => {
+            return matches!(
+                base,
+                PropertyType::Boolean {}
+                    | PropertyType::Integer { .. }
+                    | PropertyType::Decimal { .. }
+                    | PropertyType::Text { .. }
+                    | PropertyType::Enum { .. }
+                    | PropertyType::Date {}
+            )
+            .then_some(RuntimeValue::Null);
+        }
+        Cell::Some(value) => {
+            if !property.nullable || matches!(value.as_ref(), Cell::None | Cell::Some(_)) {
+                return None;
+            }
+            value.as_ref()
+        }
+        Cell::Bool(_)
+        | Cell::Int(_)
+        | Cell::Dec(_)
+        | Cell::Text(_)
+        | Cell::Date(_)
+        | Cell::Instant(_)
+        | Cell::Duration(_)
+        | Cell::List(_)
+        | Cell::Record(_)
+        | Cell::Json(_) => cell,
+    };
+    match base {
+        PropertyType::Boolean {} => {
+            let Cell::Bool(flag) = inner else {
+                return None;
+            };
+            Some(RuntimeValue::Bool(*flag))
+        }
+        PropertyType::Integer { .. } => {
+            let Cell::Int(number) = inner else {
+                return None;
+            };
+            Some(RuntimeValue::Number(Decimal::from(*number)))
+        }
+        PropertyType::Decimal { .. } => {
+            let Cell::Dec(number) = inner else {
+                return None;
+            };
+            Decimal::parse(&number.to_string())
+                .ok()
+                .map(RuntimeValue::Number)
+        }
+        PropertyType::Text { .. } | PropertyType::Enum { .. } => {
+            let Cell::Text(text) = inner else {
+                return None;
+            };
+            Some(RuntimeValue::String(text.clone()))
+        }
+        PropertyType::Date {} => {
+            let Cell::Date(date) = inner else {
+                return None;
+            };
+            Some(RuntimeValue::String(date.to_string()))
+        }
+        PropertyType::Timestamp { .. }
+        | PropertyType::Duration {}
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Ref { .. } => None,
     }
 }
 

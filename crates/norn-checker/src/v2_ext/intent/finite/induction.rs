@@ -86,6 +86,7 @@ pub(super) fn analyze(
     shape: &Shape,
     laws: &BTreeMap<String, Program>,
     actions: &BTreeMap<String, Action>,
+    effective: Option<&super::EffectiveObjectType>,
     fuel: &mut TurnFuel,
 ) -> Analysis<Assessment> {
     let row = projection::model(shape, laws, actions)?;
@@ -120,7 +121,7 @@ pub(super) fn analyze(
         }
         evidence.insert(name, proofs);
     }
-    let witnessed = reach::establish(laws, actions, fuel)?;
+    let witnessed = reach::establish(laws, actions, effective, fuel)?;
     Ok(Assessment {
         status: CHECKED,
         evidence: json!({

@@ -21,6 +21,7 @@ const LIMIT: usize = 4096;
 pub(crate) fn record_proofs(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
     report: &mut ProofReport,
 ) {
     let pool: Vec<_> = base
@@ -29,7 +30,8 @@ pub(crate) fn record_proofs(
         .map(|a| (a, payload_json(a)))
         .collect();
     let graph = Graph::build(&pool, base.len());
-    let assessments = graph.assess(&graph.required(), true);
+    let views = ScopedViews::new(artifacts, base, registry);
+    let assessments = graph.assess(&graph.required(), true, &graph.named_types(&pool, &views));
     let installed = base
         .iter()
         .map(|a| a.artifact_id.as_str())
@@ -421,10 +423,11 @@ pub(crate) fn challenge(
         .collect();
     let graph = Graph::build(&pool, base.len());
     let required = graph.required();
-    let assessments = graph.assess(&required, true);
+    let views = ScopedViews::new(artifacts, base, registry);
+    let named = graph.named_types(&pool, &views);
+    let assessments = graph.assess(&required, true, &named);
     let mut linked = BTreeSet::new();
     let mut goals = BTreeSet::new();
-    let views = ScopedViews::new(artifacts, base, registry);
     let mut records: Vec<_> = graph
         .declarations
         .values()
@@ -461,7 +464,7 @@ pub(crate) fn challenge(
     }
     let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     let mut statements = Statements::default();
-    let shapes = super::finite::preservation::shapes(graph.subjects.values(), &views, &pool);
+    let shapes = super::finite::preservation::shapes(graph.subjects.values(), &named);
     let mut fuel = norn_core::TurnFuel::new(super::PROJECT_FUEL);
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {

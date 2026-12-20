@@ -107,7 +107,7 @@ impl crate::store::ReceiptBody {
                     results: results.0.as_slice(),
                 })
             }
-            (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) | (None, None) => {
+            _ => {
                 return Err(QuantityError::Corrupt);
             }
         };
