@@ -230,6 +230,202 @@ fn assert_err_at(files: &[(&str, &str)], expected_code: &str, file: &str, case: 
     );
 }
 
+const LIST_LOCALS: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const lab = Norn.domain({
+  namespace:"lab", version:"1.0.0", scope:["org","environment"], access:"lab.ops", timezone:"UTC",
+})
+const Slot = T.int({ lo:1, hi:10 })
+const Values = T.list(Slot, { maxLen:10 })
+export const Batch = Norn.object(lab, {
+  name:"Batch", implements:["core.Process"],
+  properties:{ before:Values, after:Values, slots:T.list(T.record({ pos:Slot, group:Slot }), { maxLen:10 }) },
+  invariants:{
+    same: row => E.fold(row.slots, true, (ok, item) => {
+      const ordinal = item.pos
+      const at = ordinal - 1
+      return ok && E.eq(E.at(row.before, at), E.at(row.after, at))
+    }) && E.agreeBy(row.slots, ["group"], item => {
+      const ordinal = item.pos
+      return { when: ordinal > 1, value: ordinal }
+    }),
+  },
+})
+export const ops = Norn.access(lab, { id:"ops", roles:["clerk"] })"#;
+
+#[test]
+fn list_bindings_reuse_one_value_across_queries_and_accept_nested_scopes() {
+    use norn_ir::v2::core::ListQuery;
+    let compile = |source| expect_ok(&[("/lab/batch.ts", source)], &Options::default());
+    let output = compile(LIST_LOCALS);
+    let step = output
+        .core_programs
+        .values()
+        .flat_map(|program| &program.body.lets)
+        .find_map(|binding| match &binding.op {
+            Op::Fold { step, .. } => Some(step),
+            _ => None,
+        })
+        .unwrap();
+    let indexes = step
+        .lets
+        .iter()
+        .filter_map(|binding| match &binding.op {
+            Op::ListQuery {
+                query: ListQuery::At { index },
+                ..
+            } => Some(*index),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(indexes.len(), 2);
+    assert_eq!(indexes.first(), indexes.last());
+    let nested = LIST_LOCALS.replace("ordinal > 1", "E.fold(row.after, false, (found, entry) => { const matches = entry === ordinal; return found || matches })");
+    compile(&nested);
+}
+
+#[test]
+fn list_bindings_are_lexical_and_reject_non_declarative_steps() {
+    let bad = [
+        ("const at = ordinal - 1", "let at = ordinal - 1"),
+        ("const at = ordinal - 1", "const { at } = item"),
+        (
+            "const at = ordinal - 1",
+            "const at = later; const later = ordinal - 1",
+        ),
+        ("const at = ordinal - 1", "const at = at + 1"),
+        ("const at = ordinal - 1", "const at = Date.now()"),
+        ("const at = ordinal - 1", "const at = 0; const at = 1"),
+        ("const at = ordinal - 1", "const at = 0; const row = 1"),
+        ("const at = ordinal - 1", "const at = 0; const E = 1"),
+        ("const at = ordinal - 1", "const at = 0; const Slot = 1"),
+        ("const at = ordinal - 1", "const at = 0; const item = 1"),
+        ("ordinal > 1", "at > 1"),
+        (
+            "ordinal > 1",
+            "E.fold(row.after, true, (yes, entry) => { const ordinal = entry; return yes })",
+        ),
+        ("value: ordinal", "value: ok"),
+        ("item => {", "({ pos }) => {"),
+    ];
+    for source in [
+        LIST_LOCALS.replace("const Slot =", "const outer = ordinal - 1; const Slot ="),
+        LIST_LOCALS
+            .replace(
+                "row => E.fold",
+                "row => { const outer = ordinal - 1; return E.fold",
+            )
+            .replace("    }),\n  },", "    }) },\n  },"),
+    ] {
+        let source = source.replace("const at = ordinal - 1", "const at = outer");
+        expect_err(&[("/lab/batch.ts", &source)], &Options::default());
+    }
+    for (from, to) in bad {
+        let source = LIST_LOCALS.replace(from, to);
+        assert_ne!(source, LIST_LOCALS);
+        let diagnostics = expect_err(&[("/lab/batch.ts", &source)], &Options::default());
+        assert!(
+            diagnostics.iter().any(|d| d.code.starts_with("NORN-V2-")),
+            "{to}: {diagnostics:?}"
+        );
+    }
+}
+
+fn list_label_consumer() -> String {
+    let (before, tail) = LIST_LOCALS.split_once("same: row => ").unwrap();
+    let (_, after) = tail.split_once("    }),").unwrap();
+    format!(r#"{before}same: row => E.agreeBy(row.slots, ["group"], threshold => label),{after}"#)
+}
+
+#[test]
+fn module_labels_keep_their_lexical_binding_when_a_callback_is_renamed() {
+    let consumer = list_label_consumer();
+    let local = consumer.replace(
+        "const Slot =",
+        "const threshold = 1; const label = { when: true, value: threshold }; const Slot =",
+    );
+    let renamed = local.replace("threshold => label", "item => label");
+    let path = "/lab/consumer.ts";
+    let opts = Options::default();
+    let program = |source| expect_ok(&[(path, source)], &opts).core_programs;
+    assert_eq!(program(&local), program(&renamed));
+    let unbound = renamed.replace("value: threshold", "value: item.pos");
+    expect_err(&[(path, &unbound)], &opts);
+    for declaration in ["const threshold = 1;", ""] {
+        let source = local
+            .replace(
+                "const Slot =",
+                "const inner = (ok, n) => ok && n > threshold; const Slot =",
+            )
+            .replace(
+                "threshold => label",
+                "threshold => ({ when: E.fold(row.before, true, inner), value: 1 })",
+            )
+            .replace("const threshold = 1;", declaration);
+        let diagnostics = expect_err(&[(path, &source)], &opts);
+        assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+    }
+}
+
+#[test]
+fn imported_group_labels_do_not_borrow_the_callers_constant_or_alias() {
+    let path = "/lab/consumer.ts";
+    let opts = Options::default();
+    let consumer = list_label_consumer();
+    let label = (
+        "/lab/label.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+const threshold = 1
+export const label = { when:true, value:threshold }"#,
+    );
+    let other = (
+        "/lab/other.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+export const substitute = 2"#,
+    );
+    for (param, alias) in [
+        ("threshold", ""),
+        (
+            "item",
+            r#"import { substitute as threshold } from "./other.ts""#,
+        ),
+    ] {
+        let source = consumer
+            .replace("threshold => label", &format!("{param} => label"))
+            .replace(
+                "const Slot =",
+                &format!("import {{ label }} from \"./label.ts\"\n{alias}\nconst Slot ="),
+            );
+        let target = (path, source.as_str());
+        for files in [[label, target, other], [other, target, label]] {
+            let rejected = expect_err(&files, &opts);
+            assert!(
+                rejected.iter().any(|d| d.code == "NORN-V2-IMPORT"),
+                "{rejected:?}"
+            );
+        }
+    }
+    let sibling = (
+        "/lab/label.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+import { substitute as threshold } from "./other.ts"
+export const label = { when:true, value:threshold }"#,
+    );
+    let source = consumer
+        .replace("threshold => label", "item => label")
+        .replace(
+            "const Slot =",
+            "import { label } from \"./label.ts\"\nconst threshold = 1\nconst Slot =",
+        );
+    let target = (path, source.as_str());
+    for files in [[sibling, target, other], [other, target, sibling]] {
+        assert!(
+            expect_err(&files, &opts)
+                .iter()
+                .any(|d| d.code == "NORN-V2-IMPORT")
+        );
+    }
+}
+
 #[test]
 fn named_settings_resolve_before_actions_in_any_source_order() {
     let source = include_str!("../../../tests/fixtures/v2/dx/numeric.ts");
