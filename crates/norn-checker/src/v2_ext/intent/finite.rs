@@ -15,6 +15,7 @@ mod ancestry_tests;
 mod condition;
 mod induction;
 mod lifecycle;
+mod lineage;
 mod named;
 pub(super) mod preservation;
 mod projection;
@@ -200,46 +201,6 @@ fn matches_stored(field: &Value, ty: &CoreType, project: bool) -> bool {
     }
 }
 
-fn plain_keys(object: &Value, stored: &Value, fields: &Shape) -> bool {
-    let (keys, indices) = (object.get("unique"), stored.get("identity"));
-    if keys.is_none() && indices.is_none() {
-        return true;
-    }
-    let (Some(Value::Array(keys)), Some(Value::Array(indices))) = (keys, indices) else {
-        return false;
-    };
-    if keys.is_empty() || keys.len() != indices.len() || keys.len() > MAX_RULES {
-        return false;
-    }
-    let mut seen = BTreeSet::new();
-    for (i, (key, index)) in keys.iter().zip(indices).enumerate() {
-        let Some(parts) = key.as_array() else {
-            return false;
-        };
-        if parts.is_empty() || parts.len() > fields.len() {
-            return false;
-        }
-        let mut names = Vec::new();
-        for part in parts {
-            let Some(name) = part.as_str() else {
-                return false;
-            };
-            if names.contains(&name)
-                || matches!(fields.get(name), None | Some(CoreType::Option { .. }))
-            {
-                return false;
-            }
-            names.push(name);
-        }
-        if !seen.insert(names)
-            || index != &json!({"name": format!("unique_{i}"), "properties": key})
-        {
-            return false;
-        }
-    }
-    true
-}
-
 fn properties(subject: &Subject<'_>) -> Result<Shape> {
     let ext = at(subject.payload, EXT);
     limited(ext, &["object", "views", "laws", "intents"])?;
@@ -253,6 +214,8 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "scope",
             "timezone",
             "implements",
+            "extends",
+            "links",
             "unique",
             "lifecycle",
             "presentation",
@@ -268,15 +231,14 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "name",
             "properties",
             "implements",
+            "extends",
             "invariants",
             "identity",
             "lifecycles",
         ],
     )?;
     let shape = declared_fields(subject, object, object_type, false)?;
-    if !plain_keys(object, object_type, &shape) {
-        return Err("row proofs require matching plain unique keys".to_owned());
-    }
+    lineage::check_metadata(subject, &shape)?;
     Ok(shape)
 }
 
@@ -324,10 +286,11 @@ fn stored_fields(object_type: &Value) -> Result<&[Value]> {
     }
 }
 
-fn retain_projected(
+fn retain_supported_fields(
     subject: &Subject<'_>,
     shape: &mut Shape,
     local: &BTreeSet<&str>,
+    project: bool,
 ) -> Result<()> {
     let mut inherited = BTreeSet::new();
     let mut needs_storage = BTreeSet::new();
@@ -336,8 +299,14 @@ fn retain_projected(
         let fields = stored_fields(at(parent, "/objectType"))?;
         for field in fields {
             let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;
+            if !project && field.get("computed").is_some() {
+                return Err(format!("unsupported computed parent field {key}"));
+            }
             let Some(ty) = shape.get(key) else {
-                continue;
+                if project {
+                    continue;
+                }
+                return Err(format!("missing inherited field {key}"));
             };
             let refinement = object.is_null() && legacy_refinement(field, ty);
             let supplied = !object.is_null()
@@ -349,7 +318,7 @@ fn retain_projected(
                 || field
                     .get("default")
                     .is_some_and(|v| !matches!(ty, CoreType::Bool) || !v.is_boolean())
-                || !(refinement || matches_stored(field, ty, true))
+                || !(refinement || matches_stored(field, ty, project))
             {
                 shape.remove(key);
             } else if refinement {
@@ -360,6 +329,12 @@ fn retain_projected(
             let declared = at(object, "/properties")
                 .as_object()
                 .ok_or("missing typed parent fields")?;
+            if !project
+                && (declared.len() != inherited.len()
+                    || declared.keys().any(|key| !inherited.contains(key.as_str())))
+            {
+                return Err("typed ancestor fields do not match their storage".to_owned());
+            }
             for (key, prop) in declared {
                 if shape.get(key).is_some_and(|ty| {
                     local.contains(key.as_str())
@@ -407,7 +382,7 @@ fn declared_fields(
     }
     let stored = stored_fields(object_type)?;
     if fields.is_empty()
-        || (stored.len() != fields.len() && (!project || subject.ancestors.is_empty()))
+        || (stored.len() != fields.len() && subject.ancestors.is_empty())
         || object.get("name").and_then(Value::as_str) != Some(subject.name)
         || object_type.get("name").and_then(Value::as_str) != Some(subject.name)
     {
@@ -439,8 +414,11 @@ fn declared_fields(
             return Err(format!("{key} needs a matching plain Core and stored type"));
         }
     }
-    if project {
-        retain_projected(subject, &mut shape, &seen)?;
+    if project || !subject.ancestors.is_empty() {
+        retain_supported_fields(subject, &mut shape, &seen, project)?;
+    }
+    if !project && shape.len() != fields.len() {
+        return Err("row proofs need matching storage for every field".to_owned());
     }
     Ok(shape)
 }

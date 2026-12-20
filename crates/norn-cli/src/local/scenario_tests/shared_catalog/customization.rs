@@ -8,14 +8,14 @@ use crate::{CheckArgs, run_check_args_with_boundary};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const CLASSIFICATION: &str = "catalog.Classification";
-const CATALOG_ENTRY: &str = "catalog.CatalogEntry";
-const IDENTITY_PRESENT: &str = "catalog.classification.identity_present";
-const CODE_PRESENT: &str = "catalog.catalog_entry.code_present";
-const INVENTORY_MATCHES_KIND: &str = "catalog.catalog_entry.inventory_matches_kind";
-const CLASSIFICATION_WRITERS: [&str; 2] =
+pub(super) const CLASSIFICATION: &str = "catalog.Classification";
+pub(super) const CATALOG_ENTRY: &str = "catalog.CatalogEntry";
+pub(super) const IDENTITY_PRESENT: &str = "catalog.classification.identity_present";
+pub(super) const CODE_PRESENT: &str = "catalog.catalog_entry.code_present";
+pub(super) const INVENTORY_MATCHES_KIND: &str = "catalog.catalog_entry.inventory_matches_kind";
+pub(super) const CLASSIFICATION_WRITERS: [&str; 2] =
     ["catalog.create_category", "catalog.set_category_active"];
-const ENTRY_WRITERS: [&str; 2] = ["catalog.activate_entry", "catalog.create_entry"];
+pub(super) const ENTRY_WRITERS: [&str; 2] = ["catalog.activate_entry", "catalog.create_entry"];
 const ENTRY_WRITERS_WITH_CLEAR: [&str; 3] = [
     "catalog.activate_entry",
     "catalog.clear_code",
@@ -82,7 +82,7 @@ fn evidence(source: &str) -> Result<Value> {
     Ok(object_preservation(&report, CATALOG_ENTRY)?.clone())
 }
 
-fn replace_once(source: &str, from: &str, to: &str) -> String {
+pub(super) fn replace_once(source: &str, from: &str, to: &str) -> String {
     assert_eq!(source.matches(from).count(), 1, "expected one {from:?}");
     source.replacen(from, to, 1)
 }
@@ -156,6 +156,10 @@ fn identities(source: &str, writers: &[&str], category_ok: bool, code_ok: bool) 
         (CATALOG_ENTRY, CODE_PRESENT, writers, code_ok),
         (CATALOG_ENTRY, INVENTORY_MATCHES_KIND, writers, true),
     ] {
+        if row == CLASSIFICATION && proved {
+            super::classification::assert_classification_proved(&report, actions)?;
+            continue;
+        }
         let rules = object_preservation(&report, row)?;
         let entry = rules
             .get(law)
@@ -259,7 +263,7 @@ fn delivery_changes_share_catalog_identity_and_refuse_invalid_proposals() -> Res
 }
 
 #[test]
-fn inherited_identity_invariants_check_preservation_without_full_grade() -> Result<()> {
+fn inherited_identity_checks_distinguish_complete_and_conditional_writers() -> Result<()> {
     identities(CATALOG_TS, &ENTRY_WRITERS, true, true)
 }
 

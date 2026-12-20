@@ -1,3 +1,5 @@
+mod complete;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::ty::CoreType;
