@@ -118,7 +118,13 @@ fn compile_envelopes(source: &str) -> TestResult<Vec<Value>> {
     let v2::Outcome::Ok(output) = compile_ts(source)? else {
         return Err("expected module to compile".into());
     };
-    Ok(v2::envelopes(&output, &EnvelopeOptions::default())?)
+    Ok(v2::envelopes(
+        &output,
+        &EnvelopeOptions {
+            source_path: "survey.ts".to_owned(),
+            ..EnvelopeOptions::default()
+        },
+    )?)
 }
 
 fn find_view(docs: &[Value], name: &str) -> TestResult<ViewIrV2> {
@@ -134,13 +140,24 @@ fn find_view(docs: &[Value], name: &str) -> TestResult<ViewIrV2> {
     Ok(serde_json::from_value(raw.clone())?)
 }
 
+fn foundation() -> TestResult<[ArtifactEnvelope; 2]> {
+    Ok([
+        serde_json::from_str(include_str!(
+            "../../../registry/packs/rea/artifacts/core.Process.interface.json"
+        ))?,
+        serde_json::from_str(include_str!(
+            "../../../registry/core/artifacts/core.units.json"
+        ))?,
+    ])
+}
+
 fn check_codes(docs: &[Value]) -> TestResult<Vec<String>> {
     let artifacts: Vec<ArtifactEnvelope> = docs
         .iter()
         .cloned()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    Ok(norn_checker::v2_ext::check(&artifacts, &[])
+    Ok(norn_checker::v2_ext::check(&artifacts, &foundation()?)
         .into_iter()
         .map(|diag| diag.code.as_str().to_owned())
         .collect())
@@ -226,6 +243,42 @@ fn sample_rows() -> TestResult<Vec<RuntimeObject>> {
 }
 
 #[test]
+fn quantity_averages_bind_the_visible_unit_vocabulary() -> TestResult<()> {
+    let artifacts: Vec<ArtifactEnvelope> =
+        serde_json::from_value(Value::Array(compile_envelopes(SURVEY_SOURCE)?))?;
+    let base = foundation()?;
+    let registry = std::collections::BTreeSet::new();
+    let context = norn_checker::EntityArtifactSetContext {
+        base: &base,
+        registry: &registry,
+        tenant: None,
+    };
+    let findings = norn_checker::check_artifact_set(&artifacts, &context);
+    assert!(findings.is_empty(), "{findings:?}");
+    let mut unpinned = artifacts;
+    let entity = unpinned
+        .iter_mut()
+        .find(|doc| doc.artifact_id == "survey.Response.entity")
+        .ok_or("missing response")?;
+    let [dependency] = entity.dependencies.as_slice() else {
+        return Err("expected exactly one unit dependency".into());
+    };
+    let catalog = base
+        .iter()
+        .find(|item| item.artifact_id == dependency.artifact_id)
+        .ok_or("missing pinned vocabulary")?;
+    assert_eq!(dependency.version.as_ref(), Some(&catalog.version));
+    assert!(dependency.required);
+    entity.dependencies.clear();
+    assert!(
+        norn_checker::check_artifact_set(&unpinned, &context)
+            .iter()
+            .any(|finding| finding.code.as_str() == "core.values.unit_mismatch")
+    );
+    Ok(())
+}
+
+#[test]
 fn avg_compiles_types_and_rejects_invalid_targets() -> TestResult<()> {
     let docs = compile_envelopes(SURVEY_SOURCE)?;
     assert_eq!(check_codes(&docs)?, Vec::<String>::new());
@@ -233,6 +286,11 @@ fn avg_compiles_types_and_rejects_invalid_targets() -> TestResult<()> {
     assert_ne!(scalar, SURVEY_SOURCE);
     let scalar_docs = compile_envelopes(&scalar)?;
     assert_eq!(check_codes(&scalar_docs)?, Vec::<String>::new());
+    assert!(
+        scalar_docs
+            .iter()
+            .all(|doc| doc.get("dependencies") == Some(&json!([])))
+    );
     let scalar_view = find_view(&scalar_docs, "survey.summary")?;
     let avg_mass = scalar_view
         .select
