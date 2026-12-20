@@ -39,14 +39,40 @@ pub fn base_ids(receipt: Option<&str>) -> Result<BTreeSet<String>, String> {
     };
     let value: serde_json::Value =
         serde_json::from_str(receipt).map_err(|error| error.to_string())?;
-    Ok(value
+    let entries = value
         .pointer("/artifactSet/base")
         .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(|entry| entry.get("artifactId").and_then(serde_json::Value::as_str))
-        .map(str::to_owned)
-        .collect())
+        .ok_or("invalid admission receipt base")?;
+    let mut ids = BTreeSet::new();
+    for entry in entries {
+        let id = entry
+            .get("artifactId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or("invalid admission receipt base artifact id")?;
+        if !ids.insert(id.to_owned()) {
+            return Err("duplicate admission receipt base artifact id".to_owned());
+        }
+    }
+    Ok(ids)
+}
+
+pub(crate) fn resolved_base_ids(
+    receipt: &str,
+    artifacts: &[ArtifactEnvelope],
+) -> Result<BTreeSet<String>, String> {
+    let ids = base_ids(Some(receipt))?;
+    let mut found = BTreeSet::new();
+    for artifact in artifacts {
+        let id = artifact.artifact_id.as_str();
+        if ids.contains(id) && !found.insert(id) {
+            return Err("base artifact appears twice in retained definitions".to_owned());
+        }
+    }
+    if found.len() != ids.len() {
+        return Err("admission receipt names an absent base artifact".to_owned());
+    }
+    Ok(ids)
 }
 
 pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, KernelRefusal> {
@@ -670,16 +696,22 @@ pub fn admit_over(
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let base = base_ids(receipt).map_err(KernelRefusal::Invalid)?;
-    let mut replaced: BTreeSet<&str> = added.iter().map(|a| a.artifact_id.as_str()).collect();
-    for id in &base {
-        replaced.remove(id.as_str());
-    }
-    let mut artifacts: Vec<ArtifactEnvelope> = retained_artifacts(canonical_set)
-        .map_err(KernelRefusal::Invalid)?
-        .into_iter()
-        .filter(|artifact| !replaced.contains(artifact.artifact_id.as_str()))
+    let mut artifacts = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let base = match receipt {
+        Some(stored) => resolved_base_ids(stored, &artifacts).map_err(KernelRefusal::Invalid)?,
+        None if artifacts.is_empty() => BTreeSet::new(),
+        None => {
+            return Err(KernelRefusal::Invalid(
+                "retained definitions require their admission receipt before extension".to_owned(),
+            ));
+        }
+    };
+    let replaced: BTreeSet<_> = added
+        .iter()
+        .map(|artifact| artifact.artifact_id.as_str())
+        .filter(|id| !base.contains(*id))
         .collect();
+    artifacts.retain(|artifact| !replaced.contains(artifact.artifact_id.as_str()));
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
     admit_with(&artifacts, |index, artifact| {
@@ -884,16 +916,13 @@ fn status_advice(
     scope: &serde_json::Value,
     diagnostics: &mut Vec<RefusalDiagnostic>,
 ) {
-    if let Some(row) = checks
-        .get("governance")
-        .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid"))
-    {
-        diagnostics.push(advisory(
-            "governance",
-            "invalid",
-            std::slice::from_ref(row),
-            scope,
-        ));
+    for (engine, status) in [("governance", "invalid"), ("anchoring", "unavailable")] {
+        if let Some(row) = checks
+            .get(engine)
+            .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some(status))
+        {
+            diagnostics.push(advisory(engine, status, std::slice::from_ref(row), scope));
+        }
     }
     if let Some(row) = checks
         .get("dependencyMarkings")
@@ -970,7 +999,11 @@ fn active_findings(key: &str, items: &[serde_json::Value]) -> Vec<serde_json::Va
         .iter()
         .filter(|item| {
             if key == "nonTrivialDuplicates" {
-                return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true);
+                return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true)
+                    || item
+                        .get("waiverReason")
+                        .and_then(serde_json::Value::as_str)
+                        .is_none_or(|reason| reason.trim().is_empty());
             }
             ["markedReadableTypes", "unreviewedIrreversibleActions"]
                 .iter()

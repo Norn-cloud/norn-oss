@@ -129,13 +129,19 @@ fn diagnostic(item: &Value) -> Result<Option<Value>, String> {
     ))
 }
 
-fn parse(stdout: &str) -> Result<Value, &'static str> {
+fn parse(stdout: &str) -> Result<Value, String> {
     if stdout.is_empty() {
-        return Err("command output is empty");
+        return Err("command output is empty".to_owned());
     }
-    let report: Value = serde_json::from_str(stdout).map_err(|_| "invalid JSON")?;
+    let report: Value = serde_json::from_str(stdout).map_err(|error| {
+        format!(
+            "invalid JSON at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
     if !report.is_object() {
-        return Err("command report is not a JSON object");
+        return Err("command report is not a JSON object".to_owned());
     }
     Ok(report)
 }
@@ -212,7 +218,7 @@ mod tests {
     fn structural_duplicates_fail_closed_on_absent_malformed_and_incomplete_reports() {
         for (raw, needle) in [
             (String::new(), "empty"),
-            ("{invalid".to_owned(), "invalid JSON"),
+            ("{invalid".to_owned(), "invalid JSON at line 1 column"),
             ("[]".to_owned(), "not a JSON object"),
         ] {
             let checked = enforce(CommandOutput::ok(raw));
@@ -365,7 +371,8 @@ mod tests {
             json!({"admitted":true,"structural":merged_dups["structural"]}).to_string(),
         ));
         assert_eq!(checked_dups.exit_code, 1);
-        let dups_report: serde_json::Value = serde_json::from_str(&checked_dups.stdout).unwrap();
+        let dups_report: serde_json::Value =
+            serde_json::from_str(&checked_dups.stdout).map_err(|error| error.to_string())?;
         assert_eq!(dups_report["diagnostics"].as_array().map(Vec::len), Some(2));
         assert_eq!(
             dups_report["diagnostics"][0]["code"],

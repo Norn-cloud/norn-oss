@@ -320,7 +320,8 @@ fn admission_diagnostics(
     after_artifacts: &[ArtifactEnvelope],
     admitted: &AdmittedSet,
 ) -> Result<Vec<RefusalDiagnostic>, Refusal> {
-    let installed = kernel_set::base_ids(Some(&admitted.receipt)).map_err(Refusal::host)?;
+    let installed =
+        kernel_set::resolved_base_ids(&admitted.receipt, after_artifacts).map_err(Refusal::host)?;
     let (base, project): (Vec<_>, Vec<_>) = after_artifacts
         .iter()
         .cloned()
@@ -709,7 +710,7 @@ mod tests {
         );
         let submitted = make("New", json!([]));
         let after = [prior, submitted.clone()];
-        let compare = |base: serde_json::Value| {
+        let admit = |base: serde_json::Value| {
             let admitted = AdmittedSet {
                 canonical_set: String::new(),
                 diagnostics: vec![],
@@ -718,6 +719,19 @@ mod tests {
                 receipt_sha256: String::new(),
             };
             admission_diagnostics(std::slice::from_ref(&submitted), &after, &admitted)
+        };
+        for invalid in [
+            json!(null),
+            json!([{}]),
+            json!([{"artifactId":42}]),
+            json!([{"artifactId":" "}]),
+            json!([{"artifactId":"demo.Missing.entity"}]),
+            json!([{"artifactId":"demo.Prior.entity"},{"artifactId":"demo.Prior.entity"}]),
+        ] {
+            assert!(admit(invalid).is_err());
+        }
+        let compare = |base| {
+            admit(base)
                 .expect("analyzable install")
                 .into_iter()
                 .filter_map(|row| row.witness)
@@ -729,6 +743,78 @@ mod tests {
         assert_eq!(finding["findings"][0]["kind"], "base_duplicate");
         assert_eq!(finding["findings"][0]["leftId"], "demo.New");
         assert_eq!(finding["findings"][0]["rightId"], "demo.Prior");
+    }
+
+    #[test]
+    fn retained_base_must_resolve_before_submission_can_replace_an_id() {
+        use crate::kernel_set::{KernelRefusal, admit_over, base_ids, resolved_base_ids};
+        let raw = json!({
+            "irVersion":"0.1","artifactId":"demo.Prior.entity","kind":"entity","name":"Prior","namespace":"demo",
+            "scope":{"orgId":"org_demo","environmentId":"dev"},"version":"1.0.0","lifecycle":"draft",
+            "provenance":{"source":"authoring_sdk"},"dependencies":[],
+            "payload":{"entityVersion":"2.0","objectType":{"name":"demo.Prior"}}
+        });
+        let prior: ArtifactEnvelope = serde_json::from_value(raw.clone()).expect("entity");
+        let retained = json!([raw]).to_string();
+        let receipt =
+            json!({"artifactSet":{"base":[{"artifactId":"demo.Prior.entity"}]}}).to_string();
+        let empty = json!({"artifactSet":{"base":[]}}).to_string();
+        let copy = std::slice::from_ref(&prior);
+        assert!(base_ids(Some("{}")).is_err());
+        assert!(
+            resolved_base_ids(&empty, copy)
+                .expect("explicitly empty base")
+                .is_empty()
+        );
+        assert!(
+            resolved_base_ids(&receipt, copy)
+                .expect("resolved base")
+                .contains("demo.Prior.entity")
+        );
+        assert!(resolved_base_ids(&receipt, &[prior.clone(), prior.clone()]).is_err());
+        for (set, record) in [
+            (retained.as_str(), None),
+            (&retained, Some("{}")),
+            ("[]", Some(receipt.as_str())),
+        ] {
+            assert!(matches!(
+                admit_over(set, record, copy),
+                Err(KernelRefusal::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn plan_keeps_incomplete_analysis_and_unexplained_waivers_visible() {
+        let cases = [
+            json!({"waived":false}),
+            json!({"waived":true}),
+            json!({"waived":true,"waiverReason":"  "}),
+            json!({"waived":true,"waiverReason":42}),
+            json!({"waived":true,"waiverReason":"Separate retention boundary"}),
+        ];
+        let report = json!({"scope":{"orgId":"example"},"checks":{
+            "anchoring":{"status":"unavailable","error":"missing entity","findings":[]},
+            "structural":{"status":"complete","nonTrivialDuplicates":cases}
+        }});
+        let witnesses: Vec<_> = crate::kernel_set::verification_advice(vec![report])
+            .into_iter()
+            .filter_map(|row| row.witness)
+            .collect();
+        assert_eq!(witnesses.len(), 2);
+        let ancestry = witnesses
+            .iter()
+            .find(|row| row["engine"] == "anchoring")
+            .expect("anchoring warning");
+        assert_eq!(ancestry["check"], "unavailable");
+        let duplicates = witnesses
+            .iter()
+            .find(|row| row["engine"] == "structural")
+            .expect("reuse warning");
+        assert_eq!(
+            duplicates["findings"].as_array().map(Vec::as_slice),
+            cases.get(..4)
+        );
     }
 
     #[test]
