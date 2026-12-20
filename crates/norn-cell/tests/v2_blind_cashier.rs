@@ -1399,49 +1399,56 @@ fn assert_legacy_leaf_claim_refuses_all_aliases(
     use norn_kernel::ActionRefusal;
     use norn_kernel::action_commit::v2_exec::claim_key;
 
-    let legacy_leaf_claim = ClaimRef {
-        object_type: ObjectTypeName(DESK.into()),
-        object_id: "s2".to_owned(),
-    };
-    let canonical_s2_claim = ClaimRef {
-        object_type: ObjectTypeName(SHIFT.into()),
-        object_id: "s2".to_owned(),
-    };
     let legacy_record = record("legacy-leaf-consume", &ClaimDelta::default());
-    cell.commit(CellCommit {
-        writes: vec![
-            put_field(DESK, "s2", 0, "status", "open"),
-            FactWrite {
-                key: claim_key(&legacy_leaf_claim),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: legacy_record.to_values(),
-                },
-            },
-        ],
-        ..CellCommit::empty()
-    })?;
-    assert!(cell.load(&claim_key(&legacy_leaf_claim))?.exists());
-    assert!(!cell.load(&claim_key(&canonical_s2_claim))?.exists());
-    assert_eq!(
-        cell.consumed_claims(&[FactKey::new(DESK, "s2")])?,
-        BTreeSet::from([canonical_s2_claim.clone()])
-    );
-    assert_eq!(
-        cell.consumed_claims(&[FactKey::new(SHIFT, "s2")])?,
-        BTreeSet::from([canonical_s2_claim])
-    );
-
-    let before_legacy = cell.owner().image()?;
-    for (id, binding_name, target_type, key) in [
-        ("till.consume_legacy_desk", "desk", DESK, "legacy-desk"),
-        ("till.consume_legacy_root", "base", SHIFT, "legacy-root"),
+    for (row_id, row_type, binding_name, action_id, key) in [
+        (
+            "s2",
+            DESK,
+            "desk",
+            "till.consume_legacy_desk",
+            "legacy-desk",
+        ),
+        (
+            "s3",
+            SHIFT,
+            "base",
+            "till.consume_legacy_root",
+            "legacy-root",
+        ),
     ] {
+        let legacy_leaf_claim = ClaimRef {
+            object_type: ObjectTypeName(DESK.into()),
+            object_id: row_id.to_owned(),
+        };
+        let canonical_claim = ClaimRef {
+            object_type: ObjectTypeName(SHIFT.into()),
+            object_id: row_id.to_owned(),
+        };
+        cell.commit(CellCommit {
+            writes: vec![
+                put_field(row_type, row_id, 0, "status", "open"),
+                FactWrite {
+                    key: claim_key(&legacy_leaf_claim),
+                    expected: FactVersion::ABSENT,
+                    mutation: FactMutation::Put {
+                        values: legacy_record.to_values(),
+                    },
+                },
+            ],
+            ..CellCommit::empty()
+        })?;
+        assert!(cell.load(&claim_key(&legacy_leaf_claim))?.exists());
+        assert!(!cell.load(&claim_key(&canonical_claim))?.exists());
+        assert_eq!(
+            cell.consumed_claims(&[FactKey::new(DESK, row_id), FactKey::new(SHIFT, row_id)])?,
+            BTreeSet::from([canonical_claim])
+        );
+        let before_legacy = cell.owner().image()?;
         let action = affine_v2_action(
-            id,
-            &json!([{"name": binding_name, "objectType": target_type, "mode": "consume"}]),
+            action_id,
+            &json!([{"name": binding_name, "objectType": row_type, "mode": "consume"}]),
             binding_name,
-            target_type,
+            row_type,
             "reclosed",
         );
         let refused = run_affine_call(
@@ -1449,12 +1456,12 @@ fn assert_legacy_leaf_claim_refuses_all_aliases(
             types,
             policy,
             &action,
-            from_value(json!({binding_name: "s2"}))?,
+            from_value(json!({binding_name: row_id}))?,
             key,
         );
         assert!(
             matches!(&refused, Err(ActionRefusal::V2Domain { refusal, .. }) if refusal.code == "claim.already_consumed"),
-            "expected legacy leaf claim refusal for {target_type}, got {refused:?}"
+            "expected legacy leaf claim refusal for {row_type}, got {refused:?}"
         );
         assert_eq!(cell.owner().image()?, before_legacy);
     }
@@ -1565,19 +1572,26 @@ fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn 
             JsonObject::new()
         })?;
     reopened.advance_to(LogicalTime::from_millis(10_000));
-    let consume_root = affine_v2_action(
-        "till.consume_root",
-        &json!([{"name": "base", "objectType": SHIFT, "mode": "consume"}]),
-        "base",
-        SHIFT,
+    assert_eq!(
+        reopened.consumed_claims(&[FactKey::new(SHIFT, "s1"), FactKey::new(DESK, "s1")])?,
+        BTreeSet::from([ClaimRef {
+            object_type: ObjectTypeName(SHIFT.into()),
+            object_id: "s1".to_owned(),
+        }])
+    );
+    let consume_again = affine_v2_action(
+        "till.consume_desk_again",
+        &json!([{"name": "desk", "objectType": DESK, "mode": "consume"}]),
+        "desk",
+        DESK,
         "reclosed",
     );
     let refused = run_affine_call(
         &mut reopened,
         &types,
         &policy,
-        &consume_root,
-        from_value(json!({"base": "s1"}))?,
+        &consume_again,
+        from_value(json!({"desk": "s1"}))?,
         "consume-2",
     );
     assert!(
