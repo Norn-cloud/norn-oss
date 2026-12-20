@@ -68,7 +68,8 @@ export const create = Norn.action(serve, {
 export const review = Norn.action(serve, {
   id: "review",
   pins: { note: Note },
-  decide: (_ctx) => ({ write: { note: { weight: 2 } } }),
+  input: { mass: Note.properties.weight, norn_source_mapping: T.text({ maxBytes: 4096 }) },
+  decide: (ctx) => ({ write: { note: { weight: ctx.input.mass } } }),
 })
 
 export const Ticket = Norn.object(serve, {
@@ -888,7 +889,22 @@ fn check_native_replay(
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
     claims["sub"] = json!("u2");
     let other = format!("Bearer {}", issuer.sign_jwt(&claims));
-    let review = r#"{"ids":{"note":"live1"},"input":{},"idempotencyKey":"review-1"}"#;
+    let mapping = json!({
+        "sourceRecordRef": {"system":"scale","record":"reading/r1"},
+        "sourceVersion":"3",
+        "mappingVersion":"weigh@2",
+        "fields":{
+            "weight":{"sourceFields":["mass"],"transform":"copy"},
+            "created_by":{"sourceFields":["operator"],"transform":"copy"}
+        }
+    });
+    let request = json!({
+        "ids":{"note":"live1"},
+        "input":{"mass":2,"norn_source_mapping":mapping.to_string()},
+        "idempotencyKey":"review-1"
+    })
+    .to_string();
+    let review = request.as_str();
     let path = "/v2/actions/serve.review";
     assert_eq!(send(path, token, review).status, 403);
     let preview = send("/v2/actions/serve.review/preflight", &other, review);
@@ -919,6 +935,59 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&get().body).unwrap()["version"],
         2
     );
+    let read_history = |query: &str| {
+        dispatch_serve(
+            cell,
+            state,
+            &make_request(
+                "GET",
+                "/v1/objects/serve.Note/live1/lineage",
+                query,
+                &[("authorization", token)],
+                "",
+            ),
+        )
+    };
+    for selector in [
+        "version=1",
+        "version=2",
+        "%76ersion=1",
+        "version",
+        "version=%",
+        "limit=1",
+        "version=1&version=2",
+        "orgId=org_demo",
+    ] {
+        let response = read_history(&format!("{Q_DEV}&{selector}"));
+        assert_eq!(
+            response.status, 400,
+            "{selector} returned {}",
+            response.body
+        );
+        let refusal: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(refusal["code"], "request.invalid");
+        assert!(refusal.get("versions").is_none());
+        assert!(!response.body.contains("reading/r1"));
+    }
+    let lineage = read_history(Q_DEV);
+    assert_eq!(lineage.status, 200, "{}", lineage.body);
+    let history: Value = serde_json::from_str(&lineage.body).unwrap();
+    assert_eq!(history["versions"][0]["version"], 2);
+    assert_eq!(
+        history["versions"][0]["changedProperties"],
+        json!(["weight"])
+    );
+    assert_eq!(history["versions"][1]["version"], 1);
+    let source = &history["versions"][0]["reportedSource"];
+    assert_eq!(source["sourceRecordRef"], mapping["sourceRecordRef"]);
+    assert_eq!(source["sourceVersion"], "3");
+    assert_eq!(source["mappingVersion"], "weigh@2");
+    assert_eq!(
+        source["fields"],
+        json!({"weight":mapping["fields"]["weight"]})
+    );
+    assert!(history["versions"][1]["reportedSource"].is_null());
+    assert!(!lineage.body.contains("user:u1"));
     let historical = send("/v2/actions/serve.create", token, body);
     assert_eq!(
         serde_json::from_str::<Value>(&historical.body).unwrap(),
