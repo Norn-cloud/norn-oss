@@ -68,6 +68,23 @@ pub struct ViewColumn {
     pub name: String,
     pub ty: CoreType,
     pub value: ViewValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_source: Option<crate::metric::DimensionPath>,
+}
+
+impl ViewColumn {
+    #[must_use]
+    pub fn stored_property(&self) -> Option<&PropertyId> {
+        let path = match &self.value {
+            ViewValue::Field { path }
+            | ViewValue::Aggregate {
+                fun: AggFn::Avg | AggFn::Sum | AggFn::Max | AggFn::Min,
+                path: Some(path),
+            } => path,
+            ViewValue::Computed { .. } | ViewValue::Aggregate { .. } => return None,
+        };
+        path.hops.is_empty().then_some(&path.property)
+    }
 }
 
 #[doc = " What an output column holds, tagged by `kind`."]
@@ -169,6 +186,20 @@ pub fn is_view_scalar(ty: &CoreType) -> bool {
 }
 
 impl ViewIrV2 {
+    #[must_use]
+    pub fn uses_measure_sources(&self) -> bool {
+        self.presentation.is_some()
+            || self.select.iter().any(|column| {
+                matches!(
+                    column.value,
+                    ViewValue::Aggregate {
+                        fun: AggFn::Avg,
+                        ..
+                    }
+                )
+            })
+    }
+
     #[must_use]
     pub fn rules(&self) -> Vec<(String, &RulePayloadV3)> {
         let filter = self.filter.iter().map(|rule| ("/filter".to_owned(), rule));

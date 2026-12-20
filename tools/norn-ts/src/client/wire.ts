@@ -95,6 +95,8 @@ type DecodedReason = { readonly ok: true; readonly value: RefusalReason | null }
 
 function decodeReason(raw: unknown, code: string): DecodedReason {
   const reason = field(raw, "reason")
+  const payload = field(raw, "payload")
+  if (payload !== undefined && payload !== null && (reason !== undefined || field(raw, "format") !== undefined)) return { ok: false }
   if (reason !== undefined && reason !== null) {
     if (!isRecord(reason)) return { ok: false }
     const values = field(reason, "values")
@@ -107,7 +109,6 @@ function decodeReason(raw: unknown, code: string): DecodedReason {
     const base: RefusalReason = { law: law ?? code, subject: subject ?? "", values }
     return { ok: true, value: pin === undefined || pin === null ? base : { ...base, pin } }
   }
-  const payload = field(raw, "payload")
   if (payload === undefined || payload === null) return { ok: true, value: null }
   return isRecord(payload) ? { ok: true, value: { law: code, subject: "", values: payload } } : { ok: false }
 }

@@ -107,16 +107,17 @@ pub(super) fn view(
         filter.iter().chain(rules(&select)),
         &select,
     );
-    let view = ViewIrV2 {
+    let presentation = super::dx_presentation::lower(
+        scope,
+        &record,
+        spec,
+        select
+            .iter()
+            .map(|column| (column.name.as_str(), &column.ty)),
+    )?;
+    let mut view = ViewIrV2 {
         view_id: id.clone(),
-        presentation: super::dx_presentation::lower(
-            scope,
-            &record,
-            spec,
-            select
-                .iter()
-                .map(|column| (column.name.as_str(), &column.ty)),
-        )?,
+        presentation,
         from,
         joins,
         filter,
@@ -127,12 +128,24 @@ pub(super) fn view(
         max_limit,
         access: Some(access),
     };
+    if view.uses_measure_sources() {
+        attach_currencies(&mut view.select, object);
+    }
     Ok(Declared {
         kind: DefinitionKind::View,
         id,
         payload: Payload::View(Box::new(view)),
         cores,
     })
+}
+
+fn attach_currencies(columns: &mut [ViewColumn], object: &ObjectDecl) {
+    for column in columns {
+        column.currency_source = column
+            .stored_property()
+            .and_then(|property| object.properties.get(property.as_str()))
+            .and_then(|field| field.contract.currency_source.clone());
+    }
 }
 
 fn read_access(
@@ -238,6 +251,7 @@ fn column(
     Ok(ViewColumn {
         name: name.to_owned(),
         ty,
+        currency_source: None,
         value,
     })
 }
@@ -282,6 +296,7 @@ fn aggregate(
     let column = |ty: CoreType, path: Option<ViewPath>| ViewColumn {
         name: name.to_owned(),
         ty,
+        currency_source: None,
         value: ViewValue::Aggregate { fun, path },
     };
     if fun == AggFn::Count {

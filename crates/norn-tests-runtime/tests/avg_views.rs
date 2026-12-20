@@ -537,6 +537,47 @@ fn avg_checker_enforces_currency_and_allows_non_additive() -> TestResult<()> {
 }
 
 #[test]
+fn presented_measures_bind_currency_paths_to_the_stored_field() -> TestResult<()> {
+    for (select, options) in [
+        ("price:r=>r.fee,code:r=>r.currency", r#"title:"Charges","#),
+        (
+            r#"price:Agg.avg("fee"),code:r=>r.currency"#,
+            r#"groupBy:["currency"],"#,
+        ),
+    ] {
+        let source = format!(
+            r#"{MONETARY_SOURCE}
+export const amounts = Norn.view(billing, {{ id:"charges", from:Line, {options} select:{{ {select} }} }})"#
+        );
+        let mut docs = compile_envelopes(&source)?;
+        let codes = check_codes(&docs)?;
+        assert!(codes.is_empty(), "{codes:?}");
+        let columns = docs
+            .iter_mut()
+            .find_map(|doc| doc.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select"))
+            .and_then(Value::as_array_mut)
+            .ok_or("missing selected columns")?;
+        assert!(
+            columns
+                .iter()
+                .any(|col| col["name"] == "code" && col.get("currencySource").is_none())
+        );
+        let price = columns
+            .iter_mut()
+            .find(|c| c["name"] == "price")
+            .ok_or("missing price")?;
+        assert_eq!(price["currencySource"], json!({"property":"currency"}));
+        price["currencySource"] = json!({"property":"position"});
+        assert!(
+            check_codes(&docs)?
+                .iter()
+                .any(|c| c == "metric.validation.currency_source_mismatch")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
     for (projection, extra, issue) in [
         (

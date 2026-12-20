@@ -824,6 +824,8 @@ test("refusal projection distinguishes withheld reason from missing fields, unkn
     JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: {} } }),
     JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: { law: "l", subject: "s", values: "bad" } } }),
     JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, payload: "bad" } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: null, payload: { band: "small" } } }),
+    JSON.stringify({ ok: false, refusal: { format: "norn/refusal@2", code: "treasury.variance_out_of_band", category: "precondition", message: copy, payload: { band: "small" } } }),
     JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, diagnostics: "bad" } }),
   ]
   for (const body of untrustedBodies) {
@@ -860,6 +862,7 @@ test("refusal projection distinguishes withheld reason from missing fields, unkn
 
   const blankMessage = decodeRefusal({ code: "treasury.shift_closed", category: "precondition", message: "   ", reason: null })
   assert.equal(blankMessage.message, "treasury.shift_closed")
+  assert.equal(action.projectRefusal(blankMessage)?.message, "This request could not be completed.")
   assert.equal(action.refused({ ...withheld.refusal, format: "other/1" as "norn/refusal@2" }), null)
   assert.equal(action.projectRefusal({ ...withheld.refusal, message: "   " }), null)
 })

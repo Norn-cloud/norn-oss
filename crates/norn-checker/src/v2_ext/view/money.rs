@@ -140,8 +140,8 @@ fn average_of(field: &EffectiveProperty) -> Option<CoreType> {
         } => average_type(u8::try_from(scale.0).ok()?, unit.as_ref()),
         PropertyType::Decimal {
             per_unit: Some(_), ..
-        } => None,
-        PropertyType::Text { .. }
+        }
+        | PropertyType::Text { .. }
         | PropertyType::DecimalBinding { .. }
         | PropertyType::Boolean {}
         | PropertyType::Timestamp { .. }
@@ -164,6 +164,16 @@ fn aggregate_refusal(fun: AggFn, ty: &PropertyType) -> Option<&'static str> {
     }
 }
 
+fn declared_currency(field: &EffectiveProperty) -> Option<&norn_ir::metric::DimensionPath> {
+    let EffectiveKind::Base(PropertyType::Decimal {
+        currency_source, ..
+    }) = &field.kind
+    else {
+        return None;
+    };
+    currency_source.as_ref()
+}
+
 pub(super) fn check(
     site: &mut Site<'_>,
     pointer: &str,
@@ -171,23 +181,35 @@ pub(super) fn check(
     catalog: &EffectiveCatalog,
 ) {
     let keys = std::cell::OnceCell::new();
+    let dimensions = view.uses_measure_sources();
     let root = view.from.as_str();
     let object = catalog.object_type_named(root).and_then(Result::ok);
     for (index, column) in view.select.iter().enumerate() {
+        let field = column
+            .stored_property()
+            .and_then(|id| object?.property(id.as_str()));
+        if (dimensions || column.currency_source.is_some())
+            && field.and_then(declared_currency) != column.currency_source.as_ref()
+        {
+            site.push(
+                metric::CURRENCY_SOURCE_MISMATCH,
+                &format!("{pointer}/select/{index}/currencySource"),
+                format!(
+                    "{}: {} must use the stored measure's currency source",
+                    view.view_id, column.name
+                ),
+            );
+        }
         let ViewValue::Aggregate {
             fun: fun @ (AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max),
-            path,
+            ..
         } = &column.value
         else {
             continue;
         };
         let col_at = format!("{pointer}/select/{index}");
         let at = format!("{col_at}/value");
-        let Some(field) = path
-            .as_ref()
-            .filter(|path| path.hops.is_empty())
-            .and_then(|path| object?.property(path.property.as_str()))
-        else {
+        let Some(field) = field else {
             site.push(
                 codes::CORE_ADMIT,
                 &at,
@@ -219,52 +241,63 @@ pub(super) fn check(
                 ),
             );
         }
-        if let PropertyType::Decimal { unit_source, .. } = ty
-            && unit_source.iter().any(|key| {
-                !keys
-                    .get_or_init(|| Labels::new(view))
-                    .includes(&column.name, key)
-            })
-        {
-            site.push(
-                metric::INVALID_MEASURE,
-                &at,
-                format!(
-                    "{}: group by and display every unit dimension before aggregating {root}.{id}",
-                    view.view_id
-                ),
-            );
-        }
-        let PropertyType::Decimal {
-            currency_source: Some(path),
-            ..
-        } = ty
-        else {
-            continue;
-        };
-        let Some(currency) = currency_source(catalog, root, path) else {
-            site.push(
-                metric::INVALID_CURRENCY,
-                &at,
-                format!(
-                    "{}: {root}.{id} requires one non-null currency source",
-                    view.view_id
-                ),
-            );
-            continue;
-        };
-        if matches!(&currency.kind, EffectiveKind::Base(PropertyType::Enum { values }) if values.len() == 1)
-        {
-            continue;
-        }
-        if !path.links.is_empty() {
-            site.push(metric::CURRENCY_SOURCE_MISMATCH, &at, format!("{}: {root}.{id} has a variable linked currency. Use a single-code target or an amount with a local currency source", view.view_id));
-            continue;
-        }
-        let code = &path.property;
-        let labels = keys.get_or_init(|| Labels::new(view));
-        if !labels.fixed_currencies.contains(code) && !labels.includes(&column.name, code) {
-            site.push(metric::CURRENCY_SOURCE_MISMATCH, &at, format!("{}: group by and select {root}.{} or filter it to one currency before aggregating {root}.{id}", view.view_id, code.as_str()));
-        }
+        check_dimensions(site, &at, view, catalog, &column.name, field, &keys);
+    }
+}
+
+fn check_dimensions<'a>(
+    site: &mut Site<'_>,
+    at: &str,
+    view: &'a ViewIrV2,
+    catalog: &EffectiveCatalog,
+    column: &str,
+    field: &EffectiveProperty,
+    keys: &std::cell::OnceCell<Labels<'a>>,
+) {
+    let EffectiveKind::Base(ty) = &field.kind else {
+        return;
+    };
+    let id = field.id.as_str();
+    let root = view.from.as_str();
+    if let PropertyType::Decimal { unit_source, .. } = ty
+        && unit_source
+            .iter()
+            .any(|key| !keys.get_or_init(|| Labels::new(view)).includes(column, key))
+    {
+        site.push(
+            metric::INVALID_MEASURE,
+            at,
+            format!(
+                "{}: group by and display every unit dimension before aggregating {root}.{id}",
+                view.view_id
+            ),
+        );
+    }
+    let Some(path) = declared_currency(field) else {
+        return;
+    };
+    let Some(currency) = currency_source(catalog, root, path) else {
+        site.push(
+            metric::INVALID_CURRENCY,
+            at,
+            format!(
+                "{}: {root}.{id} requires one non-null currency source",
+                view.view_id
+            ),
+        );
+        return;
+    };
+    if matches!(&currency.kind, EffectiveKind::Base(PropertyType::Enum { values }) if values.len() == 1)
+    {
+        return;
+    }
+    if !path.links.is_empty() {
+        site.push(metric::CURRENCY_SOURCE_MISMATCH, at, format!("{}: {root}.{id} has a variable linked currency. Use a single-code target or an amount with a local currency source", view.view_id));
+        return;
+    }
+    let code = &path.property;
+    let labels = keys.get_or_init(|| Labels::new(view));
+    if !labels.fixed_currencies.contains(code) && !labels.includes(column, code) {
+        site.push(metric::CURRENCY_SOURCE_MISMATCH, at, format!("{}: group by and select {root}.{} or filter it to one currency before aggregating {root}.{id}", view.view_id, code.as_str()));
     }
 }

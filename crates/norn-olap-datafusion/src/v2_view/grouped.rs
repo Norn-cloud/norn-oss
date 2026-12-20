@@ -351,6 +351,7 @@ mod tests {
     fn avg_column(scale: u8) -> ViewColumn {
         ViewColumn {
             name: "avg_val".into(),
+            currency_source: None,
             ty: norn_ir::v2::view::average_type(scale, None).unwrap_or(CoreType::Bool),
             value: ViewValue::Aggregate {
                 fun: AggFn::Avg,

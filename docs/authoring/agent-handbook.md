@@ -67,7 +67,9 @@ export const reasons = Norn.lexicon(desk, {
 
 `Agg.avg` accepts required integer and decimal properties. It divides the exact total by the number of admitted rows and rounds once, half to even, to at least six decimal places or the input precision if higher. An empty ungrouped average is null. A grouped result has one row per present group. Keep currency and unit columns beside the measure, including in summaries. For ratios, aggregate the operands first.
 
-Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages.
+A view with presentation or an average carries the stored monetary property's `currencySource` on direct and aggregate columns. Match that path to its projected field, which may have a different name. A quantity keeps its unit inside the result type. Never infer units from a label or read additional values to format a result.
+
+Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
 
 ### Bounded list comparisons
 

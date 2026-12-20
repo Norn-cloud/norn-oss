@@ -349,7 +349,7 @@ export const actionCaller = <In, Out, const Id extends string = string, Refused 
       return mint<ProjectedRefusal<Refused>>({
         code: matched.code,
         category: matched.category,
-        message: matched.message,
+        message: matched.message === matched.code ? "This request could not be completed." : matched.message,
         retryable: matched.retryable,
         payload: matched.payload,
       })
