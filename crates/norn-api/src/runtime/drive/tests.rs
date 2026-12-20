@@ -643,6 +643,24 @@ fn require_provisioned_marker(fixture: &Fixture, bound: &str) -> Test {
     Ok(())
 }
 
+fn require_closed_routes(host: &DriveHost, token: &str) {
+    for route in crate::route_table::ROUTE_TABLE {
+        if route.template.contains('{') || (route.method == "GET" && route.template == ITEM) {
+            continue;
+        }
+        let mut req = request(route.template, token);
+        route.method.clone_into(&mut req.method);
+        req.body = if route.method == "GET" {
+            String::new()
+        } else {
+            intent().to_string()
+        };
+        let result = host.handle(&req);
+        assert_eq!(result.status, 403, "{route:?}");
+        refused(&result);
+    }
+}
+
 #[test]
 fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
     let fixture = Fixture::new()?;
@@ -675,6 +693,8 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         initial.diff["enterpriseSource"].as_str(),
         Some(bound.as_str())
     );
+    require_closed_routes(&host, &fixture.maker);
+    assert_eq!(fixture.state()?.discoveries, 0);
     for path in [
         "/v1/objects/drive.Rename",
         "/v1/me",
