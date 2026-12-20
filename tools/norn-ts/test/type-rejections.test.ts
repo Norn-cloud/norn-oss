@@ -9,6 +9,22 @@ const at = (path: string) => JSON.stringify(join(import.meta.dir, "..", path))
 
 const suites = [
   {
+    prelude: `import { Agg, Norn, T } from ${at("src/v2/index.ts")}
+const desk = Norn.domain({ namespace:"desk", version:"1.0.0", scope:["org","environment"], access:"desk.read" })
+const properties = { label:T.text({maxBytes:48}), rating:T.int({lo:1,hi:5}) }
+const Ticket = Norn.object(desk,{name:"Ticket",properties,titleProperty:"label",summaryColumns:["rating"],fields:{label:{label:"Subject"}}})
+export const Score = Norn.view(desk,{id:"score",from:Ticket,select:{average:Agg.avg("rating")},titleProperty:"average"})`,
+    cases: [
+      control,
+      { name: "A title property is stored on the object.", source: 'void Norn.object(desk,{name:"Fake",properties,titleProperty:"missing"})' },
+      { name: "Field visibility names an existing property.", source: 'void Norn.object(desk,{name:"Fake",properties,fields:{missing:{hidden:true}}})' },
+      { name: "Summaries use only selected view aliases.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{average:Agg.avg("rating")},summaryColumns:["rating"]})' },
+      { name: "View field labels use selected aliases.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{average:Agg.avg("rating")},fields:{rating:{label:"Label"}}})' },
+      { name: "A text column has no average.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{wrong:Agg.avg("label")}})' },
+      { name: "Refusal copy is text.", source: 'void Norn.refusal(desk,{code:"invalid",message:42})' },
+    ],
+  },
+  {
     prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,
@@ -127,6 +143,24 @@ const suites = [
       { name: "Produced binding cannot be passed directly as a write payload.", source: 'export const asWrite = Norn.action(rec, { id: "as_write", produces: { revised_case: Case }, decide: ctx => ({ write: { revised_case: ctx.revised_case } }) })' },
       { name: "Undeclared direct input remains rejected on link writes.", source: 'export const directLink = Norn.action(rec, { id: "direct_link", produces: { revision_link: Link }, decide: ctx => ({ write: { revision_link: { next: ctx.input.raw_target } } }) })' },
       { name: "Consumed binding of an incompatible object type remains rejected on link writes.", source: 'export const wrongConsumed = Norn.action(rec, { id: "wrong_consumed", consumes: { token: Token }, produces: { revision_link: Link }, decide: ctx => ({ write: { revision_link: { next: ctx.token } } }) })' },
+    ],
+  },
+  {
+    prelude: [
+      `import { actionCaller, type Refusal } from ${at("src/client/index.ts")}`,
+      'type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } } | { readonly code: "treasury.shift_closed" }',
+      'const reconcile = actionCaller<{ readonly ids: Readonly<Record<string, never>>; readonly input: Readonly<Record<string, never>> }, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", {}, {}, { "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } }, "treasury.shift_closed": {} })',
+      'declare const raw: Refusal',
+      'export const strict = reconcile.refused(raw)',
+      'export const projected = reconcile.projectRefusal(raw)',
+      'export const strictBand: "exact" | "major" | null = strict && strict.code === "treasury.variance_out_of_band" ? strict.payload.band : null',
+      'export const projectedBand: "exact" | "major" | null = projected && projected.code === "treasury.variance_out_of_band" && projected.payload !== null ? projected.payload.band : null',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "Projected refusal payload requires a null check before reading fields.", source: 'export const uncheckedBand: "exact" | "major" | null = projected && projected.code === "treasury.variance_out_of_band" ? projected.payload.band : null' },
+      { name: "Projected refusal codes narrow to declared codes.", source: 'export const unknownCode = projected !== null && projected.code === "treasury.unknown"' },
+      { name: "No-payload projected refusals keep payload typed as null.", source: 'export const closedPayload: { readonly band: "exact" | "major" } | null = projected && projected.code === "treasury.shift_closed" ? (projected.payload as { readonly band: "exact" | "major" }) : null' },
     ],
   },
 ]
