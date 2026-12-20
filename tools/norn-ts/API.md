@@ -6,113 +6,116 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`Abac`](src/v2/define.ts#L474) | Interface | Optional fields: `makerChecker`, `rules`. |
-| [`AccessDef`](src/v2/define.ts#L430) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
-| [`ActionCtx`](src/v2/define.ts#L228) | TypeAlias | — |
-| [`ActionDef`](src/v2/define.ts#L356) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. |
+| [`Abac`](src/v2/define.ts#L480) | Interface | Optional fields: `makerChecker`, `rules`. |
+| [`AccessDef`](src/v2/define.ts#L436) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
+| [`ActionCtx`](src/v2/define.ts#L234) | TypeAlias | — |
+| [`ActionDef`](src/v2/define.ts#L362) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. |
 | [`ActionHookState`](src/v2/hooks.ts#L135) | TypeAlias | — |
 | [`ActionMsg`](src/v2/hooks.ts#L152) | TypeAlias | — |
 | [`ActionRef`](src/v2/hooks.ts#L123) | Interface | Required fields: `actionId`. Optional fields: `io`. |
-| [`Actor`](src/v2/define.ts#L223) | Interface | Required fields: `id`, `roles`. |
+| [`Actor`](src/v2/define.ts#L229) | Interface | Required fields: `id`, `roles`. |
 | [`AffineAction`](src/v2/builders.ts#L189) | Interface | Required fields: `kind`, `actionId`, `consumes`, `produces`, `pins`. |
-| [`Agg`](src/v2/view.ts#L14) | Variable | — |
-| [`AggFn`](src/v2/view.ts#L5) | TypeAlias | `` "count" \| "sum" \| "min" \| "max" `` |
-| [`Aggregate`](src/v2/view.ts#L8) | Interface | Required fields: `kind`, `fun`, `column`. |
+| [`Agg`](src/v2/view.ts#L15) | Variable | — |
+| [`AggFn`](src/v2/view.ts#L6) | TypeAlias | `` "count" \| "sum" \| "avg" \| "min" \| "max" `` |
+| [`Aggregate`](src/v2/view.ts#L9) | Interface | Required fields: `kind`, `fun`, `column`. |
 | [`BindingMode`](src/v2/brand.ts#L21) | TypeAlias | `` "consume" \| "produce" \| "pin" `` |
 | [`CalendarDate`](src/v2/brand.ts#L17) | TypeAlias | `` { readonly [dateBrand]: true } `` |
-| [`Cardinality`](src/v2/define.ts#L10) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
-| [`Catalog`](src/v2/define.ts#L113) | Interface | Required fields: `tier`, `action`, `rows`. |
+| [`Cardinality`](src/v2/define.ts#L11) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
+| [`Catalog`](src/v2/define.ts#L114) | Interface | Required fields: `tier`, `action`, `rows`. |
 | [`ClaimHandle`](src/v2/brand.ts#L23) | TypeAlias | `` { readonly name: string readonly [claimBrand]: { readonly mode: Mode; readonly objectType: T } } `` |
-| [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
-| [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
-| [`Command`](src/v2/define.ts#L306) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
+| [`Collaborative`](src/v2/define.ts#L30) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
+| [`CollaborativeOptions`](src/v2/define.ts#L23) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
+| [`Command`](src/v2/define.ts#L312) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
 | [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
 | [`DecimalString`](src/v2/brand.ts#L28) | TypeAlias | `` `${number}` `` |
-| [`Decision`](src/v2/define.ts#L291) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
+| [`Decision`](src/v2/define.ts#L297) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
 | [`DerivationBound`](src/v2/builders.ts#L163) | TypeAlias | `` { readonly kind: "bounded"; readonly lo: number; readonly hi: number } \| { readonly kind: "non_negative" } `` |
-| [`DomainDef`](src/v2/define.ts#L61) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
-| [`DomainLaw`](src/v2/define.ts#L399) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
+| [`DomainDef`](src/v2/define.ts#L62) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
+| [`DomainLaw`](src/v2/define.ts#L405) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
 | [`E`](src/v2/builders.ts#L95) | Variable | — |
 | [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
+| [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
 | [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
 | [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
-| [`InterfaceName`](src/v2/define.ts#L6) | TypeAlias | `` ObjectTypeName `` |
+| [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
 | [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
 | [`LawDefinition`](src/v2/builders.ts#L179) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
-| [`LedgerDef`](src/v2/define.ts#L420) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
+| [`LedgerDef`](src/v2/define.ts#L426) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
 | [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
 | [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
 | [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
 | [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
-| [`Lifecycle`](src/v2/define.ts#L100) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
-| [`LifecycleEndings`](src/v2/define.ts#L95) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
-| [`LifecycleOutcome`](src/v2/define.ts#L93) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
-| [`LinkSpec`](src/v2/define.ts#L38) | Interface | Required fields: `kind`, `target`, `cardinality`. |
+| [`Lifecycle`](src/v2/define.ts#L101) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
+| [`LifecycleEndings`](src/v2/define.ts#L96) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
+| [`LifecycleOutcome`](src/v2/define.ts#L94) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
+| [`LinkSpec`](src/v2/define.ts#L39) | Interface | Required fields: `kind`, `target`, `cardinality`. |
 | [`LocaleText`](src/v2/lexicon.ts#L6) | TypeAlias | `` Readonly<Record<string, string>> `` |
-| [`Marked`](src/v2/define.ts#L15) | Interface | Required fields: `kind`, `marking`, `spec`. |
+| [`Marked`](src/v2/define.ts#L16) | Interface | Required fields: `kind`, `marking`, `spec`. |
 | [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
 | [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
 | [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
-| [`MatchArm`](src/v2/define.ts#L499) | Interface | Required fields: `when`, `value`. |
-| [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
+| [`MatchArm`](src/v2/define.ts#L505) | Interface | Required fields: `when`, `value`. |
+| [`NamingSeries`](src/v2/define.ts#L74) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
 | [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
-| [`NoOverlapDef`](src/v2/define.ts#L484) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
+| [`NoOverlapDef`](src/v2/define.ts#L490) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
 | [`Norn`](src/v2/builders.ts#L236) | Variable | — |
-| [`ObjectBindings`](src/v2/define.ts#L148) | Interface | — |
-| [`ObjectDef`](src/v2/define.ts#L120) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
+| [`ObjectBindings`](src/v2/define.ts#L153) | Interface | — |
+| [`ObjectDef`](src/v2/define.ts#L121) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L32) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
-| [`ObjectView`](src/v2/define.ts#L161) | TypeAlias | `` ReadFields<Bound<D>> `` |
+| [`ObjectView`](src/v2/define.ts#L166) | TypeAlias | `` ReadFields<Bound<D>> `` |
 | [`Operand`](src/v2/builders.ts#L47) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
 | [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
-| [`OrderKey`](src/v2/view.ts#L38) | Interface | Required fields: `column`. Optional fields: `direction`. |
-| [`OwnedRows`](src/v2/define.ts#L81) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
-| [`P`](src/v2/define.ts#L508) | Variable | — |
-| [`Pattern`](src/v2/define.ts#L496) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
+| [`OrderKey`](src/v2/view.ts#L40) | Interface | Required fields: `column`. Optional fields: `direction`. |
+| [`OwnedRows`](src/v2/define.ts#L82) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
+| [`P`](src/v2/define.ts#L514) | Variable | — |
+| [`Pattern`](src/v2/define.ts#L502) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
 | [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`Presentation`](src/v2/presentation.ts#L12) | Interface | Optional fields: `title`, `description`, `titleProperty`, `summaryColumns`, `fields`. |
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
 | [`QualifiedId`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${string}` `` |
-| [`ReceiptSpec`](src/v2/define.ts#L347) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
+| [`ReceiptSpec`](src/v2/define.ts#L353) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
 | [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
-| [`RefusalDef`](src/v2/define.ts#L200) | Interface | Required fields: `kind`, `code`, `status`, `payload`. |
+| [`RefusalDef`](src/v2/define.ts#L205) | Interface | Required fields: `kind`, `code`, `status`, `payload`. Optional fields: `message`. |
 | [`RefusalDiagnostic`](src/v2/hooks.ts#L15) | Interface | Required fields: `code`, `severity`, `message`, `span`. Optional fields: `law`, `witness`. |
 | [`RefusalReason`](src/v2/hooks.ts#L7) | Interface | Required fields: `law`, `subject`, `values`. Optional fields: `pin`. |
-| [`RefuseIf`](src/v2/define.ts#L208) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
+| [`RefuseIf`](src/v2/define.ts#L214) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
 | [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
-| [`ReviewSpec`](src/v2/define.ts#L274) | TypeAlias | — |
+| [`ReviewSpec`](src/v2/define.ts#L280) | TypeAlias | — |
 | [`Rounding`](src/v2/brand.ts#L36) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
-| [`RowWrites`](src/v2/define.ts#L375) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
+| [`RowWrites`](src/v2/define.ts#L381) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
 | [`RuleDefinition`](src/v2/builders.ts#L166) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
 | [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |
-| [`ScopeDimension`](src/v2/define.ts#L70) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
-| [`SemVer`](src/v2/define.ts#L8) | TypeAlias | `` `${number}.${number}.${number}` `` |
-| [`SeparationOfDutiesSpec`](src/v2/define.ts#L441) | TypeAlias | — |
-| [`SettingDef`](src/v2/define.ts#L408) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
-| [`SettingValue`](src/v2/define.ts#L417) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`ScopeDimension`](src/v2/define.ts#L71) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
+| [`SemVer`](src/v2/define.ts#L9) | TypeAlias | `` `${number}.${number}.${number}` `` |
+| [`SeparationOfDutiesSpec`](src/v2/define.ts#L447) | TypeAlias | — |
+| [`SettingDef`](src/v2/define.ts#L414) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
+| [`SettingValue`](src/v2/define.ts#L423) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
 | [`SliceEntry`](src/v2/builders.ts#L153) | TypeAlias | — |
 | [`SubmitActionCmd`](src/v2/hooks.ts#L157) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
 | [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
 | [`T`](src/v2/builders.ts#L66) | Variable | — |
-| [`Timer`](src/v2/define.ts#L332) | TypeAlias | — |
-| [`TimerDeadline`](src/v2/define.ts#L327) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
-| [`Transfer`](src/v2/define.ts#L283) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
+| [`Timer`](src/v2/define.ts#L338) | TypeAlias | — |
+| [`TimerDeadline`](src/v2/define.ts#L333) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
+| [`Tone`](src/v2/presentation.ts#L1) | TypeAlias | `` "neutral" \| "info" \| "positive" \| "warning" \| "critical" `` |
+| [`Transfer`](src/v2/define.ts#L289) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
 | [`TypeSpec`](src/v2/builders.ts#L22) | TypeAlias | `` { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V } `` |
 | [`UnknownPolicy`](src/v2/builders.ts#L176) | TypeAlias | `` "refuse" \| "require_approval" `` |
 | [`UseNornAction`](src/v2/hooks.ts#L150) | TypeAlias | `` <Id extends string, In, Out>(action: ActionRef<Id, In, Out>) => ActionHookState<In, Out, Id> `` |
-| [`ViewColumn`](src/v2/view.ts#L31) | TypeAlias | — |
-| [`ViewDef`](src/v2/view.ts#L50) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. |
-| [`ViewLimit`](src/v2/view.ts#L44) | Interface | Required fields: `default`, `max`. |
-| [`WriteShape`](src/v2/define.ts#L193) | TypeAlias | `` WriteFields<Bound<D>> `` |
-| [`collaborative`](src/v2/define.ts#L523) | Variable | — |
+| [`ViewColumn`](src/v2/view.ts#L33) | TypeAlias | — |
+| [`ViewDef`](src/v2/view.ts#L52) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. Optional fields: `presentation`. |
+| [`ViewLimit`](src/v2/view.ts#L46) | Interface | Required fields: `default`, `max`. |
+| [`WriteShape`](src/v2/define.ts#L198) | TypeAlias | `` WriteFields<Bound<D>> `` |
+| [`collaborative`](src/v2/define.ts#L529) | Variable | — |
 | [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
-| [`marking`](src/v2/define.ts#L517) | Variable | — |
+| [`marking`](src/v2/define.ts#L523) | Variable | — |
 | [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
 | [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
 
@@ -120,113 +123,116 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 
 | Export | Declaration | Contract |
 | --- | --- | --- |
-| [`Abac`](src/v2/define.ts#L474) | Interface | Optional fields: `makerChecker`, `rules`. |
-| [`AccessDef`](src/v2/define.ts#L430) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
-| [`ActionCtx`](src/v2/define.ts#L228) | TypeAlias | — |
-| [`ActionDef`](src/v2/define.ts#L356) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. |
+| [`Abac`](src/v2/define.ts#L480) | Interface | Optional fields: `makerChecker`, `rules`. |
+| [`AccessDef`](src/v2/define.ts#L436) | Interface | Required fields: `kind`, `policyId`, `roles`, `grants`, `reveal`, `declassify`, `abac`, `separationOfDuties`. |
+| [`ActionCtx`](src/v2/define.ts#L234) | TypeAlias | — |
+| [`ActionDef`](src/v2/define.ts#L362) | Interface | Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. |
 | [`ActionHookState`](src/v2/hooks.ts#L135) | TypeAlias | — |
 | [`ActionMsg`](src/v2/hooks.ts#L152) | TypeAlias | — |
 | [`ActionRef`](src/v2/hooks.ts#L123) | Interface | Required fields: `actionId`. Optional fields: `io`. |
-| [`Actor`](src/v2/define.ts#L223) | Interface | Required fields: `id`, `roles`. |
+| [`Actor`](src/v2/define.ts#L229) | Interface | Required fields: `id`, `roles`. |
 | [`AffineAction`](src/v2/builders.ts#L189) | Interface | Required fields: `kind`, `actionId`, `consumes`, `produces`, `pins`. |
-| [`Agg`](src/v2/view.ts#L14) | Variable | — |
-| [`AggFn`](src/v2/view.ts#L5) | TypeAlias | `` "count" \| "sum" \| "min" \| "max" `` |
-| [`Aggregate`](src/v2/view.ts#L8) | Interface | Required fields: `kind`, `fun`, `column`. |
+| [`Agg`](src/v2/view.ts#L15) | Variable | — |
+| [`AggFn`](src/v2/view.ts#L6) | TypeAlias | `` "count" \| "sum" \| "avg" \| "min" \| "max" `` |
+| [`Aggregate`](src/v2/view.ts#L9) | Interface | Required fields: `kind`, `fun`, `column`. |
 | [`BindingMode`](src/v2/brand.ts#L21) | TypeAlias | `` "consume" \| "produce" \| "pin" `` |
 | [`CalendarDate`](src/v2/brand.ts#L17) | TypeAlias | `` { readonly [dateBrand]: true } `` |
-| [`Cardinality`](src/v2/define.ts#L10) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
-| [`Catalog`](src/v2/define.ts#L113) | Interface | Required fields: `tier`, `action`, `rows`. |
+| [`Cardinality`](src/v2/define.ts#L11) | TypeAlias | `` "one" \| "optional" \| "many" \| "oneOrMore" `` |
+| [`Catalog`](src/v2/define.ts#L114) | Interface | Required fields: `tier`, `action`, `rows`. |
 | [`ClaimHandle`](src/v2/brand.ts#L23) | TypeAlias | `` { readonly name: string readonly [claimBrand]: { readonly mode: Mode; readonly objectType: T } } `` |
-| [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
-| [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
-| [`Command`](src/v2/define.ts#L306) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
+| [`Collaborative`](src/v2/define.ts#L30) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
+| [`CollaborativeOptions`](src/v2/define.ts#L23) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
+| [`Command`](src/v2/define.ts#L312) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
 | [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
 | [`DecimalString`](src/v2/brand.ts#L28) | TypeAlias | `` `${number}` `` |
-| [`Decision`](src/v2/define.ts#L291) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
+| [`Decision`](src/v2/define.ts#L297) | Interface | Optional fields: `refuse`, `write`, `transfers`. |
 | [`DerivationBound`](src/v2/builders.ts#L163) | TypeAlias | `` { readonly kind: "bounded"; readonly lo: number; readonly hi: number } \| { readonly kind: "non_negative" } `` |
-| [`DomainDef`](src/v2/define.ts#L61) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
-| [`DomainLaw`](src/v2/define.ts#L399) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
+| [`DomainDef`](src/v2/define.ts#L62) | Interface | Required fields: `kind`, `namespace`, `version`, `scope`, `access`. Optional fields: `timezone`. |
+| [`DomainLaw`](src/v2/define.ts#L405) | Interface | Required fields: `kind`, `id`, `on`, `invariant`. Optional fields: `onUnknown`. |
 | [`E`](src/v2/builders.ts#L95) | Variable | — |
 | [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
+| [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
 | [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
 | [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
-| [`InterfaceName`](src/v2/define.ts#L6) | TypeAlias | `` ObjectTypeName `` |
+| [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
 | [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
 | [`LawDefinition`](src/v2/builders.ts#L179) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
-| [`LedgerDef`](src/v2/define.ts#L420) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
+| [`LedgerDef`](src/v2/define.ts#L426) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
 | [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
 | [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
 | [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
 | [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
-| [`Lifecycle`](src/v2/define.ts#L100) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
-| [`LifecycleEndings`](src/v2/define.ts#L95) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
-| [`LifecycleOutcome`](src/v2/define.ts#L93) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
-| [`LinkSpec`](src/v2/define.ts#L38) | Interface | Required fields: `kind`, `target`, `cardinality`. |
+| [`Lifecycle`](src/v2/define.ts#L101) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
+| [`LifecycleEndings`](src/v2/define.ts#L96) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
+| [`LifecycleOutcome`](src/v2/define.ts#L94) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
+| [`LinkSpec`](src/v2/define.ts#L39) | Interface | Required fields: `kind`, `target`, `cardinality`. |
 | [`LocaleText`](src/v2/lexicon.ts#L6) | TypeAlias | `` Readonly<Record<string, string>> `` |
-| [`Marked`](src/v2/define.ts#L15) | Interface | Required fields: `kind`, `marking`, `spec`. |
+| [`Marked`](src/v2/define.ts#L16) | Interface | Required fields: `kind`, `marking`, `spec`. |
 | [`MaskMode`](src/v2/hooks.ts#L40) | TypeAlias | `` "pseudonym" \| "redacted" \| "null" \| "last-n" \| "refuse" `` |
 | [`Masked`](src/v2/hooks.ts#L50) | TypeAlias | — |
 | [`MaskedField`](src/v2/hooks.ts#L43) | Interface | Required fields: `pointer`, `marking`, `revealable`. Optional fields: `mode`. |
-| [`MatchArm`](src/v2/define.ts#L499) | Interface | Required fields: `when`, `value`. |
-| [`NamingSeries`](src/v2/define.ts#L73) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
+| [`MatchArm`](src/v2/define.ts#L505) | Interface | Required fields: `when`, `value`. |
+| [`NamingSeries`](src/v2/define.ts#L74) | Interface | Required fields: `prefix`. Optional fields: `pad`, `reset`, `property`. |
 | [`Native`](src/v2/builders.ts#L24) | TypeAlias | — |
-| [`NoOverlapDef`](src/v2/define.ts#L484) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
+| [`NoOverlapDef`](src/v2/define.ts#L490) | Interface | Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. |
 | [`Norn`](src/v2/builders.ts#L236) | Variable | — |
-| [`ObjectBindings`](src/v2/define.ts#L148) | Interface | — |
-| [`ObjectDef`](src/v2/define.ts#L120) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
+| [`ObjectBindings`](src/v2/define.ts#L153) | Interface | — |
+| [`ObjectDef`](src/v2/define.ts#L121) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L32) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
-| [`ObjectView`](src/v2/define.ts#L161) | TypeAlias | `` ReadFields<Bound<D>> `` |
+| [`ObjectView`](src/v2/define.ts#L166) | TypeAlias | `` ReadFields<Bound<D>> `` |
 | [`Operand`](src/v2/builders.ts#L47) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
 | [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
-| [`OrderKey`](src/v2/view.ts#L38) | Interface | Required fields: `column`. Optional fields: `direction`. |
-| [`OwnedRows`](src/v2/define.ts#L81) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
-| [`P`](src/v2/define.ts#L508) | Variable | — |
-| [`Pattern`](src/v2/define.ts#L496) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
+| [`OrderKey`](src/v2/view.ts#L40) | Interface | Required fields: `column`. Optional fields: `direction`. |
+| [`OwnedRows`](src/v2/define.ts#L82) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
+| [`P`](src/v2/define.ts#L514) | Variable | — |
+| [`Pattern`](src/v2/define.ts#L502) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
 | [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`Presentation`](src/v2/presentation.ts#L12) | Interface | Optional fields: `title`, `description`, `titleProperty`, `summaryColumns`, `fields`. |
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
 | [`QualifiedId`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${string}` `` |
-| [`ReceiptSpec`](src/v2/define.ts#L347) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
+| [`ReceiptSpec`](src/v2/define.ts#L353) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
 | [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
-| [`RefusalDef`](src/v2/define.ts#L200) | Interface | Required fields: `kind`, `code`, `status`, `payload`. |
+| [`RefusalDef`](src/v2/define.ts#L205) | Interface | Required fields: `kind`, `code`, `status`, `payload`. Optional fields: `message`. |
 | [`RefusalDiagnostic`](src/v2/hooks.ts#L15) | Interface | Required fields: `code`, `severity`, `message`, `span`. Optional fields: `law`, `witness`. |
 | [`RefusalReason`](src/v2/hooks.ts#L7) | Interface | Required fields: `law`, `subject`, `values`. Optional fields: `pin`. |
-| [`RefuseIf`](src/v2/define.ts#L208) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
+| [`RefuseIf`](src/v2/define.ts#L214) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
 | [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
-| [`ReviewSpec`](src/v2/define.ts#L274) | TypeAlias | — |
+| [`ReviewSpec`](src/v2/define.ts#L280) | TypeAlias | — |
 | [`Rounding`](src/v2/brand.ts#L36) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
-| [`RowWrites`](src/v2/define.ts#L375) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
+| [`RowWrites`](src/v2/define.ts#L381) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
 | [`RuleDefinition`](src/v2/builders.ts#L166) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
 | [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |
-| [`ScopeDimension`](src/v2/define.ts#L70) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
-| [`SemVer`](src/v2/define.ts#L8) | TypeAlias | `` `${number}.${number}.${number}` `` |
-| [`SeparationOfDutiesSpec`](src/v2/define.ts#L441) | TypeAlias | — |
-| [`SettingDef`](src/v2/define.ts#L408) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
-| [`SettingValue`](src/v2/define.ts#L417) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`ScopeDimension`](src/v2/define.ts#L71) | TypeAlias | `` "org" \| "tenant" \| "workspace" \| "environment" \| "business_unit" `` |
+| [`SemVer`](src/v2/define.ts#L9) | TypeAlias | `` `${number}.${number}.${number}` `` |
+| [`SeparationOfDutiesSpec`](src/v2/define.ts#L447) | TypeAlias | — |
+| [`SettingDef`](src/v2/define.ts#L414) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
+| [`SettingValue`](src/v2/define.ts#L423) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
 | [`SliceEntry`](src/v2/builders.ts#L153) | TypeAlias | — |
 | [`SubmitActionCmd`](src/v2/hooks.ts#L157) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
 | [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
 | [`T`](src/v2/builders.ts#L66) | Variable | — |
-| [`Timer`](src/v2/define.ts#L332) | TypeAlias | — |
-| [`TimerDeadline`](src/v2/define.ts#L327) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
-| [`Transfer`](src/v2/define.ts#L283) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
+| [`Timer`](src/v2/define.ts#L338) | TypeAlias | — |
+| [`TimerDeadline`](src/v2/define.ts#L333) | TypeAlias | `` { readonly kind: "nextLocalDayStart" readonly timezone?: string } & NextLocalDayStartTarget<B> `` |
+| [`Tone`](src/v2/presentation.ts#L1) | TypeAlias | `` "neutral" \| "info" \| "positive" \| "warning" \| "critical" `` |
+| [`Transfer`](src/v2/define.ts#L289) | Interface | Required fields: `ledger`, `from`, `to`, `amount`. |
 | [`TypeSpec`](src/v2/builders.ts#L22) | TypeAlias | `` { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V } `` |
 | [`UnknownPolicy`](src/v2/builders.ts#L176) | TypeAlias | `` "refuse" \| "require_approval" `` |
 | [`UseNornAction`](src/v2/hooks.ts#L150) | TypeAlias | `` <Id extends string, In, Out>(action: ActionRef<Id, In, Out>) => ActionHookState<In, Out, Id> `` |
-| [`ViewColumn`](src/v2/view.ts#L31) | TypeAlias | — |
-| [`ViewDef`](src/v2/view.ts#L50) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. |
-| [`ViewLimit`](src/v2/view.ts#L44) | Interface | Required fields: `default`, `max`. |
-| [`WriteShape`](src/v2/define.ts#L193) | TypeAlias | `` WriteFields<Bound<D>> `` |
-| [`collaborative`](src/v2/define.ts#L523) | Variable | — |
+| [`ViewColumn`](src/v2/view.ts#L33) | TypeAlias | — |
+| [`ViewDef`](src/v2/view.ts#L52) | Interface | Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. Optional fields: `presentation`. |
+| [`ViewLimit`](src/v2/view.ts#L46) | Interface | Required fields: `default`, `max`. |
+| [`WriteShape`](src/v2/define.ts#L198) | TypeAlias | `` WriteFields<Bound<D>> `` |
+| [`collaborative`](src/v2/define.ts#L529) | Variable | — |
 | [`isMasked`](src/v2/hooks.ts#L72) | Variable | — |
-| [`marking`](src/v2/define.ts#L517) | Variable | — |
+| [`marking`](src/v2/define.ts#L523) | Variable | — |
 | [`maskedValue`](src/v2/hooks.ts#L62) | Variable | — |
 | [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
 

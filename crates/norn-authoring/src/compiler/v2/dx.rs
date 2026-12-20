@@ -26,7 +26,12 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 14] = [
+const OBJECT_MEMBERS: [&str; 19] = [
+    "title",
+    "description",
+    "titleProperty",
+    "summaryColumns",
+    "fields",
     "catalog",
     "name",
     "namingSeries",
@@ -417,6 +422,7 @@ fn object(
         lifecycle: None,
         markings,
         extends: None,
+        presentation: None,
         catalog: BTreeMap::new(),
         unique: Vec::new(),
         invariants: Vec::new(),
@@ -444,6 +450,14 @@ fn object(
     if let Some(node) = record.get("catalog") {
         decl.catalog = super::dx_catalog::lower(scope, &decl, node)?;
     }
+    decl.presentation = super::dx_presentation::lower(
+        scope,
+        &record,
+        spec,
+        decl.properties
+            .iter()
+            .map(|(name, prop)| (name.as_str(), &prop.ty)),
+    )?;
     let invariants_node = record.get("invariants");
     let object_type = decl.name.clone();
     registry.locals.objects.insert(type_name.clone());

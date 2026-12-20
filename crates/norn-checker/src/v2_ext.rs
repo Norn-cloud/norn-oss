@@ -11,6 +11,7 @@ mod fuel;
 pub use fuel::rule_fuel_risks;
 pub mod law_flow;
 mod obligations;
+mod presentation;
 pub(crate) use obligations::laws;
 mod view;
 
@@ -144,6 +145,7 @@ pub(crate) fn check_scoped(
             artifact: &artifact.artifact_id,
             out: &mut out,
         };
+        presentation::check(&mut site, ext);
         if ext.pointer("/object/invariants").is_some() {
             site.push(
                 codes::CORE_ADMIT,

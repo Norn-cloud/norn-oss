@@ -58,6 +58,7 @@ impl BaseObjectSchema {
             lifecycle: self.lifecycle.clone(),
             markings: self.markings.clone(),
             extends: self.extends.clone(),
+            presentation: None,
             catalog: BTreeMap::new(),
             unique: self.unique.clone(),
             invariants: self.invariants.clone(),

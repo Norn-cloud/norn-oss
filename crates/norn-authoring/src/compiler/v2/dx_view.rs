@@ -17,8 +17,20 @@ use super::syntax::{Namespace, Scope, is_dotted_id, is_member_id};
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
 
-const MEMBERS: [&str; 8] = [
-    "id", "from", "where", "groupBy", "select", "orderBy", "limit", "access",
+const MEMBERS: [&str; 13] = [
+    "title",
+    "description",
+    "titleProperty",
+    "summaryColumns",
+    "fields",
+    "id",
+    "from",
+    "where",
+    "groupBy",
+    "select",
+    "orderBy",
+    "limit",
+    "access",
 ];
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 10_000;
@@ -88,16 +100,7 @@ pub(super) fn view(
         None => Vec::new(),
     };
     let (default_limit, max_limit) = limits(scope, record.get("limit"))?;
-    let access = match record.get("access") {
-        Some(node) => {
-            let policy = scope.string(node)?;
-            if !is_dotted_id(policy, 2) {
-                return Err(name_error(node, policy));
-            }
-            policy.to_owned()
-        }
-        None => domain.access.clone(),
-    };
+    let access = read_access(scope, domain, record.get("access"))?;
     let joins = joins(
         registry,
         &from,
@@ -106,6 +109,14 @@ pub(super) fn view(
     );
     let view = ViewIrV2 {
         view_id: id.clone(),
+        presentation: super::dx_presentation::lower(
+            scope,
+            &record,
+            spec,
+            select
+                .iter()
+                .map(|column| (column.name.as_str(), &column.ty)),
+        )?,
         from,
         joins,
         filter,
@@ -122,6 +133,21 @@ pub(super) fn view(
         payload: Payload::View(Box::new(view)),
         cores,
     })
+}
+
+fn read_access(
+    scope: &Scope,
+    domain: &DomainDecl,
+    node: Option<P<Node>>,
+) -> Result<String, CompileError> {
+    let Some(node) = node else {
+        return Ok(domain.access.clone());
+    };
+    let policy = scope.string(node)?;
+    if !is_dotted_id(policy, 2) {
+        return Err(name_error(node, policy));
+    }
+    Ok(policy.to_owned())
 }
 
 fn where_rule(

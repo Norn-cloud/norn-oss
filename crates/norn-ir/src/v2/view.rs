@@ -12,6 +12,8 @@ use crate::entity_v2::object::{ObjectTypeName, PropertyId};
 pub struct ViewIrV2 {
     #[doc = " `namespace.view_name`."]
     pub view_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<super::presentation::Presentation>,
     #[doc = " The object type whose rows the view reads."]
     pub from: ObjectTypeName,
     #[doc = " Every declared link chain a column or the filter reads through."]

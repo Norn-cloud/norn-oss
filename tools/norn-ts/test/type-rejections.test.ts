@@ -9,6 +9,22 @@ const at = (path: string) => JSON.stringify(join(import.meta.dir, "..", path))
 
 const suites = [
   {
+    prelude: `import { Agg, Norn, T } from ${at("src/v2/index.ts")}
+const desk = Norn.domain({ namespace:"desk", version:"1.0.0", scope:["org","environment"], access:"desk.read" })
+const properties = { label:T.text({maxBytes:48}), rating:T.int({lo:1,hi:5}) }
+const Ticket = Norn.object(desk,{name:"Ticket",properties,titleProperty:"label",summaryColumns:["rating"],fields:{label:{label:"Subject"}}})
+export const Score = Norn.view(desk,{id:"score",from:Ticket,select:{average:Agg.avg("rating")},titleProperty:"average"})`,
+    cases: [
+      control,
+      { name: "A title property is stored on the object.", source: 'void Norn.object(desk,{name:"Fake",properties,titleProperty:"missing"})' },
+      { name: "Field visibility names an existing property.", source: 'void Norn.object(desk,{name:"Fake",properties,fields:{missing:{hidden:true}}})' },
+      { name: "Summaries use only selected view aliases.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{average:Agg.avg("rating")},summaryColumns:["rating"]})' },
+      { name: "View field labels use selected aliases.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{average:Agg.avg("rating")},fields:{rating:{label:"Label"}}})' },
+      { name: "A text column has no average.", source: 'void Norn.view(desk,{id:"fake",from:Ticket,select:{wrong:Agg.avg("label")}})' },
+      { name: "Refusal copy is text.", source: 'void Norn.refusal(desk,{code:"invalid",message:42})' },
+    ],
+  },
+  {
     prelude: `import type { CoreOp, RulePayloadV3 } from ${at("src/v2/core-wire.ts")}`,
     cases: [
       control,
