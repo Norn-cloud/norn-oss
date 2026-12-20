@@ -20,7 +20,7 @@ pub fn admit(program: &CoreProgram) -> Result<AdmittedCore, String> {
 pub(crate) fn admit_snapshot(program: &CoreProgram) -> Result<AdmittedCore, String> {
     let env = CoreEnv {
         aliases: [("self".to_owned(), ReadSource::Snapshot)].into(),
-        budget: 10_000,
+        budget: norn_core::fuel::V2_RULE_FUEL,
     };
     let core = admit_core(program.clone(), &env).map_err(|error| error.to_string())?;
     if !program.params.is_empty() {
