@@ -10,13 +10,16 @@ function readOrders(page: unknown, scope: string) {
       page.next !== null || !object(page.total) || page.total.approximate !== false ||
       page.total.count !== page.records.length || page.quarantineCount !== 0 || page.records.length > objectPageLimit)
     throw new IncompletePurchase("Incomplete order page")
+  const records = (page.records as unknown[]).map(row => {
+    if (!object(row) || row.scope !== scope || row.objectType !== page.objectType) throw Error("Invalid order")
+    return row
+  })
   const seen = new Set<string>()
-  return page.records.map((row: unknown) => {
-    if (!object(row) || row.scope !== scope || row.objectType !== page.objectType ||
-        row.withheld !== false || row.suppressed || row.masked !== undefined || !Array.isArray(row.withheldProperties) || row.withheldProperties.length ||
-        typeof row.id !== "string" || !/^ORD-[0-9]{1,12}$/.test(row.id) || seen.has(row.id) ||
+  return records.map(row => {
+    if (row.withheld !== false || row.suppressed || row.masked !== undefined || !Array.isArray(row.withheldProperties) ||
+        row.withheldProperties.length || typeof row.id !== "string" || !/^ORD-[0-9]{1,12}$/.test(row.id) || seen.has(row.id) ||
         typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1 ||
-        !object(row.values)) throw Error("Invalid order")
+        !object(row.values)) throw new IncompletePurchase("Invalid order")
     seen.add(row.id)
     const { customer, placed, currency, reported, reference, amount, received, flagged } = row.values
     if (typeof customer !== "string" || !customer.trim() || typeof flagged !== "boolean" ||
@@ -26,7 +29,7 @@ function readOrders(page: unknown, scope: string) {
         typeof reference !== "string" || (reported > 0 && !reference.trim()) ||
         typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 || amount > 100000000 ||
         typeof received !== "number" || !Number.isSafeInteger(received) || received < 0 || received > amount)
-      throw Error("Invalid purchasing projection")
+      throw new IncompletePurchase("Invalid purchasing projection")
     return { id: row.id, version: row.version, customer, placed, reported, reference, amount, received, flagged }
   }).sort((a, b) => b.placed.localeCompare(a.placed) || a.id.localeCompare(b.id))
 }
@@ -73,11 +76,18 @@ export function scopedPath(path:string, query:string) {
 
 type Read = (path:string)=>Promise<string>
 async function purchaseData(get:Read,path:string) {
-  const { document, numbers } = readDocument(await get(path), "live")
-  for (const raw of numbers.values()) {
-    if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw Error("Invalid purchasing number")
+  const raw = await get(path)
+  try {
+    const { document, numbers } = readDocument(raw, "live")
+    for (const value of numbers.values()) {
+      if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))
+        throw new IncompletePurchase("Invalid purchasing number")
+    }
+    return document
+  } catch (error) {
+    if (error instanceof IncompletePurchase) throw error
+    throw new IncompletePurchase("Invalid purchasing response", {cause:error})
   }
-  return document
 }
 
 export async function purchasingSummary(get:Read) {

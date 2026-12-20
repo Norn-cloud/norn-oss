@@ -130,6 +130,30 @@ test("purchasing needs a consistent admitted catalog, permitted rows and a curre
   await expect(session(me,definitions,balances,new Response(null,{status:503})).purchases()).rejects.toThrow()
 })
 
+test("protected or invalid purchasing data leaves unrelated views available only after fresh authorization",async()=>{
+  const base = purchasingCatalog()
+  const definitions = {...base,artifacts:[...base.artifacts,...catalog().artifacts]}
+  const balances = {viewId:"purchasing.balances",snapshotVersion:1,limit:1,rows:[{orders:1,total:10,received:0}]}
+  const open = {viewId:"purchasing.outstanding",snapshotVersion:1,limit:1,rows:[{unpaid:1}]}
+  const order = {scope:"a b/dev",objectType:"purchasing.Order",id:"ORD-1",version:1,withheld:false,withheldProperties:[]}
+  const records = (fields:object) => ({objectType:order.objectType,records:[{...order,...fields}],total:{count:1,approximate:false},next:null,quarantineCount:0})
+  const read = (fields:object, end:object = definitions, current:object = me) =>
+    session(me,definitions,balances,open,records(fields),end,current).work()
+  for (const hidden of [{withheld:true,version:null,values:null},{withheldProperties:["amount"]},{masked:{amount:{mode:"refuse"}}},{suppressed:true}])
+    expect(await read(hidden)).toEqual({catalog:true,saved:false,snapshot:undefined})
+  await expect(read({withheld:true},catalog())).rejects.toThrow("View definitions changed")
+  await expect(read({withheld:true},definitions,{...me,environmentId:"prod"})).rejects.toThrow("Workspace changed")
+  await expect(read({withheld:true,scope:"elsewhere/dev"})).rejects.toThrow("Invalid order")
+  for (const invalid of [{},{masked:[]},{values:{}},{values:{amount:1.5}}])
+    expect(await read(invalid)).toEqual({catalog:true,saved:false,snapshot:undefined})
+  const mixed = {...records({}),records:[{...order,withheld:true},{...order,scope:"elsewhere/dev"}],total:{count:2,approximate:false}}
+  await expect(session(me,definitions,balances,open,mixed).work()).rejects.toThrow("Invalid order")
+  expect(await session(me,definitions,new Response("{"),open,definitions,me).work())
+    .toEqual({catalog:true,saved:false,snapshot:undefined})
+  await expect(session(me,definitions,new Response("{"),open,definitions,{...me,user:{id:"other"}}).work())
+    .rejects.toThrow("Workspace changed")
+})
+
 test("the session directory searches only admitted view metadata and pages without opening a record", async () => {
   const views = Array.from({length:53},(_,i)=>({...view,viewId:"orders.totals_"+i}))
   const source = session(me,catalog(views),me)
