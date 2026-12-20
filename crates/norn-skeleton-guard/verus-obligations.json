@@ -289,7 +289,7 @@
     "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),"
   },
   "crates/norn-kernel/src/counter_identity.rs": {
-    "@specification": "7219a3f46e7abb0cba20ba2b96cc287e5a0d86ac86b975208762d44e6f628429",
+    "@specification": "fbabfed031bd902e9b1b2d157041a0082f70df78231092f126c2c183fb9f02f7",
     "canonical_fact": "result => ensures\n    result.0@ == (if path@.len() == 0 { leaf@ } else { path@.last().0@ }),\n    result.1@ == id@,",
     "proof:complete_catalog_paths_never_repeat": "proof fn complete_catalog_paths_never_repeat(\n        path: Seq<Level>, i: int, j: int,\n    )\n        requires\n            0 <= i < j < path.len(),\n            complete(path[0].0@, path),\n            shared_definitions(path, path),\n        ensures path[i].0@ != path[j].0@,",
     "proof:shared_ancestor_has_one_root": "proof fn shared_ancestor_has_one_root(\n        a: Seq<Level>, b: Seq<Level>, i: int, j: int,\n    )\n        requires\n            0 <= i < a.len(),\n            0 <= j < b.len(),\n            complete(a[0].0@, a),\n            complete(b[0].0@, b),\n            shared_definitions(a, b),\n            a[i].0@ == b[j].0@,\n        ensures\n            a.last().0@ == b.last().0@,\n            a.len() - i == b.len() - j,\n        decreases a.len() - i,",

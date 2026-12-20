@@ -7,24 +7,24 @@ pub(crate) type Level<'a> = (&'a str, Option<&'a str>);
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    pub(crate) open spec fn follows(path: Seq<Level>, i: int) -> bool {
+    pub open spec fn follows(path: Seq<Level>, i: int) -> bool {
         match path[i].1 {
             None => i + 1 == path.len(),
             Some(parent) => i + 1 < path.len() && parent@ == path[i + 1].0@,
         }
     }
 
-    pub(crate) open spec fn complete(leaf: Seq<char>, path: Seq<Level>) -> bool {
+    pub open spec fn complete(leaf: Seq<char>, path: Seq<Level>) -> bool {
         path.len() > 0 && path[0].0@ == leaf
             && forall |i: int| 0 <= i < path.len() ==> #[trigger] follows(path, i)
     }
 
-    pub(crate) open spec fn rooted_names(path: Seq<Level>, names: Seq<String>) -> bool {
+    pub open spec fn rooted_names(path: Seq<Level>, names: Seq<String>) -> bool {
         names.len() == path.len()
             && forall |i: int| 0 <= i < names.len() ==> #[trigger] names[i]@ == path.reverse()[i].0@
     }
 
-    pub(crate) open spec fn same_parent(a: Level, b: Level) -> bool {
+    pub open spec fn same_parent(a: Level, b: Level) -> bool {
         a.0@ == b.0@ ==> match (a.1, b.1) {
             (None, None) => true,
             (Some(x), Some(y)) => x@ == y@,
@@ -32,7 +32,7 @@ verus! {
         }
     }
 
-    pub(crate) open spec fn shared_definitions(a: Seq<Level>, b: Seq<Level>) -> bool {
+    pub open spec fn shared_definitions(a: Seq<Level>, b: Seq<Level>) -> bool {
         forall |i: int, j: int| 0 <= i < a.len() && 0 <= j < b.len()
             ==> #[trigger] same_parent(a[i], b[j])
     }
