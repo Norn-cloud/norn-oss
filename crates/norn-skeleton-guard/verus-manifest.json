@@ -1,6 +1,9 @@
 {
   "_comment": "Authoritative 1-to-1 manifest of all inline Verus proof modules verified by nightly (verus-proofs) and enforced by norn-skeleton-guard (verus-manifest).",
   "modules": [
+    "crates/norn-api/src/enterprise_delivery.rs",
+    "crates/norn-api/src/enterprise_effect.rs",
+    "crates/norn-api/src/enterprise_guard.rs",
     "crates/norn-api/src/guest/admission.rs",
     "crates/norn-api/src/privacy/projection_core.rs",
     "crates/norn-api/src/privacy/read_binding.rs",

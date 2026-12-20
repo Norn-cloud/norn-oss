@@ -1,4 +1,33 @@
 {
+  "crates/norn-api/src/enterprise_delivery.rs": {
+    "@specification": "2c906c192f43f4d4f45e4b351ae84a4b13afdac6e138f4cd4d31f8cb4baaad2a",
+    "local_listener": "result => ensures\n    result == scope_pair(org@, env@, configured_org@, configured_env@),",
+    "pending_projection": "result => ensures\n    result == (view@ == \"drive.pending\"@ && projection_bound(limit, rows)),\n    result ==> rows as int <= limit as int,",
+    "proof:listener_has_one_scope": "proof fn listener_has_one_scope(org: Seq<char>, env: Seq<char>, a: Seq<char>, b: Seq<char>, c: Seq<char>, d: Seq<char>)\n        requires scope_pair(org, env, a, b), scope_pair(org, env, c, d),\n        ensures a == c && b == d,",
+    "proof:projection_within_limit": "proof fn projection_within_limit(limit: u32, rows: usize)\n        requires projection_bound(limit, rows),\n        ensures rows as int <= limit as int,",
+    "proof:request_has_one_binding": "proof fn request_has_one_binding(query: Seq<char>, a: Seq<char>, b: Seq<char>, method: Seq<char>, bytes: usize)\n        requires admitted(query, a, method, bytes), admitted(query, b, method, bytes),\n        ensures a == b && bytes <= 4096,",
+    "scoped_request": "result => ensures\n    result == admitted(received@, expected@, method@, size),"
+  },
+  "crates/norn-api/src/enterprise_effect.rs": {
+    "@specification": "16ac59abd1f02017bb62157fd153a66ef2b2667d2e33590add63d60d8fc66e38",
+    "consume_result": "result => ensures\n    result == confirmed(*reviewed, live, recorded, generation),",
+    "dispatch_version": "result => ensures\n    match result {\n        Some(change) => pins(change, (drive@, item@), observed@, replacement@)\n            && observed@ == approved@ && prior@ != replacement@ && generation == 0,\n        None => observed@ != approved@ || prior@ == replacement@ || generation != 0,\n    },",
+    "file_patch": "result => ensures\n    match result {\n        Some(fields) => conditional(change, (drive@, item@))\n            && pins(change, (drive@, item@), fields.revision@, fields.name@),\n        None => !conditional(change, (drive@, item@)),\n    },",
+    "proof:confirmation_cannot_authorize_successor": "proof fn confirmation_cannot_authorize_successor(prior: Patch, next: Patch, live: Receipt,\n        later: Receipt, recorded: Receipt, generation: u64)\n        requires confirmed(prior, live, recorded, generation), next.revision@ == live.revision@,\n        ensures !confirmed(next, later, recorded, generation),",
+    "proof:confirmation_is_unique": "proof fn confirmation_is_unique(reviewed: Patch, a: Receipt, b: Receipt, recorded: Receipt, generation: u64)\n        requires confirmed(reviewed, a, recorded, generation), confirmed(reviewed, b, recorded, generation),\n        ensures a.command@ == b.command@, a.revision@ == b.revision@, a.name@ == b.name@,\n            recorded.name@ == reviewed.name@, recorded.revision@ != reviewed.revision@,",
+    "proof:patch_preserves_review": "proof fn patch_preserves_review(change: Rename, file: (Seq<char>, Seq<char>), tag: Seq<char>, name: Seq<char>,\n        target: (Seq<char>, Seq<char>), sent_tag: Seq<char>, sent_name: Seq<char>)\n        requires pins(change, file, tag, name), conditional(change, target),\n            pins(change, target, sent_tag, sent_name),\n        ensures file == target, tag == sent_tag, tag != \"*\"@, name == sent_name,",
+    "proof:released_key_has_one_actor": "proof fn released_key_has_one_actor(original: Seq<char>, a: Seq<char>, b: Seq<char>,\n        staged: Seq<char>, expected: Seq<char>, status: Seq<char>)\n        requires replay_binding(original, a, staged, expected, status),\n            replay_binding(original, b, staged, expected, status),\n        ensures a == b && expected == staged,",
+    "release_replay": "result => ensures\n    result == replay_binding(original@, fresh@, staged@, expected@, status@),"
+  },
+  "crates/norn-api/src/enterprise_guard.rs": {
+    "@specification": "8904fa230642dec84280691ee5e442264fc9390d6bb00c8265c15879be1a1362",
+    "action_granted": "result => ensures\n    match result {\n        Some(id) => id@ == action@ && role_allows(role@, id@),\n        None => !role_allows(role@, action@),\n    },",
+    "config_file": "result => ensures\n    match result {\n        Some(bound) => 1 < bound <= 65537 && bound as int - 1 == size as int,\n        None => size == 0 || size > 65536,\n    },",
+    "current": "result => ensures\n    result == current_window(start, now, expires, age),",
+    "membership_request": "result => ensures\n    result == group_lookup(user@, observed@, kind@, count),",
+    "proof:expired_window_stays_closed": "proof fn expired_window_stays_closed(start: u64, now: u64, later: u64, expires: u64, age: u64)\n        requires start <= now, now <= later, !current_window(start, now, expires, age),\n        ensures !current_window(start, later, expires, age),",
+    "proof:lookup_cannot_change_identity": "proof fn lookup_cannot_change_identity(a: Seq<char>, b: Seq<char>, observed: Seq<char>, kind: Seq<char>, count: usize)\n        requires group_lookup(a, observed, kind, count), group_lookup(b, observed, kind, count),\n        ensures a == b,"
+  },
   "crates/norn-api/src/guest/admission.rs": {
     "@specification": "4e87c0036544c077927f26dca067e68fce639d2763b73174ea00fedabc8a5cf6",
     "current_grant": "result => ensures\n    result == (\n        current.grant@ == presented.grant@\n        && current.generation > 0 && current.generation == presented.generation\n        && current.revision > 0 && current.revision == presented.revision\n        && !revoked && issued <= token_issued && token_issued <= now && now < expires\n    ),\n    result ==> grant_matches(current, presented),",

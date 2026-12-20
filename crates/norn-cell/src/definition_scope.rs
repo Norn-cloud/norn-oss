@@ -196,11 +196,44 @@ pub(crate) fn verify_active<E: SqlEngine>(
     HostStore::read_pack_seal(engine, active).map(|_| ())
 }
 
-fn valid_pack_seal(v: &str) -> bool {
+fn valid_binding_digest(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl<E: SqlEngine> HostStore<E> {
+    pub const SOURCE_BINDING: &str = "enterpriseSource";
+
+    pub fn enterprise_pack_seal(binding: &str) -> Result<String, CellError> {
+        if !valid_binding_digest(binding) {
+            return Err(refused("invalid enterprise source binding".into()));
+        }
+        Ok(norn_ir::canonical::domain_hash_hex(
+            b"norn.pack-seal.policy/enterprise-source/v1\0",
+            binding,
+        )?)
+    }
+
+    fn sealed_source(diff: &serde_json::Value) -> Result<Option<&str>, CellError> {
+        let Some(value) = diff.get(Self::SOURCE_BINDING) else {
+            return Ok(None);
+        };
+        let binding = value
+            .as_str()
+            .ok_or_else(|| refused("invalid enterprise source binding".into()))?;
+        let expected = Self::enterprise_pack_seal(binding)?;
+        if diff
+            .get("packSealPolicy")
+            .and_then(serde_json::Value::as_str)
+            != Some(expected.as_str())
+            || diff.get("packSealOverride").is_some()
+        {
+            return Err(refused(
+                "enterprise source requires its dedicated pack seal".into(),
+            ));
+        }
+        Ok(Some(binding))
+    }
+
     pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
         Self::read_binding(&self.conn, "packSealPolicy")
     }
@@ -216,13 +249,23 @@ impl<E: SqlEngine> HostStore<E> {
         };
         if active.version == 0
             || active.commit_seq == 0
-            || pin.as_deref().is_some_and(|v| !valid_pack_seal(v))
+            || pin.as_deref().is_some_and(|v| !valid_binding_digest(v))
         {
             return Err(corrupt());
         }
         let rec =
             crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
         let inst = rec.definition_install.as_ref().ok_or_else(corrupt)?;
+        let source_corrupt = || CellError::LedgerCorrupt {
+            seq: active.commit_seq,
+            reason: "enterprise source binding disagrees with active install".into(),
+        };
+        let marker = Self::read_binding(engine, Self::SOURCE_BINDING)?;
+        let source = Self::sealed_source(&inst.diff).map_err(|_error| source_corrupt())?;
+        if marker.as_ref() != rec.bindings.get(Self::SOURCE_BINDING) || source != marker.as_deref()
+        {
+            return Err(source_corrupt());
+        }
         let recorded = inst
             .diff
             .get("packSealPolicy")
@@ -269,27 +312,37 @@ pub(crate) fn check_install_policy<E: SqlEngine>(
     input: &InstalledDefinitionInput,
     provisioning: bool,
 ) -> Result<(), CellError> {
-    let proposed = input
+    let seal = input
         .diff
         .get("packSealPolicy")
         .map(|v| {
             v.as_str()
-                .filter(|s| valid_pack_seal(s))
+                .filter(|s| valid_binding_digest(s))
                 .ok_or_else(|| refused("invalid pack seal policy".into()))
         })
         .transpose()?;
-    if (provisioning || proposed.is_none()) && input.diff.get("packSealOverride").is_some() {
+    if (provisioning || seal.is_none()) && input.diff.get("packSealOverride").is_some() {
         return Err(refused("unexpected pack seal override".into()));
     }
-    if provisioning {
-        if let Some(value) = proposed {
-            engine.execute(
-                &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
-                params!["binding:packSealPolicy", value],
-            )?;
+    let source = HostStore::<E>::sealed_source(&input.diff)?;
+    for (key, label, proposed) in [
+        ("packSealPolicy", "pack seal policy", seal),
+        (
+            HostStore::<E>::SOURCE_BINDING,
+            "enterprise source binding",
+            source,
+        ),
+    ] {
+        if provisioning {
+            if let Some(value) = proposed {
+                engine.execute(
+                    &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
+                    params![format!("binding:{key}"), value],
+                )?;
+            }
+        } else if HostStore::read_binding(engine, key)?.as_deref() != proposed {
+            return Err(refused(format!("{label} missing or changed")));
         }
-    } else if HostStore::read_binding(engine, "packSealPolicy")?.as_deref() != proposed {
-        return Err(refused("pack seal policy missing or changed".into()));
     }
     Ok(())
 }
