@@ -197,7 +197,7 @@ fn v2_checker_admits_valid_refusal_message_and_fails_closed_on_malformed_refusal
         "{diags:?}"
     );
 
-    let mut bad_container = base.clone();
+    let mut bad_container = base;
     *bad_container
         .pointer_mut("/4/payload/extensions/norn.v2~11.0.0/refusals")
         .expect("refusals") = json!("bad");

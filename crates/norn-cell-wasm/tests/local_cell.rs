@@ -474,13 +474,20 @@ fn patch_refusal(
     message: Option<Value>,
 ) -> Res<String> {
     let mut bundle: Value = from_str(definitions)?;
-    let def = bundle["authoring"]["definitions"]
-        .as_array_mut()
+    let def = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
         .ok_or("definitions")?
         .iter_mut()
-        .find(|entry| entry["kind"] == "refusal" && entry["payload"]["code"] == code)
+        .find(|entry| {
+            entry.get("kind").and_then(Value::as_str) == Some("refusal")
+                && entry.pointer("/payload/code").and_then(Value::as_str) == Some(code)
+        })
         .ok_or("refusal")?;
-    let payload = def["payload"].as_object_mut().ok_or("payload")?;
+    let payload = def
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("payload")?;
     if let Some(cat) = category {
         payload.insert("category".into(), json!(cat));
     }

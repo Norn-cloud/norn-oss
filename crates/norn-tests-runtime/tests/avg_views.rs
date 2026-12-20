@@ -348,7 +348,7 @@ fn avg_compiles_types_and_rejects_invalid_targets() -> TestResult<()> {
         r#"Agg.avg("seen_at")"#,
         r#"Agg.avg("currency")"#,
         r#"Agg.avg("missing")"#,
-        r#"Agg.avg()"#,
+        "Agg.avg()",
         r#"Agg.avg("rating", "score")"#,
     ] {
         let invalid = SURVEY_SOURCE.replace(r#"Agg.avg("rating")"#, bad_call);
@@ -752,12 +752,12 @@ fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
             "v2.core.admit",
         ),
         (
-            r#"fields: { code: { hidden: true } },"#,
+            "fields: { code: { hidden: true } },",
             json!({}),
             "metric.validation.currency_source_mismatch",
         ),
         (
-            r#"fields: { code: { technical: true } },"#,
+            "fields: { code: { technical: true } },",
             json!({}),
             "metric.validation.currency_source_mismatch",
         ),
@@ -810,7 +810,7 @@ fn unit_dimensions_stay_visible_for_each_summary_measure() -> TestResult<()> {
         ("", r#"titleProperty:"avg",summaryColumns:["team"],"#, false),
         (
             r#"where:r=>r.team==="CUP","#,
-            r#"fields:{team:{technical:true}},"#,
+            "fields:{team:{technical:true}},",
             false,
         ),
     ] {

@@ -177,7 +177,12 @@ mod tests {
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-    fn artifact(kind: &str, name: &str, org: &str, payload: Value) -> TestResult<ArtifactEnvelope> {
+    fn artifact(
+        kind: &str,
+        name: &str,
+        org: &str,
+        payload: &Value,
+    ) -> TestResult<ArtifactEnvelope> {
         Ok(serde_json::from_value(json!({
             "irVersion":"0.1","artifactId":format!("sales.{name}.{kind}"),"kind":kind,
             "namespace":"sales","name":name,"version":"1.0.0","lifecycle":"draft",
@@ -188,7 +193,7 @@ mod tests {
 
     fn translations(
         code: &str,
-        label: Value,
+        label: &Value,
         name: &str,
         layer: &str,
     ) -> TestResult<ArtifactEnvelope> {
@@ -196,7 +201,7 @@ mod tests {
             "labels",
             name,
             "east",
-            json!({
+            &json!({
                 "labelsVersion":"0.1",
                 "entries":[{"target":{"kind":"refusal","code":code},"label":label}],
                 "extensions":{"norn.v2/1.0.0":{"layer":layer}}
@@ -220,23 +225,29 @@ mod tests {
                 "policy",
                 "desk",
                 org,
-                json!({
+                &json!({
                     "accessVersion":"0.1","policyId":"sales.desk","rules":[],
                     "extensions":{"norn.v2/1.0.0":{"declared":true,"refusals":[{"code":code,"category":"precondition"}]}}
                 }),
             )
         };
-        let labels = translations(code, json!({"en":"Closed"}), "generic", "base")?;
+        let labels = translations(code, &json!({"en":"Closed"}), "generic", "base")?;
         let base = [policy("east")?];
         assert_eq!(
             issues(std::slice::from_ref(&labels), &[policy("west")?]),
             ["labels.admission.unknown_target"]
         );
-        assert!(issues(std::slice::from_ref(&labels), &base).is_empty());
+        assert_eq!(
+            issues(std::slice::from_ref(&labels), &base),
+            Vec::<String>::new()
+        );
         assert!(declared_targets(&base).contains(&LabelTarget::Refusal { code: code.into() }));
-        let tenant = translations(code, json!({"EN":"Reviewed"}), "overlay", "tenant")?;
-        assert!(issues(&[labels.clone(), tenant], &base).is_empty());
-        let layered = translations(code, json!({"EN":"Reviewed"}), "other", "base")?;
+        let tenant = translations(code, &json!({"EN":"Reviewed"}), "overlay", "tenant")?;
+        assert_eq!(
+            issues(&[labels.clone(), tenant], &base),
+            Vec::<String>::new()
+        );
+        let layered = translations(code, &json!({"EN":"Reviewed"}), "other", "base")?;
         assert_eq!(
             issues(&[labels, layered], &base),
             ["labels.admission.conflicting_label"]
@@ -260,7 +271,7 @@ mod tests {
             (code, json!({}), "labels.validation.blank_text"),
         ] {
             assert_eq!(
-                issues(&[translations(target, text, "base", "base")?], &base),
+                issues(&[translations(target, &text, "base", "base")?], &base),
                 [issue]
             );
         }

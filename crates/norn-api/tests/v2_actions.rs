@@ -1183,7 +1183,7 @@ mod confidential_outcome {
         }
     }
 
-    fn authored_count_store(category: &str, message: Option<Value>) -> HostStore<NativeEngine> {
+    fn authored_count_store(category: &str, message: &str) -> HostStore<NativeEngine> {
         let mut docs: Vec<Value> = serde_json::from_str(include_str!(
             "../../norn-checker/tests/fixtures/v2/treasury.json"
         ))
@@ -1210,9 +1210,7 @@ mod confidential_outcome {
                 .and_then(Value::as_object_mut)
                 .unwrap();
             obj.insert("category".into(), json!(category));
-            if let Some(copy) = &message {
-                obj.insert("message".into(), copy.clone());
-            }
+            obj.insert("message".into(), json!(message));
         }
         let canonical = serde_json::to_string(&docs).unwrap();
         let arts: Vec<ArtifactEnvelope> = serde_json::from_value(Value::Array(docs)).unwrap();
@@ -1275,7 +1273,7 @@ mod confidential_outcome {
         })
         .to_string();
 
-        let policy_store = authored_count_store("precondition", Some(json!(copy)));
+        let policy_store = authored_count_store("precondition", copy);
         let policy = PolicyEngine::new();
         policy.refresh(&policy_store).unwrap();
         let policy_host = dev_host(policy_store, demo_scope(), policy).unwrap();
@@ -1307,7 +1305,7 @@ mod confidential_outcome {
         assert_eq!(preflight_body["refusal"]["reason"], Value::Null);
 
         let disclosed_host = dev_host(
-            authored_count_store("precondition", Some(json!(copy))),
+            authored_count_store("precondition", copy),
             demo_scope(),
             DisclosingCountAuthz(true),
         )
@@ -1320,7 +1318,7 @@ mod confidential_outcome {
         assert_eq!(body["refusal"]["reason"]["values"]["band"], "major");
 
         let hidden_host = dev_host(
-            authored_count_store("visibility", Some(json!("Hidden refusal copy."))),
+            authored_count_store("visibility", "Hidden refusal copy."),
             demo_scope(),
             DisclosingCountAuthz(true),
         )
@@ -1333,7 +1331,7 @@ mod confidential_outcome {
         assert_eq!(body["refusal"]["reason"], Value::Null);
 
         let malformed_host = dev_host(
-            authored_count_store("precondition", Some(json!("Interpolated {band}"))),
+            authored_count_store("precondition", "Interpolated {band}"),
             demo_scope(),
             DisclosingCountAuthz(true),
         )
