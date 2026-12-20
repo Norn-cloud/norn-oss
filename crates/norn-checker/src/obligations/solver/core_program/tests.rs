@@ -1,3 +1,5 @@
+mod symbols;
+
 use norn_core::{CoreEnv, Totality, Value, admit_core};
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, Param, UnOp};
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, ValueId};

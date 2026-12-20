@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Date, Dec, TurnFuel, Value as Cell};
 use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::core::{Literal, Op};
 use norn_ir::v2::ty::CoreType;
 
 use super::super::program::{Analysis, FUEL_ERROR, Program, Row, Shape};
@@ -71,7 +72,36 @@ impl<'a> Search<'a> {
     }
 }
 
-fn field_samples(name: &str, ty: &CoreType) -> Analysis<Vec<Cell>> {
+fn literals(
+    laws: &BTreeMap<String, Program>,
+    actions: &BTreeMap<String, Action>,
+) -> Analysis<Vec<Cell>> {
+    let mut hints = Vec::new();
+    let rules = actions
+        .values()
+        .flat_map(|action| action.refusals.iter().chain(action.writes.values()));
+    for rule in rules.chain(laws.values()) {
+        for term in &rule.total_program()?.body.lets {
+            let Op::Const { value } = &term.op else {
+                continue;
+            };
+            let sample = match value {
+                Literal::Text(s) | Literal::Enum(s) if s.len() <= 128 => Cell::Text(s.clone()),
+                Literal::Date(s) => Cell::Date(Date::parse(s).ok_or("invalid date")?),
+                _ => continue,
+            };
+            if !hints.contains(&sample) {
+                hints.push(sample);
+                if hints.len() == MAX_SAMPLES / 2 {
+                    return Ok(hints);
+                }
+            }
+        }
+    }
+    Ok(hints)
+}
+
+fn field_samples(name: &str, ty: &CoreType, hints: &[Cell]) -> Analysis<Vec<Cell>> {
     let domain = Abs::of(ty)?;
     let mut out = Vec::new();
     let mut push = |val: Cell| {
@@ -79,6 +109,9 @@ fn field_samples(name: &str, ty: &CoreType) -> Analysis<Vec<Cell>> {
             out.push(val);
         }
     };
+    for hint in hints {
+        push(hint.clone());
+    }
     match &domain {
         Abs::Bool => [false, true].into_iter().for_each(|b| push(Cell::Bool(b))),
         Abs::Int { lo, hi } => [0, 1, -1, *lo, *hi, lo.midpoint(*hi)]
@@ -125,7 +158,7 @@ fn field_samples(name: &str, ty: &CoreType) -> Analysis<Vec<Cell>> {
             if *may_none {
                 push(Cell::None);
             }
-            for val in field_samples(name, inner)? {
+            for val in field_samples(name, inner, hints)? {
                 push(Cell::Some(Box::new(val)));
             }
         }
@@ -142,13 +175,13 @@ fn field_samples(name: &str, ty: &CoreType) -> Analysis<Vec<Cell>> {
     Ok(out)
 }
 
-fn sample_shape(shape: &Shape) -> Analysis<Vec<Row>> {
+fn sample_shape(shape: &Shape, hints: &[Cell]) -> Analysis<Vec<Row>> {
     if shape.is_empty() {
         return Ok(vec![Row::new()]);
     }
     let fields = shape
         .iter()
-        .map(|(k, ty)| Ok((k.as_str(), field_samples(k, ty)?)))
+        .map(|(k, ty)| Ok((k.as_str(), field_samples(k, ty, hints)?)))
         .collect::<Analysis<Vec<_>>>()?;
     let max_len = fields.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     let mut rows = Vec::new();
@@ -188,9 +221,10 @@ pub(super) fn establish(
     if fuel.remaining() == 0 {
         return Err(FUEL_ERROR.into());
     }
+    let hints = literals(laws, actions)?;
     let (mut producers, mut pins) = (Vec::new(), Vec::new());
     for (id, action) in actions {
-        let inputs = sample_shape(&action.inputs).map_err(|why| why.writer(id))?;
+        let inputs = sample_shape(&action.inputs, &hints).map_err(|why| why.writer(id))?;
         match action.binding.mode {
             BindingMode::Produce => producers.push((id.as_str(), action, inputs)),
             BindingMode::Pin => pins.push((id.as_str(), action, inputs)),

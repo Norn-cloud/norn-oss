@@ -45,7 +45,7 @@ impl<'a> Registry<'a> {
                     .iter()
                     .filter_map(Value::as_str),
             );
-            parents.extend(super::object_parents(payload));
+            parents.extend(crate::v2_ext::inheritance::object_parents(payload));
         }
         if let Some(name) = at(payload, "/interface/name").as_str() {
             self.parents.entry(name).or_default().extend(

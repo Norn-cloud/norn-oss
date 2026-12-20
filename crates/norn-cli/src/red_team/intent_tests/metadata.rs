@@ -110,6 +110,18 @@ fn full_record_witness_retains_optional_date_and_text_guard() -> Result<()> {
 }
 
 #[test]
+fn a_new_writer_can_need_a_specific_value_on_the_existing_row() -> Result<()> {
+    let allowed = BLOCKED.replace(
+        r#"Norn.refuseIf(ctx.voucher.memo === "hold", alreadyPosted), "#,
+        "",
+    );
+    let rep = check(&journal(5000, false, Some(("blocked", &allowed))), true)?;
+    let writers = ["book.annotate", "book.blocked", "book.create", "book.post"];
+    let _ = check_row(&rep, &writers, true)?;
+    Ok(())
+}
+
+#[test]
 fn invalid_debit_edit_and_unsatisfiable_text_guard_reject_proof_credit() -> Result<()> {
     let skew = ["book.annotate", "book.create", "book.post", "book.skew"];
     let blocked = ["book.annotate", "book.blocked", "book.create", "book.post"];

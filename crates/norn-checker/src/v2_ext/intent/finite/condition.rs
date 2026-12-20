@@ -49,10 +49,16 @@ impl Formula {
     fn substitute(&self, id: ValueId, ty: &CoreType) -> Result<ValueId> {
         let slot = usize::try_from(id.raw()).map_err(|why| why.to_string())?;
         let source = self.terms.get(slot).ok_or("unknown condition variable")?;
-        let exact = matches!(ty, CoreType::Bool | CoreType::Int(_))
-            || ty
-                .decimal_parts()
-                .is_some_and(|(dec, _)| dec.rounding.is_none());
+        let exact = matches!(
+            ty,
+            CoreType::Bool
+                | CoreType::Int(_)
+                | CoreType::Date
+                | CoreType::Text { .. }
+                | CoreType::Enum { .. }
+        ) || ty
+            .decimal_parts()
+            .is_some_and(|(dec, _)| dec.rounding.is_none());
         if !exact || !crate::ifc::v2::admission::within(&Abs::of(&source.ty)?, &Abs::of(ty)?) {
             return Err("incompatible writer substitution".into());
         }

@@ -1,4 +1,5 @@
 mod reuse;
+mod shared_catalog;
 
 use crate::test_support::TempWorkspace;
 use norn_testkit::hegel::generators as gs;

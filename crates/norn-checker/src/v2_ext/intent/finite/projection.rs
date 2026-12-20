@@ -55,7 +55,10 @@ pub(super) fn model(
 
 fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
     for ty in fields.values() {
-        let next = if ty == &CoreType::Bool {
+        let next = if matches!(
+            ty,
+            CoreType::Bool | CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Date
+        ) {
             continue;
         } else if matches!(ty, CoreType::Int(_)) {
             0
@@ -65,7 +68,7 @@ fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
         {
             dec.scale
         } else {
-            return Err("wide row proofs require booleans or exact numeric fields".into());
+            return Err("unsupported field in a linear row condition".into());
         };
         if scale.replace(next).is_some_and(|s| s != next) {
             return Err("mixed scales in one row condition".into());

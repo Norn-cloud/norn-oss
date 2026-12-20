@@ -87,6 +87,18 @@ fn wide_lifecycle_proves_status_independent_balance_law() -> Result<()> {
 }
 
 #[test]
+fn wide_lifecycle_needs_a_precondition_to_establish_the_posted_balance() -> Result<()> {
+    for (guard, expected) in [(POST_GUARD, "checked-proof"), (DRAFT_GUARD, "unknown")] {
+        let rep = check(&workflow(5000, TINY_LAW, guard, None), true)?;
+        let row = entry(&rep)?;
+        assert_eq!(s(row, "/status"), Some(expected), "{row}");
+        let cert = row.pointer("/analysis/writerCertificates/flow.post/flow.rule/certificate");
+        assert_eq!(cert.is_some(), expected == "checked-proof");
+    }
+    Ok(())
+}
+
+#[test]
 fn tiny_lifecycle_proves_status_dependent_rule_exhaustively() -> Result<()> {
     let rep = check(&workflow(2, TINY_LAW, POST_GUARD, None), true)?;
     let row = entry(&rep)?;

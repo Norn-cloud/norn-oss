@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 
+use super::base_packs::{
+    BasePackScope, merge_base_packs_into_context, read_manifest_check_options_from_dir,
+};
 use super::fs_io::{
     InvocationBudget, PinnedSourceTarget, TrustedDir, display_posix_path, normalized,
 };
 use super::{
-    AuthoringFailure, CompileArgs, CompileDirOptions, compile_directory_pinned,
+    AuthoringFailure, CompileArgs, CompileDirOptions, ExplicitScope, compile_directory_pinned,
     compile_single_file_pinned, read_norn_manifest_from_dir, read_norn_scope_from_dir,
     validate_non_empty_scope,
 };
@@ -15,7 +18,7 @@ pub(super) fn compile_with_project_scope(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
 ) -> Result<String, AuthoringFailure> {
-    compile_with_budget(args, boundary_root, &mut InvocationBudget::new())
+    compile_scoped(args, boundary_root, &mut InvocationBudget::new(), true)
 }
 
 pub(super) fn compile_with_budget(
@@ -23,11 +26,19 @@ pub(super) fn compile_with_budget(
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
+    compile_scoped(args, boundary_root, budget, false)
+}
+
+fn compile_scoped(
+    args: &CompileArgs,
+    boundary_root: Option<&Path>,
+    budget: &mut InvocationBudget,
+    resolve_manifest_base: bool,
+) -> Result<String, AuthoringFailure> {
     let (target, app_root) = super::project::check_target(Some(&args.path), boundary_root, budget)?;
     let start_dir = super::project::start_dir(&target);
-    let root_dir = app_root
-        .as_ref()
-        .map_or(start_dir, |matched| matched.as_dir(start_dir));
+    let matched_root = app_root.as_ref().map(|matched| matched.as_dir(start_dir));
+    let root_dir = matched_root.unwrap_or(start_dir);
     let provenance_root = provenance_root(start_dir, app_root.as_ref(), boundary_root);
     let (org, env) = resolve_scope(args, app_root.is_some(), root_dir, budget)?;
     validate_non_empty_scope("--org", &org)?;
@@ -41,24 +52,63 @@ pub(super) fn compile_with_budget(
             provenance_root: &provenance_root,
         },
     };
+    if resolve_manifest_base && let Some(root) = matched_root {
+        let (packs, _) =
+            read_manifest_check_options_from_dir(root, budget).map_err(AuthoringFailure::Io)?;
+        if !packs.is_empty() {
+            let context = merge_manifest_base_context(root, &packs, args, &opts, budget)?;
+            return super::ts::v2::with_base_context_json(&context, || {
+                compile_pinned_target(target, &opts, budget)
+            });
+        }
+    }
+    compile_pinned_target(target, &opts, budget)
+}
+
+fn merge_manifest_base_context(
+    app_root: &TrustedDir,
+    manifest_base_packs: &[PathBuf],
+    args: &CompileArgs,
+    opts: &CompileDirOptions<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
+    let base_scope = BasePackScope {
+        scope: ExplicitScope {
+            org: Some(opts.org),
+            env: Some(opts.env),
+        },
+        forbid_unsafe_zen: args.scope.forbid_unsafe_zen,
+        tool_root: args.scope.tool_root.as_deref(),
+        boundary_root: opts.boundary_root,
+    };
+    merge_base_packs_into_context(
+        "{}",
+        Some(app_root),
+        manifest_base_packs,
+        &[],
+        &base_scope,
+        budget,
+    )
+}
+
+fn compile_pinned_target(
+    target: PinnedSourceTarget,
+    opts: &CompileDirOptions<'_>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
     match target {
         PinnedSourceTarget::File {
             parent_dir,
             file_name,
             display_path,
             opened,
-        } => compile_single_file_pinned(
-            &parent_dir,
-            &file_name,
-            &display_path,
-            opened,
-            &opts,
-            budget,
-        ),
+        } => {
+            compile_single_file_pinned(&parent_dir, &file_name, &display_path, opened, opts, budget)
+        }
         PinnedSourceTarget::Directory(dir) => {
             let manifest =
                 read_norn_manifest_from_dir(&dir, budget).map_err(AuthoringFailure::Io)?;
-            compile_directory_pinned(&dir, manifest.as_ref(), &opts, budget)
+            compile_directory_pinned(&dir, manifest.as_ref(), opts, budget)
         }
     }
 }
@@ -135,6 +185,7 @@ mod tests {
     use std::path::PathBuf;
 
     const TASK_V2_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const tasks = Norn.domain({ namespace: \"tasks\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"tasks.desk\" })\nexport const desk = Norn.access(tasks, { id: \"desk\", roles: [\"member\"] })\nexport const Task = Norn.object(tasks, { name: \"Task\", implements: [\"tasks.Item\"], properties: { title: T.text({ maxBytes: 128 }) } })\n";
+    const PRODUCT_V2_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const catalog = Norn.domain({ namespace: \"catalog\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"catalog.desk\" })\nexport const desk = Norn.access(catalog, { id: \"desk\", roles: [\"member\"] })\nexport const Product = Norn.object(catalog, { name: \"Product\", extends: \"canon.Item\", properties: { sku: T.text({ maxBytes: 32 }) } })\n";
 
     fn compile_args(path: PathBuf, scope: Option<(&str, &str)>) -> CompileArgs {
         CompileArgs {
@@ -213,5 +264,114 @@ mod tests {
             );
             Ok(())
         });
+    }
+
+    #[test]
+    fn compile_resolves_declared_foundation_for_directory_file_and_client()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let out_dir = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let src_file = root.join("src/product.ts");
+        std::fs::create_dir_all(root.join("src"))?;
+        std::fs::write(&src_file, PRODUCT_V2_TS)?;
+        let foundation_manifest = serde_json::json!({
+            "sources": ["src"],
+            "foundation": true,
+            "scope": { "orgId": "org_demo", "environmentId": "dev" }
+        });
+        std::fs::write(root.join("norn.json"), foundation_manifest.to_string())?;
+
+        let client_path = out_dir.path().join("norn.ts");
+        let mut dir_args = compile_args(root.clone(), None);
+        dir_args.client.client_out = Some(client_path.clone());
+        let dir_out = execute_compile(&dir_args);
+        assert_eq!(
+            dir_out.exit_code, 0,
+            "stdout={} stderr={}",
+            dir_out.stdout, dir_out.stderr
+        );
+
+        let file_out = execute_compile(&compile_args(src_file.clone(), None));
+        assert_eq!(
+            file_out.exit_code, 0,
+            "stdout={} stderr={}",
+            file_out.stdout, file_out.stderr
+        );
+
+        let dir_artifacts: Vec<Value> = serde_json::from_str(&dir_out.stdout)?;
+        let file_artifacts: Vec<Value> = serde_json::from_str(&file_out.stdout)?;
+        assert_eq!(dir_artifacts, file_artifacts);
+        assert!(
+            dir_artifacts.iter().all(
+                |artifact| artifact.get("namespace").and_then(Value::as_str) == Some("catalog")
+            )
+        );
+        assert!(!dir_artifacts.iter().any(|artifact| {
+            artifact.get("artifactId").and_then(Value::as_str) == Some("canon.Item.entity")
+        }));
+        let product = dir_artifacts
+            .iter()
+            .find(|artifact| {
+                artifact.get("artifactId").and_then(Value::as_str) == Some("catalog.Product.entity")
+            })
+            .ok_or("missing catalog.Product.entity")?;
+        assert_eq!(
+            product
+                .pointer("/payload/objectType/extends")
+                .and_then(Value::as_str),
+            Some("canon.Item")
+        );
+        let own_props: Vec<&str> = product
+            .pointer("/payload/objectType/properties")
+            .and_then(Value::as_array)
+            .ok_or("missing objectType properties")?
+            .iter()
+            .filter_map(|prop| prop.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(own_props, ["sku"]);
+        let v2_props = product
+            .get("payload")
+            .and_then(|payload| payload.get("extensions"))
+            .and_then(|ext| ext.get(norn_authoring::v2::EXTENSION_KEY))
+            .and_then(|v2| v2.pointer("/object/properties"))
+            .and_then(Value::as_object)
+            .ok_or("missing v2 object properties")?;
+        for field in ["id", "code", "label", "sku"] {
+            assert!(v2_props.contains_key(field), "missing field {field}");
+        }
+        let client_code = std::fs::read_to_string(&client_path)?;
+        assert!(
+            client_code.contains("export interface Product"),
+            "{client_code}"
+        );
+        assert!(
+            client_code.contains("readonly code: string"),
+            "{client_code}"
+        );
+        assert!(
+            client_code.contains("readonly sku: string"),
+            "{client_code}"
+        );
+
+        let plain_manifest = serde_json::json!({
+            "sources": ["src"],
+            "scope": { "orgId": "org_demo", "environmentId": "dev" }
+        });
+        std::fs::write(root.join("norn.json"), plain_manifest.to_string())?;
+        for target in [root, src_file] {
+            let denied = execute_compile(&compile_args(target, None));
+            assert_eq!(
+                denied.exit_code, 1,
+                "stdout={} stderr={}",
+                denied.stdout, denied.stderr
+            );
+            assert!(
+                denied.stdout.contains("NORN-V2-EXTENDS"),
+                "{}",
+                denied.stdout
+            );
+        }
+        Ok(())
     }
 }

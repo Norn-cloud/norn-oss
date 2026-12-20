@@ -305,7 +305,8 @@ impl World {
         let mut policies = BTreeMap::new();
         let mut declassifies = BTreeMap::new();
         for (artifact, payload) in declared {
-            if let Some(name) = at(payload, "/objectType/name").as_str()
+            if artifact.kind() == norn_ir::ArtifactKind::Entity
+                && let Some(name) = at(payload, "/objectType/name").as_str()
                 && let Some(parent) = inheritance::object_parents(payload).next()
             {
                 parents.insert(name.to_owned(), parent.to_owned());

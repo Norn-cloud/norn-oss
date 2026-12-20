@@ -1,0 +1,126 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_core::{Abs, Date, Value};
+use norn_ir::calendar::{civil_from_days, days_from_civil};
+use norn_ir::v2::core::{CoreProgram, Literal, Op};
+use norn_ir::v2::ty::CoreType;
+
+use super::{ParamDomain, ParamKind};
+
+#[derive(Default)]
+pub(super) struct Symbols<'a> {
+    codes: BTreeMap<&'a str, usize>,
+    labels: Vec<&'a str>,
+    representatives: Vec<String>,
+}
+
+impl<'a> Symbols<'a> {
+    pub(super) fn for_program(program: &'a CoreProgram) -> Self {
+        let mut table = Self::default();
+        for param in program.params.iter() {
+            if let CoreType::Enum { values } = &param.ty {
+                for value in values {
+                    table.intern(value);
+                }
+            }
+        }
+        for binding in &program.body.lets {
+            if let Op::Const {
+                value: Literal::Enum(s) | Literal::Text(s),
+            } = &binding.op
+            {
+                table.intern(s);
+            }
+        }
+        let count = program
+            .params
+            .iter()
+            .filter(|p| matches!(p.ty, CoreType::Text { .. }))
+            .count();
+        table.representatives = std::iter::once(String::new())
+            .chain(('a'..='z').map(String::from))
+            .chain((0..table.codes.len().saturating_add(count)).map(|i| i.to_string()))
+            .filter(|s| !table.codes.contains_key(s.as_str()))
+            .take(count)
+            .collect();
+        table
+    }
+
+    fn intern(&mut self, label: &'a str) {
+        self.codes.entry(label).or_insert_with(|| {
+            let code = self.labels.len();
+            self.labels.push(label);
+            code
+        });
+    }
+
+    pub(super) fn code(&self, label: &str) -> Option<i128> {
+        i128::try_from(*self.codes.get(label)?).ok()
+    }
+
+    pub(super) fn decode(&self, code: i128) -> Option<Value> {
+        let index = usize::try_from(code).ok()?;
+        let label = if let Some(label) = self.labels.get(index) {
+            (*label).to_owned()
+        } else {
+            self.representatives
+                .get(index.checked_sub(self.labels.len())?)?
+                .clone()
+        };
+        Some(Value::Text(label))
+    }
+
+    pub(super) fn text_domain(&self) -> Option<ParamDomain> {
+        let n = self.labels.len().checked_add(self.representatives.len())?;
+        Some(ParamDomain {
+            kind: ParamKind::Symbol,
+            lo: 0,
+            hi: i128::try_from(n.checked_sub(1)?).ok()?,
+        })
+    }
+
+    pub(super) fn enum_domain(&self, values: &BTreeSet<String>) -> Option<ParamDomain> {
+        let first = self.code(values.first()?)?;
+        let mut domain = ParamDomain {
+            kind: ParamKind::Symbol,
+            lo: first,
+            hi: first,
+        };
+        for label in values {
+            let value = self.code(label)?;
+            domain.lo = domain.lo.min(value);
+            domain.hi = domain.hi.max(value);
+        }
+        Some(domain)
+    }
+}
+
+pub(super) fn date_number(date: Date) -> Option<i128> {
+    days_from_civil(
+        i64::from(date.year()),
+        u32::from(date.month()),
+        u32::from(date.day()),
+    )
+    .map(i128::from)
+}
+
+pub(super) fn date_domain() -> Option<ParamDomain> {
+    let Abs::Date { lo, hi } = Abs::of(&CoreType::Date).ok()? else {
+        return None;
+    };
+    Some(ParamDomain {
+        kind: ParamKind::Date,
+        lo: date_number(lo)?,
+        hi: date_number(hi)?,
+    })
+}
+
+pub(super) fn decode_date(code: i128) -> Option<Value> {
+    let (year, month, day) = civil_from_days(i64::try_from(code).ok()?)?;
+    Date::new(
+        u16::try_from(year).ok()?,
+        u8::try_from(month).ok()?,
+        u8::try_from(day).ok()?,
+    )
+    .map(Value::Date)
+}

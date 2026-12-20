@@ -13,6 +13,10 @@ use super::{
     Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
 };
 
+mod symbols;
+
+use symbols::Symbols;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
     Proved {
@@ -26,6 +30,8 @@ pub enum CoreProofOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParamKind {
+    Symbol,
+    Date,
     Bool,
     Int,
     Decimal(u8),
@@ -34,7 +40,7 @@ enum ParamKind {
 impl ParamKind {
     const fn numeric_scale(self) -> Option<u8> {
         match self {
-            Self::Bool => None,
+            Self::Bool | Self::Date | Self::Symbol => None,
             Self::Int => Some(0),
             Self::Decimal(scale) => Some(scale),
         }
@@ -60,8 +66,11 @@ fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
     dec.mantissa().checked_mul(factor)
 }
 
-fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
+fn param_domain(ty: &CoreType, symbols: &Symbols<'_>) -> Option<ParamDomain> {
     match ty {
+        CoreType::Date => symbols::date_domain(),
+        CoreType::Enum { values } => symbols.enum_domain(values),
+        CoreType::Text { .. } => symbols.text_domain(),
         CoreType::Bool => Some(ParamDomain {
             kind: ParamKind::Bool,
             lo: 0,
@@ -93,10 +102,7 @@ fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
         CoreType::Decimal(_)
         | CoreType::Quantity(_)
         | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
         | CoreType::Instant
-        | CoreType::Date
         | CoreType::Duration
         | CoreType::Option { .. }
         | CoreType::List { .. }
@@ -116,16 +122,42 @@ enum BoolExpr {
 
 enum LinearVal {
     Num(Affine),
+    Date(Affine),
+    Symbol(Affine),
     Bool(usize),
 }
 
-struct LinearDag {
+struct LinearDag<'a> {
     bools: Vec<BoolExpr>,
+    symbols: Symbols<'a>,
 }
 
-impl LinearDag {
-    fn new() -> Self {
-        Self { bools: Vec::new() }
+impl LinearDag<'_> {
+    fn compare(
+        &mut self,
+        left: &LinearVal,
+        right: &LinearVal,
+        op: Compare,
+    ) -> Result<LinearVal, String> {
+        let equality = matches!(op, Compare::Eq | Compare::Ne);
+        let expr = match (left, right) {
+            (LinearVal::Symbol(_), LinearVal::Symbol(_)) if !equality => {
+                return Err("unsupported comparison in linear CoreProgram".to_owned());
+            }
+            (LinearVal::Num(l), LinearVal::Num(r))
+            | (LinearVal::Date(l), LinearVal::Date(r))
+            | (LinearVal::Symbol(l), LinearVal::Symbol(r)) => BoolExpr::NumCmp {
+                op,
+                diff: l.add_scaled(r, -1)?,
+            },
+            (LinearVal::Bool(l), LinearVal::Bool(r)) if equality => BoolExpr::BoolEq {
+                lhs: *l,
+                rhs: *r,
+                equal: matches!(op, Compare::Eq),
+            },
+            _ => return Err("unsupported comparison in linear CoreProgram".to_owned()),
+        };
+        Ok(LinearVal::Bool(self.push(expr)))
     }
 
     fn push(&mut self, expr: BoolExpr) -> usize {
@@ -199,7 +231,7 @@ fn lower_core_op_dag(
     op: &Op,
     domains: &[ParamDomain],
     env: &BTreeMap<ValueId, LinearVal>,
-    dag: &mut LinearDag,
+    dag: &mut LinearDag<'_>,
     scale: u8,
     scale_factor: i128,
 ) -> Result<LinearVal, String> {
@@ -209,13 +241,16 @@ fn lower_core_op_dag(
             let domain = domains
                 .get(slot)
                 .ok_or_else(|| "unbound CoreProgram parameter".to_owned())?;
-            match domain.kind {
-                ParamKind::Bool => Ok(LinearVal::Bool(dag.push(BoolExpr::BoolParam(slot)))),
-                ParamKind::Int | ParamKind::Decimal(_) => Ok(LinearVal::Num(Affine {
-                    constant: 0,
-                    terms: BTreeMap::from([(slot, 1_i128)]),
-                })),
-            }
+            let variable = || Affine {
+                constant: 0,
+                terms: BTreeMap::from([(slot, 1_i128)]),
+            };
+            Ok(match domain.kind {
+                ParamKind::Bool => LinearVal::Bool(dag.push(BoolExpr::BoolParam(slot))),
+                ParamKind::Int | ParamKind::Decimal(_) => LinearVal::Num(variable()),
+                ParamKind::Date => LinearVal::Date(variable()),
+                ParamKind::Symbol => LinearVal::Symbol(variable()),
+            })
         }
         Op::Const { value } => match value {
             Literal::Bool(flag) => Ok(LinearVal::Bool(dag.push(BoolExpr::Const(*flag)))),
@@ -228,9 +263,17 @@ fn lower_core_op_dag(
                 decimal_mantissa(&lit.0, scale)
                     .ok_or_else(|| "decimal constant is outside common scale".to_owned())?,
             ))),
-            Literal::Text(_) | Literal::Enum(_) | Literal::Date(_) | Literal::None => {
-                Err("non-numeric constant in CoreProgram".to_owned())
-            }
+            Literal::Text(s) | Literal::Enum(s) => Ok(LinearVal::Symbol(Affine::constant(
+                dag.symbols
+                    .code(s)
+                    .ok_or("unbound label in linear CoreProgram")?,
+            ))),
+            Literal::Date(s) => Ok(LinearVal::Date(Affine::constant(
+                norn_core::Date::parse(s)
+                    .and_then(symbols::date_number)
+                    .ok_or("invalid calendar date")?,
+            ))),
+            Literal::None => Err("optional value in linear CoreProgram".to_owned()),
         },
         Op::Un { fun, arg } => {
             let inner = env
@@ -241,13 +284,7 @@ fn lower_core_op_dag(
                 (UnOp::Not, LinearVal::Bool(bid)) => {
                     Ok(LinearVal::Bool(dag.push(BoolExpr::Not(*bid))))
                 }
-                (UnOp::Neg, LinearVal::Bool(_)) => {
-                    Err("a Boolean where a number was expected".to_owned())
-                }
-                (UnOp::Not, LinearVal::Num(_)) => {
-                    Err("a number where a Boolean was expected".to_owned())
-                }
-                (UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim, _) => {
+                (UnOp::Neg | UnOp::Not | UnOp::Abs | UnOp::IsSome | UnOp::Len | UnOp::Trim, _) => {
                     Err("unsupported unary op in linear CoreProgram fragment".to_owned())
                 }
             }
@@ -264,7 +301,7 @@ fn lower_core_op_dag(
                     (LinearVal::Num(l), LinearVal::Num(r)) => Ok(LinearVal::Num(
                         l.add_scaled(r, if matches!(fun, BinOp::Sub) { -1 } else { 1 })?,
                     )),
-                    _ => Err("a Boolean where a number was expected".to_owned()),
+                    _ => Err("arithmetic on a non-numeric value".to_owned()),
                 },
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let Some(cmp) = (match fun {
@@ -288,27 +325,7 @@ fn lower_core_op_dag(
                             "unsupported binary op in linear CoreProgram fragment".to_owned()
                         );
                     };
-                    match (left, right) {
-                        (LinearVal::Num(l), LinearVal::Num(r)) => {
-                            let diff = l.add_scaled(r, -1)?;
-                            Ok(LinearVal::Bool(
-                                dag.push(BoolExpr::NumCmp { op: cmp, diff }),
-                            ))
-                        }
-                        (LinearVal::Bool(l), LinearVal::Bool(r)) => match cmp {
-                            Compare::Eq | Compare::Ne => {
-                                Ok(LinearVal::Bool(dag.push(BoolExpr::BoolEq {
-                                    lhs: *l,
-                                    rhs: *r,
-                                    equal: matches!(cmp, Compare::Eq),
-                                })))
-                            }
-                            Compare::Lt | Compare::Le | Compare::Gt | Compare::Ge => {
-                                Err("ordering of Booleans".to_owned())
-                            }
-                        },
-                        _ => Err("a Boolean where a number was expected".to_owned()),
-                    }
+                    dag.compare(left, right, cmp)
                 }
                 BinOp::And | BinOp::Or => match (left, right) {
                     (LinearVal::Bool(l), LinearVal::Bool(r)) => {
@@ -318,7 +335,7 @@ fn lower_core_op_dag(
                             rhs: *r,
                         })))
                     }
-                    _ => Err("a number where a Boolean was expected".to_owned()),
+                    _ => Err("logical operator on a non-Boolean value".to_owned()),
                 },
                 BinOp::Mul | BinOp::Min | BinOp::Max | BinOp::TryMul | BinOp::NearestQuotients => {
                     Err("unsupported binary op in linear CoreProgram fragment".to_owned())
@@ -360,7 +377,7 @@ fn lower_core_op_dag(
 fn lower_core_to_dag(
     core: &AdmittedCore,
     arithmetic_scale: u32,
-) -> Result<(Vec<ParamDomain>, LinearDag, usize), String> {
+) -> Result<(Vec<ParamDomain>, LinearDag<'_>, usize), String> {
     if core.totality() != Totality::Total {
         return Err("CoreProgram may trap or exceed fuel budget".to_owned());
     }
@@ -370,8 +387,12 @@ fn lower_core_to_dag(
         .ok()
         .filter(|s| *s <= 18)
         .ok_or("unsupported arithmetic scale")?;
+    let mut dag = LinearDag {
+        bools: Vec::new(),
+        symbols: Symbols::for_program(program),
+    };
     for param in program.params.iter() {
-        let domain = param_domain(&param.ty)
+        let domain = param_domain(&param.ty, &dag.symbols)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
         if domain.kind.numeric_scale().is_some_and(|s| s != scale) {
             return Err("parameter differs from certificate scale".to_owned());
@@ -379,14 +400,19 @@ fn lower_core_to_dag(
         domains.push(domain);
     }
     let scale_factor = 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?;
-    let mut dag = LinearDag::new();
     let mut env: BTreeMap<ValueId, LinearVal> = BTreeMap::new();
     for binding in &program.body.lets {
-        let exact = matches!(binding.ty, CoreType::Bool | CoreType::Int(_))
-            || binding
-                .ty
-                .decimal_parts()
-                .is_some_and(|(ty, _)| ty.scale == scale && ty.rounding.is_none());
+        let exact = matches!(
+            binding.ty,
+            CoreType::Bool
+                | CoreType::Int(_)
+                | CoreType::Date
+                | CoreType::Text { .. }
+                | CoreType::Enum { .. }
+        ) || binding
+            .ty
+            .decimal_parts()
+            .is_some_and(|(ty, _)| ty.scale == scale && ty.rounding.is_none());
         if !exact {
             return Err("unsupported, rounded or rescaled binding in linear expression".to_owned());
         }
@@ -416,10 +442,16 @@ fn affine_to_inequality(affine: &Affine, variables: usize) -> Option<LinearInequ
     })
 }
 
-fn model_values(raw: &[i128], domains: &[ParamDomain]) -> Option<Vec<Value>> {
+fn model_values(
+    raw: &[i128],
+    domains: &[ParamDomain],
+    symbols: &Symbols<'_>,
+) -> Option<Vec<Value>> {
     raw.iter()
         .zip(domains)
         .map(|(&val, dom)| match dom.kind {
+            ParamKind::Symbol => symbols.decode(val),
+            ParamKind::Date => symbols::decode_date(val),
             ParamKind::Bool => match val {
                 0 => Some(Value::Bool(false)),
                 1 => Some(Value::Bool(true)),
@@ -500,7 +532,7 @@ pub(crate) fn prove_core_program_metered(
             Ok(verified) => certificates.push(verified),
             Err(FarkasFailure::NoCertificate) => {
                 if let Some(raw) = extract_integer_witness(&branch, n, &bounds, &mut work)
-                    && let Some(model) = model_values(&raw, &domains)
+                    && let Some(model) = model_values(&raw, &domains, &dag.symbols)
                     && ValidatedInputs::new(core, model.clone(), BTreeMap::new())
                         .and_then(|inputs| eval(core, &inputs))
                         .is_ok_and(|report| {
