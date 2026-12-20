@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use norn_api::local_cell::{ScenarioBase, ScenarioBatch};
@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 use super::progress::Progress;
 use super::scenario_has_external_step_io;
 use crate::cache::{self, Entry, sha256_hex};
-use crate::local::pack::{LoadedPacks, PackInput};
+use crate::local::pack::{LoadedPacks, PackInput, effective_base_paths};
 use crate::local::scenario::seed::{SeedTargetKey, collect_seed_targets};
 use crate::local::scenario::{Scenario, ScenarioOutcome, run_started_scenario};
 use crate::local::{
@@ -18,11 +18,11 @@ use crate::local::{
     load_boot_app_layer, load_boot_base_layers, local_scope, scenario_refusal, scenario_start_ms,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct BaseKey<'a> {
     org: &'a str,
     env: &'a str,
-    base: &'a [PathBuf],
+    base: Arc<[PathBuf]>,
     boundary: Option<&'a Path>,
 }
 
@@ -39,24 +39,7 @@ struct Case<'a> {
     result: &'a mut Option<Outcome>,
 }
 
-struct CheckedBase {
-    raw: Arc<[Box<RawValue>]>,
-    admission: Result<ScenarioBase, BootFailure>,
-}
-
-impl CheckedBase {
-    fn matches(&self, packs: &LoadedPacks) -> bool {
-        let input = &packs.base.artifacts;
-        Arc::ptr_eq(&self.raw, input)
-            || self
-                .raw
-                .iter()
-                .map(|r| r.get())
-                .eq(input.iter().map(|r| r.get()))
-    }
-}
-
-fn result_entry(base: BaseKey<'_>, packs: &LoadedPacks, cases: &[Case<'_>]) -> Option<Entry> {
+fn result_entry(base: &BaseKey<'_>, packs: &LoadedPacks, cases: &[Case<'_>]) -> Option<Entry> {
     if !cache::active()
         || cases
             .iter()
@@ -101,30 +84,28 @@ fn result_entry(base: BaseKey<'_>, packs: &LoadedPacks, cases: &[Case<'_>]) -> O
     )
 }
 
-fn run_cases(
-    cases: &mut [Case<'_>],
+fn run_case(
+    case: &mut Case<'_>,
     batch: &ScenarioBatch<'_>,
     packs: &LoadedPacks,
     progress: &Progress,
 ) {
-    for case in cases {
-        let scenario = case.scenario;
-        let _active = progress.start();
-        let boot = {
-            let _stage = cache::stage("scenario_setup");
-            batch
-                .open(scenario_start_ms(scenario.clock_ms))
-                .map_err(|why| scenario_refusal(&why))
-                .and_then(|cell| {
-                    let questions = collect_referenced_questions(&scenario.steps);
-                    install_scenario_questions(&cell, packs, &questions)?;
-                    Ok((cell, packs.base.clone()))
-                })
-        };
-        *case.result = Some(run_started_scenario(scenario, boot, || {
-            progress.step_done();
-        }));
-    }
+    let scenario = case.scenario;
+    let _active = progress.start();
+    let boot = {
+        let _stage = cache::stage("scenario_setup");
+        batch
+            .open(scenario_start_ms(scenario.clock_ms))
+            .map_err(|why| scenario_refusal(&why))
+            .and_then(|cell| {
+                let questions = collect_referenced_questions(&scenario.steps);
+                install_scenario_questions(&cell, packs, &questions)?;
+                Ok((cell, packs.base.clone()))
+            })
+    };
+    *case.result = Some(run_started_scenario(scenario, boot, || {
+        progress.step_done();
+    }));
 }
 
 fn run_jobs(
@@ -139,23 +120,41 @@ fn run_jobs(
         .min(cases.len())
         .min(thread::available_parallelism().map_or(1, NonZeroUsize::get));
     if jobs <= 1 {
-        return run_cases(cases, batch, packs, progress);
+        for case in cases {
+            run_case(case, batch, packs, progress);
+        }
+        return;
     }
     cache::mark_parallel("scenario_steps");
     let context = cache::Context::current();
-    let chunk_size = cases.len().div_ceil(jobs);
+    let pending = Mutex::new(cases.iter_mut());
+    let worker = || loop {
+        let case = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next();
+        let Some(case) = case else {
+            break;
+        };
+        run_case(case, batch, packs, progress);
+    };
     thread::scope(|scope| {
-        for chunk in cases.chunks_mut(chunk_size) {
-            let context = &context;
-            scope.spawn(move || context.run(|| run_cases(chunk, batch, packs, progress)));
+        for _ in 1..jobs {
+            if thread::Builder::new()
+                .spawn_scoped(scope, || context.run(worker))
+                .is_err()
+            {
+                break;
+            }
         }
+        worker();
     });
 }
 
 fn run_group(
     cases: &mut [Case<'_>],
-    key: BaseKey<'_>,
-    base: &mut Option<CheckedBase>,
+    key: &BaseKey<'_>,
+    base: &mut Option<Result<ScenarioBase, BootFailure>>,
     packs: &LoadedPacks,
     progress: &Progress,
 ) -> Result<(), BootFailure> {
@@ -173,19 +172,13 @@ fn run_group(
         }
         entry
     };
-    if base.as_ref().is_some_and(|checked| !checked.matches(packs)) {
-        *base = None;
-    }
     let checked = base.get_or_insert_with(|| {
         let _stage = cache::stage("scenario_setup");
         progress.base_admission();
-        CheckedBase {
-            raw: Arc::clone(&packs.base.artifacts),
-            admission: ScenarioBase::admit(local_scope(key.org, key.env), &packs.base.artifacts)
-                .map_err(|why| scenario_refusal(&why)),
-        }
+        ScenarioBase::admit(local_scope(key.org, key.env), &packs.base.artifacts)
+            .map_err(|why| scenario_refusal(&why))
     });
-    let checked = checked.admission.as_ref().map_err(Clone::clone)?;
+    let checked = checked.as_ref().map_err(Clone::clone)?;
     let batch = ScenarioBatch::new(checked, &packs.app_artifacts);
     run_jobs(cases, &batch, packs, progress);
     progress.app_admissions(batch.admissions());
@@ -213,15 +206,30 @@ pub(in crate::local) fn run(
 ) -> Result<Vec<ScenarioOutcome>, String> {
     let mut outcomes: Vec<Option<Outcome>> = (0..scenarios.len()).map(|_| None).collect();
     let mut groups = BTreeMap::<BaseKey<'_>, BTreeMap<AppKey<'_>, Vec<Case<'_>>>>::new();
+    let mut resolved = BTreeMap::new();
     for (scenario, result) in scenarios.iter().zip(&mut outcomes) {
+        let paths = scenario.base_packs.as_slice();
+        let pack = scenario.pack.as_ref();
+        let boundary = scenario.boundary_root.as_deref();
+        let effective = resolved.entry((paths, pack, boundary)).or_insert_with(|| {
+            effective_base_paths(paths, pack, boundary).map(Arc::<[PathBuf]>::from)
+        });
+        let base_paths = match effective {
+            Ok(paths) => Arc::clone(paths),
+            Err(error) => {
+                *result = Some(Err(error.clone()));
+                progress.startup_failed();
+                continue;
+            }
+        };
         let base = BaseKey {
             org: &scenario.org,
             env: &scenario.env,
-            base: &scenario.base_packs,
-            boundary: scenario.boundary_root.as_deref(),
+            base: base_paths,
+            boundary,
         };
         let app = AppKey {
-            app: scenario.pack.as_ref(),
+            app: pack,
             seeds: collect_seed_targets(&scenario.steps),
         };
         groups
@@ -232,14 +240,14 @@ pub(in crate::local) fn run(
             .push(Case { scenario, result });
     }
     for (key, apps) in groups {
-        let loaded = load_boot_base_layers(key.org, key.env, key.base, key.boundary);
+        let loaded = load_boot_base_layers(key.org, key.env, &key.base, key.boundary);
         let mut base = None;
         for (app, mut cases) in apps {
             let result = loaded.as_ref().map_err(Clone::clone).and_then(|layers| {
                 let mut packs =
                     load_boot_app_layer(layers, key.org, key.env, app.app, key.boundary)?;
                 append_scenario_seeds(key.org, key.env, &mut packs, &app.seeds)?;
-                run_group(&mut cases, key, &mut base, &packs, progress)
+                run_group(&mut cases, &key, &mut base, &packs, progress)
             });
             if let Err(failure) = result {
                 for case in cases {

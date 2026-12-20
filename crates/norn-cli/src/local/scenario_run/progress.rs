@@ -94,23 +94,38 @@ impl Progress {
         )
     }
 
-    fn write_summary(&self) {
-        let _written = writeln!(io::stderr().lock(), "{}", self.summary());
+    fn write_summary(&self) -> bool {
+        let stderr = io::stderr();
+        #[cfg(unix)]
+        {
+            use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+            let mut fd = PollFd::new(&stderr, PollFlags::OUT);
+            if poll(std::slice::from_mut(&mut fd), Some(&Timespec::default())).is_err() {
+                return false;
+            }
+            if !fd.revents().contains(PollFlags::OUT) {
+                return fd.revents().is_empty();
+            }
+        }
+        writeln!(stderr.lock(), "{}", self.summary()).is_ok()
     }
 
     pub(super) fn report<T>(&self, immediate: bool, run: impl FnOnce() -> T) -> T {
+        if immediate && !self.write_summary() {
+            return run();
+        }
         thread::scope(|scope| {
             let (stop, waiter) = mpsc::channel::<()>();
-            if immediate {
-                self.write_summary();
-            }
-            scope.spawn(move || {
+            let reporter = thread::Builder::new().spawn_scoped(scope, move || {
                 let mut visible = immediate;
                 while let Err(RecvTimeoutError::Timeout) =
                     waiter.recv_timeout(Duration::from_secs(5))
                 {
                     visible = true;
-                    self.write_summary();
+                    if !self.write_summary() {
+                        return;
+                    }
                 }
                 if visible {
                     self.write_summary();
@@ -118,6 +133,9 @@ impl Progress {
             });
             let output = run();
             drop(stop);
+            if reporter.is_err() && immediate {
+                self.write_summary();
+            }
             output
         })
     }

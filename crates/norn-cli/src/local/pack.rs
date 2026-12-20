@@ -204,12 +204,7 @@ pub(super) fn load_app_layer_bounded(
         env,
         boundary_root,
     };
-    let extra_manifest = manifest_base_paths(app_pack, boundary_root)?;
-    if extra_manifest.is_empty() {
-        return load_app_layer_with_base(base, app_pack, &scope);
-    }
-    let merged = merge_extra_base_layers(base, &extra_manifest, &scope)?;
-    load_app_layer_with_base(&merged, app_pack, &scope)
+    load_app_layer_with_base(base, app_pack, &scope)
 }
 
 fn load_app_layer_with_base(
@@ -280,25 +275,23 @@ impl InstalledBase {
 fn manifest_base_paths(
     app_pack: Option<&PackInput>,
     boundary_root: Option<&Path>,
-) -> Result<Vec<PathBuf>, PackLoadError> {
+) -> Result<Vec<PathBuf>, String> {
     let Some(PackInput::Source(path) | PackInput::Artifacts(path)) = app_pack else {
         return Ok(Vec::new());
     };
-    let target = crate::authoring::open_source_target_pinned(path).map_err(PackLoadError::Io)?;
+    let target = crate::authoring::open_source_target_pinned(path)?;
     let start_dir = match &target {
         crate::authoring::PinnedSourceTarget::Directory(dir) => dir,
         crate::authoring::PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
     };
-    let Some(app_root) = crate::authoring::find_norn_app_root_from_dir(start_dir, boundary_root)
-        .map_err(PackLoadError::Io)?
+    let Some(app_root) = crate::authoring::find_norn_app_root_from_dir(start_dir, boundary_root)?
     else {
         return Ok(Vec::new());
     };
     let root_dir = app_root.as_dir(start_dir);
     let mut budget = crate::authoring::InvocationBudget::new();
     let (entries, _strict) =
-        crate::authoring::base_packs::read_manifest_check_options_from_dir(root_dir, &mut budget)
-            .map_err(PackLoadError::Io)?;
+        crate::authoring::base_packs::read_manifest_check_options_from_dir(root_dir, &mut budget)?;
     let root_path = root_dir.display_path();
     Ok(entries
         .into_iter()
@@ -310,79 +303,6 @@ fn manifest_base_paths(
             }
         })
         .collect())
-}
-
-fn merge_extra_base_layers(
-    base: &LoadedBaseLayers,
-    extra_paths: &[PathBuf],
-    scope: &PackScope<'_>,
-) -> Result<LoadedBaseLayers, PackLoadError> {
-    let mut budget = base.remaining_budget;
-    let mut questions = CollectedQuestions {
-        retained: base.questions.clone(),
-        standalone: base.standalone_questions.clone(),
-    };
-    let mut combined: Vec<Box<RawValue>> = base.base_artifacts.to_vec();
-    let mut seen_by_id: BTreeMap<String, String> = combined
-        .iter()
-        .filter_map(|raw| artifact_id_of(raw).map(|id| (id, raw.get().trim().to_owned())))
-        .collect();
-    let mut loaded_foundation = false;
-    for path in extra_paths {
-        let loaded = if crate::authoring::base_packs::is_foundation_alias(path) {
-            if loaded_foundation {
-                continue;
-            }
-            loaded_foundation = true;
-            let raw = crate::authoring::base_packs::foundation_artifacts_json();
-            let parsed =
-                parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?;
-            if parsed.iter().all(|item| {
-                artifact_id_of(item).is_some_and(|id| {
-                    seen_by_id
-                        .get(&id)
-                        .is_some_and(|existing| existing == item.get().trim())
-                })
-            }) {
-                continue;
-            }
-            charge_budget(&mut budget, raw.len(), Path::new("<foundation>"))?;
-            parsed
-        } else {
-            load_auto_pack_budgeted(&mut questions, path, scope, &mut budget)?
-        };
-        for raw in loaded {
-            let Some(id) = artifact_id_of(&raw) else {
-                return Err(PackLoadError::Io(format!(
-                    "{}: base artifact envelope must declare string artifactId",
-                    path.display()
-                )));
-            };
-            let trimmed = raw.get().trim();
-            if let Some(existing) = seen_by_id.get(&id) {
-                if existing == trimmed
-                    || crate::authoring::base_packs::same_generated_interface_stub(
-                        existing, trimmed,
-                    )
-                {
-                    continue;
-                }
-                return Err(PackLoadError::Io(format!(
-                    "{}: duplicate base artifactId `{id}`",
-                    path.display()
-                )));
-            }
-            seen_by_id.insert(id, trimmed.to_owned());
-            combined.push(raw);
-        }
-    }
-    crate::authoring::base_packs::remove_shadowed_base_stubs(&mut combined);
-    Ok(LoadedBaseLayers {
-        questions: questions.retained,
-        standalone_questions: questions.standalone,
-        base_artifacts: Arc::from(combined),
-        remaining_budget: budget,
-    })
 }
 
 fn load_base_layers_with_budget(
@@ -442,34 +362,36 @@ fn load_base_layers_with_budget(
     })
 }
 
+pub(super) fn effective_base_paths(
+    base_paths: &[PathBuf],
+    app_pack: Option<&PackInput>,
+    boundary_root: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = manifest_base_paths(app_pack, boundary_root)?;
+    if !paths.is_empty() {
+        let cli_set: BTreeSet<&Path> = base_paths.iter().map(PathBuf::as_path).collect();
+        let foundation = crate::authoring::base_packs::is_foundation_alias;
+        let has_foundation = base_paths.iter().any(|path| foundation(path));
+        paths.retain(|path| {
+            if foundation(path) {
+                !has_foundation
+            } else {
+                !BTreeSet::contains(&cli_set, path.as_path())
+            }
+        });
+    }
+    paths.extend_from_slice(base_paths);
+    Ok(paths)
+}
+
 fn load_layers(
     base_paths: &[PathBuf],
     app_pack: Option<&PackInput>,
     scope: &PackScope<'_>,
     total_budget: u64,
 ) -> Result<LoadedPacks, PackLoadError> {
-    let manifest_paths = manifest_base_paths(app_pack, scope.boundary_root)?;
-    let effective_base = if manifest_paths.is_empty() {
-        base_paths.to_vec()
-    } else {
-        let has_cli_foundation = base_paths
-            .iter()
-            .any(|path| crate::authoring::base_packs::is_foundation_alias(path));
-        let cli_set: BTreeSet<&Path> = base_paths.iter().map(PathBuf::as_path).collect();
-        let mut combined =
-            Vec::with_capacity(manifest_paths.len().saturating_add(base_paths.len()));
-        for path in manifest_paths {
-            if crate::authoring::base_packs::is_foundation_alias(&path) {
-                if !has_cli_foundation {
-                    combined.push(path);
-                }
-            } else if !BTreeSet::contains(&cli_set, path.as_path()) {
-                combined.push(path);
-            }
-        }
-        combined.extend(base_paths.iter().cloned());
-        combined
-    };
+    let effective_base = effective_base_paths(base_paths, app_pack, scope.boundary_root)
+        .map_err(PackLoadError::Io)?;
     let base = load_base_layers_with_budget(&effective_base, scope, total_budget)?;
     load_app_layer_with_base(&base, app_pack, scope)
 }

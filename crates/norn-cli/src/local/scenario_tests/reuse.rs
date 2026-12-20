@@ -2,6 +2,7 @@ use std::error::Error;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
+use clap::Parser as _;
 use norn_api::actions::{ActionAnswer, ActionCallOutcome, ActionQuery};
 use norn_api::local_cell::{LocalActor, LocalCellPacks, ScenarioBase, ScenarioBatch, ScenarioCell};
 use serde_json::json;
@@ -40,10 +41,10 @@ fn shared_scopes_and_overlays_admit_once_across_different_clocks() -> TestResult
         )?;
         let member = json!({"userId":"reader","roles":[role]});
         let guest = json!({"userId":"guest","roles":["guest"]});
-        let mut steps = ticket_steps(29, &member, &guest);
-        steps.insert(0, json!({"op":"list_objects","type":"ops.Ticket","actor":member,"limit":1,"expect":{"count":0}}));
         let cases = if index == 0 { 47_u64 } else { 1 };
         for copy in 0..cases {
+            let mut steps = ticket_steps(29, &member, &guest, &format!("value-{copy}"));
+            steps.insert(0, json!({"op":"list_objects","type":"ops.Ticket","actor":member,"limit":1,"expect":{"count":0}}));
             let mut doc = json!({
                 "name":format!("case {index} {copy}"),
                 "org":if index == 0 {"org_west"} else {"org_east"},
@@ -68,6 +69,15 @@ fn shared_scopes_and_overlays_admit_once_across_different_clocks() -> TestResult
     let (parallel, counted) = run(&files, 3)?;
     assert_eq!(serial, parallel);
     assert!(
+        counted.starts_with("norn test  scenarios 51/51  cached 0  steps 357/357  active 0  peak ")
+    );
+    assert!(matches!(
+        counted
+            .split_once("peak ")
+            .and_then(|(_, tail)| tail.split_whitespace().next()),
+        Some("1" | "2" | "3")
+    ));
+    assert!(
         counted.ends_with("base admissions 2  app admissions 5"),
         "{counted}"
     );
@@ -86,6 +96,93 @@ fn shared_scopes_and_overlays_admit_once_across_different_clocks() -> TestResult
         assert_eq!(
             first.pointer(&path),
             Some(isolated.pointer(&path).ok_or("missing scenario")?)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn warm_runs_recheck_source_permissions_and_project_rules() -> TestResult {
+    let ws = TempWorkspace::new("cached-project")?;
+    let cache_dir = TempWorkspace::new("scenario-cache")?;
+    let cli = crate::Cli::try_parse_from([
+        "norn",
+        "test",
+        "--cache-dir",
+        cache_dir.path().to_str().ok_or("cache path")?,
+        "case.json",
+    ])?;
+    ws.write(
+        "norn.json",
+        r#"{"format":"norn-project/1","name":"runner","sources":["src"]}"#,
+    )?;
+    ws.write("src/ticket.TS", V2_TICKET_TS)?;
+    let member = json!({"userId":"reader","roles":["member"]});
+    let guest = json!({"userId":"visitor","roles":["guest"]});
+    let doc = json!({"name":"cached","org":"org_demo","env":"dev","pack":{"source":"src"},
+        "steps":ticket_steps(29,&member,&guest,"hello")});
+    let files = [ws.write("case.json", &doc.to_string())?];
+    crate::cache::Context::current().run(|| {
+        crate::cache::begin(cli.cache, false);
+        let (first, _) = run(&files, 1)?;
+        let (warm, counts) = run(&files, 1)?;
+        assert_eq!(first, warm);
+        assert!(counts.contains("cached 1  steps 0/6"), "{counts}");
+        let check = || crate::local::execute_test(&args_for(files.to_vec()));
+        ws.write("src/ticket.TS", &V2_TICKET_TS.replace("member", "other"))?;
+        let denied = check();
+        assert_eq!(denied.exit_code, 1, "{denied:?}");
+        assert!(denied.stdout.contains("action.permission_denied"));
+        ws.write("src/ticket.TS", V2_TICKET_TS)?;
+        assert_eq!(run(&files, 1)?.0, first);
+        ws.write(".github/workflows/ci.yml", "name: local")?;
+        let rejected = check();
+        assert_eq!(rejected.exit_code, 1, "{rejected:?}");
+        assert!(rejected.stdout.contains("NORN-PROJECT-CI"), "{rejected:?}");
+        Ok(())
+    })
+}
+
+#[test]
+fn sibling_manifests_resolve_their_own_base_and_reject_repeat_definitions() -> TestResult {
+    let ws = TempWorkspace::new("base-scopes")?;
+    let app = V2_TICKET_TS
+        .replace("ops", "stock")
+        .replace("subject", "description");
+    let manifest = |bases: &[&str]| {
+        json!({"format":"norn-project/1","name":"runner","sources":["src"],"basePacks":bases})
+            .to_string()
+    };
+    let mut files = Vec::new();
+    for (role, denied) in [("alpha", "beta"), ("beta", "alpha")] {
+        ws.write(&format!("{role}/norn.json"), &manifest(&["base.ts"]))?;
+        ws.write(
+            &format!("{role}/base.ts"),
+            &V2_TICKET_TS.replace("member", role),
+        )?;
+        ws.write(&format!("{role}/src/app.ts"), &app)?;
+        let member = json!({"userId":"reader","roles":[role]});
+        let guest = json!({"userId":"guest","roles":[denied]});
+        let doc = json!({"name":role,"org":"org_demo","env":"dev",
+            "pack":{"source":format!("{role}/src/app.ts")},"steps":ticket_steps(29,&member,&guest,"hello")});
+        files.push(ws.write(&format!("{role}.json"), &doc.to_string())?);
+    }
+    let (report, counts) = run(&files, 2)?;
+    assert!(
+        counts.ends_with("base admissions 2  app admissions 2"),
+        "{counts}"
+    );
+    let independent = confined(ws.path(), files.clone());
+    assert_eq!(independent.exit_code, 0, "{independent:?}");
+    assert_eq!(independent.stdout, report);
+    ws.write("alpha/norn.json", &manifest(&["base.ts", "base.ts"]))?;
+    let batch = crate::local::execute_test(&args_for(files.clone()));
+    let independent = confined(ws.path(), files);
+    for failure in [batch, independent] {
+        assert_eq!(failure.exit_code, 2, "{failure:?}");
+        assert!(
+            failure.stderr.contains("duplicate base artifactId"),
+            "{failure:?}"
         );
     }
     Ok(())

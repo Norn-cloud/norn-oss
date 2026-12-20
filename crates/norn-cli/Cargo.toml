@@ -37,7 +37,7 @@ zstd = { version = "0.13.6", default-features = false }
 # Safe no-follow, directory-relative opens (openat, O_NOFOLLOW | O_NONBLOCK)
 # for reading pack files.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { version = "1.1.4", features = ["event", "fs"] }
 # `norn serve`: block SIGINT/SIGTERM/SIGHUP and take them on one thread (sigwait).
 nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 
