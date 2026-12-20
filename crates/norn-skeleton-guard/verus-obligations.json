@@ -1,26 +1,31 @@
 {
   "crates/norn-api/src/enterprise_delivery.rs": {
-    "@specification": "efcfa9bbbbed08ebc3d89ad8231a221730687763e823f3443f95823a16c4d512",
-    "local_listener": "result => ensures\n    result == (loopback && bound),",
-    "pending_projection": "result => ensures\n    result == (view@ == \"drive.pending\"@ && projection_bound(limit, rows)),",
+    "@specification": "2c906c192f43f4d4f45e4b351ae84a4b13afdac6e138f4cd4d31f8cb4baaad2a",
+    "local_listener": "result => ensures\n    result == scope_pair(org@, env@, configured_org@, configured_env@),",
+    "pending_projection": "result => ensures\n    result == (view@ == \"drive.pending\"@ && projection_bound(limit, rows)),\n    result ==> rows as int <= limit as int,",
+    "proof:listener_has_one_scope": "proof fn listener_has_one_scope(org: Seq<char>, env: Seq<char>, a: Seq<char>, b: Seq<char>, c: Seq<char>, d: Seq<char>)\n        requires scope_pair(org, env, a, b), scope_pair(org, env, c, d),\n        ensures a == c && b == d,",
     "proof:projection_within_limit": "proof fn projection_within_limit(limit: u32, rows: usize)\n        requires projection_bound(limit, rows),\n        ensures rows as int <= limit as int,",
-    "scoped_request": "result => ensures\n    result == (received@ == expected@ && size <= 4096 && !overrides),"
+    "proof:request_has_one_binding": "proof fn request_has_one_binding(query: Seq<char>, a: Seq<char>, b: Seq<char>, method: Seq<char>, bytes: usize)\n        requires admitted(query, a, method, bytes), admitted(query, b, method, bytes),\n        ensures a == b && bytes <= 4096,",
+    "scoped_request": "result => ensures\n    result == admitted(received@, expected@, method@, size),"
   },
   "crates/norn-api/src/enterprise_effect.rs": {
-    "@specification": "4ce20d932101f797f90196b967da56c8839bb085c573ded4372594336a557eb5",
-    "consume_result": "result => ensures\n    result == confirmed(command@, performed@, generation, matches_result),",
-    "dispatch_version": "result => ensures\n    result == (observed@ == approved@ && prior@ != replacement@ && generation == 0),",
-    "file_patch": "result => ensures\n    result == (delegated && conditional && fields == 1 && names_file),",
-    "proof:confirmation_is_unique": "proof fn confirmation_is_unique(a: Seq<char>, b: Seq<char>, performed: Seq<char>, generation: u64, matches_result: bool)\n        requires confirmed(a, performed, generation, matches_result),\n            confirmed(b, performed, generation, matches_result),\n        ensures a == b,",
-    "release_replay": "result => ensures\n    result == (original@ == fresh@ && staged@ == expected@ && released),"
+    "@specification": "599607fdd69754fa9b50e7846a98e035dd75acf6eb7129a6550881f7f2b0a514",
+    "consume_result": "result => ensures\n    result == confirmed((command@, revision@, name@), (performed@, destination@, written@), generation),",
+    "dispatch_version": "result => ensures\n    match result {\n        Some(change) => pins(change, (drive@, item@), observed@, replacement@)\n            && observed@ == approved@ && prior@ != replacement@ && generation == 0,\n        None => observed@ != approved@ || prior@ == replacement@ || generation != 0,\n    },",
+    "file_patch": "result => ensures\n    match result {\n        Some(fields) => conditional(change, (drive@, item@))\n            && pins(change, (drive@, item@), fields.revision@, fields.name@),\n        None => !conditional(change, (drive@, item@)),\n    },",
+    "proof:confirmation_is_unique": "proof fn confirmation_is_unique(a: (Seq<char>, Seq<char>, Seq<char>),\n        b: (Seq<char>, Seq<char>, Seq<char>), observed: (Seq<char>, Seq<char>, Seq<char>), generation: u64)\n        requires confirmed(a, observed, generation), confirmed(b, observed, generation),\n        ensures a == b,",
+    "proof:patch_preserves_review": "proof fn patch_preserves_review(change: Rename, file: (Seq<char>, Seq<char>), tag: Seq<char>, name: Seq<char>,\n        target: (Seq<char>, Seq<char>), sent_tag: Seq<char>, sent_name: Seq<char>)\n        requires pins(change, file, tag, name), conditional(change, target),\n            pins(change, target, sent_tag, sent_name),\n        ensures file == target, tag == sent_tag, tag != \"*\"@, name == sent_name,",
+    "proof:released_key_has_one_actor": "proof fn released_key_has_one_actor(original: Seq<char>, a: Seq<char>, b: Seq<char>,\n        staged: Seq<char>, expected: Seq<char>, status: Seq<char>)\n        requires replay_binding(original, a, staged, expected, status),\n            replay_binding(original, b, staged, expected, status),\n        ensures a == b && expected == staged,",
+    "release_replay": "result => ensures\n    result == replay_binding(original@, fresh@, staged@, expected@, status@),"
   },
   "crates/norn-api/src/enterprise_guard.rs": {
-    "@specification": "b92793d4986770e07729a085a64d2784223ee928f204b591305f42a25d8677e8",
-    "action_granted": "result => ensures\n    result == (!preview && ((action@ == \"drive.propose\"@ && requester)\n        || ((action@ == \"drive.approve\"@ || action@ == \"drive.release\"@) && reviewer))),",
-    "config_file": "result => ensures\n    result == (regular && distinct && 0 < size && size <= 65536),",
+    "@specification": "8904fa230642dec84280691ee5e442264fc9390d6bb00c8265c15879be1a1362",
+    "action_granted": "result => ensures\n    match result {\n        Some(id) => id@ == action@ && role_allows(role@, id@),\n        None => !role_allows(role@, action@),\n    },",
+    "config_file": "result => ensures\n    match result {\n        Some(bound) => 1 < bound <= 65537 && bound as int - 1 == size as int,\n        None => size == 0 || size > 65536,\n    },",
     "current": "result => ensures\n    result == current_window(start, now, expires, age),",
-    "membership_request": "result => ensures\n    result == (delegated && 0 < count && count <= 20),",
-    "proof:expired_window_stays_closed": "proof fn expired_window_stays_closed(start: u64, now: u64, later: u64, expires: u64, age: u64)\n        requires start <= now, now <= later, !current_window(start, now, expires, age),\n        ensures !current_window(start, later, expires, age),"
+    "membership_request": "result => ensures\n    result == group_lookup(user@, observed@, kind@, count),",
+    "proof:expired_window_stays_closed": "proof fn expired_window_stays_closed(start: u64, now: u64, later: u64, expires: u64, age: u64)\n        requires start <= now, now <= later, !current_window(start, now, expires, age),\n        ensures !current_window(start, later, expires, age),",
+    "proof:lookup_cannot_change_identity": "proof fn lookup_cannot_change_identity(a: Seq<char>, b: Seq<char>, observed: Seq<char>, kind: Seq<char>, count: usize)\n        requires group_lookup(a, observed, kind, count), group_lookup(b, observed, kind, count),\n        ensures a == b,"
   },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",

@@ -8,7 +8,7 @@ use norn_ir::mapping::source_acl::{
 };
 use norn_kernel::authz::{NornAuthz, SourceAclAccess, SourceAclDirectory, effective_access};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{DriveHost, denied};
 use crate::object_routes::uniform_gate;
@@ -24,7 +24,7 @@ const SELECT: &str =
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
-    drive: String,
+    pub(super) drive: String,
     parent: String,
     pub(super) item: String,
     users: Vec<String>,
@@ -34,6 +34,31 @@ pub(super) struct Target {
 pub(super) struct Item {
     pub(super) name: String,
     pub(super) revision: String,
+}
+
+pub(super) struct Observation<'a> {
+    session: &'a Session<'a>,
+    item: Item,
+}
+
+pub(super) struct WriteAccess<'a>(Observation<'a>);
+
+impl<'a> WriteAccess<'a> {
+    pub(super) fn observation(&self) -> &Observation<'a> {
+        &self.0
+    }
+}
+
+impl Observation<'_> {
+    pub(super) fn item(&self) -> &Item {
+        &self.item
+    }
+
+    pub(super) fn session(&self, host: &DriveHost) -> Result<&Session<'_>, Refusal> {
+        self.session
+            .require_binding(&host.config.directory, host.current_time()?)?;
+        Ok(self.session)
+    }
 }
 
 struct Permissions {
@@ -148,7 +173,7 @@ impl Target {
     }
 
     fn selected_file(&self, tenant: &str, session: &Session<'_>) -> Result<Item, Refusal> {
-        let value = session.graph.get(&format!("{}?{SELECT}", self.path()))?;
+        let value = session.graph().get(&format!("{}?{SELECT}", self.path()))?;
         if value
             .pointer("/sharepointIds/tenantId")
             .and_then(Value::as_str)
@@ -187,7 +212,9 @@ impl Target {
     }
 
     fn permissions(&self, tenant: &str, session: &Session<'_>) -> Result<Permissions, Refusal> {
-        let value = session.graph.get(&format!("{}/permissions", self.path()))?;
+        let value = session
+            .graph()
+            .get(&format!("{}/permissions", self.path()))?;
         let mapping = SourceAclMapping {
             connector_id: format!("{tenant}:{}", self.drive),
             source_system: SYSTEM.into(),
@@ -222,7 +249,7 @@ impl Target {
             source_system: mapping.source_system,
             source_object_id: self.item.clone(),
             acl_version: domain_hash_hex(b"drive.permissions/1", &value).map_err(Refusal::host)?,
-            synced_at_ms: session.started_ms,
+            synced_at_ms: session.started_ms(),
             freshness_ttl_ms: MAX_AGE_MS,
             owners: Vec::new(),
             readers: Vec::new(),
@@ -254,12 +281,9 @@ impl Target {
         session: &Session<'_>,
         tenant: &str,
         request: &super::Intent,
+        change: crate::enterprise_effect::Rename<'_>,
     ) -> Result<Item, Refusal> {
-        let answer = session.graph.update(
-            &self.path(),
-            &request.revision,
-            &json!({"name":request.requested}),
-        )?;
+        let answer = session.graph().update(&self.drive, &self.item, change)?;
         let item = self.file(&answer)?;
         if item.name != request.requested
             || item.revision == request.revision
@@ -275,17 +299,33 @@ impl Target {
 }
 
 impl DriveHost {
-    pub(super) fn observe(
-        &self,
-        session: &Session<'_>,
+    pub(super) fn read_source<'a>(
+        &'a self,
+        session: &'a Session<'a>,
+    ) -> Result<Observation<'a>, Refusal> {
+        self.observe(session, SourceAclAccess::Read)
+    }
+
+    pub(super) fn write_access<'a>(
+        &'a self,
+        session: &'a Session<'a>,
+    ) -> Result<WriteAccess<'a>, Refusal> {
+        self.observe(session, SourceAclAccess::Write)
+            .map(WriteAccess)
+    }
+
+    fn observe<'a>(
+        &'a self,
+        session: &'a Session<'a>,
         access: SourceAclAccess,
-    ) -> Result<Item, Refusal> {
+    ) -> Result<Observation<'a>, Refusal> {
+        session.require_binding(&self.config.directory, self.current_time()?)?;
         let target = &self.config.target;
         let tenant = &self.config.directory.tenant;
-        if !target.users.contains(&session.user) {
+        if !target.users.iter().any(|id| id == session.user()) {
             return Err(denied());
         }
-        let actor = &session.actor;
+        let actor = session.actor();
         let host = self.cell.host();
         let (local, cleared) = with_actor(Some(actor), || {
             let can_read = actor
@@ -323,6 +363,6 @@ impl DriveHost {
         if !effective_access(&source, local, &cleared).is_allow() {
             return Err(denied());
         }
-        Ok(item)
+        Ok(Observation { session, item })
     }
 }

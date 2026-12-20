@@ -59,8 +59,11 @@ pub(super) enum Fault {
     NoSelectedAccess,
     Password,
     WrongReplyTenant,
+    WrongReplyName,
     WrongReadbackTenant,
     WrongReadbackVersion,
+    AlreadyRenamed,
+    ReusedTag,
     ExpiringDelegation,
     Disabled,
     Guest,
@@ -214,9 +217,11 @@ impl Provider {
             "id":"item-a","file":{}, "name":"private.txt","eTag":"\"v1\"",
             "sharepointIds":{"tenantId":tenant},"parentReference":{"driveId":"b!demo","id":"parent-a"}
         });
-        if self.effects != 0 {
+        if self.effects != 0 || self.fault == Fault::AlreadyRenamed {
             value["name"] = json!("reviewed.txt");
             value["eTag"] = json!("\"v2\"");
+        } else if self.fault == Fault::ReusedTag {
+            value["name"] = json!("reviewed.txt");
         }
         if self.fault == Fault::Moved {
             value["parentReference"]["id"] = json!("other");
@@ -361,6 +366,9 @@ impl Provider {
                 self.fault = Fault::GroupRemoved;
             }
             let mut reply = self.file(tenant);
+            if self.fault == Fault::WrongReplyName {
+                reply["name"] = json!("different.txt");
+            }
             if self.fault == Fault::WrongReplyTenant {
                 reply["sharepointIds"]["tenantId"] = json!(CLIENT);
             } else {

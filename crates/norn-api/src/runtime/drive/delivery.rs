@@ -10,9 +10,8 @@ use norn_kernel::{
 use serde::Serialize;
 use serde_json::json;
 
-use super::source::Item;
+use super::source::{Item, WriteAccess};
 use super::{DriveHost, Intent, moved, unknown};
-use crate::principal::enterprise::Session;
 use crate::refusal::Refusal;
 
 #[derive(Serialize)]
@@ -111,11 +110,13 @@ impl DriveHost {
 
     pub(super) fn deliver(
         &self,
-        session: &Session<'_>,
-        observed: &Item,
+        access: &WriteAccess<'_>,
         request: &Intent,
         key: &str,
     ) -> Result<Delivery, Refusal> {
+        let observation = access.observation();
+        let session = observation.session(self)?;
+        let observed = observation.item();
         let existing = self.delivery(key, observed)?;
         if let Some(complete) = existing.filter(|r| r.consumed) {
             return Ok(complete);
@@ -133,18 +134,19 @@ impl DriveHost {
         let (item, performed) = match claim {
             ClaimOutcome::Fresh(ref staged) => {
                 require_command(staged, key, &target.item, request)?;
-                if !crate::enterprise_effect::dispatch_version(
+                let change = crate::enterprise_effect::dispatch_version(
+                    &target.drive,
+                    &target.item,
                     &observed.revision,
                     &request.revision,
                     &observed.name,
                     &request.requested,
                     staged.generation.0,
-                ) {
-                    return Err(unknown());
-                }
+                )
+                .ok_or_else(unknown)?;
                 session.require_current(self.current_time()?)?;
                 new_item = target
-                    .rename(session, &self.config.directory.tenant, request)
+                    .rename(session, &self.config.directory.tenant, request, change)
                     .map_err(|_err| unknown())?;
                 let performed = self
                     .cell
@@ -166,12 +168,26 @@ impl DriveHost {
             | ClaimOutcome::HeadFenced { .. }
             | ClaimOutcome::OutcomeUnknown(_) => return Err(unknown()),
         };
-        if !crate::enterprise_effect::consume_result(
-            &command.0,
-            &performed.command.0,
-            performed.generation.0,
-            performed.input == evidence(key, item),
-        ) {
+        let field = |key: &str| {
+            performed
+                .input
+                .get(key)
+                .and_then(RuntimeValue::as_str)
+                .ok_or_else(unknown)
+        };
+        if performed.input.len() != 4
+            || performed.input.get("ok") != Some(&RuntimeValue::Bool(true))
+            || field("command")? != performed.command.0
+            || !crate::enterprise_effect::consume_result(
+                &command.0,
+                &performed.command.0,
+                performed.generation.0,
+                &item.revision,
+                field("revision")?,
+                &item.name,
+                field("name")?,
+            )
+        {
             return Err(unknown());
         }
         self.cell

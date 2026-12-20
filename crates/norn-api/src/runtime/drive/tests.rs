@@ -445,12 +445,64 @@ fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
 }
 
 #[test]
+fn recorded_result_needs_current_authority_and_a_matching_new_version_after_restart() -> Test {
+    use norn_cell::ClaimOutcome;
+    use norn_ir::{RuntimeObject, RuntimeValue};
+
+    let fixture = Fixture::new()?;
+    let release = request(RELEASE, &fixture.reviewer);
+    for (db, evidence, file) in [
+        ("recorded.db", "\"v2\"", Fault::AlreadyRenamed),
+        ("other-tag.db", "\"v3\"", Fault::AlreadyRenamed),
+        ("old-tag.db", "\"v1\"", Fault::ReusedTag),
+    ] {
+        let host = fixture.ready(db)?;
+        fixture.state()?.fault = Fault::RevokeAtDispatch;
+        refused(&host.handle(&release));
+        {
+            let mut cell = host.cell.host().cell().map_err(|error| error.explanation)?;
+            let ClaimOutcome::Fresh(command) = cell.claim_perform()? else {
+                return Err("expected one staged command".into());
+            };
+            let result = RuntimeObject::from([
+                ("ok".into(), RuntimeValue::Bool(true)),
+                ("command".into(), RuntimeValue::String(command.id.0.clone())),
+                ("name".into(), RuntimeValue::String("reviewed.txt".into())),
+                ("revision".into(), RuntimeValue::String(evidence.into())),
+            ]);
+            assert!(cell.complete_perform(&command, result)?.is_some());
+        }
+        drop(host);
+        let reopened = fixture.open(db, &config())?;
+        let before = reopened.cell.head_commit_seq();
+        fixture.state()?.fault = Fault::PermissionRemoved;
+        refused(&reopened.handle(&release));
+        assert_eq!(before, reopened.cell.head_commit_seq());
+        fixture.state()?.fault = file;
+        if evidence == "\"v2\"" {
+            let receipt = approved(&reopened.handle(&release))?;
+            assert_eq!(receipt["outcome"], "replayed");
+            assert_eq!(receipt["delivery"]["revision"], evidence);
+            assert_eq!(approved(&reopened.handle(&release))?, receipt);
+        } else {
+            refused(&reopened.handle(&release));
+            refused(&reopened.handle(&request(RECORD, &fixture.reviewer)));
+            assert_eq!(before, reopened.cell.head_commit_seq());
+        }
+        let state = fixture.state()?;
+        assert_eq!((state.patches, state.effects), (0, 0));
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_condition_unknown_answer_and_revocation_never_duplicate_a_write() -> Test {
     let fixture = Fixture::new()?;
     for (name, fault, effects) in [
         ("conditional.db", Fault::Precondition, 0),
         ("uncertain.db", Fault::LostAnswer, 1),
         ("reply-tenant.db", Fault::WrongReplyTenant, 1),
+        ("reply-name.db", Fault::WrongReplyName, 1),
         ("readback-tenant.db", Fault::WrongReadbackTenant, 1),
         ("readback-version.db", Fault::WrongReadbackVersion, 1),
         ("revoked.db", Fault::AfterWrite, 1),
@@ -531,6 +583,17 @@ fn identical_directory_and_file_ids_stay_separate_between_issuers() -> Test {
     refused(&first.handle(&request(PROPOSE, &peer)));
     refused(&second.handle(&request(PROPOSE, &fixture.maker)));
     assert_eq!(fixture.state()?.exchanges, 0);
+    {
+        let session = first
+            .session(&fixture.maker)
+            .map_err(|error| error.explanation)?;
+        let access = first
+            .write_access(&session)
+            .map_err(|error| error.explanation)?;
+        assert!(second.write_access(&session).is_err());
+        assert!(access.observation().session(&second).is_err());
+        assert!(second.record(access.observation()).is_err());
+    }
     approved(&first.handle(&request(PROPOSE, &fixture.maker)))?;
     let mut proposal = request(PROPOSE, &peer);
     proposal.body = proposal.body.replace("reviewed.txt", "second.txt");
@@ -648,6 +711,12 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         vec![format!("Bearer {}", fixture.maker); 2],
     );
     refused(&host.handle(&repeated));
+    let mut mixed = request(ITEM, &fixture.maker);
+    mixed.body = intent().to_string();
+    refused(&host.handle(&mixed));
+    let mut empty = request(PROPOSE, &fixture.maker);
+    empty.body.clear();
+    refused(&host.handle(&empty));
     let mut oversize = request(PROPOSE, &fixture.maker);
     oversize.body.push_str(&" ".repeat(4096));
     refused(&host.handle(&oversize));

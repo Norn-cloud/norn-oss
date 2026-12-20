@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use http::StatusCode;
 use norn_cell::{HostStore, JournalMode, StoreOptions};
 use norn_ir::canonical::domain_hash_hex;
-use norn_kernel::authz::SourceAclAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
@@ -17,9 +16,7 @@ use crate::http_server::{
     WireHost, read_scoped_token_file, validate_headers, wall_clock_ms, wire_router,
 };
 use crate::local_cell::{LocalCell, NativeEngine};
-use crate::principal::enterprise::{
-    Client, Directory, SELECTED_FILES, Session, USER_READ, strict_json,
-};
+use crate::principal::enterprise::{Client, Directory, Session, strict_json};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 use operation::{Action, Intent};
@@ -29,7 +26,6 @@ mod operation;
 mod source;
 
 const ROLES: &[&str] = &["drive_requester", "drive_reviewer", "drive_cleared"];
-const SCOPES: &[&str] = &[USER_READ, SELECTED_FILES];
 const PROCESS: &str =
     include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json");
 
@@ -132,16 +128,17 @@ impl DriveHost {
         app: &[Box<RawValue>],
     ) -> Result<Self, String> {
         let metadata = std::fs::symlink_metadata(config_file).map_err(|error| error.to_string())?;
-        if !crate::enterprise_guard::config_file(
-            metadata.file_type().is_file(),
-            config_file != secret_file && config_file != db && secret_file != db,
-            metadata.len(),
-        ) {
-            return Err("expected a separate regular configuration file of at most 64 KiB".into());
-        }
+        let limit = crate::enterprise_guard::config_file(metadata.len())
+            .filter(|_| {
+                metadata.file_type().is_file()
+                    && config_file != secret_file
+                    && config_file != db
+                    && secret_file != db
+            })
+            .ok_or("expected a separate regular configuration file of at most 64 KiB")?;
         let mut config = Vec::new();
         File::open(config_file)
-            .and_then(|file| file.take(65_537).read_to_end(&mut config))
+            .and_then(|file| file.take(limit).read_to_end(&mut config))
             .map_err(|error| error.to_string())?;
         if u64::try_from(config.len()).ok() != Some(metadata.len()) {
             return Err("the drive configuration changed while opening".into());
@@ -204,7 +201,7 @@ impl DriveHost {
     fn session(&self, token: &str) -> Result<Session<'_>, Refusal> {
         self.config
             .directory
-            .authenticate(&self.client, token, self.current_time()?, SCOPES)
+            .authenticate(&self.client, token, self.current_time()?)
     }
 
     fn route(&self, request: &HttpRequest) -> Result<HttpResponse, Refusal> {
@@ -217,21 +214,19 @@ impl DriveHost {
         if !crate::enterprise_delivery::scoped_request(
             &request.query,
             &expected,
+            &request.method,
             request.body.len(),
-            request.headers.keys().any(|key| key.starts_with("x-norn-")),
-        ) {
+        ) || request.headers.keys().any(|key| key.starts_with("x-norn-"))
+        {
             return Err(denied());
         }
         let path = request.path.as_str();
         let action = match request.method.as_str() {
             "GET"
-                if request.body.is_empty()
-                    && matches!(
-                        path,
-                        "/v1/drive/item"
-                            | "/v1/objects/drive.Rename/file"
-                            | "/v1/views/drive.pending"
-                    ) =>
+                if matches!(
+                    path,
+                    "/v1/drive/item" | "/v1/objects/drive.Rename/file" | "/v1/views/drive.pending"
+                ) =>
             {
                 None
             }
@@ -255,19 +250,20 @@ impl DriveHost {
         if let Some(action) = action {
             return self.execute(&session, token, &action);
         }
-        let item = self.observe(&session, SourceAclAccess::Read)?;
+        let observation = self.read_source(&session)?;
+        let item = observation.item();
         let result = if path == "/v1/drive/item" {
             HttpResponse::json(
                 200,
                 json!({"item":self.config.target.item,"revision": item.revision}).to_string(),
             )
         } else {
-            let record = self.record(&session)?;
-            self.check_snapshot(&record, &item)?;
+            let record = self.record(&observation)?;
+            self.check_snapshot(&record, item)?;
             if path == "/v1/views/drive.pending" {
                 let rows = self.cell.query_view(
                     &self.scope(),
-                    Some(&session.actor),
+                    Some(observation.session(self)?.actor()),
                     "drive.pending",
                     None,
                 )?;
@@ -307,10 +303,16 @@ impl DriveHost {
     }
 
     pub fn serve(self, addr: SocketAddr, ready: impl FnOnce(SocketAddr)) -> Result<(), String> {
-        if !crate::enterprise_delivery::local_listener(
-            addr.ip().is_loopback(),
-            self.cell.scope() == &self.config.directory.scope,
-        ) {
+        let actual = self.cell.scope();
+        let configured = &self.config.directory.scope;
+        if !addr.ip().is_loopback()
+            || !crate::enterprise_delivery::local_listener(
+                &actual.org_id,
+                &actual.environment_id,
+                &configured.org_id,
+                &configured.environment_id,
+            )
+        {
             return Err("the drive listener requires a loopback address".into());
         }
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,9 +1,8 @@
 use norn_ir::{RuntimeValue, canonical::domain_hash_hex};
-use norn_kernel::authz::SourceAclAccess;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::source::{Item, filename, path_id, strong_tag};
+use super::source::{Item, Observation, WriteAccess, filename, path_id, strong_tag};
 use super::{DriveHost, HttpResponse, denied, moved, unknown};
 use crate::actions::{ActionAnswer, ActionCallOutcome, ActionQuery, ActionReceipt, v2};
 use crate::policy::with_actor;
@@ -73,7 +72,7 @@ impl Action {
             b"drive.operation/1",
             &(
                 host.cell.scope(),
-                &session.actor.user_id,
+                &session.actor().user_id,
                 action,
                 &self.intent.idempotency_key,
             ),
@@ -108,10 +107,14 @@ impl Action {
 }
 
 impl DriveHost {
-    pub(super) fn record(&self, session: &Session<'_>) -> Result<DisclosedQueriedObject, Refusal> {
+    pub(super) fn record(
+        &self,
+        observation: &Observation<'_>,
+    ) -> Result<DisclosedQueriedObject, Refusal> {
+        let session = observation.session(self)?;
         let record =
             self.cell
-                .get_object(&self.scope(), Some(&session.actor), "drive.Rename", "file")?;
+                .get_object(&self.scope(), Some(session.actor()), "drive.Rename", "file")?;
         if record.withheld
             || !record.withheld_properties.is_empty()
             || !record
@@ -133,7 +136,9 @@ impl DriveHost {
         if field(row, "status")? == "released" {
             let delivered = self.delivery(field(row, "approval")?, item)?;
             if delivered.is_some() {
-                return if item.name == field(row, "requested")? {
+                return if item.name == field(row, "requested")?
+                    && item.revision != field(row, "revision")?
+                {
                     Ok(())
                 } else {
                     Err(moved())
@@ -146,35 +151,35 @@ impl DriveHost {
         Ok(())
     }
 
-    pub(super) fn review(
+    fn review(
         &self,
-        session: &Session<'_>,
-        item: &Item,
+        access: &WriteAccess<'_>,
         request: &Intent,
         key: &str,
-    ) -> Result<bool, Refusal> {
-        let row = self.record(session)?;
-        let actor = &session.actor.user_id;
+    ) -> Result<DisclosedQueriedObject, Refusal> {
+        let observation = access.observation();
+        let row = self.record(observation)?;
+        let session = observation.session(self)?;
+        let actor = &session.actor().user_id;
         if field(&row, "requester")? == actor
             || field(&row, "reviewer")? != actor
             || field(&row, "approval")? != key
             || field(&row, "requested")? != request.requested
             || field(&row, "revision")? != request.revision
-            || !session.actor.roles.iter().any(|r| r == "drive_reviewer")
+            || !session.actor().roles.iter().any(|r| r == "drive_reviewer")
         {
             return Err(denied());
         }
-        self.check_snapshot(&row, item)?;
+        self.check_snapshot(&row, observation.item())?;
         match field(&row, "status")? {
-            "approved" => Ok(false),
-            "released" => Ok(true),
+            "approved" | "released" => Ok(row),
             _ => Err(denied()),
         }
     }
 
     fn commit(
         &self,
-        session: &Session<'_>,
+        access: &WriteAccess<'_>,
         id: &str,
         body: &str,
     ) -> Result<ActionReceipt, Refusal> {
@@ -184,10 +189,10 @@ impl DriveHost {
             environment_id: scope.environment_id,
             version: Some(1),
         };
-        session.require_current(self.current_time()?)?;
+        let session = access.observation().session(self)?;
         let ActionAnswer::Receipt(receipt) =
             self.cell
-                .call_action(&query, Some(&session.actor), id, body)?
+                .call_action(&query, Some(session.actor()), id, body)?
         else {
             return Err(denied());
         };
@@ -207,26 +212,26 @@ impl DriveHost {
     ) -> Result<super::delivery::Delivery, Refusal> {
         let key = action.key(session, self, "drive.release")?;
         let fresh = self.session(token)?;
-        let current = self.observe(&fresh, SourceAclAccess::Write)?;
-        let released = self.review(&fresh, &current, &action.intent, &key)?;
+        let current = self.write_access(&fresh)?;
+        let released = self.review(&current, &action.intent, &key)?;
         if !crate::enterprise_effect::release_replay(
-            &session.actor.user_id,
-            &fresh.actor.user_id,
+            &session.actor().user_id,
+            &fresh.actor().user_id,
             &receipt.idempotency_key,
             &key,
-            released,
+            field(&released, "status")?,
         ) {
             return Err(denied());
         }
-        let replayed = self.commit(&fresh, "drive.release", body)?;
+        let replayed = self.commit(&current, "drive.release", body)?;
         if replayed.outcome != ActionCallOutcome::Replayed || replayed.receipt != receipt.receipt {
             return Err(unknown());
         }
-        let proof = self.deliver(&fresh, &current, &action.intent, &key)?;
+        let proof = self.deliver(&current, &action.intent, &key)?;
         let authorized = self.session(token)?;
-        let updated = self.observe(&authorized, SourceAclAccess::Write)?;
-        if authorized.actor.user_id != session.actor.user_id
-            || !self.review(&authorized, &updated, &action.intent, &key)?
+        let updated = self.write_access(&authorized)?;
+        if authorized.actor().user_id != session.actor().user_id
+            || field(&self.review(&updated, &action.intent, &key)?, "status")? != "released"
         {
             return Err(denied());
         }
@@ -240,23 +245,24 @@ impl DriveHost {
         token: &str,
         action: &Action,
     ) -> Result<HttpResponse, Refusal> {
-        let item = self.observe(session, SourceAclAccess::Write)?;
+        let access = self.write_access(session)?;
+        let item = access.observation().item();
         let key = action.key(session, self, action.id)?;
         if action.id == "drive.release" {
-            let released = self.review(session, &item, &action.intent, &key)?;
-            if released && action.preview {
+            let row = self.review(&access, &action.intent, &key)?;
+            if field(&row, "status")? == "released" && action.preview {
                 return Err(moved());
             }
         } else if action.intent.revision != item.revision || action.intent.requested == item.name {
             return Err(moved());
         }
-        let body = action.body(self, session, &item)?;
+        let body = action.body(self, session, item)?;
         if action.preview {
             session.require_current(self.current_time()?)?;
-            let result = with_actor(Some(&session.actor), || {
+            let result = with_actor(Some(session.actor()), || {
                 v2::native::run(
                     self.cell.host(),
-                    Some(&session.actor.user_id),
+                    Some(&session.actor().user_id),
                     action.id,
                     &body,
                     self.cell.clock_ms(),
@@ -273,23 +279,13 @@ impl DriveHost {
                 json!({"admitted":true}).to_string(),
             ));
         }
-        if !crate::enterprise_guard::action_granted(
-            action.id,
-            action.preview,
-            session
-                .actor
-                .roles
-                .iter()
-                .any(|role| role == "drive_requester"),
-            session
-                .actor
-                .roles
-                .iter()
-                .any(|role| role == "drive_reviewer"),
-        ) {
-            return Err(denied());
-        }
-        let receipt = self.commit(session, action.id, &body)?;
+        let id = session
+            .actor()
+            .roles
+            .iter()
+            .find_map(|role| crate::enterprise_guard::action_granted(action.id, role))
+            .ok_or_else(denied)?;
+        let receipt = self.commit(&access, id, &body)?;
         let delivery = if action.id == "drive.release" {
             Some(self.dispatch_release(session, token, action, &body, &receipt)?)
         } else {

@@ -32,14 +32,38 @@ pub(crate) struct Directory {
 }
 
 pub(crate) struct Session<'a> {
-    pub(crate) actor: LocalActor,
-    pub(crate) user: String,
-    pub(crate) graph: Delegation<'a>,
-    pub(crate) started_ms: u64,
+    directory: &'a Directory,
+    actor: LocalActor,
+    user: String,
+    graph: Delegation<'a>,
+    started_ms: u64,
     expires_ms: u64,
 }
 
 impl Session<'_> {
+    pub(crate) fn actor(&self) -> &LocalActor {
+        &self.actor
+    }
+
+    pub(crate) fn user(&self) -> &str {
+        &self.user
+    }
+
+    pub(crate) fn graph(&self) -> &Delegation<'_> {
+        &self.graph
+    }
+
+    pub(crate) const fn started_ms(&self) -> u64 {
+        self.started_ms
+    }
+
+    pub(crate) fn require_binding(&self, directory: &Directory, now: u64) -> Result<(), Refusal> {
+        if !std::ptr::eq(self.directory, directory) {
+            return Err(denied());
+        }
+        self.require_current(now)
+    }
+
     pub(crate) fn require_current(&self, now: u64) -> Result<(), Refusal> {
         if !crate::enterprise_guard::current(self.started_ms, now, self.expires_ms, MAX_AGE_MS) {
             return Err(denied());
@@ -224,25 +248,16 @@ impl Directory {
     }
 
     pub(crate) fn authenticate<'a>(
-        &self,
+        &'a self,
         client: &'a Client,
         assertion: &str,
         started_ms: u64,
-        scopes: &[&str],
     ) -> Result<Session<'a>, Refusal> {
         let (user, expires_ms) = self
             .verify(client, assertion, started_ms / 1000)
             .ok_or_else(denied)?;
-        let graph = client.on_behalf_of(&self.tenant, &self.audience, assertion, scopes)?;
-        let me = graph.get("/me?$select=id,accountEnabled,userType")?;
-        if me.get("id").and_then(Value::as_str) != Some(&user)
-            || me.get("accountEnabled").and_then(Value::as_bool) != Some(true)
-            || me.get("userType").and_then(Value::as_str) != Some("Member")
-        {
-            return Err(denied());
-        }
-        let current =
-            graph.membership(&json!({"groupIds": self.groups.keys().collect::<Vec<_>>()}))?;
+        let graph = client.on_behalf_of(&self.tenant, &self.audience, assertion)?;
+        let current = graph.membership(&user, &self.groups)?;
         let mut roles = BTreeSet::new();
         for group in collection(&current)? {
             let role = group
@@ -265,6 +280,7 @@ impl Directory {
             return Err(denied());
         }
         Ok(Session {
+            directory: self,
             actor,
             user,
             graph,

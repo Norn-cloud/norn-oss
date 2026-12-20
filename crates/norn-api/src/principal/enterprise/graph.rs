@@ -1,13 +1,15 @@
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::{LOGIN, MAX_AGE_MS, SELECTED_FILES, USER_READ, denied, strict_json};
 use crate::http_server::post_quantum_tls_config;
 use crate::refusal::Refusal;
 
+const SCOPES: &[&str] = &[USER_READ, SELECTED_FILES];
 const GRAPH: &str = "https://graph.microsoft.com";
 const MAX_BYTES: u64 = 524_288;
 
@@ -45,8 +47,6 @@ pub(crate) struct Client {
 pub(crate) struct Delegation<'a> {
     client: &'a Client,
     authorization: Zeroizing<String>,
-    can_read_member: bool,
-    selected_files: bool,
 }
 
 fn read(response: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
@@ -133,10 +133,9 @@ impl Client {
         tenant: &str,
         audience: &str,
         assertion: &str,
-        scopes: &[&str],
     ) -> Result<Delegation<'_>, Refusal> {
         let endpoint = self.endpoint(&format!("{LOGIN}/{tenant}/oauth2/v2.0/token"));
-        let requested = scopes
+        let requested = SCOPES
             .iter()
             .map(|name| format!("{GRAPH}/{name}"))
             .collect::<Vec<_>>()
@@ -158,12 +157,10 @@ impl Client {
                 .get("expires_in")
                 .and_then(Value::as_u64)
                 .is_none_or(|s| s <= MAX_AGE_MS / 1000)
-            || !exact_scopes(granted, scopes)
+            || !exact_scopes(granted, SCOPES)
         {
             return Err(denied());
         }
-        let can_read_member = scopes.contains(&USER_READ);
-        let selected_files = scopes.contains(&SELECTED_FILES);
         let Some(Value::String(access)) = body.get_mut("access_token").map(Value::take) else {
             return Err(denied());
         };
@@ -174,8 +171,6 @@ impl Client {
         }
         Ok(Delegation {
             client: self,
-            can_read_member,
-            selected_files,
             authorization: Zeroizing::new(format!("Bearer {}", token.as_str())),
         })
     }
@@ -197,14 +192,25 @@ impl Delegation<'_> {
         )
     }
 
-    pub(super) fn membership(&self, body: &Value) -> Result<Value, Refusal> {
-        let count = body
-            .get("groupIds")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if !crate::enterprise_guard::membership_request(self.can_read_member, count) {
+    pub(super) fn membership(
+        &self,
+        user: &str,
+        groups: &BTreeMap<String, String>,
+    ) -> Result<Value, Refusal> {
+        let me = self.get("/me?$select=id,accountEnabled,userType")?;
+        if me.get("accountEnabled").and_then(Value::as_bool) != Some(true)
+            || !crate::enterprise_guard::membership_request(
+                user,
+                me.get("id").and_then(Value::as_str).ok_or_else(denied)?,
+                me.get("userType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(denied)?,
+                groups.len(),
+            )
+        {
             return Err(denied());
         }
+        let body = json!({"groupIds":groups.keys().collect::<Vec<_>>()});
         read(
             self.client
                 .agent
@@ -217,22 +223,20 @@ impl Delegation<'_> {
 
     pub(crate) fn update(
         &self,
-        path: &str,
-        revision: &str,
-        body: &Value,
+        drive: &str,
+        item: &str,
+        change: crate::enterprise_effect::Rename<'_>,
     ) -> Result<Value, Refusal> {
-        if !crate::enterprise_effect::file_patch(
-            self.selected_files,
-            !revision.is_empty() && revision != "*",
-            body.as_object().map_or(0, serde_json::Map::len),
-            body.get("name").is_some_and(Value::is_string),
-        ) {
+        let crate::enterprise_effect::Patch { revision, name } =
+            crate::enterprise_effect::file_patch(change, drive, item).ok_or_else(denied)?;
+        if revision.is_empty() || name.is_empty() {
             return Err(denied());
         }
+        let body = json!({"name":name});
         read(
             self.client
                 .agent
-                .patch(self.endpoint(path))
+                .patch(self.endpoint(&format!("/drives/{drive}/items/{item}")))
                 .header("authorization", self.authorization.as_str())
                 .header("if-match", revision)
                 .header("content-type", "application/json")
