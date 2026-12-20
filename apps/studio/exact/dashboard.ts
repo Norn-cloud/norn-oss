@@ -2,7 +2,7 @@ import { readDocument, member } from "../src/lib/exact.ts"
 import { memberDuties, sessionBinding } from "./studio-schema.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string; revision?: string }
+type Scope = { org: string; env: string; user: string; role: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -13,26 +13,38 @@ function text(v: unknown): string {
 
 export type ShellReads = { saved: boolean; flows: boolean }
 
-export function shellReads(api: unknown): ShellReads {
+export function responseSupport(api: unknown) {
   if (!record(api) || !record(api.paths)) throw Error("Missing runtime paths")
   const paths = api.paths
   const schemas = record(api.components) && record(api.components.schemas) ? api.components.schemas : {}
-  function supports(route: string, method: "get" | "post", fields: readonly string[], status = "200") {
+  function properties(input:unknown) {
+    if (!record(input)) return null
+    const ref = input.$ref
+    const prefix = "#/components/schemas/"
+    const schema = typeof ref === "string"
+      ? (ref.startsWith(prefix) && Object.hasOwn(schemas, ref.slice(prefix.length)) ? schemas[ref.slice(prefix.length)] : null)
+      : input
+    return record(schema) && record(schema.properties) ? schema.properties : null
+  }
+  return (route: string, method: "get" | "post", fields: readonly string[], status = "200",
+    arrays: Record<string,readonly string[]> = {}) => {
     const path = Object.hasOwn(paths, route) ? paths[route] : null
     const op = record(path) && Object.hasOwn(path, method) ? path[method] : null
     const responses = record(op) ? op.responses : null
     const response = record(responses) && Object.hasOwn(responses, status) ? responses[status] : null
     const content = record(response) && record(response.content) && Object.hasOwn(response.content, "application/json")
       ? response.content["application/json"] : null
-    if (!record(content) || !record(content.schema)) return false
-    const ref = content.schema.$ref
-    const prefix = "#/components/schemas/"
-    const schema = typeof ref === "string"
-      ? (ref.startsWith(prefix) && Object.hasOwn(schemas, ref.slice(prefix.length)) ? schemas[ref.slice(prefix.length)] : null)
-      : content.schema
-    const properties = record(schema) ? schema.properties : null
-    return record(properties) && fields.every(field => Object.hasOwn(properties, field))
+    const body = record(content) ? properties(content.schema) : null
+    return !!body && fields.every(field => Object.hasOwn(body, field)) && Object.entries(arrays).every(([name,required])=>{
+      const list = Object.hasOwn(body,name) ? body[name] : null
+      const entry = record(list) && list.type === "array" ? properties(list.items) : null
+      return !!entry && required.every(field => Object.hasOwn(entry,field))
+    })
   }
+}
+
+export function shellReads(api: unknown): ShellReads {
+  const supports = responseSupport(api)
   const list = supports("/v1/definitions:list", "get", ["items", "cursor"])
   const detail = supports("/v1/definitions/{id}", "get", ["id", "kind", "lifecycle", "version", "payload"])
   const evaluate = supports("/v1/questions:evaluate", "post", ["rows", "lineageRef", "freshness"])
@@ -148,8 +160,11 @@ function reading(raw: string): Reading {
 export function workspaceScope(me: unknown): Scope {
   if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
   const binding = sessionBinding(me)
+  const features = record(me.studioFeatures) ? me.studioFeatures : {}
+  const assistant = features.recordAssistant === true ? features.dashboardDrafts === true ? "drafts" : "cards" : undefined
   return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
-    ...(binding ? {revision:binding.revision} : {}) }
+    ...(binding ? {revision:binding.revision} : {}), ...(features.browserTools === true ? {browserTools:true} : {}),
+    ...(assistant ? {assistant} : {}) }
 }
 
 export async function workspace(send: Transport, expected: string, requested: readonly string[] = []) {
@@ -177,6 +192,15 @@ export async function workspace(send: Transport, expected: string, requested: re
   return { request, active, pin, query, confirm, duties }
 }
 
+export async function dashboardIndex(request: (path:string) => Promise<string>, query:string) {
+  const list: unknown = JSON.parse(await request("/api/host/v1/definitions:list?kind=dashboard&limit=50&" + query))
+  if (!record(list) || !Array.isArray(list.items) || list.items.length > 50) throw Error("Invalid catalog")
+  const choices = list.items.flatMap(item => record(item) && item.kind === "dashboard" && item.lifecycle === "active"
+    ? [{ id: text(item.id), label: text(item.title) }] : [])
+  if (new Set(choices.map(c => c.id)).size !== choices.length) throw Error("Duplicate dashboard")
+  return {choices,more:!!list.cursor}
+}
+
 export async function savedDashboard(send: Transport, id: string, expected: string) {
   if (id && !expected) throw Error("Workspace changed")
   const { request, active, pin, query, confirm } = await workspace(send, expected)
@@ -184,14 +208,7 @@ export async function savedDashboard(send: Transport, id: string, expected: stri
   const page = { id: id || "index", pin, title: "Saved dashboards", version: "", more: false,
     choices: [] as { id: string; label: string }[], tiles: [] as ({ id: string; label: string } & Reading)[] }
   if (!id) {
-    const list: unknown = JSON.parse(await request(host + "definitions:list?kind=dashboard&limit=50&" + query))
-    if (!record(list) || !Array.isArray(list.items) || list.items.length > 50) throw Error("Invalid catalog")
-    page.more = !!list.cursor
-    for (const item of list.items) {
-      if (!record(item) || item.kind !== "dashboard" || item.lifecycle !== "active") continue
-      page.choices.push({ id: text(item.id), label: text(item.title) })
-    }
-    if (new Set(page.choices.map(c => c.id)).size !== page.choices.length) throw Error("Duplicate dashboard")
+    Object.assign(page,await dashboardIndex(request,query))
   } else {
     if (id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid dashboard")
     const doc: unknown = JSON.parse(await request(host + "definitions/" + encodeURIComponent(id) + "?" + query))

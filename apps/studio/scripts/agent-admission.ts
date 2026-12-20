@@ -66,7 +66,7 @@ export function projectAgents(template:string, tools:readonly AgentTool[], previ
     const signature = "  action " + handler + (parameters.length ? "(" + parameters.join(", ") + ")" : "") + "\n"
     if (template.split(signature).length !== 2) throw Error("Missing Exact handler " + handler)
     const guard = t.preview_only ? "agentPreview" + (t.effect === "propose" ? " and !pending(kept)" : "")
-      : t.source === "orderBook" ? "agentReady and current(b) and b.connected"
+      : t.source === "orderBook" ? "agentReady and bookReady and b.connected"
       : t.source === "ontology" ? "agentReady and exploring and typesReady" : "agentReady"
     const consequence = t.effect === "read" ? "reads" : "writes closed"
     const result = t.effect === "propose"

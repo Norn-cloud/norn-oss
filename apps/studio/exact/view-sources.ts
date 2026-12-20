@@ -29,3 +29,47 @@ export function viewSource(raw: unknown, from: string): ViewSource {
 
   return unknown
 }
+
+export const purchasingViewIds = ["purchasing.balances","purchasing.outstanding"] as const
+
+function unpaidFilter(filter:unknown) {
+  if (!record(filter) || !Array.isArray(filter.slice) || filter.slice.length !== 1 ||
+      !record(filter.program) || !record(filter.program.body)) return false
+  const binding:unknown = filter.slice[0]
+  if (!record(binding) || binding.objectType !== "purchasing.Order" || !identifier(binding.name) ||
+      binding.key !== "triggerObject") return false
+  const body = filter.program.body
+  if (!Array.isArray(body.lets) || body.lets.length !== 3) return false
+  const ops = new Map<number,Record<string,unknown>>()
+  for (const step of body.lets) {
+    if (!record(step) || typeof step.id !== "number" || ops.has(step.id) || !record(step.op)) return false
+    ops.set(step.id,step.op)
+  }
+  function reads(id:unknown,field:string) {
+    const op = typeof id === "number" ? ops.get(id) : undefined
+    return op?.kind === "read" && record(op.path) && exactKeys(op.path,["alias","property"]) &&
+      op.path.alias === bindingName && op.path.property === field
+  }
+  const bindingName = binding.name
+  const predicate = typeof body.result === "number" ? ops.get(body.result) : undefined
+  return predicate?.kind === "bin" && predicate.fun === "lt" && reads(predicate.lhs,"received") &&
+    reads(predicate.rhs,"amount")
+}
+
+export function purchasingIssue(raw:unknown) {
+  if (!record(raw) || !purchasingViewIds.some(id=>id===raw.viewId) || raw.from !== "purchasing.Order" ||
+      raw.access !== "purchasing.review" || raw.groupBy !== undefined || !Array.isArray(raw.select) ||
+      (raw.joins !== undefined && (!Array.isArray(raw.joins) || raw.joins.length))) return "view"
+  const outstanding = raw.viewId === "purchasing.outstanding"
+  if (outstanding ? !unpaidFilter(raw.filter) : raw.filter !== undefined) return "filter"
+  const fields = outstanding ? {unpaid:""} : {total:"amount",received:"received",orders:""}
+  if (raw.select.length !== Object.keys(fields).length) return "columns"
+  for (const [name,property] of Object.entries(fields)) {
+    const columns = raw.select.filter((column:unknown)=>record(column) && column.name === name)
+    const column:unknown = columns[0]
+    const source = viewSource(column,raw.from)
+    if (columns.length !== 1 || !record(column) || !record(column.ty) || column.ty.kind !== "int" ||
+        source.kind !== (property ? "sum" : "count") || source.field !== property) return name
+  }
+  return ""
+}
