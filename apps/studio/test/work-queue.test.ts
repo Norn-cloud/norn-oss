@@ -6,6 +6,19 @@ import { studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
 import { bindCommand, validatePage, type WorkPage } from "../exact/work-pages.ts"
 
+test("browser tools require a signed workspace opt-in that changes the active scope", async () => {
+  const account = {user:{id:"u",name:"User",email:"member@example.test"},
+    organization:{id:"company",role:"member",name:"Company"},environmentId:"dev"}
+  const read = (browserTools:unknown) => studioIdentity(async () => Response.json({...account,studioFeatures:{browserTools}}))
+  const baseline = await read(undefined)
+  expect(baseline.browserTools).toBe(false)
+  for (const disabled of [false,null,1,"true"]) expect(await read(disabled)).toEqual(baseline)
+  const enabled = await read(true)
+  expect(enabled.browserTools).toBe(true)
+  expect(enabled.workspacePin).not.toBe(baseline.workspacePin)
+  expect(JSON.parse(enabled.workspacePin)).toMatchObject({user:"u",org:"company",browserTools:true})
+})
+
 test("losing a workspace restores account selection without accepting a different workspace", async () => {
   const account = { user:{id:"u",name:"User",email:"member@example.test"}, operations:true, organization:null,
     sessionPin:"current", studio:true }

@@ -210,16 +210,20 @@ const roles = ["Connected", "Referenced", "Origins", "Independent"]
 const tone = (i: number, colors: readonly Tone[]) => colors[i % colors.length]!
 const shortName = (id: string) => id.split(".").at(-1)!.replace(/([a-z])([A-Z])/g, "$1 $2")
 
-function layout(types: OntologyType[], bySource: boolean, start: number, colors: ObjectColors, palette: readonly Tone[]) {
+type PageLinks = Pick<OntologyType, "id" | "outgoing">
+
+function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, bySource: boolean,
+  start: number, colors: ObjectColors, palette: readonly Tone[]) {
   const members = new Map<string, OntologyType[]>()
-  for (const t of types) {
+  for (const {id} of types) {
+    const t = index.get(id)!
     const group = bySource ? t.sourceDomain || "No mapped source" : role(t)
     const bucket = members.get(group) ?? []
     bucket.push(t)
     members.set(group, bucket)
   }
   const groups = [...members].sort(([a],[b]) => bySource ? a.localeCompare(b) : roles.indexOf(a) - roles.indexOf(b))
-  const nodes = new Map<string, {x:number; y:number; label:string; id:string; tone:string}>()
+  const nodes = new Map<string, {x:number; y:number; label:string; id:string; icon:string; tone:string}>()
   let bottom = 0, top = 0
   const islands = groups.map(([label, items], i) => {
     const x = i % 2 * 454 + 12
@@ -233,7 +237,7 @@ function layout(types: OntologyType[], bySource: boolean, start: number, colors:
     for (const [j, item] of items.entries()) {
       const row = Math.floor(j / across)
       const cols = Math.min(across, items.length - row * across)
-      nodes.set(item.id, {id:item.id, label:item.label, tone:objectTone(item.id, colors),
+      nodes.set(item.id, {id:item.id, label:item.label, icon:typeIcon(item), tone:objectTone(item.id, colors),
         x:x + Math.round(426 * (j % across + 0.5) / cols),
         y:y + 34 + Math.round((h - 48) * (row + 0.5) / rows) + (rows === 1 && cols > 1 ? j % 2 ? 46 : -22 : 0)})
     }
@@ -284,18 +288,82 @@ function layout(types: OntologyType[], bySource: boolean, start: number, colors:
   return {id:String(start), start, height:bottom + 12, islands, nodes:[...nodes.values()], paths}
 }
 
-export function exploreOntology(types: OntologyType[], limits: Limits, colors: ObjectColors = {}, config: ExplorerConfig = explorerDefaults) {
+function mapPages(included: OntologyType[], limit: number) {
+  const types = included.slice().sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  if (types.length <= limit) return { pages: types.length ? [types] : [], connections: [] }
+  const byId = new Map(types.map(t => [t.id,t]))
+  const neighbors = new Map(types.map(t => [t.id,new Set<string>()]))
+  for (const t of types) for (const link of t.outgoing) {
+    if (!byId.has(link.targetType)) continue
+    neighbors.get(t.id)!.add(link.targetType)
+    neighbors.get(link.targetType)!.add(t.id)
+  }
+  const seen = new Set<string>()
+  const groups: OntologyType[][] = []
+  for (const root of types) {
+    if (seen.has(root.id)) continue
+    const group = [root]
+    seen.add(root.id)
+    for (const t of group) for (const id of [...neighbors.get(t.id)!].sort()) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      group.push(byId.get(id)!)
+    }
+    groups.push(group)
+  }
+  const order = groups.sort((a,b) => b.length - a.length).flat()
+  const pages: OntologyType[][] = []
+  for (let i=0; i<order.length; i+=limit) pages.push(order.slice(i,i+limit))
+  const connections: PageLinks[][] = []
+  if (limit === 1) return { pages, connections }
+  const owner = new Map(order.map((t,i) => [t.id, Math.floor(i / limit)]))
+  const batch = new Map<string, OntologyType["outgoing"]>()
+  function flush() {
+    if (batch.size) connections.push(Array.from(batch, ([id,outgoing]) => ({id,outgoing})))
+    batch.clear()
+  }
+  const pairs = new Map<string,{id:string; link:OntologyType["outgoing"][number]}[]>()
+  for (const t of order) for (const link of t.outgoing) {
+    if (owner.get(t.id) === owner.get(link.targetType)) continue
+    const key = JSON.stringify([t.id,link.targetType].sort())
+    const edges = pairs.get(key) ?? []
+    edges.push({id:t.id, link})
+    pairs.set(key,edges)
+  }
+  for (const edges of pairs.values()) {
+    const {id,link:{targetType}} = edges[0]!
+    if (batch.size + Number(!batch.has(id)) + Number(!batch.has(targetType)) > limit) flush()
+    if (!batch.has(id)) batch.set(id,[])
+    if (!batch.has(targetType)) batch.set(targetType,[])
+    for (const edge of edges) batch.get(edge.id)!.push(edge.link)
+  }
+  flush()
+  return { pages, connections }
+}
+
+function visibleTypes(types: OntologyType[]) {
+  const ids = new Set(types.map(t => t.id))
+  if (ids.size !== types.length) throw Error("Duplicate ontology type")
+  const visible = (edges: OntologyType["outgoing"]) => {
+    const shown = edges.filter(e => ids.has(e.targetType))
+    if (new Set(shown.map(e => e.id)).size !== shown.length) throw Error("Duplicate ontology relationship")
+    return shown
+  }
+  return types.map(t => ({...t,incoming:visible(t.incoming),outgoing:visible(t.outgoing)}))
+}
+
+export function exploreOntology(source: OntologyType[], limits: Limits, colors: ObjectColors = {}, config: ExplorerConfig = explorerDefaults) {
   requirePresentation({kind:"collection"}, "graph", limits)
   if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200 ||
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)
   const activeColors = explorerColors(config,colors)
+  const types = visibleTypes(source)
   const index = new Map(types.map(t => [t.id,{...t,icon:typeIcon(t)}]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
     const links = (edges: OntologyType["incoming"], incoming:boolean) => {
-      const shown = edges.filter(edge => index.has(edge.targetType))
-      return shown.map(edge => {
+      return edges.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
         return {...edge, label, name, icon:index.get(edge.targetType)!.icon, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
@@ -335,11 +403,10 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
   })
   const initial = (config.selection === "owned_or_managed" ? items.find(t => t.owner || t.manager) : undefined) ??
     (config.selection === "first" ? undefined : items.find(t => t.incoming.length && t.outgoing.length)) ?? items[0]
+  const { pages, connections } = mapPages(types, graphLimit)
   const grouped = (id: "Links" | "Source") => {
-    const windows = []
-    for (let i = 0; i < types.length; i += graphLimit)
-      windows.push(layout(types.slice(i, i + graphLimit), id === "Source", i, activeColors, config.palette))
-    return { id, windows }
+    const project = (page: PageLinks[], i: number) => layout(page, index, id === "Source", i * graphLimit, activeColors, config.palette)
+    return { id, windows: pages.map(project), connections: connections.map((page, i) => project(page, pages.length + i)) }
   }
   const mode = (label: ExplorerConfig["modes"][number]) => choice(label,"layers","violet",label,label === "Map" ? "Map" : "Types")
   return {modes:fixedOptions(limits,mode(config.modes[0]),mode(config.modes[1])),initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],

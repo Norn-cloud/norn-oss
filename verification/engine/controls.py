@@ -41,6 +41,7 @@ SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
 FIELDS_BRIDGE = "verification/engine/grid_to_fields.rs"
 CATALOGUE = "verification/engine/catalogue_bits.rs"
 OVERFLOW = "verification/engine/catalogue_overflow.rs"
+BOOKING = "verification/engine/booking_handoff.rs"
 SEARCH_FAULTS = {
     "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
     "search-quarantined-row": ("_ => Access::Denied,", "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"),
@@ -256,6 +257,18 @@ CONTROLS = [
      "let expired = now >= deadline;", "let expired = now > deadline;"),
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
+    ("admit-already-expired-reservation", "execution-refinement", RESOLUTION, "reserve_deadline_valid",
+     "now < deadline", "now <= deadline"),
+    ("accept-overheld-positive-leg", "execution-refinement", RESOLUTION, "leg_remaining_valid",
+     "remaining <= total", "true"),
+    ("accept-sign-flipped-negative-leg", "execution-refinement", RESOLUTION, "leg_remaining_valid",
+     "remaining <= 0_i128", "true"),
+    ("accept-zero-resolution-slice", "execution-refinement", RESOLUTION, "slice_remainder",
+     "selected > 0_i128", "selected >= 0_i128"),
+    ("accept-excess-resolution-slice", "execution-refinement", RESOLUTION, "slice_remainder",
+     "selected <= remaining", "true"),
+    ("drop-zero-leg-subtraction", "feature-completeness", RESOLUTION, "subtract_remaining",
+     "Some(remaining)", "None"),
     ("skip-required-compiled-labels", "information-flow", BITS, "covers_bits",
      "required & !covered == 0", "true"),
     ("substitute-grants-for-required-bits", "information-flow", BITS, "covers_bits",
@@ -694,6 +707,43 @@ LOCAL_COMPOSITIONS = {
          "the closure was computed for the leading bit paths of that catalogue"),
         ("prove ordered catalogue extraction, label construction and normalization",
          "bind the overflow traversal, integrity, local-only and severity checks")),
+    "booking": Bridge(
+        BOOKING, "commit", (RESOLUTION, BOOKING),
+        "production reservation decisions, deadline admission, and signed-leg remainder validation/subtraction (per-leg lemmas over signed i128 legs); for a single non-negative scalar hold satisfying booking_conserved, these compose into conserved holds, capacity preservation, open partial resolutions, at-most-one terminal close and deadline expiry across arbitrary traces and weakly fair schedules",
+        {"booking_open": ("exec", {
+            "open-expired-booking": ("if !reserve_deadline_valid(now, deadline)", "if false"),
+            "open-over-capacity-booking": ("if total <= 0_i128 || !leg_remaining_valid(total, capacity)", "if total <= 0_i128"),
+            "open-booking-with-zero-hold": ("held: total,", "held: 0_i128,"),
+            "open-booking-already-posted": ("status: ReservationStatus::Open,", "status: ReservationStatus::Posted,"),
+        }),
+         "booking_step": ("exec", {
+            "regress-booking-clock": ("if state.now < event.clock { event.clock } else { state.now }", "event.clock"),
+            "drop-post-accounting": ("match state.posted.checked_add(amount)", "match Some(state.posted)"),
+            "drop-void-accounting": ("match state.released.checked_add(amount)", "match Some(state.released)"),
+            "drop-expire-release": ("match state.released.checked_add(state.held)", "match Some(state.released)"),
+            "bypass-post-identity-check": (
+                "decide(state.status, Action::Post, now, state.deadline, posting_id_valid)",
+                "decide(state.status, Action::Post, now, state.deadline, true)",
+            ),
+            "close-partial-post-early": (
+                "state, now, posted, rem, state.released, finish(target, rem == 0_i128),",
+                "state, now, posted, rem, state.released, finish(target, true),",
+            ),
+            "keep-held-after-expiry": ("subtract_remaining(state.held, state.held)", "Some(state.held)"),
+        }),
+         "booking_run_trace": ("exec", {
+            "skip-booking-history": ("\n        current", "\n        initial"),
+        }),
+         "booking_history_conserves_initial_hold": ("proof", {}),
+         "booking_partial_resolutions_stay_open": ("proof", {}),
+         "booking_deadline_expiry_terminates_trace": ("proof", {}),
+         "booking_fair_expiry_terminates_schedule": ("proof", {})},
+        ("logical clocks supplied by the host are nondecreasing across committed steps",
+         "trace, partial-resolution and expiry theorems assume a single non-negative scalar hold satisfying booking_conserved (non-negative posted, held, released and total summing within bounded i128)",
+         "for liveness, the host clock eventually reaches the deadline and expiry scheduling is weakly fair"),
+        ("discharge booking_conserved from persisted reservation rows and prove multi-leg signed funding, gross/net balance updates and string parsing in prepare_quantity",
+         "prove concurrent balance fencing, SQLite persistence, crash recovery and idempotent replay",
+         "bind the production expiry scheduler and host clock delivery to the weak-fairness premise")),
 }
 COMPOSITIONS = BRIDGES | LOCAL_COMPOSITIONS
 

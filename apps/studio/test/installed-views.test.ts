@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
+import { purchasingViews } from "./purchasing-definitions.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
-import { installedPurchases, installedViews } from "../exact/installed-views.ts"
+import { installedWork, installedViews } from "../exact/installed-views.ts"
+import { reviewLookup } from "../exact/lookup.ts"
 import { viewPage } from "../exact/view-present.ts"
 
 const me = { user: { id: "reader" }, organization: { id: "a b", role: "member" }, environmentId: "dev" }
@@ -36,18 +38,51 @@ function session(...replies: unknown[]) {
     if (reply === undefined) throw Error("Unexpected request")
     return reply instanceof Response ? reply : Response.json(reply)
   }
-  return { paths, purchases: (user = identity) => installedPurchases(send, user),
+  const work = (expected = scopePin(), saved = false, details = true) => installedWork(send,expected,saved,details)
+  return { paths, work, purchases: async (expected = scopePin()) => (await work(expected)).snapshot,
     read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user),
     page: (id = "", pin = "", scope = scopePin()) => viewPage(send, id, pin, scope) }
 }
 
 function purchasingCatalog(from = "purchasing.Order", kind = "int") {
-  const source = (viewId: string, fields: string[]) => ({ ...view, viewId, from, select: fields.map(name => ({name, ty:{kind}})) })
-  return catalog([source("purchasing.balances", ["total","received","orders"]), source("purchasing.outstanding", ["unpaid"])],
-    undefined, {name:from})
+  return catalog(purchasingViews(from,kind),undefined,{name:from})
 }
 
+test("Work chooses available session pages after matching the full scope and installed catalog", async () => {
+  const unavailable = () => new Response(null,{status:403})
+  const saved = {id:"team",title:"Team",kind:"dashboard",lifecycle:"active"}
+  const probe = (list:unknown) => session(me,catalog(),list,me).work(scopePin(),true)
+  const hidden = {catalog:false,saved:false,snapshot:undefined}
+  expect(await session(me,unavailable(),me).work()).toEqual(hidden)
+  expect(await session(me,new Response(null,{status:404}),me).work()).toEqual(hidden)
+  expect(await probe({items:[saved]})).toEqual({...hidden,catalog:true,saved:true})
+  for (const list of [unavailable(),{items:[]},{items:[{...saved,lifecycle:"draft"}]},{items:[saved,saved]}])
+    expect(await probe(list)).toEqual({...hidden,catalog:true})
+  const other = session(me)
+  await expect(other.work(scopePin({...me,environmentId:"prod"}))).rejects.toThrow("Workspace changed")
+  expect(other.paths).toEqual(["/api/me"])
+  await expect(session().work("")).rejects.toThrow("Missing workspace")
+})
+
+test("purchasing page admission checks the selected aggregates and grouping", async () => {
+  for (const change of [{groupBy:["customer"]},{joins:[{}]},{access:"purchasing.other"},{filter:{}},{filter:null},
+    {select:purchasingViews()[0]!.select.map(column=>column.name !== "total" ? column :
+      {...column,value:{kind:"aggregate",fun:"sum",path:{property:"received"}}})}]) {
+    const [balances,open] = purchasingViews()
+    const denied = session(me,catalog([{...balances,...change},open],undefined,{name:"purchasing.Order"}),me)
+    expect(await denied.purchases()).toBeUndefined()
+    expect(denied.paths).toEqual(["/api/me",defs,"/api/me"])
+  }
+})
+
 test("unrelated and incomplete catalogs never request orders or their totals", async () => {
+  const [totals,outstanding] = purchasingViews()
+  for (const filter of [null,{}, {ruleId:"purchasing.outstanding.filter"},
+    {...outstanding!.filter, slice:[{objectType:"purchasing.Order",name:"fake",key:"triggerObject"}]}]) {
+    const hidden = session(me,catalog([totals,{...outstanding,filter}],undefined,{name:"purchasing.Order"}),me)
+    expect(await hidden.purchases()).toBeUndefined()
+    expect(hidden.paths).toEqual(["/api/me",defs,"/api/me"])
+  }
   const incomplete = purchasingCatalog()
   incomplete.artifacts[0]!.payload.extensions["norn.v2/1.0.0"].views.pop()
   for (const definitions of [catalog(),catalog([]),incomplete,purchasingCatalog("shop.Order"),purchasingCatalog(undefined,"text")]) {
@@ -56,7 +91,7 @@ test("unrelated and incomplete catalogs never request orders or their totals", a
     expect(data.paths).toEqual(["/api/me",defs,"/api/me"])
   }
   const other = session(me)
-  await expect(other.purchases("other")).rejects.toThrow("Session changed")
+  await expect(other.purchases("other")).rejects.toThrow("Workspace changed")
   expect(other.paths).toEqual(["/api/me"])
   await expect(session(me,catalog(),{...me,environmentId:"prod"}).purchases()).rejects.toThrow("Workspace changed")
 })
@@ -64,18 +99,73 @@ test("unrelated and incomplete catalogs never request orders or their totals", a
 test("purchasing needs a consistent admitted catalog, permitted rows and a current membership", async () => {
   const definitions = purchasingCatalog()
   const orders = {objectType:"purchasing.Order",records:[],total:{count:0,approximate:false},next:null,quarantineCount:0}
-  const balances = {viewId:"purchasing.balances",snapshotVersion:1,rows:[{orders:0,total:0,received:0}]}
-  const open = {viewId:"purchasing.outstanding",snapshotVersion:1,rows:[{unpaid:0}]}
-  const data = session(me,definitions,orders,balances,open,definitions,me)
+  const balances = {viewId:"purchasing.balances",snapshotVersion:1,limit:1,rows:[{orders:0,total:0,received:0}]}
+  const open = {viewId:"purchasing.outstanding",snapshotVersion:1,limit:1,rows:[{unpaid:0}]}
+  const data = session(me,definitions,balances,open,orders,definitions,me)
   expect(await data.purchases()).toEqual({rows:[],total:0,received:0,unpaid:0})
-  expect(data.paths).toEqual(["/api/me",defs,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),
-    "/api/host/v1/views/purchasing.balances"+query,"/api/host/v1/views/purchasing.outstanding"+query,defs,"/api/me"])
+  const scoped = "?limit=1&"+query.slice(1)
+  const summary = ["/api/me",defs,"/api/host/v1/views/purchasing.balances"+scoped,"/api/host/v1/views/purchasing.outstanding"+scoped]
+  expect(data.paths).toEqual([...summary,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),defs,"/api/me"])
+  const directory = session(me,definitions,balances,open,definitions,me)
+  expect(await directory.work(scopePin(),false,false)).toEqual({catalog:true,saved:false,purchases:true,snapshot:undefined})
+  expect(directory.paths).toEqual([...summary,defs,"/api/me"])
   for (const changed of [catalog(),{...definitions,receiptSha256:"b".repeat(64)}])
-    await expect(session(me,definitions,orders,balances,open,changed).purchases()).rejects.toThrow("View definitions changed")
-  await expect(session(me,definitions,orders,balances,open,definitions,{...me,environmentId:"prod"}).purchases()).rejects.toThrow("Workspace changed")
-  const denied = new Response(null,{status:403})
-  expect(await session(me,definitions,denied,balances,open,definitions,me).purchases()).toBeUndefined()
-  await expect(session(me,definitions,orders,balances,new Response(null,{status:503})).purchases()).rejects.toThrow()
+    await expect(session(me,definitions,balances,open,orders,changed).purchases()).rejects.toThrow("View definitions changed")
+  const foreign = {...me,environmentId:"prod"}
+  await expect(session(me,definitions,balances,open,orders,definitions,foreign).purchases()).rejects.toThrow("Workspace changed")
+  for (const status of [403,409,413,422]) {
+    const hidden = session(me,definitions,new Response(null,{status}),open,definitions,me)
+    expect(await hidden.work()).toEqual({catalog:true,saved:false,snapshot:undefined})
+    expect(hidden.paths).toEqual([...summary,defs,"/api/me"])
+  }
+  const over = {...balances,rows:[{orders:201,total:201,received:201}]}
+  const hidden = session(me,definitions,over,open,definitions,me)
+  expect(await hidden.work()).toEqual({catalog:true,saved:false,snapshot:undefined})
+  expect(hidden.paths).toEqual([...summary,defs,"/api/me"])
+  await expect(session(me,definitions,over,open,definitions,foreign).work()).rejects.toThrow("Workspace changed")
+  for (const incomplete of [{...orders,next:"cursor"},new Response(null,{status:403})])
+    expect(await session(me,definitions,balances,open,incomplete,definitions,me).purchases()).toBeUndefined()
+  expect(await session(me,definitions,balances,{...open,snapshotVersion:2},definitions,me).work())
+    .toEqual({catalog:true,saved:false,snapshot:undefined})
+  await expect(session(me,definitions,balances,new Response(null,{status:503})).purchases()).rejects.toThrow()
+})
+
+test("protected or invalid purchasing data leaves unrelated views available only after fresh authorization",async()=>{
+  const base = purchasingCatalog()
+  const definitions = {...base,artifacts:[...base.artifacts,...catalog().artifacts]}
+  const balances = {viewId:"purchasing.balances",snapshotVersion:1,limit:1,rows:[{orders:1,total:10,received:0}]}
+  const open = {viewId:"purchasing.outstanding",snapshotVersion:1,limit:1,rows:[{unpaid:1}]}
+  const order = {scope:"a b/dev",objectType:"purchasing.Order",id:"ORD-1",version:1,withheld:false,withheldProperties:[]}
+  const records = (fields:object) => ({objectType:order.objectType,records:[{...order,...fields}],total:{count:1,approximate:false},next:null,quarantineCount:0})
+  const read = (fields:object, end:object = definitions, current:object = me) =>
+    session(me,definitions,balances,open,records(fields),end,current).work()
+  for (const hidden of [{withheld:true,version:null,values:null},{withheldProperties:["amount"]},{masked:{amount:{mode:"refuse"}}},{suppressed:true}])
+    expect(await read(hidden)).toEqual({catalog:true,saved:false,snapshot:undefined})
+  await expect(read({withheld:true},catalog())).rejects.toThrow("View definitions changed")
+  await expect(read({withheld:true},definitions,{...me,environmentId:"prod"})).rejects.toThrow("Workspace changed")
+  await expect(read({withheld:true,scope:"elsewhere/dev"})).rejects.toThrow("Invalid order")
+  for (const invalid of [{},{masked:[]},{values:{}},{values:{amount:1.5}}])
+    expect(await read(invalid)).toEqual({catalog:true,saved:false,snapshot:undefined})
+  const mixed = {...records({}),records:[{...order,withheld:true},{...order,scope:"elsewhere/dev"}],total:{count:2,approximate:false}}
+  await expect(session(me,definitions,balances,open,mixed).work()).rejects.toThrow("Invalid order")
+  expect(await session(me,definitions,new Response("{"),open,definitions,me).work())
+    .toEqual({catalog:true,saved:false,snapshot:undefined})
+  await expect(session(me,definitions,new Response("{"),open,definitions,{...me,user:{id:"other"}}).work())
+    .rejects.toThrow("Workspace changed")
+})
+
+test("the session directory searches only admitted view metadata and pages without opening a record", async () => {
+  const views = Array.from({length:53},(_,i)=>({...view,viewId:"orders.totals_"+i}))
+  const source = session(me,catalog(views),me)
+  const [index] = await source.page("","")
+  const choices = index!.choices
+  expect(choices).toHaveLength(53)
+  const empty = reviewLookup(choices,"")
+  expect(empty.hits.at(-1)?.pageStart).toBe(48)
+  expect(reviewLookup(choices,"totals ٤٧").hits.map(hit=>hit.id)).toEqual(["orders.totals_47"])
+  expect(reviewLookup(choices,"memo").hits).toEqual([])
+  expect(source.paths).toEqual(["/api/me",defs,"/api/me"])
+  await expect(session(me,catalog(views),{...me,environmentId:"test"}).page("","")).rejects.toThrow("Workspace changed")
 })
 
 async function discover() {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { requireShellRead, shellReads, workspaceScope } from "../exact/dashboard.ts"
+import { connectors, manage, requirements } from "../exact/connectors.ts"
 import { installedStudio } from "../exact/studio-access.ts"
 import { shellDefinition } from "../scripts/shell-admission.ts"
 
@@ -201,6 +202,58 @@ test("requireShellRead guards saved and automationCatalog reads", () => {
   expect(() => requireShellRead({ saved: false, flows: false }, "objects")).not.toThrow()
   for (const op of ["startAutomationRun","readAutomationRun"])
     expect(() => requireShellRead({saved:true,flows:false},op)).toThrow("Shell read unavailable")
+})
+
+test("connector pages, direct reads and changes require the same configured gateway",async () => {
+  const {spaces} = shellDefinition()
+  const good = "https://tools.example.test"
+  const staged = (status:unknown,changed = false) => {
+    const calls:string[] = []
+    let reads = 0
+    const send = async (path:string, init:RequestInit) => {
+      if (path === "/api/me")
+        return Response.json(changed && reads++ ? {...actor,environmentId:"another"} : actor)
+      expect(new Headers(init.headers).get("x-norn-expected-org")).toBe("org")
+      expect(new Headers(init.headers).get("x-norn-expected-env")).toBe("one")
+      if (path.startsWith("/api/host/v1/definitions?")) return Response.json(catalog)
+      if (path === "/api/connectors/status") return Response.json(status)
+      calls.push(init.method+" "+path)
+      if (path === "/api/connectors/inventory") return Response.json({apps:[],links:[],accounts:[]})
+      if (path === "/api/connectors/apps/calendar/accounts") return Response.json({
+        requirements:[{requirement:"access",account:"abc",state:"connected"}],
+      })
+      if (init.method === "DELETE") return Response.json({disconnected:"abc",deleted:true})
+      return Response.json({url:good+"/consent"})
+    }
+    return {calls,send}
+  }
+  for (const gateway of [undefined, false, "http://tools.example.test", "https://", "https:///bad", good+"?q=1",
+    "https://not the host", "https://user@tools.example.test", good+"#credentials"]) {
+    const {calls,send} = staged({gateway,linked:true})
+    const menu = await installedStudio(send,pin,"Connectors",spaces)
+    expect(menu.pages.some(p => p.id === "Connectors")).toBe(false)
+    expect((await connectors(send,pin)).enabled).toBe(false)
+    await expect(requirements(send,pin,"calendar")).rejects.toThrow("unavailable")
+    await expect(manage(send,pin,"link","","","")).rejects.toThrow("No gateway")
+    expect(calls).toEqual([])
+  }
+  for (const status of [{linked:false},{linked:true,refreshRequired:true},{linked:"true"}]) {
+    const {calls,send} = staged({gateway:good,...status})
+    await expect(requirements(send,pin,"calendar")).rejects.toThrow("unavailable")
+    await expect(manage(send,pin,"disconnect","calendar","access","abc")).rejects.toThrow("unavailable")
+    expect(calls).toEqual([])
+    expect((await manage(send,pin,"link","","","")).url).toBe(good+"/consent")
+  }
+  const configured = {gateway:good,linked:true,refreshRequired:false}
+  const stable = staged(configured)
+  expect((await connectors(stable.send,pin)).linked).toBe(true)
+  expect((await requirements(stable.send,pin,"calendar"))[0]?.ready).toBe(true)
+  expect((await manage(stable.send,pin,"disconnect","calendar","access","abc")).removed).toBe(true)
+  await expect(manage(stable.send,pin,"disconnect","calendar","access","other")).rejects.toThrow("Account changed")
+  expect(stable.calls.filter(c => c.startsWith("DELETE"))).toEqual(["DELETE /api/connectors/apps/calendar/accounts/access/abc"])
+  const stale = staged(configured,true)
+  await expect(manage(stale.send,pin,"disconnect","calendar","access","abc")).rejects.toThrow("Workspace changed")
+  expect(stale.calls).toEqual(["GET /api/connectors/apps/calendar/accounts"])
 })
 
 test("installedStudio skips unsupported flow reads by default while preserving catalog modules", async () => {
