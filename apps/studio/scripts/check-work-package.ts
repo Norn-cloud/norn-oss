@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { nativeCli } from "./native-cli.ts"
+import { copyCatalog } from "./hosted-project.ts"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { assertPackageFile, checkFiles, fileHash } from "./operations-files.ts"
@@ -44,8 +46,8 @@ try {
   assert.throws(()=>hostedDirectory({users:[{...person,workspaceRoles:{company:["cashier"]}}],workspaces:[company]}))
   assert.throws(()=>hostedDirectory({users:[person],workspaces:[{...company,apps:["cash-count"]}]}))
   assert.throws(()=>hostedDirectory({users:[person],workspaces:[{...company,studio:{...studio,authors:["unknown"]}}]}))
-  cpSync(join(app,"norn.json"),join(scratch,"norn.json"))
-  cpSync(join(app,"packs"),join(scratch,"packs"),{recursive:true})
+  copyCatalog(app,scratch,nativeCli())
+  assert.deepEqual(packIds(dir).toSorted(),["app-cash-count","app-leave","app-receivables"])
   write("definitions/studio-ui/norn.json","{}")
   write("bin/norn","native")
   chmodSync(join(scratch,"bin/norn"),0o755)
@@ -142,6 +144,10 @@ try {
     await assert.rejects(checkFiles(scratch),/Unexpected/)
     rmSync(path)
   }
+  const extra=write("packs/report-reconciliation/README.md","")
+  await manifest()
+  await assert.rejects(checkFiles(scratch),/Unexpected package path/)
+  rmSync(dirname(extra),{recursive:true})
   await manifest()
   await checkFiles(scratch)
   rmSync(join(scratch,"web"),{recursive:true,force:true})
