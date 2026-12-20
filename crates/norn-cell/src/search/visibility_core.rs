@@ -103,16 +103,16 @@ verus! {
         }
     }
 
-    spec fn visible_fields(fields: Seq<Field>) -> Seq<(bool, int)>
-        decreases fields.len(),
-    {
-        if fields.len() == 0 {
-            Seq::empty()
-        } else if fields[0].0 {
-            visible_fields(fields.drop_first())
-        } else {
-            seq![(fields[0].1, fields[0].2)] + visible_fields(fields.drop_first())
-        }
+    spec fn field_visible() -> spec_fn(Field) -> bool {
+        |field: Field| !field.0
+    }
+
+    spec fn visible_field_value() -> spec_fn(Field) -> (bool, int) {
+        |field: Field| (field.1, field.2)
+    }
+
+    spec fn visible_fields(fields: Seq<Field>) -> Seq<(bool, int)> {
+        fields.filter(field_visible()).map_values(visible_field_value())
     }
 
     spec fn project_visible(fields: Seq<(bool, int)>) -> Option<Seq<int>>
@@ -153,21 +153,28 @@ verus! {
         decreases fields.len(),
     {
         reveal(field_result);
-        reveal(visible_fields);
         reveal(project_visible);
         reveal(field_decision);
-        if fields.len() > 0 {
+        if fields.len() == 0 {
+            fields.lemma_filter_len(field_visible());
+            assert(visible_fields(fields).len() == 0);
+        } else {
             let tail = fields.drop_first();
             field_result_matches_visible_projection(tail);
+            assert(fields =~= seq![fields[0]] + tail);
+            Seq::lemma_filter_prepend(tail, fields[0], field_visible());
             if fields[0].0 {
                 assert(field_decision(fields[0].0, fields[0].1) == FieldDecision::Exclude);
+                assert(fields.filter(field_visible()) =~= tail.filter(field_visible()));
                 assert(visible_fields(fields) == visible_fields(tail));
                 assert(field_result(fields) == field_result(tail));
                 assert(project_visible(visible_fields(fields)) == project_visible(visible_fields(tail)));
             } else if fields[0].1 {
                 assert(field_decision(fields[0].0, fields[0].1) == FieldDecision::Accept);
+                let filtered_tail = tail.filter(field_visible());
                 let visible_tail = visible_fields(tail);
                 let visible = seq![(fields[0].1, fields[0].2)] + visible_tail;
+                assert(fields.filter(field_visible()) == seq![fields[0]] + filtered_tail);
                 assert(visible_fields(fields) =~= visible);
                 assert(visible.len() == visible_tail.len() + 1);
                 assert(visible[0] == (true, fields[0].2));
@@ -183,9 +190,14 @@ verus! {
                 assert(field_result(tail) == project_visible(visible_tail));
             } else {
                 assert(field_decision(fields[0].0, fields[0].1) == FieldDecision::RejectDocument);
-                assert(visible_fields(fields) == seq![(fields[0].1, fields[0].2)] + visible_fields(tail));
+                let filtered_tail = tail.filter(field_visible());
+                let visible = seq![(fields[0].1, fields[0].2)] + visible_fields(tail);
+                assert(fields.filter(field_visible()) == seq![fields[0]] + filtered_tail);
+                assert(visible_fields(fields) =~= visible);
+                assert(visible.len() > 0);
+                assert(!visible[0].0);
                 assert(field_result(fields) == None);
-                assert(project_visible(visible_fields(fields)) == None);
+                assert(project_visible(visible) == None);
             }
         }
     }
@@ -196,19 +208,13 @@ verus! {
     )
         requires row.0,
         ensures visible_fields(before + seq![row] + after) == visible_fields(before + after),
-        decreases before.len(),
     {
-        let with_row = before + seq![row] + after;
-        let without_row = before + after;
-        if before.len() == 0 {
-            assert(with_row[0] == row);
-            assert(with_row.drop_first() =~= without_row);
-        } else {
-            restricted_insert_preserves_visible_fields(before.drop_first(), row, after);
-            assert(with_row[0] == without_row[0]);
-            assert(with_row.drop_first() =~= before.drop_first() + seq![row] + after);
-            assert(without_row.drop_first() =~= before.drop_first() + after);
-        }
+        assert(before + seq![row] + after =~= before + (seq![row] + after));
+        Seq::filter_distributes_over_add(before, seq![row] + after, field_visible());
+        Seq::lemma_filter_prepend(after, row, field_visible());
+        Seq::filter_distributes_over_add(before, after, field_visible());
+        assert((before + seq![row] + after).filter(field_visible())
+            =~= (before + after).filter(field_visible()));
     }
 
     #[verifier::verify]
@@ -250,16 +256,16 @@ verus! {
         permitted(row.0, row.1, row.2)
     }
 
-    spec fn selected(rows: Seq<Candidate>) -> Seq<int>
-        decreases rows.len(),
-    {
-        if rows.len() == 0 {
-            Seq::empty()
-        } else if contributes(rows[0]) {
-            seq![rows[0].3] + selected(rows.drop_first())
-        } else {
-            selected(rows.drop_first())
-        }
+    spec fn row_contributes() -> spec_fn(Candidate) -> bool {
+        |row: Candidate| contributes(row)
+    }
+
+    spec fn candidate_id() -> spec_fn(Candidate) -> int {
+        |row: Candidate| row.3
+    }
+
+    spec fn selected(rows: Seq<Candidate>) -> Seq<int> {
+        rows.filter(row_contributes()).map_values(candidate_id())
     }
 
     #[verifier::verify]
@@ -268,20 +274,14 @@ verus! {
     )
         requires row.0 == Access::Denied || !row.1 || (row.0 == Access::Limited && !row.2),
         ensures selected(before + seq![row] + after) == selected(before + after),
-        decreases before.len(),
     {
-        let with_row = before + seq![row] + after;
-        let without_row = before + after;
-        if before.len() == 0 {
-            assert(with_row[0] == row);
-            assert(!contributes(row));
-            assert(with_row.drop_first() =~= without_row);
-        } else {
-            hidden_document_is_inert_at_every_position(before.drop_first(), row, after);
-            assert(with_row[0] == without_row[0]);
-            assert(with_row.drop_first() =~= before.drop_first() + seq![row] + after);
-            assert(without_row.drop_first() =~= before.drop_first() + after);
-        }
+        assert(!contributes(row));
+        assert(before + seq![row] + after =~= before + (seq![row] + after));
+        Seq::filter_distributes_over_add(before, seq![row] + after, row_contributes());
+        Seq::lemma_filter_prepend(after, row, row_contributes());
+        Seq::filter_distributes_over_add(before, after, row_contributes());
+        assert((before + seq![row] + after).filter(row_contributes())
+            =~= (before + after).filter(row_contributes()));
     }
 
     pub(crate) closed spec fn exact_binding(

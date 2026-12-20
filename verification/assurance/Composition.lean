@@ -24,10 +24,8 @@ theorem admission_soundness (r : AdmissionSoundnessRules m) : m.AdmissionSoundne
 theorem refinement_preserves_final_state
     {S T I O : Type} {a : Machine S I O} {b : Machine T I O} {rel : S → T → Prop}
     (simulation : Refines a b rel) (inputs : List I) {x : S} {y : T} (related : rel x y) :
-    rel (Engine.afterInputs a x inputs) (Engine.afterInputs b y inputs) := by
-  induction inputs generalizing x y with
-  | nil => exact related
-  | cons i rest ih => exact ih (simulation x y related i).2
+    rel (Engine.afterInputs a x inputs) (Engine.afterInputs b y inputs) :=
+  (refinement_preserves_run simulation inputs related).2
 
 theorem execution_refinement (r : ExecutionRefinementRules m) : m.ExecutionRefinement := by
   intro p admitted x live
@@ -46,15 +44,57 @@ theorem execution_refinement (r : ExecutionRefinementRules m) : m.ExecutionRefin
       obtain ⟨a, related⟩ := reachableLink
       exact ⟨a, related, fun initial => (start initial).elim⟩
   obtain ⟨a, related, initial⟩ := linked
-  exact ⟨a, related, initial, fun inputs =>
-    ⟨refinement_preserves_history sim inputs related,
-     refinement_preserves_final_state sim inputs related⟩⟩
+  exact ⟨a, related, initial, fun inputs => refinement_preserves_run sim inputs related⟩
 
 theorem reachable_after_inputs {p : m.Program} {x : m.State} (live : m.reachable p x)
     (inputs : List m.Input) : m.reachable p (Engine.afterInputs (m.execute p) x inputs) := by
   induction inputs generalizing x with
   | nil => exact live
   | cons i rest ih => exact ih (reachable_next live i)
+
+def observePair (m : Engine) (p : m.Program) (o : m.Observer) (first : Bool) :
+    Machine (m.State × m.State) (m.Input × m.Input) m.Visible :=
+  fun states inputs =>
+    let left := m.execute p states.1 inputs.1
+    let right := m.execute p states.2 inputs.2
+    ((left.1, right.1), m.observe o (if first then left.2 else right.2))
+
+def samePublicStep (m : Engine) (p : m.Program) (o : m.Observer)
+    (states : m.State × m.State) (inputs : m.Input × m.Input) : Prop :=
+  m.publicInput p o inputs.1 = m.publicInput p o inputs.2 ∧
+  m.releases p o states.1 inputs.1 = m.releases p o states.2 inputs.2
+
+theorem aligned_histories {p : m.Program} {o : m.Observer} {x y : m.State}
+    {pairs : List (m.Input × m.Input)} (aligned : m.aligned p o x y pairs) :
+    enabledRun (observePair m p o true) (samePublicStep m p o) (x, y) pairs ∧
+    history (observePair m p o true) (x, y) pairs =
+      (history (m.execute p) x (pairs.map Prod.fst)).map (m.observe o) ∧
+    history (observePair m p o false) (x, y) pairs =
+      (history (m.execute p) y (pairs.map Prod.snd)).map (m.observe o) := by
+  induction pairs generalizing x y with
+  | nil => exact ⟨trivial, rfl, rfl⟩
+  | cons pair rest ih =>
+    obtain ⟨i, j⟩ := pair
+    obtain ⟨publicInputs, releases, tail⟩ := aligned
+    obtain ⟨run, left, right⟩ := ih (x := (m.execute p x i).1) (y := (m.execute p y j).1) tail
+    exact ⟨⟨⟨publicInputs, releases⟩, run⟩,
+      congrArg (List.cons (m.observe o (m.execute p x i).2)) left,
+      congrArg (List.cons (m.observe o (m.execute p y j).2)) right⟩
+
+def sameReachablePair (m : Engine) (p : m.Program) (o : m.Observer)
+    (a b : m.State × m.State) : Prop :=
+  b = a ∧ m.reachable p a.1 ∧ m.reachable p a.2 ∧ m.publicState p o a.1 = m.publicState p o a.2
+
+theorem observation_simulation (r : ObserverNoninterferenceRules m)
+    (p : m.Program) (admitted : m.admitted p) (o : m.Observer) :
+    Cslib.LTS.IsSimulation (labelled (observePair m p o true) (samePublicStep m p o))
+      (labelled (observePair m p o false) (fun _ _ => True)) (sameReachablePair m p o) := by
+  apply simulation_iff_steps.mpr
+  rintro ⟨x, y⟩ b related ⟨i, j⟩ permitted
+  obtain ⟨rfl, left, right, low⟩ := related
+  obtain ⟨publicInputs, releases⟩ := permitted
+  obtain ⟨output, next⟩ := r.unwind p admitted o x y left right low i j publicInputs releases
+  exact ⟨output, rfl, reachable_next left i, reachable_next right j, next⟩
 
 theorem observer_noninterference (r : ObserverNoninterferenceRules m) : m.ObserverNoninterference := by
   refine ⟨r.protectedCase, ?_, r.authorize, ?_⟩
@@ -63,30 +103,23 @@ theorem observer_noninterference (r : ObserverNoninterferenceRules m) : m.Observ
       r.contrast p admitted o protectedCase
     exact ⟨_, _, i, j, reachable_after_inputs (m := m) (p := p) (.start initialX) left,
       reachable_after_inputs (m := m) (p := p) (.start initialY) right, contrast⟩
-  intro p admitted o x y left right low pairs
-  induction pairs generalizing x y with
-  | nil => intro _; rfl
-  | cons pair rest ih =>
-    obtain ⟨i, j⟩ := pair
-    rintro ⟨publicInputs, releases, tail⟩
-    obtain ⟨output, next⟩ := r.unwind p admitted o x y left right low i j publicInputs releases
-    have remaining := ih _ _ (reachable_next left i) (reachable_next right j) next tail
-    simp only [List.map, history, output, remaining]
+  intro p admitted o x y left right low pairs aligned
+  obtain ⟨run, lhs, rhs⟩ := aligned_histories aligned
+  have related : sameReachablePair m p o (x, y) (x, y) := ⟨rfl, left, right, low⟩
+  have outputs := (matched_run (observation_simulation r p admitted o) related run).1
+  exact lhs.symm.trans (outputs.trans rhs)
 
 theorem feature_completeness (r : FeatureCompletenessRules m) : m.FeatureCompleteness := by
   refine ⟨r.exampleFeature, ?_⟩
   intro p admitted f promised
   refine ⟨r.seed p admitted f promised, ?_⟩
-  let goal := fun n => ∀ x, r.distance p f x = n → m.reachable p x →
-    m.eligible p f x → m.Succeeds p f x
-  suffices all : ∀ n, goal n from fun x => all (r.distance p f x) x rfl
-  intro n
-  refine Nat.lt_wfRel.wf.induction (C := goal) n ?_
-  intro k smaller x atDistance live eligible
+  intro start
+  refine (measure (r.distance p f)).wf.induction
+    (C := fun x => m.reachable p x → m.eligible p f x → m.Succeeds p f x) start ?_
+  intro x smaller live eligible
   obtain ⟨i, client, done | advance⟩ := r.advance p admitted f promised x live eligible
   · exact .finish client done.1 done.2
-  · have less : r.distance p f (m.execute p x i).1 < k := atDistance ▸ advance.2
-    exact .more client (smaller _ less _ rfl (reachable_next live i) advance.1)
+  · exact .more client (smaller (m.execute p x i).1 advance.2 (reachable_next live i) advance.1)
 
 theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Nat → Nat)
     (fair : WeakFair enabled fired)
@@ -94,11 +127,10 @@ theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Na
     (step : ∀ n, accepted n → ¬ finished n → finished (n + 1) ∨
       (accepted (n + 1) ∧ work (n + 1) ≤ work n ∧ (fired n → work (n + 1) < work n))) :
     ∀ start, accepted start → ∃ last, start ≤ last ∧ finished last := by
-  let goal := fun k => ∀ n, work n = k → accepted n → ∃ t, n ≤ t ∧ finished t
-  suffices all : ∀ k, goal k from fun n => all (work n) n rfl
-  intro k
-  refine Nat.lt_wfRel.wf.induction (C := goal) k ?_
-  intro rank smaller n atRank pending
+  intro start
+  refine (measure work).wf.induction
+    (C := fun n => accepted n → ∃ last, n ≤ last ∧ finished last) start ?_
+  intro n smaller pending
   apply Classical.byContradiction
   intro never
   have unfinished : ∀ t, n ≤ t → ¬ finished t :=
@@ -114,8 +146,8 @@ theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Na
     ready t (remains t later).1 (unfinished t later))
   have before := remains t lower
   have next := (step t before.1 (unfinished t lower)).resolve_left (unfinished _ (Nat.le.step lower))
-  have less : work (t + 1) < rank := atRank ▸ Nat.lt_of_lt_of_le (next.2.2 fires) before.2
-  obtain ⟨last, after, done⟩ := smaller _ less _ rfl next.1
+  have less : work (t + 1) < work n := Nat.lt_of_lt_of_le (next.2.2 fires) before.2
+  obtain ⟨last, after, done⟩ := smaller (t + 1) less next.1
   exact never ⟨last, Nat.le_trans (Nat.le.step lower) after, done⟩
 
 theorem accepted_progress (r : AcceptedProgressRules m) : m.AcceptedProgress := by

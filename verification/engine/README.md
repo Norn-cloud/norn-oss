@@ -8,14 +8,14 @@ The inventory comes from [feature contracts](contracts.toml) reviewed against th
 
 ## Running the checks
 
-Use the gate built from the same checkout.
+Use the gate built from the same checkout. Only the Lean step requires a [prepared proof library directory](../assurance/README.md).
 
 ```sh
 norn-gate check --only engine-assurance --base main --no-cargo --no-proofs
 norn-gate assurance --base main --json
 norn-gate assurance --entry 'POST /v2/search/query' --profile hosted --observer revoked
 norn-gate assurance --base main --verus --spock --cold --json
-verification/assurance/check.sh
+verification/assurance/check.sh "$proof_dir"
 norn-gate assurance --base main --verus --spock --cold --require-complete
 ```
 
@@ -72,6 +72,8 @@ The source evidence includes the [foundation selector](../../crates/norn-api/fou
 ## Durable reads
 
 Format 9 records a snapshot for each new fact version, including an explicit zero-slot snapshot. Upgrading a compatible format 8 cell records its current commit sequence in the same schema transaction. Only facts at or below that cutoff with a matching fact version and no marking slots can use the legacy sparse representation. Historical export records retain their original format and hash. Writers emit format 9 after upgrade. Keep a format 8 backup before upgrading a store that may need an older reader.
+
+The [model proofs](../assurance/README.md) bring in CSLib and Mathlib only during proof checking. The combined report checks the toolchain, source lock, named proof dependencies and negative controls. Reading that evidence requires no proof runtime. The [grid](grid_to_fields.rs), [search](marking_to_search.rs) and [visibility](../../crates/norn-cell/src/search/visibility_core.rs) proofs use Verus standard sequence lemmas about filtering, concatenation and mapping. Norn still defines the predicates that admit a row or a field.
 
 The [provider registry](providers.py) names the producers and consumers of each assumption in the grid and search compositions. The report lists them under `open_providers`. The Rust syntax index distinguishes methods by owner and excludes test declarations, strings and functions nested inside another body. A producer must resolve exactly once. Substituting another consumer or another successful query in the same proof also fails. Macro expansion and target-specific compilation remain outside the index. These are structural checks. A solver proof that classifies every supplied row correctly still cannot establish that the database returned the right rows or that the caller supplied the right grants.
 

@@ -18,6 +18,7 @@ import inputs
 import modules
 import treasury
 import snapshot
+import upstream
 import version_scan
 import providers
 
@@ -335,6 +336,11 @@ def check_lean(lean, policy):
     require(lean["required_laws"].keys() == policy["laws"].keys()
             and lean["policy_sha256"] == digest(POLICY), "different goals")
     require(lean["input_sha256"] == snapshot.capture(ROOT), "stale proof inputs")
+    require(lean.get("upstream") == upstream.expected() and all(
+        row["consumer"] in lean["checked_declarations"] and row["consumer"] in lean["dependencies"]
+        for row in lean["upstream"]["direct_uses"] + lean["upstream"]["local_uses"]
+    ) and all(row["constant"] in lean["checked_declarations"] and row["constant"] in lean["dependencies"]
+              for row in lean["upstream"]["local_uses"]), "missing or changed compiled proof dependencies")
     require("leanprover/lean4:v" + lean["lean"] == (ROOT / "verification/kernel-l1/lean-toolchain").read_text().strip(),
             "wrong Lean toolchain")
     for name in snapshot.LEAN:
@@ -791,6 +797,19 @@ def combine(folder, revision, base, expected):
         tampered = {**lean["required_laws"], name: {**lean["required_laws"][name], "counterexample": "unrelated"}}
         reject(lambda: check_lean({**lean, "required_laws": tampered}, policy), f"substituted fault for {name}")
     reject(lambda: check_lean({**lean, "modules": {}}, policy), "missing proof dependencies")
+    uses = lean["upstream"]
+    first, *rest = uses["direct_uses"]
+    for field, altered in (
+        ("libraries", {**uses["libraries"], "mathlib": "0" * 40}),
+        ("kernel_replay", "unavailable"),
+        ("direct_uses", rest),
+        ("direct_uses", [{**first, "origin": "Other"}, *rest]),
+        ("direct_uses", [uses["rejected_unused_imports"][0], *rest]),
+        ("local_uses", []),
+        ("rejected_unused_imports", []),
+    ):
+        reject(lambda: check_lean({**lean, "upstream": {**uses, field: altered}}, policy),
+               f"unbound upstream evidence for {field}")
     reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
     reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
@@ -810,6 +829,7 @@ def combine(folder, revision, base, expected):
         "domain_impact": network["impact"], "product_theorems": products,
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"], "generated_clients": clients,
+        "upstream": lean["upstream"],
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "partial_handoff_checks": handoffs, "local_compositions": local_compositions, "progress": totals,
         "open_providers": open_providers,

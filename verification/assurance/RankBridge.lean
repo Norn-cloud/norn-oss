@@ -136,18 +136,17 @@ theorem no_terminal_path_is_exact :
 
 theorem positive_has_path_of_rank (target : State) (reached : analysis.positive target) :
     ∃ x, initial x ∧ PathLength step (analysis.distance target) x target := by
-  let goal := fun n => ∀ y, analysis.distance y = n → analysis.positive y →
-    ∃ x, initial x ∧ PathLength step n x y
-  suffices goal (analysis.distance target) from this target rfl reached
-  refine Nat.lt_wfRel.wf.induction (C := goal) (analysis.distance target) ?_
-  intro n smaller y rankIsN member
+  refine (measure analysis.distance).wf.induction
+    (C := fun y => analysis.positive y →
+      ∃ x, initial x ∧ PathLength step (analysis.distance y) x y) target ?_ reached
+  intro y smaller member
   obtain ⟨x, edge, prior⟩ := analysis.ranked_predecessor y member
   rcases prior with ⟨start, one⟩ | ⟨earlier, next⟩
-  · rw [← rankIsN, one]
+  · rw [one]
     exact ⟨x, start, PathLength.single edge⟩
-  · have lt : analysis.distance x < n := by omega
-    obtain ⟨root, start, path⟩ := smaller (analysis.distance x) lt x rfl earlier
-    rw [← rankIsN, next]
+  · have lt : analysis.distance x < analysis.distance y := by omega
+    obtain ⟨root, start, path⟩ := smaller x lt earlier
+    rw [next]
     exact ⟨root, start, PathLength.tail path edge⟩
 
 theorem terminal_rank_gives_shortest_witness (target : State)

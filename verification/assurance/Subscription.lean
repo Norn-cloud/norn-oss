@@ -32,9 +32,8 @@ def step (s : State) : Event → State
         { s with cache := some (id, value), queued := s.queued ++ [(id, value)] }
       else s
 
-def replayWith (machine : State → Event → State) : State → List Event → State
-  | s, [] => s
-  | s, event :: rest => replayWith machine (machine s event) rest
+def replayWith (machine : State → Event → State) (s : State) (events : List Event) : State :=
+  events.foldl machine s
 
 def replay : State → List Event → State := replayWith step
 
@@ -70,11 +69,9 @@ theorem step_preserves_isolation (s : State) (event : Event) (h : Isolated s) :
         exact h
 
 theorem replay_preserves_isolation (s : State) (events : List Event) (h : Isolated s) :
-    Isolated (replay s events) := by
-  induction events generalizing s with
-  | nil => exact h
-  | cons event rest ih =>
-      exact ih (step s event) (step_preserves_isolation s event h)
+    Isolated (replay s events) :=
+  List.foldlRecOn (motive := Isolated) events step (b := s) h
+    (fun current isolated event _ => step_preserves_isolation current event isolated)
 
 theorem initial_isolated : Isolated initial := by
   simp [Isolated, initial]
@@ -103,11 +100,9 @@ theorem step_next_id_monotone (s : State) (event : Event) :
         simp [step, accepted]
 
 theorem replay_next_id_monotone (s : State) (events : List Event) :
-    s.nextId ≤ (replay s events).nextId := by
-  induction events generalizing s with
-  | nil => exact Nat.le_refl _
-  | cons event rest ih =>
-      exact Nat.le_trans (step_next_id_monotone s event) (ih (step s event))
+    s.nextId ≤ (replay s events).nextId :=
+  List.foldlRecOn (motive := fun current : State => s.nextId ≤ current.nextId) events step (b := s)
+    (Nat.le_refl _) (fun current le event _ => Nat.le_trans le (step_next_id_monotone current event))
 
 theorem reauthorization_after_revocation_is_fresh (s : State) (events : List Event)
     (id : Nat) (wasMinted : id < s.nextId) :
