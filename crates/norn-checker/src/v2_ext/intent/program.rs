@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod peer_tests;
 mod read_types;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,7 +68,33 @@ impl Incomplete {
 
 const VALUE_LIMIT: usize = 16;
 const FIELD_LIMIT: usize = 8;
+const PEER_KEY_PREFIX: &str = "$pin";
 pub(super) const FUEL_ERROR: &str = "the project exhausted its finite analysis budget";
+
+pub(super) fn peer_key(alias: &str, property: &str) -> String {
+    format!("{PEER_KEY_PREFIX}{}:{alias}{property}", alias.len())
+}
+
+fn is_peer_key(key: &str) -> bool {
+    key.starts_with(PEER_KEY_PREFIX)
+}
+
+fn unwrap_read(cell: &Cell) -> Option<&Cell> {
+    match cell {
+        Cell::None => None,
+        Cell::Some(value) => Some(value.as_ref()),
+        Cell::Bool(_)
+        | Cell::Int(_)
+        | Cell::Dec(_)
+        | Cell::Text(_)
+        | Cell::Date(_)
+        | Cell::Instant(_)
+        | Cell::Duration(_)
+        | Cell::List(_)
+        | Cell::Record(_)
+        | Cell::Json(_) => Some(cell),
+    }
+}
 
 fn values(ty: &CoreType) -> Option<Vec<Cell>> {
     match Abs::of(ty).ok()? {
@@ -241,6 +269,16 @@ impl Program {
     }
 
     fn admit(rule: RulePayloadV3, inputs: &Shape) -> Result<Self> {
+        if rule.params.keys().any(|key| is_peer_key(key))
+            || rule
+                .program
+                .params
+                .iter()
+                .any(|slot| is_peer_key(&slot.name))
+            || inputs.keys().any(|key| is_peer_key(key))
+        {
+            return Err("named input overlaps a peer field".into());
+        }
         if !rule
             .params
             .iter()
@@ -368,7 +406,7 @@ impl Program {
                 if site.facts.admitted().read_types().get(&path) != Some(field) {
                     return Err("peer read type differs from its stored declaration".into());
                 }
-                let name = format!("$pin{}:{alias}{key}", alias.len());
+                let name = peer_key(alias, key);
                 if inputs.contains_key(&name) {
                     return Err("named input overlaps a peer field".into());
                 }
@@ -537,21 +575,17 @@ impl Program {
             let cell = before
                 .get(&path.property.0)
                 .ok_or_else(|| format!("missing field {}", path.property.0))?;
-            let value = match cell {
-                Cell::None => continue,
-                Cell::Some(value) => value.as_ref(),
-                Cell::Bool(_)
-                | Cell::Int(_)
-                | Cell::Dec(_)
-                | Cell::Text(_)
-                | Cell::Date(_)
-                | Cell::Instant(_)
-                | Cell::Duration(_)
-                | Cell::List(_)
-                | Cell::Record(_)
-                | Cell::Json(_) => cell,
-            };
-            reads.insert(path.clone(), value.clone());
+            if let Some(value) = unwrap_read(cell) {
+                reads.insert(path.clone(), value.clone());
+            }
+        }
+        for (path, key) in &self.peers {
+            let cell = input
+                .get(key)
+                .ok_or_else(|| format!("missing peer input {key}"))?;
+            if let Some(value) = unwrap_read(cell) {
+                reads.insert(path.clone(), value.clone());
+            }
         }
         let args = ValidatedInputs::new(core, params, reads).map_err(|why| why.to_string())?;
         let limit = core.budget().min(fuel.remaining());
