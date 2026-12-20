@@ -191,6 +191,51 @@ fn distinct_paths_with_one_display_name_never_silently_discard_a_source() {
 }
 
 #[test]
+fn resting_paths_preserve_deadlocks_and_linear_discharges() {
+    crate::test_support::assert_hegel(1, |_tc| {
+        let source = include_str!("../../tests/fixtures/v2/resting.ts");
+        let guarded = source
+            .replace("owner: T.text({ maxBytes: 256 })", "disabled: T.bool()")
+            .replace("ctx.actor.id === ctx.item.owner", "ctx.item.disabled");
+        let idle = guarded.replace("active: ", "locked: ");
+        let linear =
+            |text: &str| text.replace("implements:", r#"consumption: "linear", implements:"#);
+        for (text, deadlock, stranded) in [
+            (source.to_owned(), false, false),
+            (
+                source.replace(r#", endings: { active: "resting" }"#, ""),
+                true,
+                false,
+            ),
+            (linear(source), false, true),
+            (linear(&idle), false, true),
+            (guarded, true, false),
+            (idle, false, false),
+        ] {
+            let ws = TempWorkspace::new("resting-paths")?;
+            ws.write("src/switch.ts", &text)?;
+            ws.write("norn.json", &manifest_json("switch", &["src"], false))?;
+            let mut args = crate::CheckArgs::default();
+            args.artifact_input.foundation.foundation = true;
+            let checked = crate::run_check_args_confined(&args, ws.path());
+            assert_eq!(checked.exit_code, u8::from(stranded), "{checked:?}");
+            let report: serde_json::Value = serde_json::from_str(&checked.stdout)?;
+            let findings = report["diagnostics"]["diagnostics"]
+                .as_array()
+                .ok_or("missing diagnostics")?;
+            let reported = |code: &str| {
+                findings.iter().any(|entry| {
+                    entry["code"] == code && entry["artifactId"] == "device.Switch.entity"
+                })
+            };
+            assert_eq!(reported("v2.mc.deadlock"), deadlock, "{findings:?}");
+            assert_eq!(reported("v2.mc.stranded_linear"), stranded, "{findings:?}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn reversed_project_sources_preserve_receipt_and_shared_provenance() {
     crate::test_support::assert_hegel(1, |_tc| {
         let ws = TempWorkspace::new("source-order-provenance")?;
