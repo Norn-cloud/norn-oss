@@ -625,13 +625,111 @@ export const amounts = Norn.view(billing, {{ id:"charges", from:Line, {options} 
             .find(|c| c["name"] == "price")
             .ok_or("missing price")?;
         assert_eq!(price["currencySource"], json!({"property":"currency"}));
+        let price = price.as_object_mut().ok_or("missing price field")?;
+        price.remove("currencySource").ok_or("missing price path")?;
+        let expected = ["metric.validation.currency_source_mismatch"];
+        assert_eq!(check_codes(&docs)?, expected);
+        let price = docs
+            .iter_mut()
+            .find_map(|doc| doc.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select/0"))
+            .ok_or("missing first column")?;
+        assert_eq!(price["name"], "price");
         price["currencySource"] = json!({"property":"position"});
-        assert!(
-            check_codes(&docs)?
-                .iter()
-                .any(|c| c == "metric.validation.currency_source_mismatch")
-        );
+        assert_eq!(check_codes(&docs)?, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn amounts_keep_their_currency_in_group_keys_and_presented_rows() -> TestResult<()> {
+    for (options, select, valid) in [
+        ("", "price:r=>r.fee", true),
+        (r#"title:"Charges","#, "price:r=>r.fee", false),
+        (
+            r#"title:"Charges",fields:{code:{hidden:true}},"#,
+            "price:r=>r.fee,code:r=>r.currency",
+            false,
+        ),
+        (
+            r#"summaryColumns:["price"],"#,
+            "price:r=>r.fee,code:r=>r.currency",
+            false,
+        ),
+        (
+            r#"summaryColumns:["price","code"],"#,
+            "price:r=>r.fee,code:r=>r.currency",
+            true,
+        ),
+        (
+            r#"titleProperty:"price",summaryColumns:["code"],"#,
+            "price:r=>r.fee,code:r=>r.currency",
+            false,
+        ),
+        (r#"groupBy:["fee"],"#, "price:r=>r.fee,n:Agg.count()", false),
+        (r#"groupBy:["fee"],"#, "n:Agg.count()", false),
+        (
+            r#"groupBy:["fee","currency"],"#,
+            "price:r=>r.fee,n:Agg.count()",
+            false,
+        ),
+        (
+            r#"groupBy:["fee","currency"],"#,
+            "price:r=>r.fee,code:r=>r.currency,n:Agg.count()",
+            true,
+        ),
+        (
+            r#"groupBy:["fee"],where:r=>r.currency==="USD","#,
+            "price:r=>r.fee,n:Agg.count()",
+            true,
+        ),
+    ] {
+        let docs = compile_envelopes(&format!(
+            r#"{MONETARY_SOURCE}
+export const amounts = Norn.view(billing, {{ id:"charges", from:Line, {options} select:{{ {select} }} }})"#
+        ))?;
+        let codes = check_codes(&docs)?;
+        if valid {
+            assert!(codes.is_empty(), "{options} {select}: {codes:?}");
+        } else {
+            assert_eq!(
+                codes,
+                ["metric.validation.currency_source_mismatch"],
+                "{options} {select}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn linked_price_uses_the_same_link_for_its_currency() -> TestResult<()> {
+    let source = r#"export const Charge = Norn.object(billing, {
+  name: "Charge", implements: ["core.Process"],
+  properties: { note: T.text({ maxBytes: 32 }), currency: T.currency() },
+  links: { line: T.link(Line, "one") },
+})
+export const receipts = Norn.view(billing, {
+  id: "receipts", from: Charge, title: "Receipts", select: { price: r=>r.line.fee, code: r=>r.line.currency },
+})"#;
+    let docs = compile_envelopes(&format!("{MONETARY_SOURCE}\n{source}"))?;
+    let view = find_view(&docs, "billing.receipts")?;
+    let price = view
+        .select
+        .iter()
+        .find(|column| column.name == "price")
+        .ok_or("missing price")?;
+    assert_eq!(
+        json!(price.currency_source),
+        json!({"links":["line"],"property":"currency"})
+    );
+    assert_eq!(check_codes(&docs)?, Vec::<String>::new());
+    let wrong = source.replace("r.line.currency", "r.currency");
+    assert_ne!(source, wrong);
+    let docs = compile_envelopes(&format!("{MONETARY_SOURCE}\n{wrong}"))?;
+    assert_eq!(
+        check_codes(&docs)?,
+        ["metric.validation.currency_source_mismatch"]
+    );
     Ok(())
 }
 
@@ -686,8 +784,20 @@ fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
                 .ok_or("expected structured mutation")?
                 .clone(),
         );
+        if extra.get("unitSource").is_some() {
+            let column = docs
+                .iter_mut()
+                .find_map(|doc| {
+                    doc.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select/1")
+                })
+                .and_then(Value::as_object_mut)
+                .ok_or("missing average")?;
+            column
+                .remove("currencySource")
+                .ok_or("missing currency path")?;
+        }
         let codes = check_codes(&docs)?;
-        assert!(codes.iter().any(|c| c == issue), "{issue}: {codes:?}");
+        assert_eq!(codes, [issue]);
     }
     Ok(())
 }
@@ -697,6 +807,7 @@ fn unit_dimensions_stay_visible_for_each_summary_measure() -> TestResult<()> {
     for (condition, projection, valid) in [
         ("", r#"summaryColumns:["team","avg"],"#, true),
         ("", r#"summaryColumns:["avg"],"#, false),
+        ("", r#"titleProperty:"avg",summaryColumns:["team"],"#, false),
         (
             r#"where:r=>r.team==="CUP","#,
             r#"fields:{team:{technical:true}},"#,

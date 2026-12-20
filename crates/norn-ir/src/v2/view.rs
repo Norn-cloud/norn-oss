@@ -74,16 +74,15 @@ pub struct ViewColumn {
 
 impl ViewColumn {
     #[must_use]
-    pub fn stored_property(&self) -> Option<&PropertyId> {
-        let path = match &self.value {
-            ViewValue::Field { path }
-            | ViewValue::Aggregate {
+    pub fn stored_path(&self) -> Option<&ViewPath> {
+        match &self.value {
+            ViewValue::Field { path } => Some(path),
+            ViewValue::Aggregate {
                 fun: AggFn::Avg | AggFn::Sum | AggFn::Max | AggFn::Min,
                 path: Some(path),
-            } => path,
-            ViewValue::Computed { .. } | ViewValue::Aggregate { .. } => return None,
-        };
-        path.hops.is_empty().then_some(&path.property)
+            } if path.hops.is_empty() => Some(path),
+            ViewValue::Computed { .. } | ViewValue::Aggregate { .. } => None,
+        }
     }
 }
 
