@@ -386,7 +386,16 @@ fn check_refusals(key: &str) -> TestResult {
     let (ok_p, deny_p) = (ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: true }, ReceiptPolicy { allowed_authority: AUTHORITY_ID, allow: false });
     assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: None }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthenticated, .. })));
     assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &deny_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::Unauthorized { .. }, .. })));
-    assert!(matches!(cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(1), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p }), Err(ReceiptIntakeError::Refused { reason: RefusalReason::BindingMismatch { .. }, .. })));
+    let mut another_command = cmd.id.clone();
+    another_command.0.push_str("-other");
+    for (command, generation) in [(&cmd.id, Generation(1)), (&another_command, Generation(0))] {
+        let result = cell.retain_function_receipt(
+            &dispatched,
+            &Completion { receipt: &receipt, command, generation, authenticated_executor: Some(EXECUTOR) },
+            &ResultChecks { authorizer: &ok_p, validator: &ok_p },
+        );
+        assert!(matches!(&result, Err(ReceiptIntakeError::Refused { reason: RefusalReason::BindingMismatch { member }, .. }) if member == "delivery"), "{result:?}");
+    }
     let digest = cell.retain_function_receipt(&dispatched, &Completion { receipt: &receipt, command: &cmd.id, generation: Generation(0), authenticated_executor: Some(EXECUTOR) }, &ResultChecks { authorizer: &ok_p, validator: &ok_p })?;
 
     cell.set_result_authorizer(Some(Box::new(deny_p)));
