@@ -1,7 +1,9 @@
 use crate::JsonAt;
 use std::collections::BTreeSet;
 
-use norn_checker::EntityArtifactSetContext;
+use norn_checker::{
+    EntityArtifactSetContext, entity_scopes::ScopedViews, envelope::WIDGET_RING1_REQUIRED,
+};
 use norn_ir::ArtifactEnvelope;
 use norn_ui_checker::check_artifact_set;
 use serde_json::{Value, json};
@@ -121,6 +123,20 @@ fn host_composing_orders(scope: &Value) -> Result<ArtifactEnvelope, Box<dyn std:
     }))
 }
 
+fn sees_extension(
+    views: &mut ScopedViews<'_>,
+    consumer: &ArtifactEnvelope,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let order = views
+        .of(consumer)
+        .catalog()
+        .object_type_named("commerce.Order")
+        .ok_or("missing commerce.Order")?
+        .map_err(|d| format!("{d:?}"))?;
+    assert!(order.property("order_number").is_some());
+    Ok(order.property("acme__internal_note").is_some())
+}
+
 fn widget_cannot_bind_out_of_scope_extension_property(
     owner: &str,
     reader: Option<&str>,
@@ -142,31 +158,30 @@ fn widget_cannot_bind_out_of_scope_extension_property(
         if in_base {
             base.push(ext.clone());
         }
-        let check = |scope: Value| -> Result<Vec<_>, Box<dyn std::error::Error>> {
-            let widget = widget_displaying_extension(scope)?;
-            let candidates = if in_base {
-                vec![widget]
-            } else {
-                vec![ext.clone(), widget]
-            };
-            let reg = BTreeSet::new();
-            let ctx = EntityArtifactSetContext {
-                registry: &reg,
-                base: &base,
-                tenant: None,
-            };
-            Ok(check_artifact_set(&candidates, &ctx)
-                .into_iter()
-                .filter(|d| {
-                    d.is_error() && d.artifact_id.as_deref() == Some("commerce.widget.orders")
-                })
-                .collect())
+        let widget = widget_displaying_extension(scope.clone())?;
+        let candidates = if in_base {
+            vec![widget.clone()]
+        } else {
+            vec![ext.clone(), widget.clone()]
         };
-        let errors = check(scope.clone())?;
+        let reg = BTreeSet::new();
+        let mut views = ScopedViews::new(&candidates, &base, &reg);
         assert_eq!(
-            errors.is_empty(),
+            sees_extension(&mut views, &widget)?,
             reader == Some(owner),
-            "{scope}: {errors:?}"
+            "{scope}"
+        );
+        let ctx = EntityArtifactSetContext {
+            registry: &reg,
+            base: &base,
+            tenant: None,
+        };
+        let findings = check_artifact_set(&candidates, &ctx);
+        assert!(
+            findings.iter().any(|d| d.is_error()
+                && d.code.as_str() == WIDGET_RING1_REQUIRED
+                && d.artifact_id.as_deref() == Some("commerce.widget.orders")),
+            "{findings:?}"
         );
     }
     Ok(())
@@ -183,25 +198,33 @@ fn a_composed_retained_widget_is_read_under_its_own_scope(
         } else {
             broader_scope
         };
-        let refused = !retained;
         let mut base = base_artifacts()?;
         base.push(order_extension(&ext_scope)?);
-        base.push(widget_displaying_extension(retained_scope)?);
+        let child = widget_displaying_extension(retained_scope)?;
+        base.push(child.clone());
         let reg = BTreeSet::new();
         let ctx = EntityArtifactSetContext {
             registry: &reg,
             base: &base,
             tenant: None,
         };
-        let findings = check_artifact_set(&[host_composing_orders(&ext_scope)?], &ctx);
-        let host_refused = findings.iter().any(|d| {
-            d.is_error() && d.artifact_id.as_deref() == Some("commerce.widget.alpha_host")
-        });
-        assert_eq!(host_refused, refused, "{findings:#?}");
+        let host = host_composing_orders(&ext_scope)?;
+        let candidates = std::slice::from_ref(&host);
+        let mut views = ScopedViews::new(candidates, &base, &reg);
+        assert!(sees_extension(&mut views, &host)?);
+        assert_eq!(sees_extension(&mut views, &child)?, retained);
+        assert!(sees_extension(&mut views, &host)?);
+        let findings = check_artifact_set(candidates, &ctx);
+        assert!(
+            findings.iter().any(|d| d.is_error()
+                && d.code.as_str() == WIDGET_RING1_REQUIRED
+                && d.artifact_id.as_deref() == Some("commerce.widget.alpha_host")),
+            "{findings:#?}"
+        );
     }
     Ok(())
 }
-fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(a: &str, b: &str) -> TestResult {
+fn receipt_binds_extension_workspace(a: &str, b: &str) -> TestResult {
     let ext_a =
         order_extension(&json!({ "orgId": "org_demo", "environmentId": "dev", "workspaceId": a }))?;
     let ext_b =
@@ -232,11 +255,36 @@ fn ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(a: &str, b: &str
     assert!(checked_a.receipt.admitted, "{:#?}", checked_a.diagnostics);
     assert!(checked_b.receipt.admitted, "{:#?}", checked_b.diagnostics);
     assert_eq!(
-        checked_a.receipt.type_env == checked_b.receipt.type_env,
+        checked_a.receipt.artifact_set == checked_b.receipt.artifact_set,
         a == b
     );
+    let receipt = String::from_utf8(checked_a.receipt.canonical_json()?)?;
+    let digest = checked_a.receipt.content_sha256()?;
+    let verify = |candidate: &ArtifactEnvelope| {
+        norn_checker::receipt::verify_admission_receipt(
+            &receipt,
+            &digest,
+            std::slice::from_ref(candidate),
+            &base,
+            &limits,
+        )
+    };
+    verify(&ext_a)?;
+    assert_eq!(verify(&ext_b).is_ok(), a == b);
     Ok(())
 }
+#[test]
+fn extension_visibility_is_bound_to_each_reader_and_receipt() -> TestResult {
+    for reader in [None, Some("north"), Some("south")] {
+        widget_cannot_bind_out_of_scope_extension_property("north", reader, true)?;
+    }
+    for retained in [true, false] {
+        a_composed_retained_widget_is_read_under_its_own_scope("north", retained)?;
+    }
+    receipt_binds_extension_workspace("north", "north")?;
+    receipt_binds_extension_workspace("north", "south")
+}
+
 #[test]
 fn scope_controls_binding_composition_and_receipt() {
     norn_testkit::assert_hegel(256, |tc| {
@@ -252,10 +300,6 @@ fn scope_controls_binding_composition_and_receipt() {
         };
         widget_cannot_bind_out_of_scope_extension_property(&owner, reader, workspace).unwrap();
         a_composed_retained_widget_is_read_under_its_own_scope(&owner, same).unwrap();
-        ui_receipt_binds_scope_keyed_type_env_for_narrower_extension(
-            &owner,
-            reader.unwrap_or("absent"),
-        )
-        .unwrap();
+        receipt_binds_extension_workspace(&owner, reader.unwrap_or("absent")).unwrap();
     });
 }

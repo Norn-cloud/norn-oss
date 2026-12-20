@@ -688,8 +688,6 @@ mod test_support {
 
     type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
-    pub(crate) const TICKET_TS: &str = include_str!("../tests/fixtures/ticket.ts");
-
     pub(crate) struct TempWorkspace {
         _directory: tempfile::TempDir,
         path: PathBuf,

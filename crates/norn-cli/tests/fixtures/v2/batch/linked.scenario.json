@@ -1,0 +1,102 @@
+{
+  "name": "v2 batch linked",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../linked.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "store.add",
+      "idempotencyKey": "add-a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "a" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.add",
+      "idempotencyKey": "add-a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "a" }, "input": {} },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.add",
+      "idempotencyKey": "add-b",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "b" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.tag",
+      "idempotencyKey": "tag-a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "a", "tag": "t" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.mark",
+      "idempotencyKey": "mark-wrong",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "b", "tag": "t" }, "input": {} },
+      "expect": { "refusalCode": "action.target_not_found" }
+    },
+    {
+      "op": "action",
+      "actionId": "store.mark",
+      "idempotencyKey": "mark-derived",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "tag": "t" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "store.Item",
+      "id": "a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "fields": { "ready": true } }
+    },
+    {
+      "op": "get_object",
+      "type": "store.Item",
+      "id": "b",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "fields": { "ready": false } }
+    },
+    {
+      "op": "action",
+      "actionId": "store.open_batch",
+      "idempotencyKey": "batch-1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "batch": "group" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.mark_batch",
+      "idempotencyKey": "mark-b",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "batch": "group", "item": "b" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "store.Item",
+      "id": "b",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "fields": { "ready": true } }
+    },
+    {
+      "op": "list_objects",
+      "type": "store.Item",
+      "limit": 1,
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "count": 1 }
+    }
+  ]
+}
