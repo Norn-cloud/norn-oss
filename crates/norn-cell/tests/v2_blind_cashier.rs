@@ -264,3 +264,177 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
         reconcile_turn(&turn).unwrap_or_else(|error| panic!("{error}"));
     });
 }
+
+const BRANCH: &str = "till.BranchShift";
+const DESK: &str = "till.DeskShift";
+const OTHER: &str = "till.Register";
+
+fn inherited_model() -> Result<Model, Box<dyn std::error::Error>> {
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    let status = json!({"id": "status", "type": {"kind": "text"}});
+    defs.extend(from_value::<Vec<ObjectTypeDef>>(json!([
+        {"name": DESK, "extends": BRANCH},
+        {"name": BRANCH, "extends": SHIFT},
+        {"name": SHIFT, "properties": [status]},
+        {"name": "till.OtherShift", "extends": SHIFT},
+        {"name": OTHER, "properties": [status]},
+    ]))?);
+    Ok(Model::from_definitions(&defs, &[])?)
+}
+
+#[test]
+fn malformed_catalog_paths_cannot_select_storage() -> Result<(), Box<dyn std::error::Error>> {
+    let defs: Vec<ObjectTypeDef> = from_value(json!([
+        {"name": SHIFT, "extends": BRANCH},
+        {"name": BRANCH, "extends": SHIFT},
+        {"name": DESK, "extends": "till.Missing"},
+        {"name": OTHER},
+    ]))?;
+    let catalog = norn_kernel::TypeCatalog::new(&defs);
+    for ty in [SHIFT, BRANCH, DESK, "till.Missing"] {
+        assert!(catalog.storage_chain(&ObjectTypeName(ty.into())).is_none());
+    }
+    assert_eq!(
+        catalog.storage_chain(&ObjectTypeName(OTHER.into())),
+        Some(vec![OTHER.to_owned()])
+    );
+    let key = FactKey::new("till.Missing", "s1");
+    assert_eq!(norn_kernel::CommitModel::new(&catalog).canonical(&key), key);
+    Ok(())
+}
+
+fn capture_counter(
+    cell: &Cell,
+    call: &ActionCallRecord,
+    source: &str,
+    version: u64,
+) -> Result<V2Admitted, Box<dyn std::error::Error>> {
+    let public = norn_ir::v2::label::LabelExpr::Static {
+        label: LabelSet::default(),
+    };
+    let path = ReadPath {
+        alias: "till".into(),
+        hops: Vec::new(),
+        property: PropertyId("status".into()),
+    };
+    check_v2_commit(&V2CommitPlan {
+        host: cell,
+        idempotency_key: &call.turn,
+        recorded: None,
+        record: call,
+        authorize: &|_| Ok(()),
+        summary: &IfcSummary {
+            commit_pc: public.clone(),
+            write_set_pc: public,
+            writes: Vec::new(),
+            implicit_reads: Vec::new(),
+            declassify: Vec::new(),
+            endorse: Vec::new(),
+        },
+        catalog: &LabelCatalog::new([]),
+        clearance: &LabelSet::default(),
+        sinks: &BTreeMap::new(),
+        rows: &BTreeMap::from([(path, (FactKey::new(source, "s1"), FactVersion(version)))]),
+        links: &BTreeMap::new(),
+        delta: &ClaimDelta::default(),
+        claim_reads: &[],
+        laws: &[],
+        now_ms: 10,
+    })
+    .map_err(|stop| format!("{stop:?}").into())
+}
+
+fn stage_counter(ty: &str, id: &str, expected: u64) -> FactExpectation {
+    FactExpectation {
+        key: FactKey::new(ty, id),
+        expected: FactVersion(expected),
+    }
+}
+
+#[test]
+fn inherited_source_uses_the_same_counter_at_publication_and_commit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let model = inherited_model()?;
+    let catalog = model.action_catalog();
+    let kernel = norn_kernel::CommitModel::new(&catalog);
+    let mut store = HostStore::open_in_memory(model.clone())?;
+    let row = |ty, id, status: &str| {
+        put_row(
+            ty,
+            id,
+            BTreeMap::from([("status".into(), RuntimeValue::String(status.into()))]),
+        )
+    };
+    store.commit(&writes_batch(
+        SCOPE,
+        1,
+        vec![
+            row(DESK, "s1", "open"),
+            row(DESK, "s2", "open"),
+            row(OTHER, "s1", "open"),
+        ],
+    ))?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    let delta = ClaimDelta::default();
+    let call = record("counter-test", &delta);
+    let root = capture_counter(&cell, &call, SHIFT, 1)?;
+    let child = capture_counter(&cell, &call, DESK, 1)?;
+    cell.commit(CellCommit {
+        writes: crate::governed::fact_writes(&cell, &[row(DESK, "s1", "closed")])?,
+        ..CellCommit::empty()
+    })?;
+    let reader = cell.owner().read();
+    for ty in [SHIFT, BRANCH, DESK, "till.OtherShift"] {
+        assert_eq!(
+            kernel.canonical(&FactKey::new(ty, "s1")),
+            FactKey::new(SHIFT, "s1")
+        );
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, ty, "s1")?, 2);
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, ty, "s2")?, 1);
+        assert_eq!(reader.version("another-world", ty, "s1")?, 0);
+    }
+    assert_eq!(reader.version(norn_cell::MAIN_WORLD, OTHER, "s1")?, 1);
+    assert!(matches!(
+        reader.version(norn_cell::MAIN_WORLD, "till.Unknown", "s1"),
+        Err(CellError::UnknownObjectType(_))
+    ));
+    assert!(
+        cell.load(&FactKey::new("till.OtherShift", "s1"))?
+            .values
+            .is_none()
+    );
+    let saved = cell.owner().image()?;
+    for (admission, captured, ty, id, version) in [
+        (&root, SHIFT, DESK, "s1", 2),
+        (&child, DESK, SHIFT, "s1", 2),
+        (&child, DESK, DESK, "s1", 1),
+        (&child, DESK, DESK, "s2", 1),
+        (&child, DESK, OTHER, "s1", 1),
+    ] {
+        let mut stale = commit(&call, &delta, None);
+        stale.reads.push(stage_counter(ty, id, version));
+        let result = cell.commit_v2(stale, admission, None, None, None);
+        assert!(matches!(result, Err(CommitError::Conflict {
+            key, expected: FactVersion(1), current: FactVersion(2),
+        }) if key == FactKey::new(captured, "s1")));
+        assert_eq!(cell.owner().image()?, saved);
+    }
+    let fresh = capture_counter(&cell, &call, DESK, 2)?;
+    let mut duplicate = commit(&call, &delta, None);
+    duplicate.reads = vec![stage_counter(SHIFT, "s1", 2), stage_counter(DESK, "s1", 2)];
+    let result = cell.commit_v2(duplicate, &fresh, None, None, None);
+    assert!(
+        matches!(result, Err(CommitError::DuplicateKey { key }) if key == FactKey::new(DESK, "s1"))
+    );
+    assert_eq!(cell.owner().image()?, saved);
+    let mut retry = commit(&call, &delta, None);
+    retry.reads = vec![
+        stage_counter(BRANCH, "s1", 2),
+        stage_counter(DESK, "s2", 1),
+        stage_counter(OTHER, "s1", 1),
+    ];
+    cell.commit_v2(retry, &fresh, None, None, None)?;
+    let slot = FactKey::new(ACTION_CALL_TYPE, "till.reconcile/counter-test");
+    assert_eq!(cell.load(&slot)?.version, FactVersion(1));
+    Ok(())
+}

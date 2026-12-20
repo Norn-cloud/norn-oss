@@ -166,9 +166,9 @@ fn selects_root(file: &File) -> bool {
         file,
         "canonical",
         "{
-        let root = self.catalog.ancestry(&key.object_type).last()
-            .map_or_else(|| key.object_type.clone(), |def| def.name.clone());
-        FactKey { object_type: root, key: key.key.clone(), }
+        let path = self.catalog.counter_path(&key.object_type);
+        let (root, id) = crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        FactKey::new(root, id)
     }",
     )
 }
@@ -204,9 +204,11 @@ fn commit_version_checks_cover_reads_writes_and_links() {
     assert!(valid(&super::parsed(src)) && src != ok && valid(&super::parsed(&ok)));
     for (old, new) in [
         (
-            ".ancestry(&key.object_type)\n            .last()",
-            ".ancestry(&key.object_type)\n            .first()",
+            "counter_path(&key.object_type)",
+            "counter_path(&other.object_type)",
         ),
+        ("&key.key, &path", "&key.key, &[]"),
+        ("FactKey::new(root, id)", "FactKey::new(id, root)"),
         ("observed.map(|version| version.0)", "Ok(expected.0)"),
         ("CommitError::Conflict", "CommitError::LinkConflict"),
         ("let mut seen_facts", "let view = view; let mut seen_facts"),

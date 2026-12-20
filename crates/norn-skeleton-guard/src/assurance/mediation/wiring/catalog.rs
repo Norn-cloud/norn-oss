@@ -3,6 +3,8 @@ use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
+mod counters;
+
 fn path_is(expr: &syn::Expr, expected: &[&str]) -> bool {
     matches!(expr, syn::Expr::Path(path)
         if path.path.segments.iter().map(|segment| segment.ident.to_string()).eq(expected.iter().copied()))
@@ -342,6 +344,7 @@ fn valid_model(model: &syn::File) -> bool {
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let model = parse(root, "crates/norn-cell/src/model.rs")?;
+    counters::check(root, &model, findings)?;
     if !valid_model(&model) {
         fail(
             findings,

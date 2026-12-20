@@ -206,20 +206,45 @@ impl<'a> TypeCatalog<'a> {
         Ok(effective_model)
     }
 
-    pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
+    fn project_ancestry<T>(
+        &self,
+        object_type: &ObjectTypeName,
+        project: impl Fn(&'a ObjectTypeDef) -> T,
+    ) -> Vec<T> {
         let mut chain = Vec::new();
         let mut next = self.types.get(object_type.as_str());
         while let Some(current) = next {
             if chain.len() >= self.types.len() {
                 break;
             }
-            chain.push(current);
+            chain.push(project(current));
             next = current
                 .extends
                 .as_ref()
                 .and_then(|parent| self.types.get(parent.as_str()));
         }
         chain
+    }
+
+    pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
+        self.project_ancestry(object_type, |def| def)
+    }
+
+    pub(crate) fn counter_path(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> Vec<crate::counter_identity::Level<'a>> {
+        self.project_ancestry(object_type, |def| {
+            (
+                def.name.as_str(),
+                def.extends.as_ref().map(ObjectTypeName::as_str),
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn storage_chain(&self, object_type: &ObjectTypeName) -> Option<Vec<String>> {
+        crate::counter_identity::rooted_chain(object_type.as_str(), &self.counter_path(object_type))
     }
 
     #[must_use]

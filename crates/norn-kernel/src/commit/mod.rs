@@ -30,15 +30,10 @@ impl<'m, 'a> CommitModel<'m, 'a> {
 
     #[must_use]
     pub fn canonical(&self, key: &FactKey) -> FactKey {
-        let root = self
-            .catalog
-            .ancestry(&key.object_type)
-            .last()
-            .map_or_else(|| key.object_type.clone(), |def| def.name.clone());
-        FactKey {
-            object_type: root,
-            key: key.key.clone(),
-        }
+        let path = self.catalog.counter_path(&key.object_type);
+        let (root, id) =
+            crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        FactKey::new(root, id)
     }
 
     #[must_use]

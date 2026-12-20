@@ -186,10 +186,7 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
 
     pub(crate) fn root_type(&self, object_type: &str) -> Result<&'a str, CellError> {
         self.check_live()?;
-        self.model
-            .chain(object_type)?
-            .first()
-            .map(String::as_str)
+        crate::history_selection::storage_root(object_type, self.model.chain(object_type)?)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
 

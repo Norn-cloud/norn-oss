@@ -9,7 +9,7 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY, ROOT,
+from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY, ROOT,
                       bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
@@ -547,6 +547,9 @@ def partial_handoffs(controls, units, interfaces, network):
 
 
 SOURCE_CALLS = {
+    (COUNTER, "canonical_fact"): ["crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical"],
+    (COUNTER, "rooted_chain"): ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::storage_chain"],
+    (HISTORY, "storage_root"): ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"],
     (HISTORY, "decode_high_water"): ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"],
     (REPLAY, "reusable_source_version"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
     (REPLAY, "check_publication_sources"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
@@ -559,6 +562,9 @@ def source_version_decision(bridge, units):
     material, _ = bridge_material("versions")
     require(bridge.get("model") == "checked-proof" and bridge.get("handoff") == "unknown"
             and all(bridge.get(key) == value for key, value in material.items())
+            and bridge["queries"].get("resolve_version_key", {}).get("mode") == "exec"
+            and bridge["queries"].get("counter_alias_exactly_when_paths_meet", {}).get("mode") == "proof"
+            and bridge["queries"].get("canonical_lookup_preserves_address", {}).get("mode") == "proof"
             and bridge["queries"].get("source_versions_permit_commit", {}).get("mode") == "exec"
             and bridge["queries"].get("consistent_aliases_have_one_version", {}).get("mode") == "proof"
             and bridge["queries"].get("source_check_equivalence", {}).get("mode") == "proof",
@@ -576,6 +582,7 @@ def source_version_decision(bridge, units):
                                          "callers": callers, "unit_key": unit["key"]}
     return {"decision": "checked-proof", "scope": bridge["scope"], "contracts": contracts,
             "queries": bridge["queries"], "assumptions": bridge["assumptions"], "caller_wiring": "structural",
+            "catalog_extraction": "structural", "staging_completeness": "unknown",
             "snapshot_correspondence": "unknown", "whole_commit": "unknown"}
 
 
