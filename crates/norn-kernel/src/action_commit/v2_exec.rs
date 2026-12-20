@@ -62,7 +62,7 @@ use transitions::{authorized, transitions};
 use values::{decode, runtime};
 
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
-const FUEL_BUDGET: u64 = 10_000;
+use norn_core::fuel::V2_RULE_FUEL as FUEL_BUDGET;
 
 #[must_use]
 pub fn declares_v2(call: &ActionCall<'_>) -> bool {
