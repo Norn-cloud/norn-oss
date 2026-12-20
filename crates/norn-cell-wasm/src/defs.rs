@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
@@ -11,7 +11,7 @@ use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{MarkingId, MarkingIr, ObjectTypeName, SliceDeclaration};
+use norn_ir::{MarkingId, MarkingIr, ObjectTypeName, SliceDeclaration, SliceKey};
 use norn_kernel::RefusalCategory;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
@@ -47,6 +47,9 @@ enum DefinitionWire {
     Object(ObjectWire),
     Refusal(RefusalDef),
     Action(Box<ActionDef>),
+    Law(Box<RulePayloadV3>),
+    Ledger(LedgerWire),
+    NoOverlap(NoOverlapWire),
     Other,
 }
 
@@ -56,6 +59,9 @@ impl DefinitionWire {
             "object" => serde_json::from_str(raw).map(Self::Object),
             "refusal" => serde_json::from_str(raw).map(Self::Refusal),
             "action" => serde_json::from_str(raw).map(|a| Self::Action(Box::new(a))),
+            "law" => serde_json::from_str(raw).map(|l| Self::Law(Box::new(l))),
+            "ledger" => serde_json::from_str(raw).map(Self::Ledger),
+            "noOverlap" => serde_json::from_str(raw).map(Self::NoOverlap),
             _ => return Ok(Self::Other),
         }
         .map_err(E::custom)
@@ -96,6 +102,16 @@ impl<'de> Deserialize<'de> for DefinitionWire {
                                 Some("action") => {
                                     decoded =
                                         Some(DefinitionWire::Action(Box::new(map.next_value()?)));
+                                }
+                                Some("law") => {
+                                    decoded =
+                                        Some(DefinitionWire::Law(Box::new(map.next_value()?)));
+                                }
+                                Some("ledger") => {
+                                    decoded = Some(DefinitionWire::Ledger(map.next_value()?));
+                                }
+                                Some("noOverlap") => {
+                                    decoded = Some(DefinitionWire::NoOverlap(map.next_value()?));
                                 }
                                 Some(_) => {
                                     let _: IgnoredAny = map.next_value()?;
@@ -197,6 +213,40 @@ pub struct ActionDef {
 impl ActionDef {
     #[must_use]
     pub fn unsupported_wasm_clause(&self) -> Option<&'static str> {
+        let has_link_hops = self
+            .writes
+            .iter()
+            .map(|write| &write.rule)
+            .chain(
+                self.preconditions
+                    .iter()
+                    .flat_map(|guard| std::iter::once(&guard.rule).chain(guard.payload.values())),
+            )
+            .any(|rule| {
+                rule.program
+                    .read_paths()
+                    .iter()
+                    .any(|path| !path.hops.is_empty())
+            });
+        let has_unbound_slice_links = self.slice.iter().any(|entry| {
+            matches!(entry.key, SliceKey::Link { .. })
+                && !self
+                    .contract
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.name == entry.name)
+        });
+        let has_unsupported_slice = self.slice.iter().any(|entry| {
+            matches!(
+                entry.key,
+                SliceKey::Parameter { .. }
+                    | SliceKey::Predicate { .. }
+                    | SliceKey::Property { .. }
+                    | SliceKey::TriggerBefore
+                    | SliceKey::TriggerAfter
+                    | SliceKey::TriggerChanges
+            )
+        });
         [
             (self.count_binding.is_some(), "countBinding"),
             (self.decision_basis.is_some(), "decisionBasis"),
@@ -209,6 +259,8 @@ impl ActionDef {
             (!self.link_writes.is_empty(), "linkWrites"),
             (self.system_params > 0, "systemParams"),
             (self.confidential_outcome.is_some(), "confidentialOutcome"),
+            (has_link_hops || has_unbound_slice_links, "linkReads"),
+            (has_unsupported_slice, "slice"),
         ]
         .into_iter()
         .find_map(|(used, name)| used.then_some(name))
@@ -248,6 +300,23 @@ struct ObjectWire {
     #[serde(default)]
     extends: Option<ObjectTypeName>,
     properties: BTreeMap<String, PropertyWire>,
+    #[serde(default)]
+    invariants: Vec<RulePayloadV3>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerWire {
+    #[serde(default)]
+    object_type: Option<ObjectTypeName>,
+    #[serde(default)]
+    law: Option<RulePayloadV3>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoOverlapWire {
+    object_type: ObjectTypeName,
 }
 
 #[derive(Deserialize)]
@@ -271,6 +340,11 @@ pub struct Rule {
     pub id: String,
     pub output: CoreType,
     pub facts: ProgramFacts,
+}
+
+pub(crate) struct LocalLaw {
+    pub(crate) alias: String,
+    pub(crate) rule: Rule,
 }
 
 pub struct Guard {
@@ -324,6 +398,9 @@ pub struct Definitions {
     pub(crate) object_parents: BTreeMap<ObjectTypeName, ObjectTypeName>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
+    pub(crate) laws: BTreeMap<ObjectTypeName, Vec<LocalLaw>>,
+    pub(crate) unsupported_law_types: BTreeSet<ObjectTypeName>,
+    pub(crate) has_global_unsupported_law: bool,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     declassify_grants: BTreeMap<String, BTreeMap<String, Vec<MarkingId>>>,
@@ -334,6 +411,34 @@ pub struct Definitions {
 }
 
 impl Definitions {
+    #[must_use]
+    pub fn unsupported_wasm_clause(&self, action: &Action) -> Option<&'static str> {
+        if let Some(clause) = action.def.unsupported_wasm_clause() {
+            return Some(clause);
+        }
+        if action.rules().any(|rule| {
+            rule.facts
+                .admitted()
+                .read_types()
+                .keys()
+                .any(|path| !path.hops.is_empty())
+        }) || summary_uses_links(&action.summary)
+        {
+            return Some("linkReads");
+        }
+        if !action.def.writes.is_empty()
+            && (self.has_global_unsupported_law
+                || action
+                    .def
+                    .writes
+                    .iter()
+                    .any(|write| self.unsupported_law_types.contains(&write.object_type)))
+        {
+            return Some("writeLaws");
+        }
+        None
+    }
+
     pub(crate) fn release_authority(
         &self,
         action: &str,
@@ -362,6 +467,8 @@ impl Definitions {
         let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
+        let mut raw_laws: Vec<(RulePayloadV3, Option<ObjectTypeName>)> = Vec::new();
+        let mut unsupported_law_types = BTreeSet::new();
         for definition in wire.authoring.definitions {
             match definition {
                 DefinitionWire::Object(object) => {
@@ -379,11 +486,23 @@ impl Definitions {
                         }
                         properties.insert(key, property.markings);
                     }
+                    for invariant in object.invariants {
+                        raw_laws.push((invariant, Some(object.name.clone())));
+                    }
                 }
                 DefinitionWire::Refusal(refusal) => {
                     refusals.insert(refusal.code.clone(), refusal);
                 }
                 DefinitionWire::Action(action) => decls.push(*action),
+                DefinitionWire::Law(law) => raw_laws.push((*law, None)),
+                DefinitionWire::Ledger(ledger) => {
+                    if let Some(law) = ledger.law {
+                        raw_laws.push((law, ledger.object_type));
+                    }
+                }
+                DefinitionWire::NoOverlap(no_overlap) => {
+                    unsupported_law_types.insert(no_overlap.object_type);
+                }
                 DefinitionWire::Other => {}
             }
         }
@@ -401,6 +520,9 @@ impl Definitions {
             types,
             object_parents,
             core_references,
+            laws: BTreeMap::new(),
+            unsupported_law_types,
+            has_global_unsupported_law: false,
             catalog,
             declassify,
             declassify_grants: wire.declassify.grants,
@@ -409,12 +531,83 @@ impl Definitions {
             scope: wire.scope,
             checker_receipt: wire.checker_receipt,
         };
+        for (law, fallback_owner) in raw_laws {
+            defs.register_law(law, fallback_owner.as_ref());
+        }
         for def in decls {
             let action = defs.admit(def, wire.declassify.ledger_category.as_deref())?;
             defs.actions
                 .insert(action.def.contract.action_id.clone(), action);
         }
         Ok(defs)
+    }
+
+    fn register_law(&mut self, payload: RulePayloadV3, fallback_owner: Option<&ObjectTypeName>) {
+        let single_trigger = payload.params.is_empty()
+            && payload.output == CoreType::Bool
+            && matches!(
+                payload.slice.as_slice(),
+                [entry] if entry.key == SliceKey::TriggerObject
+            );
+        if !single_trigger {
+            self.mark_unsupported_law(&payload.slice, fallback_owner);
+            return;
+        }
+        let Some(entry) = payload.slice.first() else {
+            self.mark_unsupported_law(&payload.slice, fallback_owner);
+            return;
+        };
+        let owner = entry.object_type.clone();
+        let alias = entry.name.clone();
+        let env = CoreEnv {
+            aliases: BTreeMap::from([(alias.clone(), ReadSource::Snapshot)]),
+            budget: FUEL_BUDGET,
+        };
+        let Ok(facts) = ProgramFacts::admit_rule(&payload, &env) else {
+            self.unsupported_law_types.insert(owner);
+            return;
+        };
+        let valid_reads = facts
+            .admitted()
+            .read_types()
+            .keys()
+            .all(|path| path.hops.is_empty() && path.alias == alias)
+            && payload
+                .program
+                .read_paths()
+                .iter()
+                .all(|path| path.hops.is_empty() && path.alias == alias);
+        if !valid_reads {
+            self.unsupported_law_types.insert(owner);
+            return;
+        }
+        self.laws.entry(owner).or_default().push(LocalLaw {
+            alias,
+            rule: Rule {
+                id: payload.rule_id,
+                output: payload.output,
+                facts,
+            },
+        });
+    }
+
+    fn mark_unsupported_law(
+        &mut self,
+        slice: &[SliceDeclaration],
+        fallback_owner: Option<&ObjectTypeName>,
+    ) {
+        if let Some(owner) = fallback_owner {
+            self.unsupported_law_types.insert(owner.clone());
+        }
+        if slice.is_empty() {
+            if fallback_owner.is_none() {
+                self.has_global_unsupported_law = true;
+            }
+            return;
+        }
+        for entry in slice {
+            self.unsupported_law_types.insert(entry.object_type.clone());
+        }
     }
 
     #[must_use]
@@ -594,4 +787,35 @@ fn join(parts: Vec<IfcSummary>) -> IfcSummary {
     out.commit_pc = LabelExpr::Join { parts: commit };
     out.write_set_pc = LabelExpr::Join { parts: write_set };
     out
+}
+
+fn expr_uses_links(expr: &LabelExpr) -> bool {
+    match expr {
+        LabelExpr::Static { .. } => false,
+        LabelExpr::RowMarkings { path } => !path.hops.is_empty(),
+        LabelExpr::LinkMarkings { .. } => true,
+        LabelExpr::Join { parts } => parts.iter().any(expr_uses_links),
+        LabelExpr::Endorsed { label } => expr_uses_links(label),
+    }
+}
+
+fn summary_uses_links(summary: &IfcSummary) -> bool {
+    expr_uses_links(&summary.commit_pc)
+        || expr_uses_links(&summary.write_set_pc)
+        || summary
+            .writes
+            .iter()
+            .any(|write| expr_uses_links(&write.label))
+        || summary
+            .implicit_reads
+            .iter()
+            .any(|read| expr_uses_links(&read.label))
+        || summary
+            .declassify
+            .iter()
+            .any(|site| expr_uses_links(&site.from))
+        || summary
+            .endorse
+            .iter()
+            .any(|site| expr_uses_links(&site.from))
 }

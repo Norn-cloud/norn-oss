@@ -438,3 +438,470 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
     }
     Ok(())
 }
+
+fn sign_capability(key: &SigningKey, claims: wasm::Capability) -> Res<wasm::CapabilityToken> {
+    use ed25519_dalek::Signer as _;
+    let bytes = claims.signing_bytes().ok_or("canonical capability")?;
+    let signature = wasm::hex(&key.sign(&bytes).to_bytes());
+    Ok(wasm::CapabilityToken { claims, signature })
+}
+
+#[test]
+fn unsigned_principal_clearance_cannot_escalate_past_signed_capability() -> Res {
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let (definitions, policies) = fixture(&key);
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let ks: Vec<_> = raw.into_iter().map(|(t, k)| FactKey::new(t, k)).collect();
+    let cell = seeded()?;
+    let consumed = cell.consumed_claims(&ks)?;
+    let snap = wasm::Snapshot::capture(&cell, sup.clone(), &ks, consumed, 10)?;
+    let snap_json = serde_json::to_string(&snap)?;
+    let req = msg("reconcile_count", "forged");
+    let uncleared_sup = Principal {
+        clearance: Vec::new(),
+        ..sup.clone()
+    };
+    let narrow_token = policies.issue(
+        &defs,
+        &uncleared_sup,
+        &req,
+        Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "narrow-1".into(),
+            key: &key,
+        },
+    )?;
+    assert_eq!(
+        narrow_token.claims.clearance,
+        Vec::<norn_ir::MarkingId>::new()
+    );
+    let local = LocalCell::load(&definitions, &snap_json)?;
+    let preflight = local.preflight(&req, Some(&narrow_token), 10);
+    assert!(!preflight.can_run);
+    assert!(preflight.optimistic_preview.is_none());
+    assert_eq!(preflight.refusal.ok_or("refusal")?.code, "ifc.uncleared");
+    assert!(
+        preflight
+            .masked_fields
+            .iter()
+            .any(|field| field.marking.as_str() == "treasury.blind_count")
+    );
+    let mut tampered = narrow_token.clone();
+    tampered.claims.clearance = sup.clearance.clone();
+    let tampered_pf = local.preflight(&req, Some(&tampered), 10);
+    assert!(!tampered_pf.can_run);
+    assert_eq!(
+        tampered_pf.refusal.ok_or("tampered refusal")?.code,
+        "authz.token_invalid"
+    );
+    let legacy_json = serde_json::to_string(&narrow_token)?;
+    assert!(!legacy_json.contains("\"clearance\""));
+    let decoded_legacy: wasm::CapabilityToken = from_str(&legacy_json)?;
+    assert_eq!(
+        decoded_legacy.claims.clearance,
+        Vec::<norn_ir::MarkingId>::new()
+    );
+    let query: wasm::Query = from_str(DQ)?;
+    let unauthenticated = local.query(&query);
+    assert!(
+        unauthenticated
+            .rows
+            .iter()
+            .all(|row| !row.values.contains_key("expected_balance"))
+    );
+    let narrow_query = local.query_with_token(&query, Some(&narrow_token), 10);
+    assert!(
+        narrow_query
+            .rows
+            .iter()
+            .all(|row| !row.values.contains_key("expected_balance"))
+    );
+    let full_token = policies.issue(
+        &defs,
+        &sup,
+        &req,
+        Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "full-1".into(),
+            key: &key,
+        },
+    )?;
+    let cleared_query = local.query_with_token(&query, Some(&full_token), 10);
+    assert!(
+        cleared_query
+            .rows
+            .iter()
+            .any(|row| row.values.contains_key("expected_balance"))
+    );
+    Ok(())
+}
+
+#[test]
+fn link_hops_and_unbound_slice_links_fail_closed() -> Res {
+    let key = SigningKey::from_bytes(&[11; 32]);
+    let (definitions, policies) = fixture(&key);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let cell = seeded()?;
+
+    let mut hop_bundle: Value = from_str(&definitions)?;
+    let hop_action = hop_bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def["binding"] == "beginCount")
+        .ok_or("beginCount")?;
+    hop_action["payload"]["preconditions"][0]["rule"]["program"]["body"]["lets"][0]["op"]["path"]
+        ["hops"] = json!(["drawer"]);
+    let hop_defs = Definitions::from_json(&hop_bundle.to_string())?;
+    let hop_ctx = Ctx {
+        defs: &hop_defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let hop_decided = wasm::decide(&hop_ctx, &msg("begin_count", "hop-1"));
+    assert!(!hop_decided.preflight.can_run && hop_decided.commit.is_none());
+    assert_eq!(
+        hop_decided.preflight.refusal.ok_or("hop refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+
+    let mut slice_bundle: Value = from_str(&definitions)?;
+    let slice_action = slice_bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def["binding"] == "beginCount")
+        .ok_or("beginCount")?;
+    slice_action["payload"]["slice"]
+        .as_array_mut()
+        .ok_or("slice")?
+        .push(json!({
+            "name": "linked_drawer",
+            "objectType": "treasury.CashDrawer",
+            "key": { "link": { "from": "shift", "link": "drawer" } }
+        }));
+    let slice_defs = Definitions::from_json(&slice_bundle.to_string())?;
+    let slice_ctx = Ctx {
+        defs: &slice_defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let slice_decided = wasm::decide(&slice_ctx, &msg("begin_count", "slice-1"));
+    assert!(!slice_decided.preflight.can_run && slice_decided.commit.is_none());
+    assert_eq!(
+        slice_decided.preflight.refusal.ok_or("slice refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+    Ok(())
+}
+
+#[test]
+fn unsupported_and_violated_write_laws_fail_closed() -> Res {
+    let key = SigningKey::from_bytes(&[12; 32]);
+    let (definitions, policies) = fixture(&key);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let cell = seeded()?;
+
+    let mut unsupported_law_bundle: Value = from_str(&definitions)?;
+    unsupported_law_bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .push(json!({
+            "kind": "noOverlap",
+            "binding": "shiftOverlap",
+            "payload": { "objectType": "treasury.CashShift" }
+        }));
+    let unsupported_law_defs = Definitions::from_json(&unsupported_law_bundle.to_string())?;
+    let unsupported_law_ctx = Ctx {
+        defs: &unsupported_law_defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let law_blocked = wasm::decide(&unsupported_law_ctx, &msg("reconcile_count", "law-block"));
+    assert!(!law_blocked.preflight.can_run && law_blocked.commit.is_none());
+    assert_eq!(
+        law_blocked.preflight.refusal.ok_or("law refusal")?.code,
+        "v2.wasm.unsupported_clause"
+    );
+
+    let mut violated_law_bundle: Value = from_str(&definitions)?;
+    violated_law_bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .push(json!({
+            "kind": "law",
+            "binding": "forbidClose",
+            "payload": {
+                "ruleId": "treasury.forbid_close",
+                "ruleVersion": "3",
+                "params": {},
+                "output": { "kind": "bool" },
+                "slice": [{
+                    "name": "shift",
+                    "objectType": "treasury.CashShift",
+                    "key": "triggerObject"
+                }],
+                "program": {
+                    "params": [],
+                    "body": {
+                        "lets": [
+                            {
+                                "id": 0,
+                                "ty": { "kind": "enum", "values": ["open", "counting", "closed"] },
+                                "op": { "kind": "read", "path": { "alias": "shift", "property": "status" } }
+                            },
+                            {
+                                "id": 1,
+                                "ty": { "kind": "enum", "values": ["closed"] },
+                                "op": { "kind": "const", "value": { "kind": "enum", "value": "closed" } }
+                            },
+                            {
+                                "id": 2,
+                                "ty": { "kind": "bool" },
+                                "op": { "kind": "bin", "fun": "ne", "lhs": 0, "rhs": 1 }
+                            }
+                        ],
+                        "result": 2
+                    }
+                }
+            }
+        }));
+    let violated_law_defs = Definitions::from_json(&violated_law_bundle.to_string())?;
+    let violated_law_ctx = Ctx {
+        defs: &violated_law_defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &BTreeSet::new(),
+        now_ms: 10,
+        authz: &policies,
+    };
+    let violated = wasm::decide(&violated_law_ctx, &msg("reconcile_count", "law-violated"));
+    assert!(!violated.preflight.can_run && violated.commit.is_none());
+    assert_eq!(
+        violated.preflight.refusal.ok_or("violated refusal")?.code,
+        "law.violated"
+    );
+    Ok(())
+}
+
+fn pii_drawer_row() -> wasm::Row {
+    wasm::Row {
+        object_type: norn_ir::ObjectTypeName("treasury.CashDrawer".into()),
+        key: "d-pii".into(),
+        version: 1,
+        values: Some(BTreeMap::from([
+            (
+                "email".into(),
+                RuntimeValue::String("a@example.test".into()),
+            ),
+            ("parent".into(), RuntimeValue::String("root".into())),
+            ("high".into(), RuntimeValue::String("secret".into())),
+            ("unknown".into(), RuntimeValue::String("ghost".into())),
+            ("currency".into(), RuntimeValue::String("USD".into())),
+        ])),
+        markings: BTreeMap::from([
+            (String::new(), BTreeSet::new()),
+            ("email".into(), BTreeSet::from(["pii.email".into()])),
+            ("parent".into(), BTreeSet::from(["pii".into()])),
+            ("high".into(), BTreeSet::from(["pii.high".into()])),
+            ("unknown".into(), BTreeSet::from(["ghost.secret".into()])),
+            ("currency".into(), BTreeSet::new()),
+        ]),
+    }
+}
+
+#[test]
+fn dotted_hierarchy_query_ifc_and_unknown_markings_fail_closed() -> Res {
+    let key = SigningKey::from_bytes(&[13; 32]);
+    let (definitions, policies) = fixture(&key);
+    let mut bundle: Value = from_str(&definitions)?;
+    let markings = bundle["markings"].as_array_mut().ok_or("markings")?;
+    for (id, severity) in [
+        ("pii", "low"),
+        ("pi", "low"),
+        ("pii.email", "low"),
+        ("pii.phone", "low"),
+        ("pii.high", "high"),
+    ] {
+        markings.push(json!({
+            "id": id,
+            "label": id,
+            "severity": severity,
+            "category": "privacy",
+            "mask": { "kind": "redacted" }
+        }));
+    }
+    let defs_json = bundle.to_string();
+    let defs = Definitions::from_json(&defs_json)?;
+    let row = pii_drawer_row();
+    let query: wasm::Query = serde_json::from_value(json!({
+        "objectType": "treasury.CashDrawer",
+        "keys": ["d-pii"]
+    }))?;
+    let action_msg = msg("begin_count", "q1");
+
+    let run_query =
+        |principal_clearance: &[&str], token_clearance: &[&str]| -> Res<BTreeSet<String>> {
+            let principal = Principal {
+                subject: "sam".into(),
+                kind: "user".into(),
+                roles: vec!["supervisor".into()],
+                clearance: principal_clearance
+                    .iter()
+                    .map(|id| norn_ir::MarkingId((*id).to_owned()))
+                    .collect(),
+            };
+            let token_principal = Principal {
+                clearance: token_clearance
+                    .iter()
+                    .map(|id| norn_ir::MarkingId((*id).to_owned()))
+                    .collect(),
+                ..principal.clone()
+            };
+            let token = policies.issue(
+                &defs,
+                &token_principal,
+                &action_msg,
+                Grant {
+                    now_ms: 10,
+                    ttl_ms: 20,
+                    nonce: "q-nonce".into(),
+                    key: &key,
+                },
+            )?;
+            let snapshot = wasm::Snapshot {
+                principal,
+                rows: vec![row.clone()],
+                consumed: BTreeSet::new(),
+                now_ms: 10,
+                scope_key: SCOPE.into(),
+                version: 1,
+            };
+            let local = LocalCell::load(&defs_json, &serde_json::to_string(&snapshot)?)?;
+            let answer = local.query_with_token(&query, Some(&token), 10);
+            Ok(answer.rows.first().map_or_else(BTreeSet::new, |found| {
+                found.values.keys().cloned().collect()
+            }))
+        };
+
+    let pii_fields = run_query(&["pii"], &["pii"])?;
+    assert!(pii_fields.contains("email"));
+    assert!(pii_fields.contains("parent"));
+    assert!(pii_fields.contains("currency"));
+    assert!(!pii_fields.contains("high"));
+    assert!(!pii_fields.contains("unknown"));
+
+    let child_only = run_query(&["pii.email"], &["pii.email"])?;
+    assert!(child_only.contains("email"));
+    assert!(!child_only.contains("parent"));
+
+    let sibling = run_query(&["pii.phone"], &["pii.phone"])?;
+    assert!(!sibling.contains("email"));
+
+    let non_segment_prefix = run_query(&["pi"], &["pi"])?;
+    assert!(!non_segment_prefix.contains("email"));
+
+    let unknown_forged = run_query(&["ghost.secret"], &["pii"])?;
+    assert!(!unknown_forged.contains("unknown"));
+    assert!(!unknown_forged.contains("email"));
+    Ok(())
+}
+
+#[test]
+fn capability_nonce_replay_is_rejected_while_idempotent_preflight_works() -> Res {
+    let key = SigningKey::from_bytes(&[17; 32]);
+    let (definitions, policies) = fixture(&key);
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let ks: Vec<_> = raw.into_iter().map(|(t, k)| FactKey::new(t, k)).collect();
+    let cell = seeded()?;
+    let consumed = cell.consumed_claims(&ks)?;
+    let snap = wasm::Snapshot::capture(&cell, sup.clone(), &ks, consumed, 10)?;
+    let snap_json = serde_json::to_string(&snap)?;
+    let m1 = msg("reconcile_count", "t1");
+    let m2 = msg("reconcile_count", "t2");
+    let token = policies.issue(
+        &defs,
+        &sup,
+        &m1,
+        Grant {
+            now_ms: 10,
+            ttl_ms: 20,
+            nonce: "single-use-1".into(),
+            key: &key,
+        },
+    )?;
+
+    let mut local = LocalCell::load(&definitions, &snap_json)?;
+    let mut forged = token.clone();
+    forged.signature = token.signature.chars().rev().collect();
+    let bad_pf = local.preflight(&m1, Some(&forged), 10);
+    assert_eq!(bad_pf.refusal.ok_or("bad sig")?.code, "authz.token_invalid");
+
+    let first_pf = local.preflight(&m1, Some(&token), 10);
+    assert!(first_pf.can_run);
+    let second_pf = local.preflight(&m1, Some(&token), 10);
+    assert!(second_pf.can_run);
+
+    let cross_turn = local.preflight(&m2, Some(&token), 10);
+    assert!(!cross_turn.can_run);
+    assert_eq!(
+        cross_turn.refusal.ok_or("cross turn replay")?.code,
+        "authz.token_replayed"
+    );
+
+    let committed = local.decide(&m1, Some(&token), 10);
+    assert!(committed.preflight.can_run && committed.commit.is_some());
+
+    let replayed_decide = local.decide(&m1, Some(&token), 10);
+    assert!(!replayed_decide.preflight.can_run && replayed_decide.commit.is_none());
+    assert_eq!(
+        replayed_decide
+            .preflight
+            .refusal
+            .ok_or("replayed decide")?
+            .code,
+        "authz.token_replayed"
+    );
+
+    let replayed_pf = local.preflight(&m1, Some(&token), 10);
+    assert!(!replayed_pf.can_run);
+    assert_eq!(
+        replayed_pf.refusal.ok_or("replayed pf")?.code,
+        "authz.token_replayed"
+    );
+
+    let branch = local.fork(wasm::Overlay::default());
+    let branch_pf = branch.preflight(&m1, Some(&token), 10);
+    assert!(!branch_pf.can_run);
+    assert_eq!(
+        branch_pf.refusal.ok_or("forked replay")?.code,
+        "authz.token_replayed"
+    );
+
+    let mut empty_nonce_claims = token.claims;
+    empty_nonce_claims.nonce = "   ".into();
+    let empty_nonce = sign_capability(&key, empty_nonce_claims)?;
+    let fresh = LocalCell::load(&definitions, &snap_json)?;
+    let empty_pf = fresh.preflight(&m1, Some(&empty_nonce), 10);
+    assert!(!empty_pf.can_run);
+    assert_eq!(
+        empty_pf.refusal.ok_or("empty nonce")?.code,
+        "authz.token_invalid"
+    );
+    Ok(())
+}
