@@ -268,7 +268,7 @@ function findMatchingDelimiter(src: string, openIdx: number, openCh: string, clo
   let depth = 0
   for (let i = openIdx; i < src.length; i += 1) {
     if (src[i] === openCh) depth += 1
-    else if (src[i] === closeCh) {
+    else if (src[i] === closeCh && !(closeCh === ">" && src[i - 1] === "-")) {
       depth -= 1
       if (depth === 0) return i
     }
@@ -555,6 +555,16 @@ function detectDirectHeavyReasons(
   return [...new Set(reasons)]
 }
 
+function callsRustHelper(body: string, name: string): boolean {
+  const pattern = new RegExp(`\\b${name}\\s*(?:\\(|::\\s*<)`, "g")
+  for (const match of body.matchAll(pattern)) {
+    if (match[0].endsWith("(")) return true
+    const end = findMatchingDelimiter(body, match.index + match[0].length - 1, "<", ">")
+    if (end >= 0 && /^\s*\(/.test(body.slice(end + 1))) return true
+  }
+  return false
+}
+
 function classifyFileFunctions(
   parsed: ParsedRustFile,
   rawSrc: string,
@@ -573,9 +583,8 @@ function classifyFileFunctions(
     const helper = pending.pop()!
     if (visited.has(helper)) continue
     visited.add(helper)
-    const reference = new RegExp(`\\b${helper}\\s*(?:\\(|::\\s*<)`)
     for (const fn of parsed.fns) {
-      if (helper === fn.name || !reference.test(fn.body)) continue
+      if (!callsRustHelper(fn.body, helper)) continue
       const reasons = directReasons.get(fn)!
       if (!fn.isTest && reasons.length === 0) pending.push(fn.name)
       reasons.push(`helper:${helper}`)
@@ -932,8 +941,7 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
             for (const helper of targetHeavySupportHelpers) {
-              const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-              if (callRe.test(fn.body)) {
+              if (callsRustHelper(fn.body, helper)) {
                 const tag = `crate-helper:${helper}`
                 if (!reasons.includes(tag)) reasons.push(tag)
               }
@@ -1144,40 +1152,48 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
   if (!isRecord(job) || !Array.isArray(job.steps)) return [`missing simulation job ${jobId}`]
   const errors: string[] = []
   const nightly = jobId === "deep-property-dst"
+  const condition = nightly
+    ? "${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}"
+    : "${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.rivet_only && inputs.run_heavy_verification != false) }}"
+  if (job.if !== condition || job["continue-on-error"]) {
+    errors.push(jobId + " must run on its required refs and propagate failures")
+  }
   const steps = job.steps.filter(isRecord)
   const check = (id: string, condition: string | undefined, commands: readonly string[]) => {
     const matches = steps.filter(step => step.id === id)
     const step = matches[0]
-    const run = typeof step?.run === "string" ? step.run.replaceAll(/\\\n[ \t]*/g, "").trim() : ""
+    const run = typeof step?.run === "string"
+      ? step.run.replaceAll(/\\\r?\n[ \t]*/g, "").trim().split(/\r?\n/).map(line => line.trim())
+      : []
+    const expected = ["set -euo pipefail", ...commands]
     if (matches.length !== 1 || !step || step.if !== condition || step["continue-on-error"] ||
-      !run.startsWith("set -euo pipefail\n") || !commands.every(command => run.includes(command)) ||
-      run.includes("|| true") || run.includes("--no-tests pass")) {
+      run.length !== expected.length || !expected.every((command, index) => run[index] === command)) {
       errors.push(jobId + " needs one active, fail-closed " + id + " step with retained evidence")
     }
     return step
   }
   const log = (id: string) => '| python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" ' + id + ' "$HEGEL_SEED"'
-  const nextest = ["cargo nextest --profile ci run --locked --no-tests fail", "--success-output immediate", "-p norn-cell --test suites"]
+  const nextest = "cargo nextest --profile ci run --locked --no-tests fail"
+  const flags = "--success-output immediate -p norn-cell --test suites"
+  const sweepCommand = (test: string, suite: string) =>
+    `${nextest} --run-ignored only ${flags} -E 'test(/^vopr::${test}$/)' 2>&1 ${log(suite)}`
   const heavy = check("heavy", nightly ? "matrix.suite == 'deep-property-dst'" : undefined, [
     "bun scripts/ci/test-tiers.ts verify-parity",
     "bun scripts/ci/rust-nextest.ts all 2>&1 " + log("heavy"),
   ])
   const sweep = check("vopr", nightly ? "matrix.suite == 'vopr'" : "${{ !cancelled() && steps.heavy.outcome != 'skipped' }}", [
-    ...nextest,
-    "--run-ignored only",
-    "-E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)' 2>&1 " + log("vopr"),
+    sweepCommand("vopr_nightly_2000_seed_sweep", "vopr"),
   ])
   const recovery = check("recovery", nightly
     ? "${{ !cancelled() && matrix.suite == 'vopr' && steps.vopr.outcome != 'skipped' }}"
     : "${{ !cancelled() && steps.vopr.outcome != 'skipped' }}", [
+    'mkdir -p "$RUNNER_TEMP/simulation"',
     'python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"',
   ])
   const memory = check("memory", nightly
     ? "matrix.suite == 'memory'"
     : "${{ !cancelled() && steps.recovery.outcome != 'skipped' }}", [
-    ...nextest,
-    "--run-ignored only",
-    "-E 'test(/^vopr::memory_nightly_100000_histories$/)' 2>&1 " + log("memory"),
+    sweepCommand("memory_nightly_100000_histories", "memory"),
   ])
   if (heavy && sweep && recovery && memory &&
     !(steps.indexOf(heavy) < steps.indexOf(sweep) && steps.indexOf(sweep) < steps.indexOf(recovery) &&
@@ -1195,9 +1211,11 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
       errors.push("nightly must schedule each heavy, VOPR, memory and historical regression job once")
     }
     const historical = check("historical", "matrix.suite == 'hegel-regression'", [
-      ...nextest,
-      "for test in sqlite_and_durable_object_hosts_refine_the_cell_model faulted_hosts_refine_the_cell_model",
-      '-E "test(=cell_host::$test)" || status=1',
+      "{",
+      "status=0",
+      "for test in sqlite_and_durable_object_hosts_refine_the_cell_model faulted_hosts_refine_the_cell_model; do",
+      `${nextest} ${flags} -E "test(=cell_host::$test)" || status=1`,
+      "done",
       'exit "$status"',
       "} 2>&1 " + log("historical"),
     ])

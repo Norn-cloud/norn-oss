@@ -93,6 +93,7 @@ def require_memory(records, seed):
         report["campaign"] != seed or report["distinct"] != 100_000 or report["long"] != 3125
         or report["steps"] != 7_000_000 or report["sqlite"] != 64
         or not 75_000 <= report["contested"] <= report["distinct"]
+        or any(hits[path] < report["contested"] for path in ("committed", "reordered", "delayed refusal", "retry committed"))
         or not 48 <= report["depth"] <= 256 or not 16 <= report["maxLag"] < 256
         or attempts < 4_000_000 or attempts + hits["hold"] != report["steps"]
         or hits["hold"] != hits["deliver"] or hits["reordered"] > hits["deliver"]

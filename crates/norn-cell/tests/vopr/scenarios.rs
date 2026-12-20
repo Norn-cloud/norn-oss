@@ -11,8 +11,11 @@ use norn_cell::engine::{
 use norn_cell::{
     CellError, ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
 };
+use norn_ir::canonical::HashProfile;
 use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::world::outbox_ledger::{OutboxLedgerRefusal, ReconciliationDecision};
+use norn_kernel::world::outbox_ledger::{
+    GenerationRecord, OutboxDigest, OutboxLedgerRefusal, ReconciliationDecision,
+};
 use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, Effect, FactKey, FactMutation, FactVersion,
     FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LogicalTime, Timer, TimerId,
@@ -71,6 +74,27 @@ pub(super) fn open_native(
         ok(NativeEngine::open_unsynced(path, opts))
     }
 }
+fn check_late_ack(cell: &Host) -> VoprResult {
+    eq(
+        "late outcome",
+        &ok(cell.owner().read().outbox_prior_outcomes())?,
+        &vec![("pay".to_owned(), vec![0])],
+    )?;
+    let ledger = ok(cell.owner().read().outbox_ledger("pay"))?.ok_or("missing outbox ledger")?;
+    let prior = ledger
+        .prior_generations()
+        .get(&0)
+        .and_then(GenerationRecord::outcome)
+        .ok_or("missing late outcome")?;
+    let expected = HashProfile::Norn1.hash_canonical_bytes(br#""late""#);
+    eq(
+        "prior result payload",
+        &Some(prior.outcome_digest),
+        &OutboxDigest::from_hex(&expected),
+    )?;
+    req("late success", prior.ok)
+}
+
 fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
     c.payload.clone()
 }
@@ -244,6 +268,13 @@ impl Run<'_> {
     }
 
     pub(super) fn hostile_outbox(&mut self) -> VoprResult {
+        for late_first in [true, false] {
+            self.ack_order(late_first)?;
+        }
+        Ok(())
+    }
+
+    fn ack_order(&mut self, late_first: bool) -> VoprResult {
         let (_dir, path) = tmp("outbox.sqlite")?;
         let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         let c0 = cmd("pay", 0, "p0");
@@ -283,24 +314,25 @@ impl Run<'_> {
         } else {
             &c0
         };
-        let mut replies = [(&c0, "repeat"), (&c1, "ok")];
-        if self.rng.pick(2) == 0 {
+        let mut replies = [(routed, "late", false), (&c1, "ok", true)];
+        if !late_first {
             replies.reverse();
         }
-        eq(
-            "stale ACK",
-            &ok(cell.complete_perform(routed, "late".into()))?,
-            &None,
-        )?;
-        bump(&mut self.c.outbox_stale_acks);
-        for (command, input) in replies {
+        for (command, input, active) in replies {
             eq(
-                "generation fence",
+                if active { "active ACK" } else { "stale ACK" },
                 &ok(cell.complete_perform(command, input.into()))?.is_some(),
-                &(command == &c1),
+                &active,
             )?;
         }
+        bump(&mut self.c.outbox_stale_acks);
         let settled = ok(cell.owner().image())?;
+        eq(
+            "duplicate late ACK",
+            &ok(cell.complete_perform(&c0, "late".into()))?,
+            &None,
+        )?;
+        eq("late duplicate image", &ok(cell.owner().image())?, &settled)?;
         eq(
             "duplicate ACK",
             &ok(cell.complete_perform(&c1, "ok".into()))?,
@@ -318,11 +350,7 @@ impl Run<'_> {
         drop(cell);
         let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         eq("unique outcome", &ok(cell.executions())?, &1)?;
-        eq(
-            "late outcome",
-            &ok(cell.owner().read().outbox_prior_outcomes())?,
-            &vec![("pay".to_owned(), vec![0])],
-        )?;
+        check_late_ack(&cell)?;
         eq(
             "recorded result",
             &ok(cell.claim_perform())?,

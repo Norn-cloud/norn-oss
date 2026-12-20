@@ -177,7 +177,7 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         ("conflicts", c.conflicts, 8),
         ("clock_jumps", c.clock_jumps, 8),
         ("disclosure", c.disclosure_refusals, 8),
-        ("stale_acks", c.outbox_stale_acks, 8),
+        ("stale_acks", c.outbox_stale_acks, 16),
     ] {
         req(&format!("{name} {got} < {min}"), got >= min)?;
     }

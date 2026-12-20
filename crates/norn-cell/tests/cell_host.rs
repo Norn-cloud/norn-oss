@@ -1246,10 +1246,11 @@ fn hegel_seed_replay_and_shrinking_match_executed_transitions() {
     assert!(cov_a.max_trace_len() >= 1, "{cov_a}");
 }
 
-fn read_pin_regression_sequence() -> Vec<CellOp> {
+fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
     let rel_01 = LinkKey::new(law_key(0), LAW_LINK, law_key(1));
     let rel_02 = LinkKey::new(law_key(0), LAW_LINK, law_key(2));
-    let own_02 = LinkKey::new(law_key(0), LAW_OWNER, law_key(2));
+    let target = if alias { law_alias(2) } else { law_key(2) };
+    let own_02 = LinkKey::new(law_key(0), LAW_OWNER, target.clone());
     let child_pred = PredicateQuery {
         object_type: ObjectTypeName(LAW_CHILD.to_owned()),
         filter: BTreeMap::new(),
@@ -1264,7 +1265,12 @@ fn read_pin_regression_sequence() -> Vec<CellOp> {
             ],
             links: vec![
                 lk(rel_01.clone(), 0, true, json!({})),
-                lk(rel_02.clone(), 0, true, json!({})),
+                lk(
+                    LinkKey::new(law_key(0), LAW_LINK, target),
+                    0,
+                    true,
+                    json!({}),
+                ),
                 lk(own_02, 0, true, json!({})),
             ],
             ..CellCommit::empty()
@@ -1340,10 +1346,13 @@ fn host_replay_and_independent_observables_regression() {
         .map(|case| case.name)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(names.len(), NORMAL.len() + FAULTS.len() + NETWORK.len());
-    for name in ["memory", "disk", "callback"] {
+    for (name, alias) in ["memory", "disk", "callback"]
+        .into_iter()
+        .flat_map(|name| [(name, false), (name, true)])
+    {
         let history = HostHistory {
             host: name.into(),
-            steps: read_pin_regression_sequence(),
+            steps: read_pin_regression_sequence(alias),
         };
         let json = serde_json::to_string(&history).expect("encode history");
         assert_eq!(history.replay_saved(&json), Ok(()));

@@ -546,7 +546,7 @@ pub(crate) fn run_machine<M: MachineTest>(
             run_stats.cases = run_stats.cases.saturating_add(1);
             run_stats.max_trace_len = run_stats.max_trace_len.max(trace_len);
         })
-        .settings(settings.hegel())
+        .settings(settings.hegel().report_multiple_failures(false))
         .run();
     }));
     match outcome {

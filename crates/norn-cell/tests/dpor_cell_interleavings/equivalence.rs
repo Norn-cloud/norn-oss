@@ -234,7 +234,11 @@ fn assert_replay_and_truncation<T>(
     );
     let zero = DporExplorer::new(0).explore(actors, |_| ());
     assert!(
-        zero.truncated && zero.traces_explored == 0 && zero.outcomes.is_empty(),
+        zero.truncated
+            && zero.traces_explored == 0
+            && zero.races_detected == 0
+            && zero.backtrack_points == 0
+            && zero.outcomes.is_empty(),
         "{label} ({spec}): zero budget must truncate with 0 traces"
     );
 }
@@ -502,6 +506,8 @@ fn dpor_empty_and_zero_budget_boundaries() {
         rep_empty_zero.truncated
             && rep_empty_zero.total_naive_interleavings == 1
             && rep_empty_zero.traces_explored == 0
+            && rep_empty_zero.races_detected == 0
+            && rep_empty_zero.backtrack_points == 0
             && rep_empty_zero.outcomes.is_empty()
     );
 
@@ -529,6 +535,8 @@ fn dpor_empty_and_zero_budget_boundaries() {
         rep_zero_budget.truncated
             && rep_zero_budget.total_naive_interleavings == 2
             && rep_zero_budget.traces_explored == 0
+            && rep_zero_budget.races_detected == 0
+            && rep_zero_budget.backtrack_points == 0
             && rep_zero_budget.outcomes.is_empty()
     );
 }

@@ -23,6 +23,7 @@ pub(super) struct Reference {
     pub(super) pending: Vec<Observed<String>>,
     pub(super) timers: BTreeMap<TimerId, DueTimer<String>>,
     ledger: Vec<CommitRecord<Value>>,
+    receipt_times: Vec<u64>,
 }
 
 impl Reference {
@@ -34,6 +35,7 @@ impl Reference {
     ) -> CommitReceipt {
         let seq = LedgerSeq(self.seq().saturating_add(1));
         self.durable = self.now;
+        self.receipt_times.push(self.now);
         let mut written = Vec::new();
         if let Some(amount) = transfer {
             self.net = self.net.saturating_add(i64::from(amount));
@@ -100,6 +102,12 @@ impl Reference {
                 &row.get("id").and_then(norn_ir::RuntimeValue::as_str),
                 &Some(id),
             )?;
+            let secret = row.get("secret").and_then(norn_ir::RuntimeValue::as_str);
+            eq(
+                "account secret",
+                &secret,
+                &Some(if id == "left" { "L" } else { "R" }),
+            )?;
             total = total.saturating_add(balance.unwrap_or_default());
         }
         eq("conservation", &total, &INITIAL.saturating_mul(2))?;
@@ -120,6 +128,11 @@ impl Reference {
     pub(super) fn audit(&self, cell: &FaultedCell) -> VoprResult {
         let reader = cell.owner().read();
         eq("durable time", &ok(reader.clock_floor())?, &self.durable)?;
+        let times = ok(reader.receipts())?
+            .into_iter()
+            .map(|r| r.body.logical_time)
+            .collect::<Vec<_>>();
+        eq("receipt times", &times, &self.receipt_times)?;
         let head = ok(reader.verify_ledger())?;
         eq("durable commits", &head.commits, &self.seq())?;
         eq("verified head", &ok(cell.owner().verified_head())?, &head)?;

@@ -202,10 +202,14 @@ impl CommitView for Adjacency {
 
     fn link_targets(
         &self,
-        _: &FactKey,
+        source: &FactKey,
         _: &str,
     ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
-        Ok(self.0.clone())
+        Ok(if source.key == "a" {
+            self.0.clone()
+        } else {
+            Some(Vec::new())
+        })
     }
 }
 
@@ -227,12 +231,18 @@ fn missing_or_over_budget_adjacency_cannot_certify_a_dag() {
     };
     assert!(check(Adjacency(Some(Vec::new()))).is_ok());
     let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
-    let count = (0..=limits.max_records)
+    let mut count: Vec<_> = (1..limits.max_records)
         .map(|id| edge(&id.to_string()))
         .collect();
-    let bytes = usize::try_from(limits.max_canonical_bytes)
-        .unwrap_or_default()
-        .saturating_add(1);
+    assert!(check(Adjacency(Some(count.clone()))).is_ok());
+    count.push(edge("extra"));
+    let bytes = usize::try_from(limits.max_canonical_bytes).unwrap_or_default();
+    assert!(
+        check(Adjacency(Some(vec![edge(
+            &"x".repeat(bytes.saturating_sub(1))
+        )])))
+        .is_ok()
+    );
     for incomplete in [None, Some(count), Some(vec![edge(&"x".repeat(bytes))])] {
         assert!(matches!(
             check(Adjacency(incomplete)),

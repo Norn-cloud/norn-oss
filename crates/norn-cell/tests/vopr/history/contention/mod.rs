@@ -151,7 +151,7 @@ pub(super) fn controls() -> VoprResult {
         eq(
             "omitted pin",
             &failure.law(),
-            &("deliver", "stale snapshot accepted: failed"),
+            &("deliver", "stale pin accepted"),
         )?;
         let (_, smaller) = trace.reduce(true, &failure)?;
         eq(
@@ -165,6 +165,34 @@ pub(super) fn controls() -> VoprResult {
             eq("host outcome", &report, expected)?;
         }
         reference = Some(report);
+        let both = Trace {
+            backend,
+            seed: 0,
+            steps: vec![
+                Step::Send(guarded),
+                Step::Hold(guarded),
+                Step::Send(concurrent),
+                Step::Send(Payment {
+                    debit: 0,
+                    credit: 3,
+                    pin: None,
+                    amount: 1,
+                }),
+                Step::Deliver(0),
+            ],
+        };
+        let wrong = both
+            .run(&both.steps, true)
+            .err()
+            .ok_or("missed conflict on wrong account")?;
+        eq(
+            "wrong refusal",
+            &wrong.law(),
+            &("deliver", "wrong pin conflict"),
+        )?;
+        let (_, reduced) = both.reduce(true, &wrong)?;
+        eq("both must conflict", &reduced.steps.len(), &4)?;
+        reduced.checked()?;
     }
     let (seed, steps) = schedule(0, 0);
     let sample = Trace {

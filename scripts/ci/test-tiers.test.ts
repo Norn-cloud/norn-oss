@@ -268,7 +268,10 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     for (const [file, job] of [["nightly", "deep-property-dst"], ["release", "heavy-verify"]] as const) {
       const source = await Bun.file(REPO + "/.github/workflows/" + file + ".yml").text()
       assert.deepEqual(verifySimulationJob(source, job), [])
+      const memorySetup = source.match(/id: memory\n[^\n]*\n +run: \|\n +set -euo pipefail/)?.[0]
+      assert.ok(memorySetup)
       const mutations: [string, string][] = [
+        [memorySetup, memorySetup + "\n          exit 0"],
         ["--no-tests fail", "--no-tests pass"],
         ["--run-ignored only", "--run-ignored all"],
         ["--success-output immediate", ""],
@@ -298,7 +301,12 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
           ["--no-tests fail --success-output immediate", "--no-tests fail"],
         )
       } else {
-        mutations.push(["steps.heavy.outcome != 'skipped'", "false"], ["if: always()", "if: success()"])
+        mutations.push(
+          ["steps.heavy.outcome != 'skipped'", "false"],
+          ["if: always()", "if: success()"],
+          ["startsWith(github.ref, 'refs/tags/') ||", "false ||"],
+          ["inputs.run_heavy_verification != false", "true"],
+        )
       }
       await Effect.runPromise(checkProperty("every broken selector or artifact step fails parity", mutations, ([before, after]) =>
         Effect.sync(() => {
@@ -454,6 +462,10 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
   test("nested generic calls keep stateful helpers in the heavy tier at every depth", () => {
     const source = [
       "#[test] fn indirect() { through::<Vec<Option<u8>>>(); }",
+      "#[test] fn pointer() { let _ = drive::<u8>; let _ = drive::<Vec<u8>>; }",
+      "#[test] fn later() { let _ = drive::<u8>; drive::<fn() -> Vec<u8>> (); }",
+      "mod helpers { pub fn drive<T>() { run_cell_host::<T>(); } }",
+      "mod tests { #[test] fn drive() { super::helpers::drive::<u8>(); } }",
       "fn through<T>() { middle::<Vec<T>>(); }",
       "fn middle<T>() { drive::<Vec<T>>(); }",
       "fn drive<T>() { run_cell_host::<T>(); }",
@@ -462,6 +474,9 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     ].join("\n")
     const entries = new Map(classifyRustSource(source).map(t => [t.name, t.reasons]))
     assert.deepEqual(entries.get("indirect"), ["helper:through"])
+    assert.deepEqual(entries.get("pointer"), [])
+    assert.deepEqual(entries.get("later"), ["helper:drive"])
+    assert.deepEqual(entries.get("drive"), ["helper:drive"])
     assert.deepEqual(entries.get("direct"), ["helper:drive"])
     assert.deepEqual(entries.get("plain"), [])
   })

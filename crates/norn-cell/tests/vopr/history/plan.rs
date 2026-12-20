@@ -145,6 +145,8 @@ pub(super) struct Trace {
     pub(super) full: bool,
     pub(super) steps: Vec<Op>,
     pub(super) require_paths: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) expected_statement: Option<u32>,
 }
 
 impl Trace {
@@ -231,6 +233,7 @@ impl Trace {
             full,
             steps,
             require_paths: true,
+            expected_statement: None,
         }
     }
 }

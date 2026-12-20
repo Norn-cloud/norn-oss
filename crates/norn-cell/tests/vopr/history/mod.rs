@@ -33,7 +33,16 @@ impl Failure {
 
 fn run(trace: &Trace, steps: &[Op], defect: Defect) -> Result<Coverage, Failure> {
     observe(steps, Op::kind, |position| {
-        execute(trace.seed, trace.full, steps, defect, position)
+        let coverage = execute(trace.seed, trace.full, steps, defect, position)?;
+        if let Some(expected) = trace.expected_statement {
+            eq(
+                "missing statement cut",
+                &coverage.statements,
+                &BTreeSet::from([expected]),
+            )?;
+            eq("unexpected pre-commit cut", &coverage.body_statements, &0)?;
+        }
+        Ok(coverage)
     })
 }
 
@@ -78,10 +87,9 @@ fn reduced(trace: &Trace, defect: Defect, failure: &Failure) -> Trace {
         run(trace, candidate, defect).is_err_and(|e| e.law() == failure.law())
     });
     Trace {
-        seed: trace.seed,
-        full: trace.full,
         steps,
         require_paths: false,
+        ..*trace
     }
 }
 
@@ -160,12 +168,31 @@ fn control(trace: &Trace, defect: Defect, want: (&str, &str), minimal: &[Op]) ->
 
 pub(super) fn regressions() -> VoprResult {
     contention::controls()?;
+    let missed = Trace {
+        seed: 1,
+        full: false,
+        require_paths: false,
+        expected_statement: Some(u32::MAX),
+        steps: vec![Op::Transfer(11, Cut::Crash(u32::MAX))],
+    };
+    let (_, mut decoded) = saved_history(&missed)?;
+    let failure = run(&decoded, &decoded.steps, Defect::None)
+        .err()
+        .ok_or("missed cut replay passed")?;
+    eq(
+        "missed cut replay",
+        &failure.law(),
+        &("audit", "missing statement cut"),
+    )?;
+    decoded.expected_statement = None;
+    checked(&decoded)?;
     let pay = Op::Transfer(-17, Cut::BeforeCommit);
     let post = Op::Publish(9);
     let trace = Trace {
         seed: 0,
         full: false,
         require_paths: false,
+        expected_statement: None,
         steps: vec![
             Op::Inject(4, 8),
             post,
@@ -203,20 +230,17 @@ fn every_transfer_statement_rolls_back_before_retry() -> VoprResult {
             seed,
             full: true,
             steps: vec![Op::Transfer(11, cut)],
+            expected_statement: match cut {
+                Cut::Crash(at) | Cut::Io(at) => Some(at),
+                Cut::BeforeCommit | Cut::Conflict | Cut::None | Cut::LostReply => None,
+            },
             require_paths: false,
         };
         let count = checked(&single(Cut::BeforeCommit))?.body_statements;
         req("empty transaction body", count > 0)?;
         for at in 0..count {
             for cut in [Cut::Crash(at), Cut::Io(at)] {
-                let trace = single(cut);
-                let actual = checked(&trace)?;
-                if actual.statements != BTreeSet::from([at]) || actual.body_statements != 0 {
-                    emit("VOPR_ORIGINAL", &trace)?;
-                    return Err(format!(
-                        "missed {cut:?} of {count} in seed {seed}: {actual:?}"
-                    ));
-                }
+                checked(&single(cut))?;
             }
         }
         ok(writeln!(
@@ -258,6 +282,7 @@ fn byte_histories_refine_durable_state() -> VoprResult {
                 full: false,
                 steps,
                 require_paths: false,
+                expected_statement: None,
             };
             let seed = trace.seed;
             let length = trace.steps.len();

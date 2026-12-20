@@ -208,13 +208,25 @@ impl Book {
                 {
                     self.report.hit("pin only");
                 }
-                req(
-                    "stale snapshot accepted",
-                    matches!(result,
-                        Err(CommitError::Conflict {key: k, expected, current})
-                            if k == key(id) && expected.0 == old && current.0 == now
-                    ),
-                )?;
+                match result {
+                    Ok(_) => return Err(format!("stale {name} accepted")),
+                    Err(CommitError::Conflict {
+                        key: k,
+                        expected,
+                        current,
+                    }) => {
+                        eq(
+                            &format!("wrong {name} conflict"),
+                            &(k, expected.0, current.0),
+                            &(key(id), old, now),
+                        )?;
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "unexpected {name} refusal: expected conflict, got {error:?}"
+                        ));
+                    }
+                }
                 self.report.hit(name);
                 return Ok(false);
             }

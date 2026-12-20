@@ -89,6 +89,7 @@ impl Run<'_> {
         kind: EngineFaultKind,
         at: u32,
     ) -> VoprResult<FaultedCell> {
+        let before = ok(cell.owner().image())?;
         self.faults.arm(EngineFault {
             kind,
             transaction: 0,
@@ -98,18 +99,30 @@ impl Run<'_> {
         req("fault fired", self.faults.disarm())?;
         req("fault refused", matches!(result, Err(CommitError::Host(_))))?;
         let visited = self.faults.targeted_statements();
-        if visited > at {
-            self.counts.statements.insert(at);
+        if let Some(position) = self.faults.fired_statement() {
+            eq("interrupted statement", &position, &at)?;
+            eq(
+                "statement count at interruption",
+                &visited,
+                &position.saturating_add(1),
+            )?;
+            self.counts.statements.insert(position);
             self.counts.hit("statement fault");
         } else {
-            req("commit boundary reached", visited > 0)?;
+            req("commit boundary reached", visited > 0 && visited <= at)?;
             self.counts.body_statements = visited;
             self.counts.hit("body completed before fault");
         }
         if kind == EngineFaultKind::Io {
             self.state.check(&mut cell)?;
+            req("I/O rollback image", ok(cell.owner().image())? == before)?;
         }
-        self.recover(cell)
+        let reopened = self.recover(cell)?;
+        req(
+            "rollback image on reopen",
+            ok(reopened.owner().image())? == before,
+        )?;
+        Ok(reopened)
     }
 
     fn transfer(
@@ -144,11 +157,16 @@ impl Run<'_> {
         batch.effects.push(Effect::Schedule(timer.clone()));
         match cut {
             Cut::Conflict => {
+                let before = ok(cell.owner().image())?;
                 let refused = cell.commit(batch);
                 req(
                     "stale second write",
                     matches!(refused, Err(CommitError::Conflict { key, expected, current })
                     if key.key == "right" && expected.0 == other && current.0 == ver),
+                )?;
+                req(
+                    "conflict rollback image",
+                    ok(cell.owner().image())? == before,
                 )?;
                 return Ok(cell);
             }
@@ -169,15 +187,21 @@ impl Run<'_> {
         eq("transfer receipt", &ok(cell.commit(batch))?, &want)?;
         if let Some(retry) = retry {
             cell = self.recover(cell)?;
+            let before = ok(cell.owner().image())?;
             req(
                 "duplicate transfer",
                 matches!(cell.commit(retry), Err(CommitError::Conflict { .. })),
+            )?;
+            req(
+                "duplicate transfer image",
+                ok(cell.owner().image())? == before,
             )?;
         }
         Ok(cell)
     }
 
     fn consume(&mut self, cell: &mut FaultedCell, item: Consumed, pending: bool) -> VoprResult {
+        let before = (!pending).then(|| ok(cell.owner().image())).transpose()?;
         let result = cell.commit(Batch::empty().consuming(item.clone()));
         if pending {
             let want = self.state.commit(Some(item), None, None);
@@ -186,6 +210,10 @@ impl Run<'_> {
             req(
                 "stale consumption",
                 matches!(result, Err(CommitError::NotPending { consumed }) if consumed == item),
+            )?;
+            req(
+                "stale consumption image",
+                Some(ok(cell.owner().image())?) == before,
             )?;
             self.counts.hit("stale consumption");
             Ok(())

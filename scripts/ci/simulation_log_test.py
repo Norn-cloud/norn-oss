@@ -103,6 +103,12 @@ class SimulationLog(unittest.TestCase):
         ]:
             with patch.dict(report, {key: wrong}), self.assertRaises(RuntimeError):
                 self.replay("memory", rows)
+        for path, complement in (("reordered", None), ("delayed refusal", "delayed commit"), ("retry committed", "retry refused")):
+            counters = {path: 1000}
+            if complement:
+                counters[complement] = hits[complement] + hits[path] - 1000
+            with patch.dict(hits, counters), self.assertRaises(RuntimeError):
+                self.replay("memory", rows)
         for path in hits:
             with patch.dict(hits, {path: 0}), self.assertRaises(RuntimeError):
                 self.replay("memory", rows)
