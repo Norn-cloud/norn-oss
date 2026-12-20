@@ -1,4 +1,6 @@
 use norn_ir::EntityRootV2;
+
+mod correspondence;
 use serde_json::{Value, json};
 
 use super::{Graph, Index, Shape};

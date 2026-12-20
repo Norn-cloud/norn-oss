@@ -13,6 +13,15 @@ pub(super) fn attach(
 ) -> Result<(), String> {
     let machine = child(graph, property, "lifecycle", &json!({"kind": "lifecycle"}))?;
     let states = attach_states(graph, machine, law)?;
+    if let Some(start) = object
+        .properties
+        .iter()
+        .find(|field| field.id == law.property)
+        .and_then(|field| field.default.as_ref())
+        .and_then(|value| value.0.as_str())
+    {
+        graph.edge(machine, state_node(&states, start)?, "default")?;
+    }
     let mut events: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for event in &law.events {
         let node = child(graph, machine, "event", &json!({"kind": "lifecycle_event"}))?;

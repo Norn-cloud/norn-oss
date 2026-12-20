@@ -34,6 +34,20 @@ fn property(object: &ObjectTypeDef, name: &str) -> Option<usize> {
         .position(|field| field.id.as_str() == name)
 }
 
+fn field_ref(
+    graph: &mut Graph,
+    object: &ObjectTypeDef,
+    source: usize,
+    field: &mut Value,
+    slot: &str,
+) -> Result<(), String> {
+    if let Some(target) = field.as_str().and_then(|name| property(object, name)) {
+        graph.edge(source, target, slot)?;
+        *field = Value::Null;
+    }
+    Ok(())
+}
+
 fn reference(
     graph: &mut Graph,
     object: &ObjectTypeDef,
@@ -41,8 +55,16 @@ fn reference(
     path: &mut Value,
     slot: &str,
 ) -> Result<(), String> {
+    if path.get("alias").is_some_and(|alias| alias != "self") {
+        return Ok(());
+    }
+    let links = if path.get("hops").is_some() {
+        "hops"
+    } else {
+        "links"
+    };
     if let Some(first) = path
-        .get_mut("links")
+        .get_mut(links)
         .and_then(Value::as_array_mut)
         .and_then(|names| names.first_mut())
     {
@@ -58,11 +80,8 @@ fn reference(
             )?;
             *first = Value::Null;
         }
-    } else if let Some(field) = path.get_mut("property")
-        && let Some(target) = field.as_str().and_then(|name| property(object, name))
-    {
-        graph.edge(source, target, slot)?;
-        *field = Value::Null;
+    } else if let Some(field) = path.get_mut("property") {
+        field_ref(graph, object, source, field, slot)?;
     }
     Ok(())
 }
@@ -83,8 +102,10 @@ pub(super) fn program(
         if data.get("kind").and_then(Value::as_str) == Some("const") {
             return Ok(());
         }
-        if data.get("kind").and_then(Value::as_str) == Some("read")
-            && let Some(path) = data.get_mut("path")
+        if matches!(
+            data.get("kind").and_then(Value::as_str),
+            Some("read" | "exists")
+        ) && let Some(path) = data.get_mut("path")
         {
             reference(graph, object, from, path, &format!("read:{reads}"))?;
             *reads = reads.saturating_add(1);
@@ -108,9 +129,34 @@ pub(super) fn program(
     visit(graph, object, data, from, &mut 0)
 }
 
+fn normalize_sets(data: &mut Value) {
+    for pointer in [
+        "/markings",
+        "/type/values",
+        "/type/members",
+        "/type/inner/values",
+    ] {
+        if let Some(rows) = data.pointer_mut(pointer).and_then(Value::as_array_mut) {
+            rows.sort_by_cached_key(|row| {
+                row.get("value")
+                    .or_else(|| row.get("id"))
+                    .unwrap_or(row)
+                    .to_string()
+            });
+        }
+    }
+}
+
 fn column(field: &Property, state: bool) -> Value {
     let mut column = json!(field);
     remove(&mut column, &["id", "description"]);
+    if column
+        .get("origin")
+        .is_some_and(|origin| origin == "caller")
+    {
+        remove(&mut column, &["origin"]);
+    }
+    normalize_sets(&mut column);
     if state {
         state_type(&mut column);
     }
@@ -140,19 +186,33 @@ fn add_columns(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Resu
             .and_then(|members| members.get(field.id.as_str()))
             .cloned()
             .unwrap_or_default();
+        normalize_sets(&mut extension);
         if state {
             state_type(&mut extension);
         }
         if let Some(computed) = legacy.get_mut("computed") {
             program(graph, object, computed, index)?;
         }
-        if let Some(currency) = legacy.get_mut("currencyField")
-            && let Some(target) = currency.as_str().and_then(|name| property(object, name))
-        {
-            graph.edge(index, target, "currency")?;
-            *currency = Value::Null;
-        }
         for data in [&mut legacy, &mut extension] {
+            for pointer in [
+                "/currencyField",
+                "/type/additivity/numerator",
+                "/type/additivity/denominator",
+                "/type/inner/additivity/numerator",
+                "/type/inner/additivity/denominator",
+            ] {
+                if let Some(field) = data.pointer_mut(pointer) {
+                    field_ref(graph, object, index, field, pointer)?;
+                }
+            }
+            if let Some(sources) = data
+                .pointer_mut("/type/unitSource")
+                .and_then(Value::as_array_mut)
+            {
+                for (offset, field) in sources.iter_mut().enumerate() {
+                    field_ref(graph, object, index, field, &format!("unit:{offset}"))?;
+                }
+            }
             for pointer in [
                 "/currencySource",
                 "/type/currencySource",
@@ -229,8 +289,28 @@ fn add_links(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Result
     }
     for collection in &object.owned_collections {
         let mut data = json!(collection);
-        remove(&mut data, &["id"]);
-        graph.node(&json!(["owned", data]));
+        let owner = object
+            .links
+            .iter()
+            .position(|link| link.id == collection.id);
+        if owner.is_some() {
+            remove(&mut data, &["id"]);
+        }
+        let node = graph.node(&Value::Null);
+        if let Some(index) = owner {
+            graph.edge(node, object.properties.len().saturating_add(index), "owner")?;
+        }
+        if collection.child_type == object.name {
+            if let Some(child) = data.get_mut("childType") {
+                *child = json!("$self");
+            }
+            for slot in ["rowIdProperty", "orderingKey"] {
+                if let Some(field) = data.get_mut(slot) {
+                    field_ref(graph, object, node, field, slot)?;
+                }
+            }
+        }
+        graph.replace(node, &json!(["owned", data]))?;
     }
     Ok(())
 }
@@ -246,10 +326,7 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
         .map(norn_ir::JsonValue::decode::<Value>)
         .transpose()?
         .unwrap_or_default();
-    let mut graph = Graph::default();
-    for _ in 0..object.properties.len().saturating_add(object.links.len()) {
-        graph.node(&Value::Null);
-    }
+    let mut graph = Graph::with_fields(object.properties.len().saturating_add(object.links.len()));
     let implements: BTreeSet<_> = object
         .implements
         .iter()
@@ -260,17 +337,27 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
         .iter()
         .map(norn_ir::MarkingId::as_str)
         .collect();
-    graph.node(&json!([
-        "object",
-        object.extends,
-        object.immutable,
-        object.role.unwrap_or(norn_ir::ConceptRole::Thing),
-        implements,
-        markings,
-        object.consumption,
-        object.accounting_leg,
-        root.mutation_authority
-    ]));
+    let header = graph.node(&Value::Null);
+    let mut leg = json!(object.accounting_leg);
+    for slot in ["journalIdProperty", "legProperty"] {
+        if let Some(field) = leg.get_mut(slot) {
+            field_ref(&mut graph, object, header, field, slot)?;
+        }
+    }
+    graph.replace(
+        header,
+        &json!([
+            "object",
+            object.extends,
+            object.immutable,
+            object.role.unwrap_or(norn_ir::ConceptRole::Thing),
+            implements,
+            markings,
+            object.consumption,
+            leg,
+            root.mutation_authority
+        ]),
+    )?;
     add_columns(&mut graph, object, &typed)?;
     add_links(&mut graph, object, &typed)?;
     add_keys(&mut graph, object)?;

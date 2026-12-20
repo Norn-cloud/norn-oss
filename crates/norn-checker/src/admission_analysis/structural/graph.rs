@@ -1,5 +1,7 @@
+mod partition;
+
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use serde_json::Value;
@@ -10,6 +12,7 @@ type Edges = BTreeMap<usize, Vec<String>>;
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Graph {
     labels: Vec<Label>,
+    fields: usize,
     edges: BTreeMap<usize, Edges>,
 }
 
@@ -22,17 +25,32 @@ struct Pattern {
 pub(super) struct Shape {
     graph: Graph,
     classes: BTreeMap<Pattern, Vec<usize>>,
+    fields: BTreeMap<Label, usize>,
+}
+
+fn label_text(value: &Value) -> Label {
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
+    sorted.to_string().into()
 }
 
 impl Graph {
+    pub(super) fn with_fields(fields: usize) -> Self {
+        Self {
+            labels: vec![Label::from("null"); fields],
+            fields,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn node(&mut self, label: &Value) -> usize {
         let id = self.labels.len();
-        self.labels.push(label.to_string().into());
+        self.labels.push(label_text(label));
         id
     }
 
     pub(super) fn replace(&mut self, node: usize, label: &Value) -> Result<(), String> {
-        *self.labels.get_mut(node).ok_or("missing structural node")? = label.to_string().into();
+        *self.labels.get_mut(node).ok_or("missing structural node")? = label_text(label);
         Ok(())
     }
 
@@ -84,7 +102,13 @@ impl Graph {
                 .or_default()
                 .push(id);
         }
+        let mut fields = BTreeMap::<Label, usize>::new();
+        for label in self.labels.iter().take(self.fields) {
+            let count = fields.entry(Rc::clone(label)).or_default();
+            *count = count.saturating_add(1);
+        }
         Ok(Shape {
+            fields,
             graph: self,
             classes,
         })
@@ -114,6 +138,14 @@ impl Graph {
     }
 }
 
+fn overlap(left: usize, right: usize, common: usize) -> usize {
+    let total = left.saturating_add(right).saturating_sub(common);
+    common
+        .saturating_mul(super::EXACT_BPS)
+        .checked_div(total)
+        .unwrap_or(super::EXACT_BPS)
+}
+
 impl Shape {
     pub(super) fn similarity(&self, other: &Self) -> usize {
         let common = self
@@ -123,45 +155,52 @@ impl Shape {
                 let matches = other.classes.get(pattern).map_or(0, Vec::len);
                 count.saturating_add(items.len().min(matches))
             });
-        let total = self
-            .graph
-            .labels
-            .len()
-            .saturating_add(other.graph.labels.len())
-            .saturating_sub(common);
-        common
-            .saturating_mul(10_000)
-            .checked_div(total)
-            .unwrap_or(0)
+        let matching_fields = self.fields.iter().fold(0_usize, |sum, (key, count)| {
+            sum.saturating_add((*count).min(other.fields.get(key).copied().unwrap_or_default()))
+        });
+        overlap(self.graph.labels.len(), other.graph.labels.len(), common).min(overlap(
+            self.graph.fields,
+            other.graph.fields,
+            matching_fields,
+        ))
     }
 
     pub(super) fn equivalent(&self, other: &Self) -> Result<bool, String> {
         if self.graph == other.graph {
             return Ok(true);
         }
-        if self.graph.labels.len() != other.graph.labels.len() {
+        if self.graph.labels.len() != other.graph.labels.len()
+            || self.graph.fields != other.graph.fields
+            || self.classes.len() != other.classes.len()
+            || self.classes.iter().any(|(class, group)| {
+                other
+                    .classes
+                    .get(class)
+                    .is_none_or(|peers| peers.len() != group.len())
+            })
+        {
+            return Ok(false);
+        }
+        let left = partition::refine(self)?;
+        let right = partition::refine(other)?;
+        if left.len() != right.len() {
             return Ok(false);
         }
         let mut choices = Vec::new();
-        for (class, sources) in &self.classes {
-            let Some(destinations) = other
-                .classes
-                .get(class)
-                .filter(|v| v.len() == sources.len())
+        for (color, group) in left {
+            let Some(destinations) = right.get(&color).filter(|peers| peers.len() == group.len())
             else {
                 return Ok(false);
             };
-            if !class.neighbors.is_empty() {
-                choices.extend(
-                    sources
-                        .iter()
-                        .map(|src| (*src, destinations.as_slice(), class.neighbors.len())),
-                );
+            for src in group {
+                if let Some(edges) = self.graph.edges.get(&src) {
+                    choices.push((src, destinations, edges.len()));
+                }
             }
         }
         choices.sort_by_key(|(_, alternatives, degree)| (alternatives.len(), Reverse(*degree)));
         let mut mapped = BTreeMap::new();
-        let mut used = BTreeSet::new();
+        let mut inverse = BTreeMap::new();
         let mut trail = Vec::new();
         let mut start = 0;
         let mut retries = 4_096_usize;
@@ -172,11 +211,14 @@ impl Shape {
                 .enumerate()
                 .skip(start)
                 .find(|&(_, dest)| {
-                    !used.contains(&dest) && self.graph.consistent(&other.graph, &mapped, src, dest)
+                    !inverse.contains_key(&dest)
+                        && self.graph.labels.get(src) == other.graph.labels.get(dest)
+                        && self.graph.consistent(&other.graph, &mapped, src, dest)
+                        && other.graph.consistent(&self.graph, &inverse, dest, src)
                 });
             if let Some((index, dest)) = target {
                 mapped.insert(src, dest);
-                used.insert(dest);
+                inverse.insert(dest, src);
                 trail.push((src, dest, index));
                 start = 0;
             } else if let Some((previous, dest, index)) = trail.pop() {
@@ -184,7 +226,7 @@ impl Shape {
                     .checked_sub(1)
                     .ok_or("structural correspondence unresolved")?;
                 mapped.remove(&previous);
-                used.remove(&dest);
+                inverse.remove(&dest);
                 start = index.saturating_add(1);
             } else {
                 return Ok(false);
