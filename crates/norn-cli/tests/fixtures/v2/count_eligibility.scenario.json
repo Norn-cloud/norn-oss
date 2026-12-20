@@ -458,6 +458,125 @@
       "id": "reading-owner",
       "actor": {"userId": "owner-b", "roles": ["owner"]},
       "expect": {"version": 1, "fields": {"amount": 100, "band": "exact", "difference": "•••"}}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-window",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-window"}, "input": {"principal": "cashier-window", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "cashier", "valid_from": "2026-01-15", "valid_to": "2026-01-15", "governance_note": "Single day branch one cashier"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-window",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-window"}, "input": {"visit_ref": "visit-ref-window"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "advance_clock",
+      "ms": 86399999
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-future-before-midnight",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-future"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "advance_clock",
+      "ms": 1
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-future",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-future"}, "input": {"visit_ref": "visit-ref-future"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin-after-midnight",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "future-begin",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-future"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "future-record",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-future", "drawer": "drawer-one", "reading": "reading-future"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-future",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "expect": {"version": 3, "fields": {"status": "closed", "counted_by": "cashier-future"}}
     }
   ]
 }
