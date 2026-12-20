@@ -109,8 +109,15 @@ pub fn evaluate_row_law(
 
 pub(crate) fn evaluate_invariant_row(
     law: &RulePayloadV3,
+    shape: &norn_checker::EffectiveObjectType,
     values: &norn_ir::RuntimeObject,
 ) -> Result<bool, String> {
+    if block_reads_settings(&law.program.body, &law.program) {
+        return Err(format!(
+            "{} requires settings outside the stored row",
+            law.rule_id
+        ));
+    }
     let alias = law
         .slice
         .first()
@@ -121,8 +128,15 @@ pub(crate) fn evaluate_invariant_row(
         today: today::<()>(0).map_err(|_err| "epoch date unavailable".to_owned())?,
     };
     let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
-        if !path.hops.is_empty() {
-            return Ok(None);
+        if !path.hops.is_empty()
+            || shape
+                .property(path.property.as_str())
+                .is_none_or(norn_checker::EffectiveProperty::is_computed)
+        {
+            return Err(format!(
+                "{} reads {} outside the stored row",
+                law.rule_id, path.property.0
+            ));
         }
         Ok(values.get(path.property.as_str()).cloned())
     };

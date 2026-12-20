@@ -296,7 +296,7 @@
     "proof:history_consumes_at_most_once": "proof fn history_consumes_at_most_once(state: KeyState, ops: Seq<(KeyMode, u64)>)\n        ensures successful_consumes(state, ops) <= 1,\n        decreases ops.len(),"
   },
   "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs": {
-    "@specification": "a2ca4c0fa449662b72ebe0313cec2c71a4bfed9702c0afc30d1d5ec6d93ad5cd",
+    "@specification": "6af8d5d1c33c69cea93e49a383fb0e1afad43c85566219fea347c20c63e2f5cb",
     "accumulate_observation": "r => ensures\n    r == next_observation(previous, existential, found, closure, policy),",
     "check_integrity": "result => ensures\n    integrity_review(required@, readings@, result),",
     "check_watermark": "r => ensures\n    r == spec_watermark(watermark_ms, now_ms, max_lag_ms, filter_matches),\n    spec_closed(r) <==> (filter_matches && fresh(watermark_ms, now_ms, max_lag_ms)),\n    filter_matches && now_ms < watermark_ms ==> r == ClosureState::Stale,",

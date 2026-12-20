@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -80,21 +82,55 @@ impl InterfaceDef {
         &'a self,
         lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
     ) -> Vec<&'a Self> {
-        let mut pending = vec![(self, false)];
-        let mut seen = std::collections::BTreeSet::new();
+        Self::collect_owners([self], lookup, &mut None)
+    }
+
+    pub fn required_owners<'a, 'r>(
+        roots: impl IntoIterator<Item = &'r InterfaceName>,
+        lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
+    ) -> Result<Vec<&'a Self>, InterfaceName> {
+        let definitions = roots
+            .into_iter()
+            .map(|name| lookup(name).ok_or_else(|| name.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut error = None;
+        let owners = Self::collect_owners(definitions, lookup, &mut error);
+        match error {
+            Some(missing) => Err(missing),
+            None => Ok(owners),
+        }
+    }
+
+    fn collect_owners<'a>(
+        roots: impl IntoIterator<Item = &'a Self>,
+        lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
+        error: &mut Option<InterfaceName>,
+    ) -> Vec<&'a Self> {
+        let mut active = BTreeSet::new();
+        let mut complete = BTreeSet::new();
         let mut owners = Vec::new();
-        while let Some((definition, exiting)) = pending.pop() {
-            if exiting {
-                owners.push(definition);
-            } else if seen.insert(&definition.name) {
-                pending.push((definition, true));
-                pending.extend(
-                    definition
-                        .extends
-                        .iter()
-                        .rev()
-                        .filter_map(|name| lookup(name).map(|parent| (parent, false))),
-                );
+        let mut pending = Vec::new();
+        for root in roots {
+            pending.push((root, false));
+            while let Some((current, exiting)) = pending.pop() {
+                if exiting {
+                    active.remove(&current.name);
+                    complete.insert(&current.name);
+                    owners.push(current);
+                } else if !BTreeSet::contains(&complete, &current.name) {
+                    if !active.insert(&current.name) {
+                        error.get_or_insert_with(|| current.name.clone());
+                        continue;
+                    }
+                    pending.push((current, true));
+                    for parent in current.extends.iter().rev() {
+                        if let Some(def) = lookup(parent) {
+                            pending.push((def, false));
+                        } else {
+                            error.get_or_insert_with(|| parent.clone());
+                        }
+                    }
+                }
             }
         }
         owners

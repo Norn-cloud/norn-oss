@@ -1,3 +1,5 @@
+mod interfaces;
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -253,7 +255,11 @@ fn commit_rejects_lost_duplicated_reordered_and_extra_rule_results() -> TestResu
             .into_iter()
             .find(|def| def.name == key.object_type)
             .ok_or("missing child")?;
-        let evaluate = || super::Evaluated::from_row(def, &effective);
+        let shape = catalog
+            .effective_type(&key.object_type)
+            .ok_or("missing child shape")?;
+        let owners = [super::Owner::Object(def)];
+        let evaluate = || super::Evaluated::from_row(&owners, shape, &effective);
         let mut missing = evaluate();
         assert_eq!(missing.readings, [(1, Ok(true)), (2, Ok(true))]);
         evaluate().check::<Infallible>(&key)?;

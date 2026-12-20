@@ -560,8 +560,13 @@ impl<'a, 'r> State<'a, 'r> {
             for iface in &owner.implements {
                 iface_names.insert(iface.clone());
                 if let Some(entry) = self.interfaces.get(iface) {
-                    object_markings.extend(entry.def.markings.iter().cloned());
-                    has_iface_invariants |= !entry.def.invariants.is_empty();
+                    for contract in entry.def.contract_owners(|parent| {
+                        self.interfaces.get(parent).map(|definition| definition.def)
+                    }) {
+                        iface_names.insert(contract.name.clone());
+                        object_markings.extend(contract.markings.iter().cloned());
+                        has_iface_invariants |= !contract.invariants.is_empty();
+                    }
                 }
             }
         }
