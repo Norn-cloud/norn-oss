@@ -1,4 +1,5 @@
 import { workspace } from "./dashboard.ts"
+import { timestamp } from "./work-items.ts"
 
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
@@ -37,13 +38,15 @@ async function connection(send: Send, pin: string) {
     if (!record(result)) throw Error("Invalid connector result")
     return result
   }
-  const gateway = connectorGateway(await call("/status"))
-  return {...state,call,gateway}
+  const status = await call("/status")
+  const gateway = connectorGateway(status)
+  const expired = !!gateway && status.linked === true && status.refreshRequired === true
+  return {...state,call,gateway,expired}
 }
 
 export async function connectors(send: Send, expected: string) {
   if (!expected) throw Error("Missing Studio scope")
-  const {call,active,pin,confirm,gateway} = await connection(send,expected)
+  const {call,pin,confirm,gateway,expired} = await connection(send,expected)
   const enabled = !!gateway
   const linked = gateway?.linked === true
   const apps = []
@@ -58,11 +61,13 @@ export async function connectors(send: Send, expected: string) {
       seen.add(id)
       const names = accounts.filter(a=>links.some(l=>l.app === id && l.account === a.id)).map(a=>text(a.label || a.provider))
       apps.push({id,title,initial:title.slice(0,1).toUpperCase(), account:names.join(", "),
-        tone:["indigo","emerald","amber","violet","sky","rose"][apps.length%6]!, linked:names.length>0})
+        tone:names.length ? "emerald" : "neutral", linked:names.length>0})
     }
   }
   await confirm()
-  return {pin,scope:active.org + " · " + active.env, enabled, linked,apps}
+  const scope = expired ? "Your gateway sign-in expired. Sign in again to manage connected accounts."
+    : enabled && !linked ? "This workspace isn’t linked to the gateway yet." : ""
+  return {pin,scope, enabled, linked,apps}
 }
 
 export async function requirements(send: Send, pin:string, id:string) {
@@ -81,9 +86,11 @@ async function accountRows({call,gateway}: Awaited<ReturnType<typeof connection>
     const ready = !!account && row.state === "connected"
     const name = text(row.requirement)
     return { name, account, key:JSON.stringify([name,account]), ready,
-      status: !account ? "Not connected" : ready ? "Connected" : row.state === "reconnect_required" ? "Reconnect required" : "Needs review",
+      status: !account ? "Not connected" : ready ? "Connected"
+        : row.state === "expired" ? "Sign-in expired · Reconnect to resume syncing"
+          : row.state === "reconnect_required" ? "Reconnect required" : "Needs review",
       sync: typeof row.lastSuccessfulSync === "string" && Number.isFinite(Date.parse(row.lastSuccessfulSync)) ?
-        new Date(row.lastSuccessfulSync).toISOString() : "Not reported",
+        timestamp(new Date(row.lastSuccessfulSync).toISOString()) : "Not reported",
       permissions: Array.isArray(row.permissions) ? row.permissions.map(text).join(", ") : "Review at sign-in" }
   })
 }

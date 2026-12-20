@@ -4,6 +4,8 @@ import { WorkPageSchema, boundCommandSchema, type WorkPage, type WorkScope, type
 import { decodeStrict } from "./studio-schema.ts"
 export type { WorkPage, WorkScope, WorkDestination, WorkBinding } from "./studio-boundary.ts"
 
+export const pageTitleBytes = 256
+
 export function workQueue(size: number) {
   if (!Number.isInteger(size) || size < 1 || size > 24) throw Error("Invalid queue size")
   return { kind: "queue", size } as const
@@ -19,7 +21,7 @@ export function interaction(action: string, scope: WorkScope, after: WorkDestina
 export function validatePage(raw: unknown, adapter: WorkAdapter): WorkPage {
   const page=decodeStrict(WorkPageSchema,raw)
   if (page.id !== adapter.id || !/^[a-z][a-z0-9-]{0,39}$/.test(page.id) ||
-      !page.title.trim() || page.title.length > 64 ||
+      !page.title.trim() || new TextEncoder().encode(page.title).length > pageTitleBytes ||
       /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(page.title) ||
       !page.source.startsWith(adapter.namespace + ".") || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(page.source.slice(adapter.namespace.length+1)))
     throw Error("Invalid app page")

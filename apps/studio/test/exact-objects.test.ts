@@ -106,7 +106,7 @@ test("purchasing requires complete scoped rows and matching native aggregates", 
     { total: { count: 2, approximate: false }, records: [record, record] }])
     expect(() => purchaseSnapshot({ ...page, ...change }, balances, open, scope)).toThrow()
   for (const change of [{ scope: "other/dev" }, { withheld: true }, { withheldProperties: ["customer"] },
-    { masked: ["amount"] }, { values: { ...values, reference: "" } }, { values: { ...values, currency: "EUR" } },
+    { masked: ["amount"] }, { values: { ...values, reference: "" } }, { values: { ...values, currency: "eur" } },
     { values: { ...values, placed: "2026-02-31" } }, { values: { ...values, received: 101 } }])
     expect(() => purchaseSnapshot({ ...page, records: [{ ...record, ...change }] }, balances, open, scope)).toThrow()
   for (const change of [{ snapshotVersion: 2 }, { viewId: "other" }, { rows: [] }, { rows: [{ unpaid: 0 }] }])

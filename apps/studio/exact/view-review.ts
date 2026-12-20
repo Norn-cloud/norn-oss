@@ -11,12 +11,26 @@ type Report = ReturnType<typeof reportRecord>
 type Command = ParsedReport & { action:string; title:string; explanation:string; target:string; version:number; source:string; status:string;
   priorReason?:string; checks?:ReturnType<typeof reportMetrics> }
 
-function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[]) {
-  return { status,message,proof,receipt,focus,title,checks }
+function outcome(status:string, message:string, proof="", receipt="", focus="", title="", checks:Command["checks"]=[], code="") {
+  return { status,message,code,proof,receipt,focus,title,checks }
 }
 
 function rejected(code:string) {
-  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code))
+  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code),"","","","",[],code)
+}
+
+function interrupted(error:unknown) {
+  const reason = error instanceof Error ? error.message : ""
+  const [code,message] = /session|workspace/i.test(reason)
+    ? ["client.session_changed","Couldn’t confirm your session or workspace. Reopen this view and try again."]
+    : /^(?:View selection|View definitions|Report selection) changed$/.test(reason)
+      ? ["client.view_changed","This view changed while you were working. Refresh and review it again."]
+    : /^(?:Inconsistent|Unexpected|Ambiguous|Mismatched|Invalid|Unsupported|Stored page totals) |^(?:Missing report evidence|Report evidence unavailable|Missing view scope)$/.test(reason)
+      ? ["client.integrity_check","The stored report didn’t pass an integrity check, so nothing was sent. Ask the workspace maintainer to inspect this revision."]
+    : /denied$|^Report review unavailable$/.test(reason)
+      ? ["client.access","Report review isn’t available to you here. Check your workspace access."]
+      : ["client.unavailable","Couldn’t reach the workspace to check this report. Try again."]
+  return outcome("unavailable",message,"","","","",[],code)
 }
 
 function refusal(code:string) {
@@ -164,7 +178,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (op === "open" || op === "correct" || op === "recover_correction") {
       if (op !== "open" && item?.status !== "correction_requested")
         return outcome("stale","Select the returned report before attaching corrected evidence.")
-      if (!page.canSubmit) return outcome("refused",refusal("permission_denied"))
+      if (!page.canSubmit) return rejected("client.permission_denied")
       const prior = item && selection ? {item,evidence:await references(send,pin,selection)} : undefined
       try { command = intake(text,prior) }
       catch (error) { return outcome("invalid",reportInputMessage(error,op !== "open")) }
@@ -196,7 +210,7 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     const expected = await digest([pin,key,token])
     if (submit && expected !== proof) return outcome("stale","The review changed. Check the latest details before saving.")
     if (action === decideCase ? !permissions.canDecide : !permissions.canSubmit)
-      return outcome("refused",refusal("permission_denied"))
+      return rejected("client.permission_denied")
     if (recovering && action === correctCase && !matches(await installedReport(send,pin,command.target),opening(command,actor)))
       return outcome("stale","The file differs from the original correction.")
     const scoped:Send = async (path,init) => {
@@ -229,9 +243,9 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     await confirm()
     return outcome("committed",row ? message : command.title + " · " + message + " This revision is outside the visible list.",
       "",result.receipt,row?.key ?? "",command.title)
-  } catch {
+  } catch (error) {
     return sent
-      ? outcome("unknown","The save may have completed. Check the same request again to recover its receipt.")
-      : outcome("unavailable","Couldn’t check this report. Refresh and check your workspace access.")
+      ? outcome("unknown","The save may have completed. Check the same request again to recover its receipt.","","","","",[],"client.outcome_unknown")
+      : interrupted(error)
   }
 }

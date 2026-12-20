@@ -1,6 +1,6 @@
 import type { AppDesign, AppField, RecordFeed, RecordView } from "./blueprint.ts"
 import type { CellRow, Fact, WorkItem, WorkList } from "./work-items.ts"
-import { appComparison, checkModel } from "./record-model.ts"
+import { appComparison, checkModel, formatNumber } from "./record-model.ts"
 import { matchesRecord } from "./records.ts"
 
 const keyPattern = /^[a-z][a-z0-9_]{0,23}$/
@@ -89,5 +89,5 @@ export function viewMetrics(app:AppDesign, items:WorkItem[], rows:CellRow[]):(Fa
       item.contributions = {...item.contributions,["view:"+view.key]:""}
     }
   }
-  return views.map(view => ({id:"view:"+view.key,label:view.label,value:String(totals.get(view.key) ?? 0)}))
+  return views.map(view => ({id:"view:"+view.key,label:view.label,value:formatNumber(totals.get(view.key) ?? 0)}))
 }

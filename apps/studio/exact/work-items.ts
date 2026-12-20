@@ -8,6 +8,21 @@ export function businessDay(timezone:string, now:Date):string {
   return ["year","month","day"].map(type => fields.find(item => item.type === type)!.value).join("-")
 }
 
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+
+export function timestamp(iso: string) {
+  const time = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?Z$/.exec(iso)
+  if (!time || !Number.isFinite(Date.parse(iso))) return iso
+  const [, year, month, day, hour, minute] = time
+  return Number(day) + " " + months[Number(month) - 1] + " " + year + ", " + hour + ":" + minute + " UTC"
+}
+
+export function dayLabel(iso: string) {
+  const day = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso)
+  if (!day || !Number.isFinite(Date.parse(iso))) return iso
+  return Number(day[3]) + " " + months[Number(day[2]) - 1] + " " + day[1]
+}
+
 export function recordInitials(title:string) {
   return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
     const first = word.match(/\p{L}\p{M}*/u)?.[0]
@@ -20,6 +35,45 @@ export async function digest(value: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(value))
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
   return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+const minorDigits: Readonly<Record<string, number>> = {
+  BIF:0, CLP:0, DJF:0, GNF:0, ISK:0, JPY:0, KMF:0, KRW:0, PYG:0, RWF:0, UGX:0, UYI:0, VND:0, VUV:0, XAF:0, XOF:0, XPF:0,
+  BHD:3, IQD:3, JOD:3, KWD:3, LYD:3, OMR:3, TND:3, CLF:4, UYW:4,
+}
+
+export const isCurrency = (code: unknown): code is string => typeof code === "string" && /^[A-Z]{3}$/.test(code)
+
+export function currencyDigits(currency: string) {
+  if (!isCurrency(currency)) throw Error("Invalid currency")
+  return minorDigits[currency] ?? 2
+}
+
+export function minorUnits(value: unknown, currency: string): bigint | undefined {
+  const digits = currencyDigits(currency)
+  const raw = typeof value === "number" && Number.isFinite(value) ? String(value) : value
+  if (typeof raw !== "string") return undefined
+  const parts = /^(-?)(0|[1-9]\d{0,14})(?:\.(\d{1,4}))?$/.exec(raw.trim())
+  if (!parts) return undefined
+  const [, sign, whole = "0", fraction = ""] = parts
+  if (fraction.length > digits && /[1-9]/.test(fraction.slice(digits))) return undefined
+  const minor = BigInt(whole) * 10n ** BigInt(digits) + BigInt(fraction.slice(0,digits).padEnd(digits,"0") || "0")
+  return sign ? -minor : minor
+}
+
+export function money(minor: bigint | number, currency: string, signed = false) {
+  const digits = currencyDigits(currency)
+  if (typeof minor === "number" && !Number.isSafeInteger(minor)) throw Error("Invalid amount")
+  const amount = BigInt(minor), size = amount < 0n ? -amount : amount
+  const scale = 10n ** BigInt(digits)
+  const whole = String(size / scale).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  const fraction = digits ? "." + String(size % scale).padStart(digits,"0") : ""
+  const sign = amount < 0n ? "\u2212" : signed && amount > 0n ? "+" : ""
+  return sign + (currency === "USD" ? "$" : currency + " ") + whole + fraction
+}
+
+export function moneyTotals(totals: ReadonlyMap<string, number>) {
+  return [...totals].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([currency,minor]) => money(minor,currency)).join(" · ")
 }
 
 export type CellRow = {
@@ -66,8 +120,10 @@ export type Offer = {
   commandFields?: (values: Record<string, string>) => Command
 }
 
-export type Fact = { label: string; value: string; reading?: string }
-export type WorkHighlight = { id: string; label: string; value: string }
+export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
+export type Fact = { id?: string; label: string; value: string; reading?: string }
+export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone }
+export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
 export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
@@ -80,7 +136,7 @@ export type WorkItem = {
   amountLabel?: string
   amountDetailOnly?: boolean
   status: string
-  tone: "amber" | "emerald" | "indigo" | "rose" | "neutral"
+  tone: Tone
   owner: string
   reason: string
   attention: boolean
@@ -90,7 +146,7 @@ export type WorkItem = {
   highlights?: WorkHighlight[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
-  history: Fact[]
+  history: WorkEvent[]
   offers: Offer[]
 }
 

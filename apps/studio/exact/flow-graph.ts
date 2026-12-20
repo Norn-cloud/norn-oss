@@ -60,6 +60,14 @@ const edge = (id: string,from: FlowNode,to: FlowNode,tone: string,fromPort = 0,t
   return {id,tone,active,label,labelX,labelY,startX:start.x,startY:start.y,endX:end.x,endY:end.y,d:`M${start.x} ${start.y} ${control} ${end.x} ${end.y}`,arrow:arrow(end,tangent)}
 }
 
+const labelWidth = 90, labelHeight = 28
+const labelFits = (x:number,y:number,cards:FlowNode[]) => cards.every(card => x+labelWidth <= card.x || x >= card.x+card.width || y+labelHeight <= card.y || y >= card.y+card.height)
+function branchLabel(gate: FlowNode,port: number,direction: number,cards: FlowNode[]) {
+  const beside = { x:direction > 0 ? gate.x+gate.width+6 : gate.x-labelWidth-6, y:gate.y+gate.height/2+port-labelHeight/2 }
+  const corner = { x:direction > 0 ? gate.x+gate.width-labelWidth : gate.x, y:port < 0 ? gate.y-labelHeight-4 : gate.y+gate.height+4 }
+  return [beside,corner].find(place => labelFits(place.x,place.y,cards))
+}
+
 function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
   const steps = app.model.steps
   const stages = [...new Set([app.model.initial,...steps.flatMap(step => [step.from,step.to])])]
@@ -106,8 +114,9 @@ function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
     const target = nodes.find(candidate => candidate.id === stageId(step.to))!
     const fromPort=(n-(branches-1)/2)*18
     const toPort=(incoming-(arrivals-1)/2)*18
-    edges.push(edge(`${step.key}/from`,source,action,"indigo",fromPort,0,step.key === item))
-    edges.push(edge(`${step.key}/to`,action,target,"sky",0,toPort,step.key === item))
+    const entry=sourceCenter <= targetCenter ? -12 : 12
+    edges.push(edge(`${step.key}/from`,source,action,"indigo",fromPort,entry,step.key === item))
+    edges.push(edge(`${step.key}/to`,action,target,"sky",-entry,toPort,step.key === item))
   }
   const last = Math.max(36,...nodes.map(candidate => candidate.y + candidate.height))
   const provisional = editable && workflowConnection(item,stages)
@@ -117,8 +126,9 @@ function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
     const target = nodes.find(candidate => candidate.id === stageId(provisional.to))!
     const draft = node(item,"action","New step",provisional.from + " → " + provisional.to,"Unsaved connection","emerald",492,addY,304,98)
     nodes.push(draft)
-    edges.push(edge(item+"/from",source,draft,"emerald",0,0,true))
-    edges.push(edge(item+"/to",draft,target,"emerald",0,0,true))
+    const entry=source.y <= target.y ? -12 : 12
+    edges.push(edge(item+"/from",source,draft,"emerald",0,entry,true))
+    edges.push(edge(item+"/to",draft,target,"emerald",-entry,0,true))
     addY += draft.height+24
   }
   const add = node("+","add","Add transition","Create a new state change","","neutral",492,addY,304,76)
@@ -131,6 +141,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   const steps: DataStep[] = flow.steps ?? []
   const nodes: FlowNode[] = []
   const edges: FlowEdge[] = []
+  const gates: { key:string; gate:FlowNode; direction:number }[] = []
   const feed = app.feed
   const columns = 4, width = 224, pitch = 304, left = 32
   let row = 0, rowY = feed ? 144 : 24, direction = 1, firstColumn = 0, slot = 1
@@ -143,13 +154,13 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
     item.startsWith("step/") ? flow.fields.length + steps.findIndex(step => `step/${step.key}` === item) : -1
   const sourcePreview = trace ? `Mapping sample · ${sampleRows.length} rows · ${heldRows.length} held` : "Check or save a sample"
   const sourceTitle=flow.name,sourceDetail=`CSV source · key ${flow.keyColumn}`
-  const source = node("@","source",sourceTitle,sourceDetail,sourcePreview,"neutral",left+firstColumn*pitch,rowY,width,cardHeight(sourceTitle,sourceDetail,sourcePreview,width))
+  const source = node("@","source",sourceTitle,sourceDetail,sourcePreview,"indigo",left+firstColumn*pitch,rowY,width,cardHeight(sourceTitle,sourceDetail,sourcePreview,width))
   nodes.push(source)
   const view = origin?.views?.find(view => view.key === feed?.view)
   const linkedTitle=origin?.title ?? feed?.app ?? ""
   const linkedDetail=view?.label || "All readable records"
   const linkedContext=feed?.inbox ? "Review in My work" : "Review before import"
-  const linked = feed ? node("feed","source",linkedTitle,linkedDetail,linkedContext,"neutral",left,rowY-112,width,cardHeight(linkedTitle,linkedDetail,linkedContext,width)) : undefined
+  const linked = feed ? node("feed","source",linkedTitle,linkedDetail,linkedContext,"indigo",left,rowY-112,width,cardHeight(linkedTitle,linkedDetail,linkedContext,width)) : undefined
   if (linked) nodes.push(linked)
   let previous = source
   let segment = 0
@@ -175,7 +186,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
     const preview = example ? `CSV sample · ${example.input} → ${example.output}` :
       label && origin ? `${origin.title} · ${label}` : `Column mapping · ${mapping.transform}`
     const title=field?.label ?? mapping.field, detail=`${mapping.column} → ${mapping.field}`
-    const map = node(`field/${mapping.field}`,"mapping",title,detail,preview,"neutral",position.x,position.y,width,cardHeight(title,detail,preview,width))
+    const map = node(`field/${mapping.field}`,"mapping",title,detail,preview,"sky",position.x,position.y,width,cardHeight(title,detail,preview,width))
     const sourcePath=segment <= selectedIndex || (item === "@" && segment === 0)
     edges.push(edge(`map/${mapping.field}`,previous,map,"neutral",0,0,sourcePath))
     if (linked && feed?.columns.some(column => column.column === mapping.column && column.field === mapping.field))
@@ -197,6 +208,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
     const counts=trace&&step.when?.length ? `Saved sample · ${ran} ran · ${skipped} skipped · ${heldHere} held here` : ""
     const context = counts || (stepExample ? `Sample · ${stepExample.input} → ${stepExample.output}` : configured)
     const stepActive=segment++ <= selectedIndex
+    const stepTone=heldHere ? "rose" : "violet"
     if (step.when?.length) {
       if (slot > 0) {
         row++
@@ -212,15 +224,16 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
       const joinColumn=branchColumn+branchDirection
       const gateY=rowY+120
       const gateTitle="Run this step?",gateDetail=conditions(step.when,app),gateContext="Match every condition"
-      const gate=node(`condition/${step.key}`,"condition",gateTitle,gateDetail,gateContext,"neutral",left+gateColumn*pitch,gateY,width,cardHeight(gateTitle,gateDetail,gateContext,width))
-      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,"neutral",left+branchColumn*pitch,rowY,width,cardHeight(step.label,detail,context,width))
+      const gate=node(`condition/${step.key}`,"condition",gateTitle,gateDetail,gateContext,"amber",left+gateColumn*pitch,gateY,width,cardHeight(gateTitle,gateDetail,gateContext,width))
+      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,stepTone,left+branchColumn*pitch,rowY,width,cardHeight(step.label,detail,context,width))
       const skipTitle="Skip this step",skipDetail=step.label,skipContext="Conditions do not match"
       const skip=node(`skip/${step.key}`,"condition",skipTitle,skipDetail,skipContext,"neutral",left+branchColumn*pitch,rowY+240,width,cardHeight(skipTitle,skipDetail,skipContext,width))
       const joinTitle="Continue pipeline",joinDetail="Both paths rejoin here"
       const join=node(`join/${step.key}`,"join",joinTitle,joinDetail,"","neutral",left+joinColumn*pitch,gateY,width,cardHeight(joinTitle,joinDetail,"",width))
       edges.push(edge(`gate/${step.key}`,previous,gate,"neutral",0,0,stepActive))
-      edges.push(edge(`true/${step.key}`,gate,transform,"neutral",-38,0,stepActive))
-      edges.push(edge(`false/${step.key}`,gate,skip,"neutral",38,0,stepActive))
+      edges.push(edge(`true/${step.key}`,gate,transform,"emerald",-38,0,stepActive))
+      edges.push(edge(`false/${step.key}`,gate,skip,"amber",38,0,stepActive))
+      gates.push({key:step.key,gate,direction:branchDirection})
       edges.push(edge(`run/${step.key}`,transform,join,"neutral",0,-38,stepActive))
       edges.push(edge(`bypass/${step.key}`,skip,join,"neutral",0,38,stepActive))
       nodes.push(gate,transform,skip,join)
@@ -233,7 +246,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
       slot=0
     } else {
       const position=cell()
-      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,"neutral",position.x,position.y,width,cardHeight(step.label,detail,context,width))
+      const transform=node(`step/${step.key}`,"transform",step.label,detail,context,stepTone,position.x,position.y,width,cardHeight(step.label,detail,context,width))
       edges.push(edge(`data/${step.key}`,previous,transform,"neutral",0,0,stepActive))
       nodes.push(transform)
       previous=transform
@@ -243,13 +256,18 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   const recordPosition=cell()
   const recordPreview = trace ? `Mapping sample · ${sampleRows.length-heldRows.length} pass · ${heldRows.length} held` : "Preview only"
   const recordsTitle="Typed records",recordsDetail="Check rows and rules before saving"
-  const records = node("records","records",recordsTitle,recordsDetail,recordPreview,"neutral",recordPosition.x,recordPosition.y,width,cardHeight(recordsTitle,recordsDetail,recordPreview,width))
+  const records = node("records","records",recordsTitle,recordsDetail,recordPreview,heldRows.length ? "amber" : "emerald",recordPosition.x,recordPosition.y,width,cardHeight(recordsTitle,recordsDetail,recordPreview,width))
   edges.push(edge("records",previous,records,"neutral",0,0,item === "records"))
   nodes.push(records)
   bottom=Math.max(bottom,records.y+records.height)
   const addPosition=cell(),testPosition=cell()
   nodes.push(node("+","add","Add data step","Insert a transformation","","neutral",addPosition.x,addPosition.y,width,76))
   nodes.push(node("?","test","Test mapping","Preview rows without writing","","neutral",testPosition.x,testPosition.y,width,76))
+  for (const {key,gate,direction} of gates) for (const [id,port,label] of [[`true/${key}`,-38,"Yes"],[`false/${key}`,38,"No"]] as const) {
+    const place=branchLabel(gate,port,direction,nodes)
+    const branch=edges.find(candidate => candidate.id === id)
+    if (place && branch) Object.assign(branch,{label,labelX:place.x,labelY:place.y})
+  }
   const graphWidth=left+(columns-1)*pitch+width+32
   const graphHeight=bottom+48
   return {title:"Data pipeline",facts:[],caption:"Source columns → typed fields → ordered transformations",width:graphWidth,height:graphHeight,selected:item,empty:flow.fields.length===0,canConnect:false,nodes,edges}

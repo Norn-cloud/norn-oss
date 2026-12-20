@@ -113,6 +113,12 @@ style ReviewRailItem
   cursor="pointer" border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.6
+  @media (max-width: 639px)
+    min-height=44
 
 style ReviewMinor
   display="flex" flex-direction="row" align-items="center" justify-content="center"
@@ -120,6 +126,12 @@ style ReviewMinor
   background-color="surface.well" gap=6 cursor="pointer" border-width=0
   :hover
     background-color="action.inactive"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.faint" opacity=0.7
+  @media (max-width: 639px)
+    min-height=44 min-width=44
 
 style ReviewTool
   display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
@@ -127,6 +139,65 @@ style ReviewTool
   font="type.meta" color="ink.muted" background-color="transparent"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.5
+  @media (max-width: 639px)
+    height=44 min-width=44
+
+fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
+
+component ReviewAlert
+  props
+    title: string
+    message: string
+    code: string
+    actionLabel: string
+    act: action
+    tid: string
+    actionTid: string
+  view
+    row gap=12 padding="12px 14px" align-items="flex-start" flex-wrap="wrap" min-width=0 border-radius="radius.well" background-color="viz.rose.soft" role="alert" testId=tid
+      row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius=9 background-color="surface.island"
+        image glyph("help") class=IconControl color="ink.rose" aria-hidden=true
+      column flex=1 min-width=150 gap=4 padding-top=5
+        text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+        if message != ""
+          text message font="type.row" color="ink.primary" overflow-wrap="anywhere"
+        if code != ""
+          text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-code`
+      if actionLabel != ""
+        button class=ReviewMinor press=act background-color="surface.island" testId=actionTid
+          text actionLabel
+
+component ReviewReceipt
+  props
+    message: string
+    receipt: string
+    receiptLabel: string
+    copyLabel: string
+    copiedLabel: string
+    dismissLabel: string
+    dismiss: action
+    tid: string
+  state copied = ""
+  action copy
+    copyText(receipt)
+    copied = receipt
+  view
+    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="viz.emerald.soft" testId=tid
+      row align-items="center" gap=10 min-width=0 role="status"
+        image glyph("checkmark") class=IconControl color="ink.emerald" aria-hidden=true
+        text message font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+        button class=ReviewTool press=dismiss padding=0 width=28 aria-label=dismissLabel title=dismissLabel
+          image glyph("close") class=IconMicro aria-hidden=true
+      if receipt != ""
+        row align-items="center" gap=8 flex-wrap="wrap" min-width=0
+          text receiptLabel font="type.meta" color="ink.muted"
+          text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" testId="saved-receipt"
+          button class=ReviewTool press=copy aria-label=`${copyLabel} · ${receiptLabel}` testId="review-receipt"
+            text (copied == receipt ? copiedLabel : copyLabel) font="type.meta" color="ink.primary" aria-live="polite"
 
 component ReviewSearch
   props
@@ -137,13 +208,17 @@ component ReviewSearch
     busy: bool
     tid: string
   view
-    row align-items="center" position="relative" height=28
+    row align-items="center" position="relative" min-height=32
+      @media (max-width: 639px)
+        min-height=44
       input class=TextField value=query input=update placeholder=placeholder aria-label=label testId=tid disabled=busy
-        width="100%" padding-inline-start=32 padding-inline-end=(query != "" ? 34 : 10)
+        width="100%" padding-inline-start=32 padding-inline-end=(query != "" ? 44 : 10)
       image glyph("search") position="absolute" inset-inline-start=10 class=IconSmall color="ink.muted" aria-hidden=true pointer-events="none"
       if query != ""
-        button class=ReviewTool press=update("") disabled=busy position="absolute" inset-inline-end=3 padding=0 width=28 height=28 aria-label="Clear search"
-          image glyph("close") class=IconMicro
+        button class=ReviewTool press=update("") disabled=busy position="absolute" inset-inline-end=2 padding=0 width=28 height=28 aria-label="Clear search"
+          @media (max-width: 639px)
+            width=44 height=44 inset-inline-end=0
+          image glyph("close") class=IconMicro aria-hidden=true
 
 component ReviewRow
   props
@@ -175,8 +250,8 @@ shape IntentRun
   end: number
   text: string
 
-decoration requestPhrase color="light-dark(#7e22ce, #d8b4fe)" background-color="light-dark(#f2e7ff, #3e2855)"
-decoration choicePhrase color="light-dark(#224fcc, #a7ceff)" background-color="light-dark(#e1edff, #19345a)"
+decoration requestPhrase color="ink.violet" background-color="viz.violet.soft"
+decoration choicePhrase color="ink.indigo" background-color="viz.indigo.soft"
 
 component IntentComposer
   props
@@ -210,6 +285,8 @@ component IntentComposer
             color="ink.muted"
           :focus-visible
             outline="none"
+          @media (max-width: 639px)
+            font-size=16
       else
         button press=edit disabled=busy testId="revise-choice" aria-label=`Edit ${spoken}` display="flex" flex-direction="row" align-items="center" flex=1 flex-wrap="wrap" min-width=0 cursor="text" background-color="transparent" border-width=0 padding=0 color="ink.primary" text-align="start"
           for run in runs key=run.id
@@ -225,6 +302,8 @@ component IntentComposer
       if caption != ""
         button class=PrimaryAction press=submit aria-label=caption title=caption disabled=(busy or !enabled) testId="confirm" padding=0 width=28 height=28 flex-shrink=0 align-self="center"
           background-color=(enabled ? "action.fill" : "action.inactive") color=(enabled ? "action.text" : "ink.muted") cursor=(enabled ? "pointer" : "default")
+          @media (max-width: 639px)
+            width=44 height=44
           image glyph("send") class=IconControl aria-hidden=true
 
 component IntentOptions
@@ -402,7 +481,12 @@ component ReviewReadings
           column gap=3 flex=1 min-width=0
             text evidence.label font="type.row" overflow-wrap="anywhere"
             text evidence.record font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-          text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
+          if evidence.tone == "withheld"
+            row gap=5 align-items="center" flex-shrink=0 testId=`source-${evidence.id}`
+              image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+              text "Withheld" font="type.meta" color="ink.muted"
+          else
+            text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
 
 component ReviewReferences
   props
@@ -546,7 +630,9 @@ component EvidenceMap
         else
           column padding="9px 7px 4px" gap=1 flex=(source.preview != "" ? "1 0 auto" : "0 0 auto") justify-content="center"
             for field in source.fields key=field.id
-              button class=ReviewRailItem position="relative" padding="8px 7px" gap=6 flex-wrap="wrap" min-height=38 press=point(field.id) disabled=(!marks or !field.linked or (source.preview != "" and loaded != source.preview)) cursor=(marks and field.linked and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+              button class=ReviewRailItem position="relative" padding="8px 7px" gap=6 flex-wrap="wrap" min-height=38 press=point(field.id) disabled=(!marks or !field.linked or field.tone == "withheld" or (source.preview != "" and loaded != source.preview)) cursor=(marks and field.linked and field.tone != "withheld" and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+                :disabled
+                  opacity=1
                 column position="absolute" id=`${region}-target-${field.id}` width=6 height=6 inset-inline-start=-11 pointer-events="none"
                 row align-items="center" gap=5 padding="3px 6px" border-radius=5 min-width=0 max-width="100%" background-color=(highlight == "" or highlight == field.id ? softColor(field.tone) : "surface.well")
                   column width=5 height=5 border-radius=4 background-color=vizColor(field.tone) flex-shrink=0
@@ -556,9 +642,14 @@ component EvidenceMap
                     @media (max-width: 1110px)
                       display="none"
                 column flex="1 1 50px" min-width=0 align-items="flex-end"
-                  text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
-                  if !field.linked and source.kind != "summary"
-                    text "No exact location" color="ink.muted" font="type.meta"
+                  if field.tone == "withheld"
+                    row gap=5 align-items="center" testId=`withheld-${field.id}`
+                      image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+                      text "Withheld" font="type.meta" color="ink.muted"
+                  else
+                    text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
+                    if !field.linked and source.kind != "summary"
+                      text "No exact location" color="ink.muted" font="type.meta"
             for field in source.missing key=field.id
               row padding="8px 7px" align-items="center" min-height=38 gap=6 flex-wrap="wrap" testId=`missing-${field.id}`
                 row background-color="surface.well" padding="3px 6px" border-radius=5 min-width=0 align-items="center" gap=5

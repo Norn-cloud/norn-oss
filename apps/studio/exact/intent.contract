@@ -22,8 +22,12 @@ style StudioPress
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
     opacity=0.8
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.muted" opacity=0.6
   @media (max-width: 639px)
-    min-height=42
+    min-height=44
 
 style StudioLink
   display="flex" flex-direction="row" align-items="center" gap=9 box-sizing="border-box" min-width=0 min-height=35
@@ -31,15 +35,23 @@ style StudioLink
   font="type.row" color="ink.primary" background-color="transparent"
   :hover
     background-color="rail.wash"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    color="ink.muted" opacity=0.6
   @media (max-width: 639px)
-    min-height=42
+    min-height=44
 
 style StudioText
   font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
   border-width=1 border-color="line.input" border-style="solid" padding="7px 10px" min-width=0
   width="100%" box-sizing="border-box"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=1
+  :disabled
+    color="ink.muted" opacity=0.6
   @media (max-width: 639px)
-    font-size=16
+    font-size=16 min-height=44
 
 component StudioOptions
   props

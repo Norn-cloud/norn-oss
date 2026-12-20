@@ -26,6 +26,7 @@ export const SegmentStyle = Norn.object(studio, {
 })
 
 export const configureSegments = Norn.action(studio, {
+  access: "studio.control_author",
   id: "configure_segments",
   produces: { change: SegmentStyle },
   input: {
@@ -88,6 +89,7 @@ export const ControlObservation = Norn.object(studio, {
 })
 
 export const observeControl = Norn.action(studio, {
+  access: "studio.control_author",
   id: "observe_control",
   produces: { change: ControlObservation },
   input: {

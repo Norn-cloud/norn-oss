@@ -142,19 +142,31 @@ function tile(v: unknown): Tile {
     kind: text(v.view.kind), question: v.question }
 }
 
+function figure(raw: string) {
+  const parts = /^(-?)(\d+)(\.\d+)?$/.exec(raw)
+  if (!parts) return raw
+  const [, sign, whole = "", fraction = ""] = parts
+  return (sign ? "\u2212" : "") + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + fraction
+}
+
+const unavailable: Reading = { value: "", status: "Unavailable" }
+
 function reading(raw: string): Reading {
-  const { document: doc, numbers } = readDocument<unknown>(raw, "live")
+  let answer: ReturnType<typeof readDocument<unknown>>
+  try { answer = readDocument<unknown>(raw, "live") } catch { return unavailable }
+  const { document: doc, numbers } = answer
   if (!record(doc) || !record(doc.rows) || typeof doc.lineageRef !== "string" ||
-      !["exact", "fresh", "stale", "incomplete"].includes(String(doc.freshness))) throw Error("Invalid answer")
+      !["exact", "fresh", "stale", "incomplete"].includes(String(doc.freshness))) return unavailable
   const rows = Object.entries(doc.rows)
   if (rows.length === 0) return { value: "", status: "No data" }
-  const first = rows[0]
-  if (!first || rows.length !== 1 || !record(first[1])) throw Error("Expected one bucket")
-  const [key, row] = first
+  if (rows.length > 1) return { value: "", status: rows.length + " groups · Number tiles show a single total" }
+  const [key, row] = rows[0]!
+  if (!record(row)) return unavailable
   if (row.suppressed === true) return { value: "", status: "Withheld" }
+  if (row.suppressed !== undefined && row.suppressed !== false) return unavailable
   const value = numbers.get("/rows/" + member(key) + "/value")
-  if (typeof row.value !== "number" || !value || (row.suppressed !== undefined && row.suppressed !== false)) throw Error("Missing value")
-  return { value, status: doc.freshness === "stale" ? "Out of date" : doc.freshness === "incomplete" ? "Incomplete" : "Current" }
+  if (typeof row.value !== "number" || !value) return { value: "", status: "Not a number · Number tiles show a single total" }
+  return { value: figure(value), status: doc.freshness === "stale" ? "Out of date" : doc.freshness === "incomplete" ? "Incomplete" : "" }
 }
 
 export function workspaceScope(me: unknown): Scope {
@@ -219,20 +231,18 @@ export async function savedDashboard(send: Transport, id: string, expected: stri
     page.version = String(doc.version)
     const tiles = doc.payload.tiles.map(tile).sort((a, b) => a.y - b.y || a.x - b.x)
     if (new Set(tiles.map(t => t.id)).size !== tiles.length) throw Error("Duplicate tile")
-    for (const t of tiles) {
-      let result: Reading = { value: "", status: "Unsupported view" }
-      if (t.kind === "number") {
-        const response = await send(host + "questions:evaluate?" + query, {
-          method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-          headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
-          body: JSON.stringify({ question: t.question }),
-        })
-        if (response.status === 401 || response.status === 409) throw Error("Session changed")
-        if (response.status === 200) result = reading(await response.text())
-        else result = { value: "", status: response.status === 403 ? "Withheld" : "Unavailable" }
-      }
-      page.tiles.push({ id: t.id, label: t.label, ...result })
-    }
+    page.tiles = await Promise.all(tiles.map(async t => {
+      if (t.kind !== "number") return { id: t.id, label: t.label, value: "", status: "Unsupported view" }
+      const response = await send(host + "questions:evaluate?" + query, {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
+        body: JSON.stringify({ question: t.question }),
+      })
+      if (response.status === 401 || response.status === 409) throw Error("Session changed")
+      const result = response.status === 200 ? reading(await response.text())
+        : { value: "", status: response.status === 403 ? "Withheld" : "Unavailable" }
+      return { id: t.id, label: t.label, ...result }
+    }))
   }
   await confirm()
   return [page]

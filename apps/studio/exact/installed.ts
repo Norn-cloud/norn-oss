@@ -2,6 +2,7 @@ import { readDocument } from "../src/lib/exact.ts"
 import { objectPageLimit } from "./objects.ts"
 import { purchasingViewIds } from "./view-sources.ts"
 import { hostedTransport } from "@norn/authoring/client"
+import { isCurrency } from "./work-items.ts"
 
 export class IncompletePurchase extends Error {}
 
@@ -15,7 +16,8 @@ function readOrders(page: unknown, scope: string) {
     return row
   })
   const seen = new Set<string>()
-  return records.map(row => {
+  const currencies = new Set<string>()
+  const rows = records.map(row => {
     if (row.withheld !== false || row.suppressed || row.masked !== undefined || !Array.isArray(row.withheldProperties) ||
         row.withheldProperties.length || typeof row.id !== "string" || !/^ORD-[0-9]{1,12}$/.test(row.id) || seen.has(row.id) ||
         typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1 ||
@@ -24,14 +26,17 @@ function readOrders(page: unknown, scope: string) {
     const { customer, placed, currency, reported, reference, amount, received, flagged } = row.values
     if (typeof customer !== "string" || !customer.trim() || typeof flagged !== "boolean" ||
         typeof placed !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(placed) ||
-        !Number.isFinite(Date.parse(placed)) || new Date(placed).toISOString().slice(0, 10) !== placed || currency !== "USD" ||
+        !Number.isFinite(Date.parse(placed)) || new Date(placed).toISOString().slice(0, 10) !== placed || !isCurrency(currency) ||
         typeof reported !== "number" || !Number.isSafeInteger(reported) || reported < 0 || reported > 100000000 ||
         typeof reference !== "string" || (reported > 0 && !reference.trim()) ||
         typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 || amount > 100000000 ||
         typeof received !== "number" || !Number.isSafeInteger(received) || received < 0 || received > amount)
       throw new IncompletePurchase("Invalid purchasing projection")
+    currencies.add(currency)
     return { id: row.id, version: row.version, customer, placed, reported, reference, amount, received, flagged }
   }).sort((a, b) => b.placed.localeCompare(a.placed) || a.id.localeCompare(b.id))
+  if (currencies.size > 1) throw new IncompletePurchase("Orders in several currencies cannot share one total")
+  return { rows, currency: [...currencies][0] ?? "USD" }
 }
 
 function totals(balances:unknown, outstanding:unknown) {
@@ -57,13 +62,13 @@ function totals(balances:unknown, outstanding:unknown) {
 }
 
 function completeOrders(page:unknown, summary:ReturnType<typeof totals>, scope:string) {
-  const rows = readOrders(page,scope)
+  const { rows, currency } = readOrders(page,scope)
   const { orders,total,received,unpaid } = summary
   if (orders !== rows.length || total !== rows.reduce((n, o) => n + o.amount, 0) ||
       received !== rows.reduce((n, o) => n + o.received, 0) ||
       unpaid !== rows.filter(o => o.received < o.amount).length)
     throw new IncompletePurchase("Inconsistent purchasing views")
-  return { rows,total,received,unpaid }
+  return { rows,currency,total,received,unpaid }
 }
 
 export function purchaseSnapshot(page:unknown, balances:unknown, outstanding:unknown, scope:string) {

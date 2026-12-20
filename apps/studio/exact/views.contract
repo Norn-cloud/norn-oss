@@ -1,5 +1,5 @@
 use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph from "./controls.contract"
-use ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
+use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
 use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
@@ -13,6 +13,7 @@ shape InstalledField
   type: string
   label: string
   value: string
+  display: string
   missing: bool
   technical: bool
   markings: string
@@ -114,6 +115,7 @@ shape StoredEvidence
 shape ReportResult
   status: string
   message: string
+  code: string
   proof: string
   receipt: string
   focus: string
@@ -129,12 +131,24 @@ style ViewLink
   padding="0 8px" font="type.strong" color="ink.muted" cursor="pointer"
   :hover
     background-color="fill.hover" color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.faint"
+  @media (max-width: 639px)
+    min-height=44 min-width=44
 
 style ViewTab
   display="flex" align-items="center" gap=6 min-height=38 padding="0 1px" cursor="pointer"
   border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
   :hover
     color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    opacity=0.5
+  @media (max-width: 639px)
+    min-height=44
 
 style ViewField
   display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap=14
@@ -142,6 +156,12 @@ style ViewField
   color="ink.primary" background-color="transparent" cursor="pointer"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.55
+  @media (max-width: 639px)
+    min-height=48
 
 component ViewEmpty
   props
@@ -192,7 +212,6 @@ component InstalledViews
   state inspect = ""
   derive operation = match first(pages) { case some(p) => (draftMode == "open" or draftMode == "correct" or draftMode == "recover_correction" ? p.canSubmit : p.canDecide) and (draftKey == "" or p.rows.map(r => r.key).includes(draftKey)) ? draftMode : "", case none => "" }
   derive detailOpen = linkedRow != "" or picked != "" or (operation != "" and draftKey != "")
-  state expanded = false
   derive scope = match first(pages) { case some(p) => p.pin, case none => "" }
   action followRow
     picked = linkedRow
@@ -205,7 +224,6 @@ component InstalledViews
     search = value
   action dismiss
     hide()
-    expanded = false
   action backToList
     picked = ""
     panel = "overview"
@@ -252,8 +270,6 @@ component InstalledViews
   action stopReview
     picked = linkedRow
     discardDraft()
-  action showReceipt
-    expanded = !expanded
   action complete(result: ReportResult, pin: string)
     if scope == pin
       discardDraft()
@@ -263,12 +279,10 @@ component InstalledViews
   view
     column gap=16 min-width=0 testId="installed-views"
       if unavailable
-        row gap=12 align-items="center"
-          button class=PillAction press=enter("", "") testId="views-back"
-            text t("All views")
-          button class=PillAction press=reloadPage testId="views-refresh"
-            text t("Refresh")
-        text t("This view is unavailable. Check your workspace or reopen it from All views.") role="alert" testId="views-error"
+        ReviewAlert(title=t("This view is unavailable. Check your workspace or reopen it from All views."), message="", code="", actionLabel=t("Refresh"), act=reloadPage, tid="views-error", actionTid="views-refresh")
+        button class=PillAction press=enter("", "") align-self="flex-start" gap=6 testId="views-back"
+          image glyph("layers") class=IconControl aria-hidden=true
+          text t("All views")
       else if loading
         children
       else
@@ -307,7 +321,7 @@ component InstalledViews
                   text "/" font="type.row" color="ink.faint"
                   text p.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=100 overflow-wrap="anywhere"
                 if p.canSubmit and operation == "" and (!narrow or !detailOpen)
-                  button class=PillAction press=startReview("open", "") gap=6 min-height=32 testId="report-open"
+                  button class=PillAction press=startReview("open", "") gap=6 testId="report-open"
                     image glyph("document") class=IconControl aria-hidden=true
                     text t("Add report")
                 button class=ViewLink press=reloadPage aria-label=t("Refresh") title=t("Refresh") testId="views-refresh"
@@ -318,26 +332,16 @@ component InstalledViews
               if p.denied
                 ViewEmpty(title=t("Access required"), message=t("You don’t have permission to read this view in the current workspace."), icon="lock", tid="view-denied")
               else if p.id != selected or (expected != "" and p.pin != expected)
-                text t("This selection has changed. Reopen the view.") role="alert"
+                ReviewAlert(title=t("This selection has changed. Reopen the view."), message="", code="", actionLabel=t("Refresh"), act=reloadPage, tid="view-changed", actionTid="view-changed-refresh")
               else
                 if p.incomplete
-                  text t("Some reports have an unreadable revision. Those reports are hidden until their evidence can be checked.") font="type.row" role="status" color="ink.amber" testId="reports-incomplete"
+                  row gap=10 padding="10px 14px" align-items="center" min-width=0 border-radius="radius.well" background-color="viz.amber.soft" role="status" testId="reports-incomplete"
+                    image glyph("help") class=IconControl color="ink.amber" aria-hidden=true
+                    text t("Some reports have an unreadable revision. Those reports are hidden until their evidence can be checked.") font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
                 if draftMode != "" and operation == ""
-                  row align-items="center" gap=12 flex-wrap="wrap"
-                    text t("This draft is unavailable. The report or your access has changed.") role="alert" font="type.row" flex=1
-                    button class=ViewLink press=stopReview testId="discard-draft"
-                      text t("Discard draft")
+                  ReviewAlert(title=t("This draft is unavailable. The report or your access has changed."), message="", code="", actionLabel=t("Discard draft"), act=stopReview, tid="draft-unavailable", actionTid="discard-draft")
                 if message != "" and receipt != ""
-                  column gap=8
-                    row align-items="center" gap=10 flex-wrap="wrap" role="status" testId="review-outcome"
-                      image glyph("checkmark") class=IconControl color="ink.emerald" aria-hidden=true
-                      text message font="type.strong" flex=1 min-width=138
-                      button class=ViewLink press=showReceipt aria-expanded=expanded testId="review-receipt"
-                        text (expanded ? t("Hide receipt") : t("View receipt"))
-                      button class=ViewLink press=dismiss aria-label=t("Dismiss")
-                        image glyph("close") class=IconControl aria-hidden=true
-                    if expanded
-                      text receipt font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="saved-receipt"
+                  ReviewReceipt(message=message, receipt=receipt, receiptLabel="Receipt", copyLabel="Copy", copiedLabel="Copied", dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
                 if p.rows.length == 0 and operation == ""
                   ViewEmpty(title=t("No visible rows"), message=(p.incomplete ? t("Review the stored summaries before trying again.") : p.review and p.canSubmit ? t("Add a report summary to start an independent review.") : t("This view returned no rows for your current access.")), icon="inbox", tid="view-empty")
                 else
@@ -447,7 +451,7 @@ component ViewRows
           match first(focused)
             case none
               if picked != ""
-                text t("This selection has changed. Reopen the view.") role="status" testId="missing-selection"
+                ReviewAlert(title=t("This selection has changed. Reopen the view."), message="", code="", actionLabel=t("Back to list"), act=back, tid="missing-selection", actionTid="missing-selection-back")
               else if rows.length > 0
                 text t("Choose a row to see the details.") color="ink.muted"
             case some(item)
@@ -510,7 +514,7 @@ component ViewRows
                   if panel == "overview" and page.review
                     match first(item.reports)
                       case none
-                        text t("Report unavailable") role="alert"
+                        ReviewAlert(title=t("Report unavailable"), message="", code="", actionLabel=t("Back to list"), act=back, tid="report-unavailable", actionTid="report-unavailable-back")
                       case some(report)
                         ReportReview(report=report, rowKey=item.key, canSubmit=page.canSubmit, canDecide=page.canDecide, correctedHere=(revisions.filter(r => r.reports.filter(entry => entry.own and entry.revision == report.revision + 1).length > 0).length > 0), latest=item.latest, editing=(mode != ""), start=startReview, seePanel=seePanel)
                   if panel == "source" and page.review
@@ -543,11 +547,9 @@ component ReportEvidence
   view
     column gap=10 min-width=0
       if failed(stored)
-        text t("Page references aren’t available for this revision.") role="alert" font="type.row"
-        button class=PillAction press=retry align-self="flex-start"
-          text t("Refresh")
+        ReviewAlert(title=t("Page references aren’t available for this revision."), message="", code="", actionLabel=t("Refresh"), act=retry, tid="evidence-unavailable", actionTid="evidence-retry")
       else if !current(stored) or stored.key != rowKey
-        text t("Loading…") role="status" font="type.row"
+        text t("Loading…") role="status" font="type.row" color="ink.muted" padding="10px 0"
       else
         if stored.pairs.length > 1
           text t("All repeated lines") font="type.section"
@@ -613,7 +615,9 @@ component FieldValues
             if field.missing or field.value == ""
               text (field.missing ? t("No value") : t("Empty text")) font="type.row" color="ink.muted"
             else
-              text field.value font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+              text (field.technical ? field.value : field.display) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+              if technical and more and !field.technical and field.display != field.value
+                text field.value font="type.mono" color="ink.faint" overflow-wrap="anywhere"
             if sources and field.source.field != ""
               text field.source.field font="type.mono" color="ink.muted" overflow-wrap="anywhere"
           if field.markings != "" or field.purposes != ""
@@ -680,7 +684,7 @@ component ReportReview
         column gap=4 flex=1 min-width=132
           text t("Source reference") font="type.meta" color="ink.muted"
           text `${report.source} · ${report.observations} lines` font="type.row" overflow-wrap="anywhere"
-        button class=PillAction press=seePanel("source") gap=6 min-height=32 testId="review-evidence"
+        button class=PillAction press=seePanel("source") gap=6 testId="review-evidence"
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
       if !editing
@@ -702,12 +706,12 @@ component ReportReview
               text t("Independent review") font="type.section"
               text (report.blocked ? t("Request corrected evidence before confirming.") : t("Check the source before confirming this revision.")) font="type.row" color="ink.muted"
             if report.blocked
-              button class=PrimaryAction press=start("correction_requested", rowKey) min-height=34 testId="request-correction"
+              button class=PrimaryAction press=start("correction_requested", rowKey) testId="request-correction"
                 text t("Request correction")
             else
-              button class=PillAction press=start("correction_requested", rowKey) min-height=32 testId="request-correction"
+              button class=PillAction press=start("correction_requested", rowKey) testId="request-correction"
                 text t("Request correction")
-              button class=PrimaryAction press=start("confirmed", rowKey) min-height=34 testId="confirm-totals"
+              button class=PrimaryAction press=start("confirmed", rowKey) testId="confirm-totals"
                 text t("Confirm totals")
       else
         column gap=9 min-width=0
@@ -715,7 +719,7 @@ component ReportReview
           if report.reason != ""
             text report.reason font="type.row" overflow-wrap="anywhere" testId="review-reason"
           if report.status == "correction_requested" and canSubmit
-            button class=PillAction align-self="flex-start" press=start("correct", rowKey) min-height=32 testId="report-correct"
+            button class=PillAction align-self="flex-start" press=start("correct", rowKey) testId="report-correct"
               text t("Add corrected report")
       if !editing and canDecide and report.decidedHere and report.status != "pending"
         button class=ViewLink press=start("recover_decision", rowKey) align-self="flex-start" testId="recover-decision"
@@ -812,6 +816,8 @@ component ReviewEditor
               text t("Include the corrected page. Keep all other pages, totals and repeated lines in their original positions.") font="type.row"
               text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.meta" color="ink.muted"
             input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
+              @media (max-width: 639px)
+                min-height=44 font-size=16
             text t("JSON up to 64 KB. You’ll see a preview before anything is saved.") font="type.meta" color="ink.muted"
         if !recovering
           text t("Only the summary is saved. No transactions are posted.") font="type.row"
@@ -822,8 +828,10 @@ component ReviewEditor
       else
         text (ask ? t("What needs to be corrected?") : t("Review note (optional)")) font="type.strong"
         textarea class=TextField rows=3 height=80 padding=10 value=value input=edit aria-label=t("Review note") disabled=busy testId="review-note"
+          @media (max-width: 639px)
+            height=96 font-size=16
       if failed(prepared)
-        text (adding ? t("The check couldn’t finish. Check the file and try again.") : t("The check couldn’t finish. Refresh and try again.")) role="alert"
+        ReviewAlert(title=(adding ? t("The check couldn’t finish. Check the file and try again.") : t("The check couldn’t finish. Refresh and try again.")), message="", code="", actionLabel="", act=cancel, tid="review-check-failed", actionTid="")
       else
         match prepared
           case some(plan)
@@ -838,22 +846,24 @@ component ReviewEditor
                       text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}`
                 view class=ViewDivider
               text plan.message role="status" font="type.row" color=(ready ? "ink.primary" : "ink.rose") overflow-wrap="anywhere"
+              if plan.code != "" and !ready
+                text plan.code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="review-check-code"
           case none
             if busy
               text t("Checking…") font="type.row" role="status"
       if failed(result)
-        text t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") role="alert"
+        ReviewAlert(title=t("Couldn’t confirm the outcome. Refresh and check the record before retrying."), message="", code="", actionLabel="", act=cancel, tid="review-outcome-unknown", actionTid="")
       else
         match result
           case some(r)
             if r.status != "committed"
-              text r.message font="type.row" color="ink.rose" role="alert" testId="review-refusal"
+              ReviewAlert(title=r.message, message="", code=r.code, actionLabel="", act=cancel, tid="review-refusal", actionTid="")
           case none
             if pending(result)
               text t("Saving…") role="status"
       if ready
-        button class=PrimaryAction press=confirm disabled=busy min-height=34 testId="review-save"
+        button class=PrimaryAction press=confirm disabled=busy testId="review-save"
           text (uncertain or repeat or recovering ? t("Recover receipt") : adding ? t("Save for review") : ask ? t("Send request") : t("Record confirmation"))
       else if !adding or (value != "" and !badFile)
-        button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) min-height=34 testId="review-check"
+        button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
           text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))

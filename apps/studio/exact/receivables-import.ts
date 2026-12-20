@@ -1,6 +1,5 @@
-import { businessDay, digest } from "./work-items.ts"
+import { businessDay, currencyDigits, digest, isCurrency, minorUnits, money } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
-import { usd } from "./receivables.ts"
 import type { ReviewDataType } from "./review.ts"
 
 export const receivableColumns: readonly { key: string; label: string; dataType?: ReviewDataType; example: string }[] = [
@@ -43,12 +42,13 @@ function csvRow(line: string) {
   return values
 }
 
-function minor(value: string) {
-  if (!/^(0|[1-9]\d{0,8})(\.\d{1,2})?$/.test(value)) throw Error("Use a positive USD amount with up to two decimals.")
-  const [whole, cents = ""] = value.split(".")
-  const amount = Number(whole) * 100 + Number(cents.padEnd(2,"0"))
-  if (!amount || amount > 10000000000) throw Error("Amount outside the supported range.")
-  return amount
+function minor(value: string, currency: string) {
+  const digits = currencyDigits(currency)
+  const amount = /^(0|[1-9]\d{0,10})(\.\d{1,4})?$/.test(value) ? minorUnits(value, currency) : undefined
+  if (amount === undefined) throw Error("Use a positive " + currency + " amount with " +
+    (digits ? "up to " + digits + " decimal" + (digits === 1 ? "" : "s") + "." : "no decimals."))
+  if (amount <= 0n || amount > 10000000000n) throw Error("Amount outside the supported range.")
+  return Number(amount)
 }
 
 function instant(date: string, time: string, clock: WorkContext["clock"]) {
@@ -100,9 +100,9 @@ export async function planReceivables(context: WorkContext, source: string, samp
         throw Error("Use the template for your role.")
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order)) throw Error("Check the order reference.")
       entry.label = order + " · " + kind
-      if (currency !== "USD") throw Error("Only USD is supported.")
-      const amount = minor(raw)
-      entry.label += " · " + usd(amount)
+      if (!isCurrency(currency)) throw Error("Use a three-letter currency code such as USD or EGP.")
+      const amount = minor(raw, currency)
+      entry.label += " · " + money(amount, currency)
       const current = byOrder.get(order)
       if (kind === "order") {
         if (!customer || !account || reference || system || version || booked || observed) throw Error("Check the customer and account columns.")
@@ -122,6 +122,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
       if (!reference) throw Error("Enter the original reference.")
       if (kind === "report") {
         if (customer || account || system || version || booked || observed) throw Error("Only the order, currency, amount and report reference are needed.")
+        if (current.values.currency !== currency) throw Error("The currency does not match this order.")
         const code = "report-" + (await digest([order,reference])).slice(0,40)
         const input = { report_code: code, reported_minor: amount, report_reference: reference }
         const report = byReport.get(code)

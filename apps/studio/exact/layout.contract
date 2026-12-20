@@ -133,7 +133,7 @@ component LayoutCanvas
                 if block.detail != ""
                   text block.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       row min-width=0 align-items="stretch" flex="1 0 auto" flex-direction=(layered ? "column" : "row")
-        column width=(layered ? "100%" : "32%") max-width=(layered ? "none" : 308) flex-shrink=0 min-width=0 border-right-width=(layered ? 0 : 1) border-right-style="solid" border-right-color="line.hairline" border-bottom-width=(layered ? 1 : 0) border-bottom-style="solid" border-bottom-color="line.hairline" box-sizing="border-box" testId="layout-queue"
+        column width=(layered ? "100%" : "32%") max-width=(layered ? "none" : 308) flex-shrink=0 min-width=0 border-bottom-width=(layered ? 1 : 0) border-bottom-style="solid" border-bottom-color="line.hairline" box-sizing="border-box" testId="layout-queue"
           row align-items="center" gap=8 padding="12px 15px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
             text "Work queue" font="type.strong" flex=1
             text (layout.rows.length == 1 ? "1 row" : `${layout.rows.length} rows`) font="type.meta" color="ink.muted"
@@ -152,6 +152,8 @@ component LayoutCanvas
                   image "symbol:back" font-size=14 aria-hidden=true
                 button class=ZenChip aria-label="Next sample page" disabled=(preview.next == "") press=selectRecord(preview.next) testId="layout-next" width=36 height=36 padding=0 border-radius=9 display="flex" justify-content="center" align-items="center"
                   image "symbol:forward-chevron" font-size=14 aria-hidden=true
+        if !layered
+          view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
         column flex=(layered ? "none" : 1) min-width=0 gap=22 padding="24px 26px" testId="layout-record"
           @media (max-width: 999px)
             padding="16px 18px 22px"

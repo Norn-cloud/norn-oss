@@ -3,9 +3,9 @@ import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
+import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, recordInitials } from "./work-items.ts"
+import { digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -34,6 +34,16 @@ function refused(code: string, adapter?: WorkAdapter) {
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
+const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
+const signedOut = () => response("expired", "Couldn’t confirm your session. Reload the workspace; you may need to sign in again.")
+
+function interrupted(error: unknown) {
+  const message = error instanceof Error ? error.message : ""
+  if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
+  if (message === "Session expired") return signedOut()
+  if (error instanceof TypeError) return offline()
+  return stale()
+}
 
 export async function identity(work: Workspace, command: Command) {
   const { org, env, actor } = work.active
@@ -77,7 +87,9 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   }))
 }
 
-const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: String(i), label, value }))
+const facts = (values: Fact[]) => values.map(({ id, label, value }, i) => ({ id: id ?? String(i), label, value }))
+const events = (values: WorkEvent[]) => values.map(({ label, value, amount, by, at }, i) =>
+  ({ id: String(i), label, value, amount: amount ?? "", by: by ?? "", at: at ?? "" }))
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return ""
@@ -105,7 +117,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   try {
     const {rows,incomplete} = await work.timeline(values.reference)
     if (!rows.length) return [...selected.history,{label:"No recorded steps",value:"History starts with the next change."}]
-    const events:Fact[] = []
+    const steps:WorkEvent[] = []
     let expected = Number(values.revision)
     for (const {values:entry} of rows.slice(0,40)) {
       if (entry.record_ref !== values.reference || entry.revision !== expected ||
@@ -114,13 +126,12 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      events.push({label:entry.step_label,value:entry.actor_id.replace(/^user:/,"") + " · " +
-        path + " · " + entry.occurred_at.slice(0,16).replace("T"," ") + " UTC"})
+      steps.push({label:entry.step_label,value:path,by:entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
       expected--
     }
-    if (incomplete || rows.length > 40 || expected > 0) events.push({label:"Earlier changes",value:
+    if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
       "Showing recorded steps from revision " + (expected + 1) + "."})
-    return events
+    return steps
   } catch { return [unavailable] }
 }
 
@@ -132,37 +143,48 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
   const snapshot = await currentWork(send,adapters,pin)
-  const entries = []
   const lists = new Map<string,WorkList>()
-  const sources = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  for (const {id,title,accent,size} of snapshot.pages) {
-    const design = snapshot.designs.find(d => d.id === id)
-    if (design && design.id !== design.sourceId) continue
+  const apps = snapshot.pages.flatMap(page => {
+    const design = snapshot.designs.find(d => d.id === page.id)
+    return design && design.id !== design.sourceId ? [] : [{page,design}]
+  })
+  const leader = (index: number) => {
+    const source = apps[index]!.design?.source
+    return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
+  }
+  const open = async (id: string) => {
+    const work = await openWork(send,adapters,id,pin,{snapshot})
+    return {work,list:await work.adapter.load(work.context)}
+  }
+  const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
+  const loaded = await Promise.all(apps.map(async ({page:{id,title,accent,size},design},index) => {
     const space = design?.space ?? "Finance"
+    const failed = {entry:{...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0}}
+    const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
-      const work = await openWork(send,adapters,id,pin,{snapshot})
-      const cached = design ? sources.get(design.source) : undefined
-      if (cached) {
-        lists.set(id,cached)
-        if (design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
-        if (!design?.feed?.inbox) continue
-        entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:cached.rows.length})
-        continue
+      if (shared && !shared.work.incomplete) {
+        const work = await openWork(send,adapters,id,pin,{snapshot})
+        const destination = !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")
+        return {id,list:shared.list,destination,...(design?.feed?.inbox ? {entry:
+          {...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
       }
-      const list = await work.adapter.load(work.context)
-      if (!work.incomplete && design) sources.set(design.source,list)
-      if (!work.incomplete && design?.kind === "records" && list.records) {
-        lists.set(id,list)
-        if (design.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
-      }
+      const own = leading[index] ? await leading[index] : await open(id)
+      if (!own) return failed
+      const {work,list} = own
+      const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work))
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
-      entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
-    } catch {
-      entries.push({...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0})
-    }
+      return {id,...(records ? {list} : {}),
+        destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
+        entry:{...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
+    } catch { return failed }
+  }))
+  const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
+  for (const item of loaded) {
+    if ("list" in item && item.list) lists.set(item.id,item.list)
+    if ("destination" in item && item.destination) destinations.add(item.id)
   }
   for (const target of entries) {
     if (!destinations.has(target.id)) continue
@@ -234,8 +256,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     detail: selected ? [{ ...summary(selected,work,true),
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
-      highlights:(selected.highlights ?? []).map(({id,label,value},i) => ({id:String(i),fact:id,label,value})),
-      evidence: comparison(selected.facts), history: facts(history) }] : [],
+      highlights:(selected.highlights ?? []).map(({id,label,value,tone},i) => ({id:String(i),fact:id,label,value,tone:tone ?? ""})),
+      evidence: comparison(selected.facts), history: events(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -293,11 +315,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (result.kind === "unknown") return uncertain()
     if (result.kind === "refused") return refused(result.code, work.adapter)
     return response("ready", offer.consequence, "", proof)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ""
-    if (message.startsWith("Enter a ")) return response("invalid", message)
-    return stale()
-  }
+  } catch (error) { return interrupted(error) }
 }
 
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -324,7 +342,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
       return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)
-  } catch { return started ? uncertain() : stale() }
+  } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,

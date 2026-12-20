@@ -1,10 +1,10 @@
-use Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, Well from "./registry.contract"
+use Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionTable, DecisionRow from "./decision.contract"
-use EvidenceMap, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
+use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessMatrix, AccessMatrixView, DirectDuties from "./permissions.contract"
 
 component StudioSections
@@ -24,6 +24,8 @@ component StudioSections
               box-shadow=(section == page.id ? "shadow.control" : "none")
               color=(section == page.id ? "ink.primary" : "ink.muted")
               text page.label font="type.meta" overflow-wrap="anywhere"
+
+fn entryTone(tag: string, other: string): string = tag == "Published" or tag == "Matched" or tag == "Allowed" or tag == "Accepted" ? "emerald" : tag == "Held" or tag == "Refused" ? "rose" : other
 
 shape StudioTool
   id: string
@@ -210,6 +212,8 @@ component Designer
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive actions = panel.controls.filter(c => (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
+  derive primaryId = discarding ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
+  derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
     rowQuery = value
   action language(id: string)
@@ -347,9 +351,7 @@ component Designer
         if !current(panel)
           column padding=28 align-items="flex-start" gap=16
             if failed(panel)
-              text "Couldn’t open Studio. Check your account and workspace." font="type.row" role="alert"
-              button class=StudioPress press=retry
-                text "Reload Studio"
+              ReviewAlert(title="Studio didn’t open", message="Reload to try again. If it keeps failing, check your sign-in and workspace.", code="", actionLabel="Reload Studio", act=retry, tid="studio-unavailable", actionTid="studio-reload")
             else
               text "Opening Studio…" font="type.row" color="ink.muted" role="status"
         else
@@ -380,13 +382,13 @@ component Designer
                   text ("Testing as " + testing) color="ink.amber"
               else if !compact or modified or panel.stale
                 row align-items="center" gap=6 padding="0 6px"
-                  view width=6 height=6 border-radius=3 background-color=(modified or panel.stale ? "viz.amber" : panel.state == "Published" ? "viz.emerald" : "viz.neutral") aria-hidden=true
+                  view width=6 height=6 border-radius=3 background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.state, "neutral"))) aria-hidden=true
                   text (modified ? "Unsaved" : panel.state) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
               if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
                 button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius=19
                   text "Test app"
               if panel.saved and panel.section != "releases"
-                button class=StudioPress background-color="action.fill" color="action.text" press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius=19
+                button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius=19
                   text "Review"
           if tabsBelow
             row justify-content="center" padding="0 12px 9px" flex-shrink=0
@@ -409,13 +411,16 @@ component Designer
                 button class=StudioPress press=discardAndGo disabled=busy testId="studio-discard-edits"
                   text "Discard and continue" color="ink.rose"
             if panel.stale or (notice != "" and (panel.section != "decisions" or !canSave or compact)) or busy
-              column padding="11px 24px" gap=5 background-color=(warning or panel.stale ? "space.gold" : "space.credit")
+              column padding="11px 24px" gap=5 background-color=(!busy and warning and notice != "" ? "viz.rose.soft" : warning or panel.stale ? "space.gold" : "space.credit")
                 if panel.stale
-                  text "A newer release is live. Open Releases to compare your draft." font="type.row" color="ink.amber"
+                  text "A newer release is live. Open Releases to compare your draft." font="type.row" role="status" color="ink.amber"
                 if busy
                   text "Checking…" font="type.row" role="status" color="ink.emerald"
                 else if notice != ""
-                  text notice font="type.row" role="status" overflow-wrap="anywhere" color=(warning ? "ink.amber" : "ink.emerald")
+                  if warning
+                    text notice font="type.row" role="alert" overflow-wrap="anywhere" color="ink.rose" testId="studio-notice"
+                  else
+                    text notice font="type.row" role="status" overflow-wrap="anywhere" color="ink.emerald" testId="studio-notice"
                   if error
                     button class=StudioPress press=retry align-self="flex-start"
                       text "Reload draft"
@@ -428,7 +433,7 @@ component Designer
                   button class=StudioLink min-height=36 press=editSelection aria-pressed=inspecting testId="studio-inspect-mode" background-color=(inspecting ? "surface.island" : "transparent") box-shadow=(inspecting ? "shadow.control" : "none")
                     text (panel.section == "page" ? "Edit page" : panel.layouts.length > 0 ? "Edit block" : "Edit step") font="type.meta"
             scroll flex=1 min-width=0 min-height=0 testId="studio-editor-scroll"
-              column padding=(fullHeight ? 0 : screenWidth <= 999 ? "18px 17px 32px" : "26px 30px 42px") gap=(fullHeight ? 0 : screenWidth <= 999 ? 14 : 18) min-width=0 min-height=0 box-sizing="border-box" max-width=(fullHeight ? "none" : "88rem") width="100%" height=(fullHeight ? "100%" : "auto") margin-left="auto" margin-right="auto"
+              column padding=(fullHeight ? 0 : screenWidth <= 999 ? "18px 17px 32px" : "26px 30px 42px") gap=(fullHeight ? 0 : screenWidth <= 999 ? 14 : 18) min-width=0 min-height=0 box-sizing="border-box" max-width=(fullHeight ? "none" : "88rem") width="100%" height=(fullHeight ? "100%" : "auto") margin-inline="auto"
                 if !fullHeight and !mobileCanvas
                   column gap=7
                     text panel.title font="type.hero" role="heading" aria-level=1
@@ -486,7 +491,7 @@ component Designer
                             for graph in panel.graphs key=graph.title
                               FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)), canConnect=(!busy and !modified), connectKey=panel.app + "|" + panel.stamp + "|" + panel.item)
                   else if panel.section != "grants"
-                    column width=(compact ? "100%" : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow="auto" max-height=(compact ? 247 : "none") border-right-width=(compact ? 0 : 1) border-right-style="solid" border-right-color="line.hairline" padding=(compact ? 0 : "0 0 18px")
+                    column width=(compact ? "100%" : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow="auto" max-height=(compact ? 247 : "none") padding=(compact ? 0 : "0 0 18px")
                       if withDirectory
                         row align-items="center" gap=8 padding="17px 19px" min-height=24
                           text panel.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere" role="heading" aria-level=1
@@ -520,14 +525,17 @@ component Designer
                               text rowItem.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                           if rowItem.detail != ""
                             text rowItem.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    if !compact
+                      view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
                   column flex=(splitCanvas or compact ? "none" : "1") width=(splitCanvas ? inspectorWidth : compact ? "100%" : "auto") box-sizing="border-box" height=(fullHeight ? "100%" : "auto") overflow=(fullHeight ? "auto" : "visible") gap=(splitCanvas ? 13 : 17) min-width=0 min-height=0 padding=(splitCanvas ? "21px 20px 30px" : withDirectory ? editorWidth > 1100 ? "27px 32px 36px" : "22px 21px 36px" : compact ? "6px 0 30px" : "3px 0 0")
                     display=(mobileCanvas and !inspecting ? "none" : "flex") background-color="surface.island" border-radius=(splitCanvas ? "radius.island" : 0)
                     border-width=(splitCanvas ? 1 : 0) border-style="solid" border-color="line.border" box-shadow=(splitCanvas ? "shadow.island" : "none")
                     column gap=5
                       if panel.section == "page" and canvas
-                        button class=StudioLink press=toggleDestinations disabled=busy aria-expanded=destinations aria-label=("Page settings · " + panel.heading) testId="page-settings" min-height=35 padding=0 align-self="flex-start"
-                          text panel.heading font="type.stat" overflow-wrap="anywhere" color="ink.primary"
-                          image "symbol:forward-chevron" font-size=15 rotate=(destinations ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+                        row role="heading" aria-level=(fullHeight ? 1 : 2) align-self="flex-start" min-width=0
+                          button class=StudioLink press=toggleDestinations disabled=busy aria-expanded=destinations aria-label=("Page settings · " + panel.heading) testId="page-settings" min-height=35 padding=0
+                            text panel.heading font="type.stat" overflow-wrap="anywhere" color="ink.primary"
+                            image "symbol:forward-chevron" font-size=15 rotate=(destinations ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
                         if destinations
                           column gap=3 padding=5 border-radius=12 background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.panel" max-height=276 overflow="auto" flex-shrink=0
                             for route in panel.rows key=route.id
@@ -535,7 +543,7 @@ component Designer
                                 text route.label font="type.row" color="ink.primary" flex=1 overflow-wrap="anywhere"
                                 text route.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                       else
-                        text panel.heading font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+                        text panel.heading font="type.stat" role="heading" aria-level=(splitCanvas ? 1 : 2) overflow-wrap="anywhere"
                       if panel.description != ""
                         text panel.description font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                     if panel.section == "page" and canvas and !destinations
@@ -544,7 +552,7 @@ component Designer
                         text (panel.item == "@" ? "Set action destinations" : "Page and other actions") font="type.meta" color="ink.primary"
                     if hasIntent
                       if failed(sentence)
-                        text "Couldn’t load the sentence. Reload this editor." role="alert" font="type.row" color="ink.amber"
+                        text "Couldn’t load the sentence. Reload this editor." role="alert" font="type.row" color="ink.rose"
                       else if sentence.label != ""
                         IntentLine(intent=sentence, small=(compact or splitCanvas or editorWidth < 1040), locale=locale, setLanguage=language, changeValue=changeValue, busy=busy)
                     if hasIntent and panel.controls.filter(c => c.id == "check").length > 0
@@ -557,10 +565,10 @@ component Designer
                     else if checks.length > 0 and !trial and panel.section != "decisions"
                       column gap=9 role="status"
                         for check in checks key=check.id
-                          button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=(check.tag == "Matched" ? "space.credit" : "space.gold") disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
+                          button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=softColor(entryTone(check.tag, "amber")) disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
                             @media (max-width: 999px)
                               flex-direction="column" gap=6
-                            text check.tag color=(check.tag == "Matched" ? "ink.emerald" : "ink.amber") font="type.strong" min-width=80
+                            text check.tag color=tagInk(entryTone(check.tag, "amber")) font="type.strong" min-width=80
                             column flex=1 min-width=0 gap=5
                               text check.label font="type.strong" overflow-wrap="anywhere"
                               text check.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -585,15 +593,15 @@ component Designer
                         view height=0
                     for field in displayed.filter(v => v.key != "importText" and (panel.section != "releases" or v.key != "discard")) key=field.key
                       if field.key == "exportText"
-                        ExportApp(body=field.value, app=panel.app, busy=busy)
+                        ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                       else
                         StudioField(field=field, changeValue=changeValue, busy=busy, inspector=splitCanvas, inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside)))
                     if panel.section == "decisions" and canSave
                       text "Saving keeps these people and sample values in the draft and its release history. Use invented data." font="type.meta" color="ink.muted"
                     row flex-wrap="wrap" gap=9 align-items="center"
                       for ctl in actions.filter(c => !discarding and (panel.section != "releases" or c.id != "discard")) key=ctl.id
-                        button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence))) background-color=(ctl.tone == "primary" ? "action.fill" : "surface.island")
-                          color=(ctl.tone == "primary" ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
+                        button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence))) background-color=(ctl.id == primaryId ? "action.fill" : "surface.island")
+                          color=(ctl.id == primaryId ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
                           text ctl.label overflow-wrap="anywhere"
                       if modified and !leaving and !discarding
                         button class=StudioLink press=reset disabled=busy
@@ -619,7 +627,8 @@ component Designer
                     if panel.starters.length > 0 and !beside
                       StarterPreview(steps=panel.starters, fields=values, beside=false)
                   if beside
-                    column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" border-left-width=1 border-left-style="solid" border-left-color="line.hairline" padding="28px 22px"
+                    view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+                    column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" padding="28px 22px"
                       StarterPreview(steps=panel.starters, fields=values, beside=true)
 
 component StarterPreview
@@ -722,6 +731,7 @@ component ExportApp
     body: string
     app: string
     busy: bool
+    primary: bool
   state status = ""
   action download
     saveFile("save-design", text=body, suggestedName=(app + ".norn-app.json"))
@@ -735,7 +745,7 @@ component ExportApp
     column gap=12 min-width=0
       input id="save-design" display="none" change=saved cancel=cancelled
       row gap=9 flex-wrap="wrap"
-        button class=StudioPress press=download disabled=busy background-color="action.fill" color="action.text"
+        button class=StudioPress press=download disabled=busy background-color=(primary ? "action.fill" : "surface.island") color=(primary ? "action.text" : "ink.primary")
           text "Save app file"
         button class=StudioPress press=copy disabled=busy
           text "Copy design"
@@ -748,15 +758,15 @@ component DecisionTrace
     steps: StudioEntry[]
   view
     column min-width=0 gap=9 role="status" testId="studio-decision-trace"
-      text "Test run" font="type.strong" role="heading" aria-level=3
+      text "Test run" font="type.strong" role="heading" aria-level=2
       column border-color="line.hairline" border-width=1 border-style="solid" border-radius=13 background-color="surface.subtle" padding="0 14px" min-width=0
         for step in steps key=step.id
           row gap=11 min-width=0 align-items="center" padding="10px 0" border-top-width=(step.id == "1" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
-            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(step.tag == "Allowed" ? "ink.emerald" : "ink.amber") aria-hidden=true
+            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(entryTone(step.tag, "amber")) aria-hidden=true
             row flex=1 min-width=0 gap=9 align-items="baseline" flex-wrap="wrap"
               text step.label font="type.row" flex="1 1 190px" min-width=0 overflow-wrap="anywhere"
               text step.detail font="type.meta" color="ink.muted" flex="1 1 156px" min-width=0 overflow-wrap="anywhere"
-            text step.tag font="type.meta" color=(step.tag == "Allowed" ? "ink.emerald" : "ink.amber") min-width=62 max-width=82 text-align="end" overflow-wrap="anywhere"
+            text step.tag font="type.meta" color=tagInk(entryTone(step.tag, "amber")) min-width=62 max-width=82 text-align="end" overflow-wrap="anywhere"
 
 component ImportResults
   props
@@ -773,13 +783,13 @@ component ImportResults
       column gap=0 margin-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
         for result in checks key=result.id
           row align-items="flex-start" gap=12 padding="16px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" min-width=0 testId=("test-row-" + result.id)
-            view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=(result.tag == "Accepted" ? "viz.emerald" : result.tag == "Held" ? "viz.rose" : "viz.neutral")
+            view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=vizColor(entryTone(result.tag, "neutral"))
             column gap=4 min-width=0 flex=1
               row gap=7 align-items="center" flex-wrap="wrap"
                 text result.label font="type.strong" overflow-wrap="anywhere"
                 text ("Row " + result.id) font="type.meta" color="ink.muted" flex=1
-                text result.tag font="type.strong" color=(result.tag == "Accepted" ? "ink.emerald" : result.tag == "Held" ? "ink.rose" : "ink.muted")
-              text result.detail font="type.row" color=(result.tag == "Held" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
+                text result.tag font="type.strong" color=tagInk(entryTone(result.tag, "neutral"))
+              text result.detail font="type.row" color=(entryTone(result.tag, "neutral") == "rose" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
       if checks.length == 0
         text "There are no rows to import." color="ink.muted" font="type.row" role="status"
 
@@ -813,7 +823,7 @@ component MappingReview
                 text ("Row " + option.line + (option.error == "" ? "" : " · Held")) color=(option.error == "" ? "ink.primary" : "ink.rose")
           EvidenceMap(region="mapping-example", source=sample.source, title="Mapped fields", status=sample.reference, emptyTitle="No mapped fields", emptyHint="Check the source columns and quoting.", marks=true, selected=selected, point=point)
             if sample.error != ""
-              text sample.error role="status" color="ink.rose" overflow-wrap="anywhere" font="type.row" padding=13
+              text sample.error role="alert" color="ink.rose" overflow-wrap="anywhere" font="type.row" padding=13
           if sample.steps.length > 0
             column class=Well padding=15 gap=5
               text "Data steps" font="type.strong"

@@ -1,9 +1,9 @@
-use glyph, IconControl from "./controls.contract"
+use glyph, IconAction, IconControl, PillAction, PrimaryAction, TextField from "./controls.contract"
 use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use EntryOption, WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
-use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, PanelControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, PanelControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
 
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 
@@ -196,25 +196,16 @@ shape Catalog
   pages: Choice[]
 
 style Canvas
-  width="100%" max-width="70rem" margin-left="auto" margin-right="auto" box-sizing="border-box"
+  width="100%" max-width="70rem" margin-inline="auto" box-sizing="border-box"
   gap=20 padding="34px 48px"
+  @media (min-width: 820px) and (max-width: 1019px)
+    padding="24px 24px 28px"
   @media (max-width: 819px)
-    padding="max(12px, env(safe-area-inset-top)) 16px 32px" gap=16
+    padding="max(12px, var(--exact-safe-area-inset-top)) 16px 32px" gap=16
 
-style PillAction
-  display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="center" min-height=34 padding="0 15px" border-radius=999 cursor="pointer"
-  font="type.row" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
-  border-width=1 border-style="solid" border-color="line.hairline"
-  :hover
-    background-color="surface.well"
-
-style PrimaryAction
-  display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="flex-end" min-height=36 padding="0 18px" border-radius=999 cursor="pointer"
-  font="type.strong" color="action.text" background-color="action.fill" border-width=1 border-style="solid" border-color="action.fill" box-shadow="shadow.action"
-  :hover
-    opacity=0.86
+style NoticeCard
+  min-width=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"
+  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
 
 style Line
   align-items="center" gap=12 padding="10px 0" flex-wrap="wrap"
@@ -251,6 +242,7 @@ shape SessionResult
 
 shape Language
   lang: string
+  dir: string
 
 style SettingChoice
   display="flex" flex-direction="row" flex=1 align-items="center" justify-content="center"
@@ -258,6 +250,12 @@ style SettingChoice
   font="type.row" color="ink.primary" background-color="transparent"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    color="ink.muted"
+  @media (max-width: 639px)
+    min-height=44
 
 component App
   resource viewport = exactViewport() as shape Viewport
@@ -269,11 +267,16 @@ component App
   derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
   resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
-  state narrow = false
+  resource locale = exactPage() as shape Language
+  derive arabic = locale.lang.startsWith("ar")
+  state narrow = false persist
   state sidebarOpen = false persist
   state peeking = false
   derive floating = viewport.width >= 820 and viewport.width < 1020
-  derive slim = floating ? !peeking : !sidebarOpen
+  derive slim = floating ? !peeking : usingApps ? !sidebarOpen : narrow
+  derive overlay = floating and peeking
+  action hideRail
+    peeking = false
   state scheme = "system" persist
   state accent = "auto" persist
   derive tint = accent == "mint" ? "space.credit" : accent == "honey" ? "space.gold" : accent == "iris" ? "space.studio" : accent == "sky" ? "space.operations" : nav.tab == "studio" ? "space.studio" : "space.operations"
@@ -315,7 +318,7 @@ component App
   task reset when changing and confirmed and !pending(changed) and !failed(changed)
     after(1, restartSession)
   action toggleRail
-    if usingApps and floating
+    if floating
       peeking = !peeking
     else if usingApps
       sidebarOpen = !sidebarOpen
@@ -343,6 +346,8 @@ component App
   action retryAccess
     refresh identity
     refresh access
+  action retryCatalog
+    refresh c
   action checkAccess
     refresh access
   task refreshModule when scoped and nav.tab == "studio" and !usingApps
@@ -532,9 +537,12 @@ component App
   derive compact = viewport.width < 820
   state showSpaces = false
   derive switching = compact and showSpaces and top(nav).name != "order"
+  derive coreShell = !pending(identity) and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive)
+  derive choosingSpace = coreShell and switching
   derive retainedPageLimit = 24
   action follow(url: string)
     showSpaces = false
+    peeking = false
     nav = depth(nav) >= retainedPageLimit ? open(nav, url) : go(nav, url)
   action toggleSpaces
     showSpaces = !showSpaces
@@ -542,6 +550,7 @@ component App
   derive availableStudio = previousStudio.name != "studioPage" or studioPages.map(p => p.id).includes(previousStudio.params.page)
   action switchSpace(name: string)
     showSpaces = false
+    peeking = false
     if name == "studio" and accessReady and (!scoped or pending(access))
       nav = open(nav, "/studio")
     else if name == "studio" and !canInspect and identity.designer
@@ -562,7 +571,7 @@ component App
   action inspect(id: string)
     nav = push(nav, path("order", id))
   action closeOrder
-    nav = back(nav)
+    nav = depth(nav) > 1 ? back(nav) : open(nav, "/")
   derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
   derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
   derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
@@ -641,65 +650,65 @@ component App
     send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
-      display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" letter-spacing="-0.003em"
+      display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr") letter-spacing=(arabic ? "0" : "-0.003em")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
           if pending(identity)
-            text t("Loading…") padding=24 font="type.row"
+            text t("Loading…") role="status" padding=24 font="type.row"
           else
             Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
       if pending(identity) or (current(identity) and !failed(identity) and mountedPin != identity.workspacePin)
-        LoadingRows(still=viewport.prefersReducedMotion)
+        ShellLoading(still=viewport.prefersReducedMotion)
       else if failed(identity)
-        column flex=1 gap=16 align-items="center" justify-content="center" background-color="surface.island"
-          text "Couldn’t load your workspace." font="type.row"
-          button class=PillAction press=restartSession
-            text "Try again"
+        ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
+          button class=PrimaryAction press=restartSession align-self="center" testId="workspace-retry"
+            text t("Try again")
+          button class=PillAction press=openPreferences
+            text t("Settings")
       else if identity.signedOut
         AccountEntry(sample=identity.sample, url=identity.accountUrl)
       else if changing
-        column flex=1 align-items="center" justify-content="center" gap=12 background-color="surface.island"
-          if failed(changed)
-            text t("Couldn’t confirm the account change.") font="type.row"
-            button class=PillAction press=restartSession
+        if failed(changed)
+          ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")
+            button class=PrimaryAction press=restartSession align-self="center"
               text t("Reload")
-          else
-            text t("Loading…") font="type.row"
+        else
+          ShellLoading(still=viewport.prefersReducedMotion)
       else if accountOnly
         WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
       else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !scoped))
-        LoadingRows(still=viewport.prefersReducedMotion)
+        ShellLoading(still=viewport.prefersReducedMotion)
       else if !usingApps and nav.tab == "studio" and !studioActive
-        column flex=1 gap=14 align-items="center" justify-content="center" background-color="surface.island" padding=24
-          text (failed(c) or failed(access) ? "Studio couldn’t reach this workspace." : "This page isn’t available in this workspace.") role="alert" font="type.strong" text-align="center" testId="studio-unavailable"
-          row gap=8 flex-wrap="wrap"
-            button class=PillAction press=accountHome
-              text "Back to workspace"
-            if canInspect
-              button class=PrimaryAction press=chooseData(workspaceHome) testId="studio-home"
-                text "Open Studio"
-            if accessReady and failed(access)
-              button class=PillAction press=retryAccess
-                text "Try again"
-            if identity.designer
-              button class=PillAction press=openPublished("@studio")
-                text "Studio apps"
-            button class=PillAction press=openPreferences
-              text t("Settings")
-      else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
-        column flex=1 gap=16 align-items="center" justify-content="center" background-color="surface.island"
-          text "This workspace has no available apps for this account." font="type.row"
+        ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
+          if canInspect
+            button class=PrimaryAction press=chooseData(workspaceHome) align-self="center" testId="studio-home"
+              text t("Open Studio")
+          if failed(c)
+            button class=PillAction press=retryCatalog
+              text t("Try again")
+          else if accessReady and failed(access)
+            button class=PillAction press=retryAccess
+              text t("Try again")
           button class=PillAction press=accountHome
-            text "Back to workspace"
+            text t("Back to workspace")
+          if identity.designer
+            button class=PillAction press=openPublished("@studio")
+              text t("Studio apps")
+          button class=PillAction press=openPreferences
+            text t("Settings")
+      else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
+        ShellState(title=t("This workspace has no available apps for this account."), detail=t("Ask a workspace designer for access, or switch workspace in Settings."), urgent=false, tid="apps-unavailable")
+          button class=PillAction press=accountHome
+            text t("Back to workspace")
+          button class=PillAction press=openPreferences
+            text t("Settings")
       else if directWorkRoute and !installedPageAllowed
-        column flex=1 gap=16 align-items="center" justify-content="center" padding=24 background-color="surface.island"
-          text "This app is not available in your current workspace." font="type.row" role="alert" text-align="center"
-          row gap=8 justify-content="center" flex-wrap="wrap"
-            button class=PillAction press=openPublished("@inbox") testId="return-my-work"
-              text "Back to My Work"
-            if identity.designer
-              button class=PillAction press=openPublished("@studio") testId="return-studio"
-                text "Open Studio"
+        ShellState(title=t("This app is not available in your current workspace."), detail=t("Open a page your access includes."), urgent=true, tid="app-unavailable")
+          button class=PillAction press=openPublished("@inbox") testId="return-my-work"
+            text t("Back to My Work")
+          if identity.designer
+            button class=PillAction press=openPublished("@studio") testId="return-studio"
+              text t("Open Studio")
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
@@ -709,33 +718,34 @@ component App
           for t in nav.tabs key=t.name
             row display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0 background-color=tint
               if !compact
-                if !current(c)
-                  LoadingRows(still=viewport.prefersReducedMotion)
-                else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
-                    if showingViews and chosenView == "" and current(readings) and !pending(readings) and !failed(readings)
-                      match first(readings)
-                        case some(catalogPage)
-                          ReviewQuickFind(title=t("Installed views"), entries=catalogPage.choices, pick=chooseListedView, busy=false, tid="views-quick-find")
-                        case none
-                          text t("No views available") font="type.meta" color="space.caption"
-                else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
-              column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
+                RailDock(floating=floating, overlay=overlay, dismiss=hideRail)
+                  if !current(c)
+                    LoadingRows(still=viewport.prefersReducedMotion)
+                  else if t.name == "operations"
+                    SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                      if showingViews and chosenView == "" and current(readings) and !pending(readings) and !failed(readings)
+                        match first(readings)
+                          case some(catalogPage)
+                            ReviewQuickFind(title=t("Installed views"), entries=catalogPage.choices, pick=chooseListedView, busy=false, tid="views-quick-find")
+                          case none
+                            text t("No views available") font="type.meta" color="space.caption"
+                  else
+                    SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+              column role="tabpanel" id=`panel-${t.name}` aria-label=(t.name == "studio" ? "@space.studio.label" : "@space.operations.label") position="relative" z-index=1 flex=1 min-width=0 min-height=0 inert=overlay
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
                     if compact and e.name == "order"
                       header
-                        text "Order details" role="heading" aria-level=2
+                        text t("Order details") role="heading" aria-level=2
                     if e.id == top(nav).id and nav.tab == t.name
                       if identity.appPin != ""
                         row gap=8 padding="8px 12px" align-items="center" justify-content="flex-end"
                           if identity.workApps.length > 0
                             button class=PillAction press=openPublished("@inbox") testId="open-my-work"
-                              text "My work"
+                              text t("My work")
                           if identity.designer
                             button class=PillAction press=openPublished("@studio") testId="open-studio-apps"
-                              text "Studio apps"
+                              text t("Studio apps")
                       row flex=1 min-height=0 background-color=tint
                         if exploring
                           ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
@@ -746,115 +756,185 @@ component App
                           scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(exploring ? "none" : "flex")
                             column class=Canvas
                               if compact and c.work.local
-                                text "Sample workspace · Local changes only" font="type.meta" color="ink.muted"
+                                text t("Sample workspace · Local changes only") font="type.meta" color="ink.muted"
                               if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
                                 if !current(c)
-                                  text "Navigation unavailable"
+                                  PageNotice(title=t("Navigation unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="navigation-unavailable")
+                                    button class=PillAction press=retryCatalog
+                                      text t("Try again")
                                 else if watchingOrders and failed(b)
-                                  text "Couldn’t load your workspace." role="alert"
+                                  PageNotice(title=t("Couldn’t load your workspace."), detail=t("Check your connection, then try again."), urgent=true, tid="orders-unavailable")
+                                    button class=PillAction press=retryOrders
+                                      text t("Try again")
                                 else if watchingOrders and !bookReady
                                   LoadingRows(still=viewport.prefersReducedMotion)
                                 else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local) or (viewRoute and (c.work.local or !workBook.pages.map(p => p.id).includes("@route.views")))
-                                  text "This page isn’t available in this workspace." font="type.row"
-                                  if canView
-                                    button class=PillAction press=chooseWork("@route.views")
-                                      text "See installed views"
+                                  PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="work-page-unavailable")
+                                    if canView
+                                      button class=PillAction press=chooseWork("@route.views")
+                                        text t("See installed views")
                                 else if e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts")
                                   if failed(previews)
-                                    text "Dashboards unavailable. Check the preview process."
+                                    PageNotice(title=t("Dashboards unavailable"), detail=t("Check the preview process, then try again."), urgent=true, tid="dashboards-unavailable")
+                                      button class=PillAction press=syncScreens
+                                        text t("Try again")
                                   else if !current(previews)
                                     LoadingRows(still=viewport.prefersReducedMotion)
                                   else if previews.length == 0
-                                    text "No dashboards yet" testId="screens-empty"
+                                    PageNotice(title=t("No dashboards yet"), detail="", urgent=false, tid="screens-empty")
                                   else
                                     match first(previews.filter(d => currentDraft == d.page.id))
                                       case none
-                                        text "Dashboard unavailable"
+                                        PageNotice(title=t("Dashboard unavailable"), detail=t("It may have been discarded. Open another dashboard."), urgent=false, tid="dashboard-unavailable")
                                       case some(draft)
                                         column gap=16
                                           row align-items="center" gap=12 flex-wrap="wrap"
-                                            text draft.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em" flex=1
+                                            Title(label=draft.title, level=2, grow=true, tid="draft-title")
                                             if draft.ticket != ""
                                               text (draft.revision == 1 ? t("New draft") : t("Proposed update")) font="type.meta" color="ink.amber"
                                             text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
                                             if draft.ticket != ""
                                               button class=PillAction press=keep(draft.id, draft.ticket, false) disabled=pending(kept)
-                                                text "Discard"
+                                                text t("Discard")
                                               button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
                                                 text (draft.revision == 1 ? t("Save page") : t("Apply update"))
                                           if failed(kept) and lastTicket == draft.ticket
-                                            text "The page changed. Refresh before saving." role="alert" font="type.row" color="ink.rose"
+                                            text t("The page changed. Refresh before saving.") role="alert" font="type.row" color="ink.rose"
                                           if draft.drawer
                                             CashDesk()
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
                                   SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
                                 else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
-                                  InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !narrow)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
+                                  InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !floating and !slim)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
                                     LoadingRows(still=viewport.prefersReducedMotion)
                                 else if !bookReady or !b.connected
-                                  text "This page isn’t available in this workspace." font="type.row"
-                                  if canView
-                                    button class=PillAction press=chooseWork("@route.views")
-                                      text "See installed views"
+                                  PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="orders-disconnected")
+                                    if canView
+                                      button class=PillAction press=chooseWork("@route.views")
+                                        text t("See installed views")
                                 else if b.rows.length == 0
-                                  text "No orders" font="type.row" color="ink.muted"
+                                  PageNotice(title=t("No orders"), detail="", urgent=false, tid="orders-empty")
                                 else if e.name == "order"
                                   OrderDetail(book=b, detail=e.params.id, page=work, closeOrder=closeOrder, flag=flag, reviewing=reviewing, status=reviewStatus)
                                 else
                                   Operations(layout=layout, changeLayout=changeLayout, book=b, page=(e.name == "work" ? e.params.page : "@route.summary"), pick=chooseWork, inspect=inspect)
                               else if e.name == "studio" or e.name == "studioPage"
                                 if failed(c)
-                                  text "Catalog unavailable"
+                                  PageNotice(title=t("Catalog unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="catalog-unavailable")
+                                    button class=PillAction press=retryCatalog
+                                      text t("Try again")
                                 else if pending(c)
                                   LoadingRows(still=viewport.prefersReducedMotion)
                                 else if c.id == ""
-                                  text "No datasets"
+                                  PageNotice(title=t("No datasets"), detail="", urgent=false, tid="datasets-empty")
                                 else
                                   if !studioPages.map(p => p.id).includes(data)
-                                    text "This page isn’t available in this workspace." font="type.row"
+                                    PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="studio-page-unavailable")
                                   else if data == "@route.flows"
                                     Automation(expected=identity.workspacePin, datasets=c.datasets)
                                   else if data == "@route.connectors"
                                     Connectors(expected=identity.workspacePin)
                                   else if inspectingData and (e.name == "studio" or e.params.page == data)
                                     Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
-        if switching
-          column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
-            row align-items="center" gap=10
-              image "assets/norn.png" width=26 height=26 aria-hidden=true
-              text (nav.tab == "studio" ? "@space.studio.label" : "@space.operations.label") role="heading" aria-level=1 flex=1 font="type.stat"
-              button class=PillAction press=openPreferences aria-label=t("Settings") testId="compact-settings" width=44 height=44 padding=0
-                image glyph("settings") class=IconControl aria-hidden=true
-              button class=PillAction press=toggleTheme aria-label="Toggle theme" width=44 height=44 padding=0
-                image glyph(dark ? "sun" : "moon") class=IconControl aria-hidden=true
-              button class=PillAction press=toggleSpaces testId="close-spaces" height=44
-                text "Done"
-            if nav.tab == "operations" and current(c)
-              MobileApplets(destination=work, pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
-            else if nav.tab == "studio" and current(c)
-              MobileApplets(destination=data, pins=studioPins, items=studioPages, selected=data, pick=chooseData)
+        if !switching and compact and top(nav).name != "order"
+          if nav.tab == "studio"
+            MobileBar(limit=c.pillLimit, items=studioPages, selected=data, pick=chooseData, studio=true, published=false, tint=tint, count=studioPins.length, toggleSpaces=toggleSpaces)
+          else
+            MobileBar(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false, published=false, tint=tint, count=workBook.pins.length, toggleSpaces=toggleSpaces)
+      column display=(choosingSpace ? "flex" : "none") flex=1 min-height=0 background-color=tint padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
+        if choosingSpace
+          row align-items="center" gap=10
+            image "assets/norn.png" width=26 height=26 aria-hidden=true
+            text (nav.tab == "studio" ? "@space.studio.label" : "@space.operations.label") role="heading" aria-level=1 flex=1 font="type.stat" overflow-wrap="anywhere"
+            button class=RailAction press=openPreferences aria-label=t("Settings") testId="compact-settings" width=44 height=44 padding=0 justify-content="center"
+              image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
+            button class=RailAction press=toggleTheme aria-label=t("Toggle theme") width=44 height=44 padding=0 justify-content="center"
+              image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
+            button class=RailAction press=toggleSpaces testId="close-spaces" height=44
+              text t("Done")
+        row role="tablist" aria-label=t("Spaces") testId="spaces" flex-wrap="wrap" align-items="center" gap=4
+          button class=SpaceChoice role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" background-color=(nav.tab == "operations" ? "rail.current" : "transparent")
+            image "@space.operations.icon" class=IconAction color="ink.indigo" aria-hidden=true
+            text "@space.operations.label" font="type.strong"
+          if canLaunch
+            button class=SpaceChoice role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" background-color=(nav.tab == "studio" ? "rail.current" : "transparent")
+              image "@space.studio.icon" class=IconAction color="ink.violet" aria-hidden=true
+              text "@space.studio.label" font="type.strong"
+        if choosingSpace
+          if nav.tab == "operations" and current(c)
+            MobileApplets(destination=work, pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
+          else if nav.tab == "studio" and current(c)
+            MobileApplets(destination=data, pins=studioPins, items=studioPages, selected=data, pick=chooseData)
+          else
+            PageNotice(title=t("Navigation unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="applets-unavailable")
+              button class=PillAction press=retryCatalog
+                text t("Try again")
+
+component ShellState
+  props
+    title: string
+    detail: string
+    urgent: bool
+    tid: string
+  slot
+  view
+    scroll flex=1 min-height=0 background-color="surface.ground"
+      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+        column class=NoticeCard width=440 max-width="100%" gap=16 padding=28 box-sizing="border-box" flex-shrink=0
+          @media (max-width: 499px)
+            padding=18
+          image "assets/norn.png" height=28 width=28 aria-hidden=true
+          column gap=6
+            if urgent
+              text title role="alert" font="type.stat" overflow-wrap="anywhere" testId=tid
             else
-              text "Applets unavailable" flex=1
-        else if compact and top(nav).name != "order"
-          row background-color="surface.island" padding="6px 12px max(10px, env(safe-area-inset-bottom))" align-items="center" gap=9
-            if nav.tab == "operations" and current(c)
-              MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false, published=false)
-            else if nav.tab == "studio" and current(c)
-              MobilePages(limit=c.pillLimit, items=studioPages, selected=data, pick=chooseData, studio=true, published=false)
-            button press=toggleSpaces testId="switch-spaces" aria-label="Switch spaces" width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") border-radius=27 box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
-              row position="relative" width=25 height=25 aria-hidden=true
-                view position="absolute" top=0 right=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
-                row position="absolute" bottom=0 left=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
-                  text (nav.tab == "studio" ? `${studioPins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
-      row role="tablist" testId="spaces" display=(!changing and !usingApps and (nav.tab != "studio" or studioActive) and switching ? "flex" : "none")
-        button role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" flex=1
-          image "@space.operations.icon"
-          text "@space.operations.label"
-        if canLaunch
-          button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
-            image "@space.studio.icon"
-            text "@space.studio.label"
+              text title role="status" font="type.stat" overflow-wrap="anywhere" testId=tid
+            if detail != ""
+              text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          row gap=8 flex-wrap="wrap" align-items="center"
+            children
+
+component ShellLoading
+  props
+    still: bool
+  view
+    column flex=1 min-height=0 padding=18 box-sizing="border-box" background-color="surface.ground"
+      column class=NoticeCard padding=24
+        LoadingRows(still=still)
+
+component PageNotice
+  props
+    title: string
+    detail: string
+    urgent: bool
+    tid: string
+  slot
+  view
+    column class=Well gap=12 padding=20 align-items="flex-start"
+      column gap=5
+        if urgent
+          text title role="alert" font="type.strong" overflow-wrap="anywhere" testId=tid
+        else
+          text title role="status" font="type.strong" overflow-wrap="anywhere" testId=tid
+        if detail != ""
+          text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      row gap=8 flex-wrap="wrap" align-items="center"
+        children
+
+component Title
+  props
+    label: string
+    level: number
+    grow: bool
+    tid: string
+  resource locale = exactPage() as shape Language
+  derive tracking = locale.lang.startsWith("ar") ? "0" : "-0.025em"
+  view
+    if grow
+      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking flex=1 min-width=0 overflow-wrap="anywhere" testId=tid
+    else
+      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking overflow-wrap="anywhere" testId=tid
 
 component Preferences
   props
@@ -889,54 +969,54 @@ component Preferences
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if showHome
           button class=SettingChoice press=accountHome testId="workspace-home"
-            text "Back to workspace" font="type.strong"
+            text t("Back to workspace") font="type.strong"
         if profile.pin != ""
           column gap=6
             if !profile.sample and profile.environment != ""
               text `Environment · ${profile.environment}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text t("Workspaces") font="type.meta" color="ink.muted"
             if pending(options)
-              text t("Loading…") font="type.row"
+              text t("Loading…") role="status" font="type.row"
             else if failed(options)
-              text t("Workspaces unavailable") font="type.row"
+              text t("Workspaces unavailable") role="alert" font="type.row"
             else
               for option in options key=option.id
                 button class=SettingChoice press=updateSession(profile.pin, option.id) disabled=option.active aria-current=(option.active ? "true" : "false") background-color=(option.active ? "surface.well" : "transparent") flex="none" height=40
                   image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
                   text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
                   if profile.sample
-                    text (option.managed ? "Studio" : option.practice ? "Practice" : "Empty sample") font="type.meta" color="ink.muted"
+                    text (option.managed ? t("Studio") : option.practice ? t("Practice") : t("Empty sample")) font="type.meta" color="ink.muted"
                   if option.active
                     image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12
           row align-items="center" gap=8
             image "symbol:moon" font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
-          row padding=4 gap=2 border-radius=13 background-color="surface.well"
+          row class=SegmentTrack role="group" aria-label=t("Appearance") testId="theme" align-self="stretch"
             for mode in ["@panel.appearance.options"] key=mode
-              button class=SettingChoice press=setAppearance(mode) aria-pressed=(scheme == mode) testId=`theme-${mode}` background-color=(scheme == mode ? "surface.island" : "transparent") box-shadow=(scheme == mode ? "shadow.control" : "none")
-                text "@panel.appearance.label" font="type.row"
+              button class=Segment press=setAppearance(mode) aria-pressed=(scheme == mode) testId=`theme-${mode}` flex=1 background-color=(scheme == mode ? "segment.active" : "transparent") box-shadow=(scheme == mode ? "shadow.island" : "none")
+                text "@panel.appearance.label" font="type.row" font-weight=(scheme == mode ? 500 : 400) color=(scheme == mode ? "ink.primary" : "ink.muted")
         column gap=10
           text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
             for color in ["@panel.tint.options"] key=color
-              button class=SettingChoice press=setAccent(color) aria-pressed=(accent == color) testId=`tint-${color}` flex-direction="column" height=58 gap=6 padding=4 background-color=(accent == color ? "surface.well" : "transparent")
+              button class=SettingChoice press=setAccent(color) aria-pressed=(accent == color) testId=`tint-${color}` flex-direction="column" height=58 min-width=0 gap=6 padding=4 background-color=(accent == color ? "surface.well" : "transparent")
                 view height=22 width=34 border-radius=7 border-width=1 border-style="solid" border-color=(accent == color ? "rail.focus" : "line.border") background-color=(color == "mint" ? "space.credit" : color == "honey" ? "space.gold" : color == "iris" ? "space.studio" : color == "sky" ? "space.operations" : "surface.island")
                 text "@panel.tint.label" font="type.meta"
         column gap=12
           row align-items="center" gap=8
             image "symbol:globe" font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
-          row padding=4 gap=2 border-radius=13 background-color="surface.well"
+          row class=SegmentTrack role="group" aria-label=t("Language") testId="language" align-self="stretch"
             for tag in ["@panel.language.options"] key=tag
-              button class=SettingChoice press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` background-color=(language.lang == tag ? "surface.island" : "transparent") box-shadow=(language.lang == tag ? "shadow.control" : "none")
-                text "@panel.language.label" font="type.row"
+              button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
+                text "@panel.language.label" font="type.row" font-weight=(language.lang == tag ? 500 : 400) color=(language.lang == tag ? "ink.primary" : "ink.muted")
         if profile.sample and profile.pin != ""
           button class=PillAction press=updateSession(profile.pin, "") align-self="flex-start"
-            text "Change sample person"
+            text t("Change sample person")
         else if profile.pin != ""
           if profile.accountUrl != ""
-            text "Signing out ends your Norn session across this browser." font="type.meta" color="ink.muted"
+            text t("Signing out ends your Norn session across this browser.") font="type.meta" color="ink.muted"
           if confirming
             column gap=10
               text t("Sign out to use another account?") font="type.row"
@@ -954,7 +1034,7 @@ component LoadingRows
   props
     still: bool
   view
-    column gap=16 position="relative" overflow="hidden" role="status" aria-label="Loading" testId="loading-rows"
+    column gap=16 position="relative" overflow="hidden" role="status" aria-label=t("Loading…") testId="loading-rows"
       view height=22 width="30%" border-radius=6 background-color="viz.track"
       for line in [1, 2, 3, 4] key=line
         row gap=24
@@ -976,7 +1056,7 @@ component SavedDashboards
   view
     column gap=16 testId="saved-dashboards"
       row align-items="center" gap=12 flex-wrap="wrap"
-        text "Saved dashboards" role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" flex=1
+        Title(label=t("Saved dashboards"), level=1, grow=true, tid="saved-title")
         if selected != ""
           button class=PillAction press=openDashboard("", "") testId="saved-back"
             text "All dashboards"
@@ -1000,7 +1080,7 @@ component SavedDashboards
             if p.more
               text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
           else
-            text p.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em"
+            Title(label=p.title, level=2, grow=false, tid="saved-page-title")
             text `Workspace dashboard · Version ${p.version}` font="type.meta" color="ink.muted" testId="saved-version"
             if p.tiles.length == 0
               text "No tiles"
@@ -1025,7 +1105,7 @@ component Operations
     column gap=16 testId="operations"
       row align-items="center" gap=12 flex-wrap="wrap"
         column flex=1 gap=6
-          text page role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" testId="work-title"
+          Title(label=page, level=1, grow=false, tid="work-title")
           text (book.local ? `${book.range} · USD · Sample data` : `${book.range} · USD · Read only`) font="type.meta" color="ink.muted"
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
@@ -1207,34 +1287,34 @@ component AccountEntry
   view
     scroll flex=1 min-height=0 background-color="surface.ground"
       column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=Island width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
+        column class=NoticeCard width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
           @media (max-width: 499px)
             padding=18 gap=16
           row align-items="center" gap=12
             image "assets/norn.png" height=32 width=32 aria-hidden=true
             text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
             if sample
-              text "Local sample" font="type.meta" color="ink.muted"
+              text t("Local sample") font="type.meta" color="ink.muted"
           if sample
             column gap=8
-              text "Choose a sample person" font="type.stat" role="heading" aria-level=1
-              text "Use sample records only. Switch people in Settings to try another part of the workflow." font="type.row" color="ink.muted"
+              text t("Choose a sample person") font="type.stat" role="heading" aria-level=1
+              text t("Use sample records only. Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
             column
               view height=1 background-color="line.hairline"
-              EntryOption(title="Alex", note="Build apps and workflows in Studio", mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
+              EntryOption(title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
               view height=1 background-color="line.hairline"
-              EntryOption(title="Sam", note="Enter records and submit work for review", mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
+              EntryOption(title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
               view height=1 background-color="line.hairline"
-              EntryOption(title="Kim", note="Review requests and confirm payments", mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
+              EntryOption(title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
             if failed(started)
-              text "Couldn’t open the sample. Try again." font="type.row" color="ink.rose" role="alert"
+              text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
           else
-            text "Continue with your Norn account" font="type.stat" role="heading" aria-level=1
-            text "Open Norn to sign in, then come back here to resume your work." font="type.row" color="ink.muted"
+            text t("Continue with your Norn account") font="type.stat" role="heading" aria-level=1
+            text t("Open Norn to sign in, then come back here to resume your work.") font="type.row" color="ink.muted"
             button class=PrimaryAction press=signInHere align-self="stretch" testId="open-norn"
-              text "Open Norn"
+              text t("Open Norn")
             button class=PillAction press=resume testId="resume-work"
-              text "I’ve signed in"
+              text t("I’ve signed in")
 
 component CashDesk
   state drawer = ""
@@ -1357,7 +1437,7 @@ component OrderSummary
         row width=42 height=42 align-items="center" justify-content="center" border-radius=21 background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
           text o.initials font="type.strong" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
         column gap=6 flex=1 min-width=170
-          text o.customer role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em"
+          Title(label=o.customer, level=2, grow=false, tid="order-customer")
           text `${o.id} · ${o.day}` font="type.meta" color="ink.muted"
         if o.canReview
           button class=PillAction press=flag(o.id, o.version, !o.flagged) disabled=(status == "saving") testId="flag" gap=7
@@ -1421,7 +1501,7 @@ component OrderDetail
       button class=PillAction press=closeOrder testId="back-orders" align-self="flex-start"
         text `Back to ${page}`
       if book.rows.filter(x => x.id == detail).length == 0
-        text "Order unavailable"
+        PageNotice(title=t("Order unavailable"), detail=t("It may have moved. Go back to the list."), urgent=false, tid="order-unavailable")
       else
         for o in book.rows.filter(x => x.id == detail) key=o.id
           OrderSummary(o=o, flag=flag, status=status, reviewing=reviewing)
@@ -1445,7 +1525,7 @@ component DepositHistory
           text order.amount font="type.strong"
         if focus != "Order value"
           if order.reported != ""
-            view width=2 height=18 margin-left=16 background-color="line.border"
+            view width=2 height=18 margin-inline-start=16 background-color="line.border"
             row gap=12 align-items="center"
               row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
                 image "symbol:mail" font-size=17 color=tagInk("amber") aria-hidden=true
@@ -1453,7 +1533,7 @@ component DepositHistory
                 text "Transfer reported" font="type.strong"
                 text order.reference font="type.meta" color="ink.muted"
               text order.reported font="type.strong" color=tagInk("amber")
-          view width=2 height=18 margin-left=16 background-color="line.border"
+          view width=2 height=18 margin-inline-start=16 background-color="line.border"
           row gap=12 align-items="center"
             row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
               image "assets/lake.svg" width=21 height=21 aria-hidden=true
@@ -1644,18 +1724,22 @@ component Studio
     column gap=22 testId="studio"
       row align-items="center" gap=12 flex-wrap="wrap"
         column flex=1 gap=6
-          text page role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" testId="data-title"
+          Title(label=page, level=1, grow=false, tid="data-title")
           text (lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules") font="type.row" color="ink.muted"
-        if lake
-          column width=230
+        if expected == ""
+          SampleChip()
+        if lake and inventory.length > 0
+          column width=230 max-width="100%"
             ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
-        else
+        else if !lake
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
       if inventory.length == 0
-        text "No source mappings are visible in this workspace." font="type.row" color="ink.muted"
+        PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
       else if visible.length == 0
-        text "No matching datasets" font="type.row" color="ink.muted"
+        PageNotice(title=t("No matching datasets"), detail=t("Try a different name or clear the search."), urgent=false, tid="datasets-no-match")
+          button class=PillAction press=search("")
+            text t("Clear search")
       else
         row gap=26 align-items="flex-start" flex-wrap="wrap" testId="dataset-explorer"
           column gap=6 width=220 min-width=190
@@ -1729,9 +1813,10 @@ component FieldExplorer
   view
     column gap=16 testId="mapping-explorer"
       row align-items="center" gap=10 flex-wrap="wrap"
-        text `${ds.file} → ${ds.target}` flex=1 font="type.strong"
-        column width=190
-          ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
+        text `${ds.file} → ${ds.target}` flex=1 font="type.strong" min-width=0 overflow-wrap="anywhere"
+        if ds.fields.length > 0
+          column width=190 max-width="100%"
+            ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
       if results.length == 0
         text "No matching fields" font="type.row" color="ink.muted"
       else
@@ -1748,7 +1833,7 @@ component FieldExplorer
               column gap=0 padding=16 border-radius=18 background-color="surface.well"
                 ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
-                  view width=2 height=24 margin-left=14 background-color="line.border"
+                  view width=2 height=24 margin-inline-start=14 background-color="line.border"
                   text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.muted"
                 column gap=8 padding=14 border-radius=12 background-color="surface.island" box-shadow="shadow.control"
                   text `${f.from} → ${f.to}` font="type.mono" color="ink.indigo" overflow-wrap="anywhere"
@@ -2001,6 +2086,12 @@ style Tool
   width=34 height=34 padding=0 border-width=0 border-radius=20 background-color="surface.well" color="ink.primary"
   :hover
     background-color="space.studio.selected"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.muted" opacity=0.5
+  @media (max-width: 639px)
+    min-width=44 min-height=44
 
 shape LinkRole
   id: string
@@ -2230,18 +2321,23 @@ component ObjectSpace
     filter = ""
     isolate = false
   view
-    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
+    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px")
       if unavailable
-        column class=Island flex=1 justify-content="center" align-items="center" gap=12
-          text "Object definitions unavailable in this workspace." font="type.row"
-          button class=PillAction press=retry
-            text "Try again"
+        column class=Island flex=1 justify-content="center" align-items="center" gap=12 padding=24
+          text t("Object definitions unavailable in this workspace.") role="alert" font="type.strong" text-align="center"
+          text t("Check your connection, then try again.") font="type.row" color="ink.muted" text-align="center"
+          button class=PillAction press=retry testId="types-retry"
+            text t("Try again")
       else if loading
         column class=Island flex=1 padding=24
           LoadingRows(still=true)
       else if catalog.items.length == 0
-        column class=Island flex=1 padding=26
-          text "No visible object types" font="type.strong"
+        column class=Island flex=1 padding=26 gap=6
+          row gap=10 align-items="center" flex-wrap="wrap"
+            text t("No visible object types") role="status" font="type.strong" flex=1
+            if expected == ""
+              SampleChip()
+          text t("Object types appear here once this workspace defines them.") font="type.row" color="ink.muted"
       else
         match first(catalog.items.filter(t => t.id == active))
           case none
@@ -2249,21 +2345,23 @@ component ObjectSpace
           case some(item)
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
-                OntologyMap(catalog=catalog, chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
+                OntologyMap(catalog=catalog, listed=(width < 1110), chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
             else if tab == "Records" and !directory
               row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
-                button class=RailView press=toggleDirectory aria-label="Browse object types" testId="open-directory" min-height=(width < 640 ? 44 : 34) min-width=0 max-width="100%"
+                button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
                   image "symbol:back" font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
                   text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
+                if expected == ""
+                  SampleChip()
                 PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
               column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
                 ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected, retryAccess=retry, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspect, browse=toggleDirectory)
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 if !single or directory
-                  column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
+                  column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0
                     column padding="12px 14px 10px" gap=10
                       row align-items="center" gap=8
                         if single
@@ -2285,6 +2383,8 @@ component ObjectSpace
                             text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
+                if !single
+                  view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
                 if !single or !directory
                   scroll flex=1 min-height=0 min-width=0
                     column padding=(width < 1260 ? 14 : 22) gap=14
@@ -2303,10 +2403,12 @@ component ObjectSpace
                               TypeFact(label="Managed by", value=item.manager)
                             if tab == "Fields"
                               text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
+                        if expected == ""
+                          SampleChip()
                         if item.sourceCount > 0 and tab != "Lineage"
                           button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
                             image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
-                            text `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` font="type.strong"
+                            text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
                             image "symbol:forward-chevron" font-size=12 aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -2357,10 +2459,18 @@ component SystemMark
       image "symbol:document" font-size=size color="ink.muted" aria-hidden=true
 
 style SourceTile
-  display="flex" flex-direction="row" flex=1 align-items="center" min-width=240 gap=12 cursor="pointer" padding="14px 16px"
+  display="flex" flex-direction="row" flex="1 1 240px" align-items="center" min-width=0 max-width="100%" box-sizing="border-box" gap=12 cursor="pointer" padding="14px 16px"
   color="ink.primary" border-width=1 border-style="solid" border-color="line.border" border-radius=16 background-color="surface.well"
   :hover
     box-shadow="shadow.control" background-color="surface.raised"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+fn mappingSummary(total: number, gaps: number): string = gaps == 0 ? `${total} ${total == 1 ? "mapping" : "mappings"}` : `${total - gaps} ${total - gaps == 1 ? "mapping" : "mappings"} · ${gaps} ${gaps == 1 ? "gap" : "gaps"}`
+
+component SampleChip
+  view
+    text t("Sample data") font="type.meta" color="ink.muted" flex-shrink=0 white-space="nowrap" padding="4px 8px" border-radius="radius.search" background-color="surface.well"
 
 component TypeFact
   props
@@ -2424,12 +2534,14 @@ component TypeRelationships
                   text item.label class=RecordLabel font="type.strong" color="ink.primary"
                 if item.datasets.length > 0
                   column gap=4
-                    for dataset in item.datasets key=dataset.id
+                    for dataset in item.datasets.slice(0, 2) key=dataset.id
                       row gap=7 align-items="center"
                         SystemMark(system=dataset.system, size=15)
                         text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
+                    if item.datasets.length > 2
+                      text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
                 row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
-                  text (item.mappings.length > 0 ? `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
+                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
                   image "symbol:forward-chevron" font-size=12 color=tagInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
@@ -2533,13 +2645,18 @@ component TypeMappings
     column gap=12 min-width=0
       row gap=10 align-items="center" flex-wrap="wrap"
         column flex=1 gap=4 min-width=156
-          text t("Source mappings") font="type.strong"
-          text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text t("Source mappings") font="type.strong"
+            if item.mappings.length > 0
+              text mappingSummary(scoped.length, scoped.filter(m => m.gap).length) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId="mapping-summary"
+          if item.mappings.length > 0
+            text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
         if target != "" or origin != ""
           button class=PillAction press=exitFilter testId="mapping-clear" gap=5
             text t("Show all") font="type.meta"
             image "symbol:close" font-size=11 aria-hidden=true
-        input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" height=34 width=162 padding="0 12px" border-width=0 border-radius=11 background-color="surface.well" color="ink.primary" font="type.row"
+        if item.mappings.length > 0
+          input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" class=TextField width=162
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
@@ -2627,6 +2744,7 @@ fn graphSlice(plan: GraphLayout, q: GraphQuery): GraphSlice = graphPages(plan, q
 component OntologyMap
   props
     catalog: OntologyIndex
+    listed: bool
     chooseMode: action
     plan: GraphLayout
     item: ObjectType
@@ -2667,6 +2785,8 @@ component OntologyMap
         OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
+        if sample
+          SampleChip()
         if slice.hasLinks
           button class=PillAction gap=6 press=toggleConnections aria-pressed=across testId="map-connections"
             image "symbol:link" font-size=15 aria-hidden=true
@@ -2683,7 +2803,7 @@ component OntologyMap
           text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
-          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" flex=1 height=36 padding="0 12px" font="type.row" color="ink.primary" border-width=0 border-radius=12 background-color="surface.well"
+          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" class=TextField flex=1 height=36
           button class=PillAction press=clearFilters testId="graph-reset"
             text "Reset filters"
         if controls
@@ -2698,6 +2818,25 @@ component OntologyMap
           text "No object types match these filters." font="type.row"
           button class=PillAction press=clearFilters
             text "Show all types"
+      else if listed
+        scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
+          match windows.at(index)
+            case none
+              text "No objects on this page" font="type.row" padding=16
+            case some(window)
+              column padding="2px 12px 14px" gap=12 testId="graph-list"
+                for zone in window.islands.filter(z => z.ids.filter(id => visible.includes(id)).length > 0) key=zone.id
+                  column gap=2 padding=6 border-radius="radius.well" background-color=softColor(zone.tone)
+                    row gap=8 padding="6px 8px" align-items="center"
+                      view width=8 height=8 border-radius=4 flex-shrink=0 background-color=tagInk(zone.tone)
+                      text zone.label color=tagInk(zone.tone) font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text `${zone.ids.filter(id => visible.includes(id)).length}` color=tagInk(zone.tone) font="type.meta" font-variant-numeric="tabular-nums"
+                    for node in window.nodes.filter(n => zone.ids.includes(n.id) and visible.includes(n.id)) key=node.id
+                      button class=RailView press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` min-height=44 height="auto" padding="6px 8px" gap=10 background-color=(node.id == item.id ? "surface.island" : "transparent")
+                        row width=26 height=26 border-radius=13 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? tagInk(node.tone) : "surface.island")
+                          image "symbol:layers" font-size=14 aria-hidden=true color=(node.id == item.id ? "surface.island" : tagInk(node.tone))
+                        text node.label flex=1 min-width=0 font=(node.id == item.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                        text `${lines.filter(e => e.start == node.id or e.end == node.id).length} ${lines.filter(e => e.start == node.id or e.end == node.id).length == 1 ? "link" : "links"}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
       else
         scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match first(slice.page)
@@ -2744,8 +2883,6 @@ component OntologyMap
             text "Open type"
         else
           text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"
-        if sample
-          text "Sample" font="type.meta" color="ink.muted"
 
 component ObjectBrowser
   props
@@ -2815,7 +2952,7 @@ component ObjectBrowser
     if expected != ""
       retryAccess()
   view
-    row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 8px 8px 0") gap=8
+    row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px") gap=8
       if pending(pages)
         column class=Island flex=1 padding=24
           LoadingRows(still=true)
@@ -2858,12 +2995,18 @@ component Avatar
       text item.initials font="type.strong" color=(item.tint == 0 ? "ink.violet" : item.tint == 1 ? "ink.sky" : item.tint == 2 ? "ink.emerald" : "ink.amber")
 
 style PageStep
-  display="flex" align-items="center" justify-content="center" width=30 height=30 padding=0 border-width=0 border-radius=8 cursor="pointer" background-color="transparent"
+  display="flex" align-items="center" justify-content="center" width=32 height=32 padding=0 border-width=0 border-radius=8 cursor="pointer" background-color="transparent" color="ink.primary"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    color="ink.muted" opacity=0.5
+  @media (max-width: 639px)
+    min-width=44 min-height=44
 
 style RecordButton
-  display="flex" flex-direction="row" align-items="center" gap=12 padding="0 16px 0 0"
+  display="flex" flex-direction="row" align-items="center" gap=12 padding=0 padding-inline="0 16px"
   width="100%" box-sizing="border-box" height=74 flex-shrink=0 cursor="pointer"
   border-width=0 border-bottom-width=1 border-style="solid" border-color="line.hairline" color="ink.primary"
   :hover
@@ -2892,7 +3035,7 @@ component RecordRow
             view width=6 height=6 flex-shrink=0 border-radius=3 background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
             text item.stateLabel class=RecordLabel font="type.meta" color="ink.muted"
           if item.id != item.name
-            text item.id class=RecordLabel font="type.meta" color="ink.muted" margin-left=(item.state == "Unknown" ? "0" : "auto") max-width=(item.state == "Unknown" ? "100%" : "48%")
+            text item.id class=RecordLabel font="type.meta" color="ink.muted" margin-inline-start=(item.state == "Unknown" ? "0" : "auto") max-width=(item.state == "Unknown" ? "100%" : "48%")
 
 component RecordExplorer
   props
@@ -4092,6 +4235,6 @@ component RecordAssistant
             row align-items="center" gap=6 background-color="space.studio" border-radius=14 padding="5px 10px" min-width=0
               image "symbol:layers" font-size=14 color="ink.violet" aria-hidden=true
               text item.id font="type.meta" color="ink.violet" overflow-wrap="anywhere"
-            button class=PrimaryAction width=36 height=36 padding=0 margin-left="auto" press=submit aria-label="Send question" disabled=(draft == "")
+            button class=PrimaryAction width=36 height=36 padding=0 margin-inline-start="auto" press=submit aria-label="Send question" disabled=(draft == "")
               text "↑" font-size=21
         text (page.sample ? "Sample data · Read-only answers" : "Workspace data · Read-only answers") align-self="center" font="type.meta" color="ink.muted"

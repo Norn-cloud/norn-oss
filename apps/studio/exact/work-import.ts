@@ -7,11 +7,22 @@ import { openWork, type Send } from "./work-session.ts"
 import { bindCommand } from "./work-pages.ts"
 import { identity, permit } from "./work-actions.ts"
 
-const result = (entries: ImportRow[], message: string, proof = "", created = 0) => ({
-  message, proof, created,
+const result = (entries: ImportRow[], message: string, proof = "", created = 0, failed = false) => ({
+  message, proof, created, failed,
   ready: entries.filter(e => e.status === "Ready").length,
   rows: entries.map(({ line, label, status, reason, detail }) => ({ line, label, status, reason, detail:detail ?? "" })),
 })
+const failure = (message: string) => result([],message,"",0,true)
+
+function heldReason(code: string, adapter: WorkAdapter) {
+  const explanation = adapter.refusalMessage?.(code)
+  if (explanation) return explanation
+  if (code === "source.changed") return "The source record changed. Review the records again."
+  if (code.startsWith("authz.") || code.endsWith("permission_denied")) return "You don’t have permission to record this row."
+  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
+    return "This row was already recorded with different values. Check the existing record."
+  return "The current rules don’t allow this row. Check its values against the existing records."
+}
 
 export async function importData(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
   contents: string, sample: boolean, approval: string) {
@@ -73,7 +84,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         const check = await preflightAction(work.request,command.action,command.ids,command.input,await identity(work,command))
         if (check.kind !== "ready") {
           row.status = "Held"
-          row.reason = check.kind === "refused" ? work.adapter.refusalMessage?.(check.code) ?? check.code : "Could not check this row."
+          row.reason = check.kind === "refused" ? heldReason(check.code,work.adapter) : "Couldn’t check this row. Review the file again."
           delete row.command
         } else if (command.action === "receivables.open_receivable" && command.ids.receivable) {
           newOrders.set(command.ids.receivable,row.line)
@@ -83,7 +94,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
     const proof = await digest([pin,page,input,entries])
     await work.check()
     if (!approval) return result(entries,message,proof)
-    if (approval !== proof) return result([],csv ? "The file or workspace changed. Review the file again." :
+    if (approval !== proof) return failure(csv ? "The file or workspace changed. Review the file again." :
       "The source, destination or workspace changed. Review the records again.")
     let created = 0, interrupted = false
     for (const entry of entries) {
@@ -110,18 +121,16 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       } else {
         interrupted = true
         entry.status = answer.kind === "unknown" ? "Unconfirmed" : "Held"
-        entry.reason = answer.kind === "unknown" ? "Refresh and check this row before retrying." :
-          answer.code === "source.changed" ? "The source record changed. Review the records again." :
-          work.adapter.refusalMessage?.(answer.code) ?? "Check the current source and permissions."
+        entry.reason = answer.kind === "unknown" ? "Refresh and check this row before retrying." : heldReason(answer.code,work.adapter)
       }
     }
     await work.check()
     return result(entries, created + " recorded · " + entries.filter(r => r.status === "Held").length + " held" +
-      (interrupted ? " · Import paused" : ""), "", created)
+      (interrupted ? " · Import paused" : ""), "", created, interrupted)
   } catch {
-    if (!csv) return result([],started ? "Import interrupted. Check the destination and review the source again." :
+    if (!csv) return failure(started ? "Import interrupted. Check the destination and review the source again." :
       "Couldn’t read this handoff. Check both app permissions, use complete records and select up to 250 rows and 256 KB.")
-    return result([], started ? "Import interrupted. Refresh and review the same file to resume safely." :
-      "Couldn’t read this import. Check your workspace and use the CSV template with up to 250 rows and 256 KB.")
+    return failure(started ? "Import interrupted. Refresh and review the same file to resume safely." :
+      "Couldn’t read this import. Use a CSV file with the template’s header row, up to 250 rows and 256 KB, then try again.")
   }
 }

@@ -1,4 +1,5 @@
 import { workspace } from "./dashboard.ts"
+import { humanize } from "./record-model.ts"
 
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -11,6 +12,24 @@ const validRunId = (value: unknown): value is string => typeof value === "string
   value.length > 0 && value.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(value)
 
 export type AutomationStep = { id: string; label: string; kind: string; dependency: string }
+export type AutomationStartFailure = "refused" | "denied" | "conflict" | "signed_out" | "unavailable"
+export class AutomationStartError extends Error {
+  readonly reason: AutomationStartFailure
+  readonly status: number
+  constructor(reason: AutomationStartFailure, status: number, message: string) {
+    super(message)
+    this.reason = reason
+    this.status = status
+  }
+}
+
+function startFailure(status: number): AutomationStartError {
+  if (status === 401) return new AutomationStartError("signed_out", status, "Your session ended before the run started. Sign in and try again.")
+  if (status === 403) return new AutomationStartError("denied", status, "Your current duties don’t allow starting this flow.")
+  if (status === 409) return new AutomationStartError("conflict", status, "This run ID is already used by a different run. Choose a new run ID.")
+  if (status === 400 || status === 404 || status === 422) return new AutomationStartError("refused", status, "Run refused by the cell")
+  return new AutomationStartError("unavailable", status, "The cell couldn’t start the run. Nothing is confirmed; retry with the same run ID.")
+}
 export type AutomationFlow = { id: string; title: string; version: string; canStart: boolean; steps: AutomationStep[] }
 export type AutomationRunStep = { id: string; label: string; kind: string; status: string; started: string; ended: string; waiting: string }
 export type AutomationRun = { id: string; flow: string; generation: number; state: string; version: number; createdCommit: number; updatedCommit: number; terminal: boolean; steps: AutomationRunStep[] }
@@ -19,7 +38,7 @@ function displaySteps(value: unknown): AutomationStep[] {
   if (!Array.isArray(value) || value.length > 128) throw Error("Flow definition unavailable")
   return value.map((raw) => {
     if (!object(raw) || !text(raw.id) || !text(raw.label)) throw Error("Flow definition unavailable")
-    return { id: raw.id, label: raw.label, kind: "Step", dependency: "" }
+    return { id: raw.id, label: raw.label, kind: text(raw.kind) && raw.kind.length <= 48 ? humanize(raw.kind) : "Step", dependency: "" }
   })
 }
 
@@ -79,7 +98,7 @@ function decodeRun(raw: unknown): AutomationRun {
     createdCommit: raw.createdCommitSeq, updatedCommit: raw.updatedCommitSeq, terminal: raw.terminal, steps }
 }
 
-export async function startAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
+export async function launchAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
   if (!validFlowId(flowId) || !text(expected) || !validRunId(runId))
     throw Error("Enter a stable run ID before starting")
   const { active, pin, query, confirm } = await workspace(send, expected)
@@ -88,12 +107,21 @@ export async function startAutomationRun(send: Send, flowId: string, runId: stri
     headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
     body: JSON.stringify({ flow: flowId, runId }),
   })
-  if (response.status !== 200 && response.status !== 201) throw Error("Run refused by the cell")
+  if (response.status !== 200 && response.status !== 201) {
+    await response.body?.cancel()
+    throw startFailure(response.status)
+  }
+  const created = response.status === 201
   const raw: unknown = await response.json()
   if (!object(raw) || !object(raw.flow) || raw.flow.id !== flowId) throw Error("Run record unavailable")
   const run = decodeRun(raw)
   await confirm()
   if (run.id !== runId) throw Error("Run record unavailable")
+  return { pin, run, created }
+}
+
+export async function startAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
+  const { pin, run } = await launchAutomationRun(send, flowId, runId, expected)
   return { pin, run }
 }
 
