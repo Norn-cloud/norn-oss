@@ -561,6 +561,59 @@ fn matches_inherited_keys_and_untouched_links_in_declaration_order() {
 }
 
 #[test]
+fn accepts_repeated_exact_numeric_storage_without_erasing_parent_bounds() {
+    let optional = CoreType::Option {
+        inner: Box::new(CoreType::Int(IntRange { lo: -2, hi: 4 })),
+    };
+    let slot = json!({"order":{"type":optional}});
+    let integer = |hi: &str| json!([{"id":"order","type":{"kind":"integer"},"constraints":{"nullable":true,"min":"-2","max":hi}}]);
+    let root = entity(
+        "Root",
+        None,
+        json!([{"id":"order","type":{"kind":"integer"},"constraints":{"nullable":true}}]),
+        None,
+    );
+    let mid = entity("Parent", Some("Root"), integer("4"), Some(slot.clone()));
+    let child = entity("Child", Some("Parent"), integer("4"), Some(slot.clone()));
+    assert_eq!(
+        resolve(&child, vec![&mid, &root]),
+        Ok(Shape::from([("order".to_owned(), optional)]))
+    );
+    for changed in ["3", "5"] {
+        let changed_parent = entity("Parent", Some("Root"), integer(changed), Some(slot.clone()));
+        let changed_child = entity(
+            "Child",
+            Some("Parent"),
+            integer(changed),
+            Some(slot.clone()),
+        );
+        assert!(resolve(&child, vec![&changed_parent, &root]).is_err());
+        assert!(resolve(&changed_child, vec![&mid, &root]).is_err());
+    }
+}
+
+#[test]
+fn matches_interface_sets_and_key_names_through_the_entire_lineage() {
+    let (mut base, mut child, expected) = valid_base_and_child();
+    base["objectType"]["implements"] = json!(["demo.Flag"]);
+    assert!(resolve(&child, vec![&base]).is_err());
+    for declared in [
+        json!(["demo.Other"]),
+        json!(["demo.Flag", "demo.Flag"]),
+        json!(["demo.Flag", "demo.Other"]),
+    ] {
+        child["extensions"]["norn.v2/1.0.0"]["object"]["implements"] = declared;
+        assert!(resolve(&child, vec![&base]).is_err());
+    }
+    child["extensions"]["norn.v2/1.0.0"]["object"]["implements"] = json!(["demo.Flag"]);
+    assert_eq!(resolve(&child, vec![&base]), Ok(expected));
+    base["objectType"]["identity"] = json!([{"name":"unique_1","properties":["code"]}]);
+    child["objectType"]["identity"] = json!([{"name":"unique_1","properties":["local"]}]);
+    child["extensions"]["norn.v2/1.0.0"]["object"]["unique"] = json!([["code"], ["local"]]);
+    assert!(resolve(&child, vec![&base]).is_err());
+}
+
+#[test]
 fn rejects_unsupported_ancestor_metadata() {
     let (base, child, _) = valid_base_and_child();
     for (key, value) in [

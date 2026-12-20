@@ -10,6 +10,7 @@ use crate::v2_ext::EXTENSION_KEY;
 #[derive(Default)]
 struct Metadata<'a> {
     keys: Vec<&'a Value>,
+    key_names: BTreeSet<&'a str>,
     links: Map<String, Value>,
     interfaces: BTreeSet<&'a str>,
     role: Option<ConceptRole>,
@@ -25,14 +26,12 @@ pub(super) fn check_metadata(subject: &Subject<'_>, fields: &Shape) -> Result<()
         .rev()
         .map(|&payload| (payload, false));
     for (payload, local) in ancestors.chain(std::iter::once((subject.payload, true))) {
-        if !subject.ancestors.is_empty() {
-            limited(payload, &["entityVersion", "objectType", "extensions"])?;
-            if payload
-                .get("entityVersion")
-                .is_some_and(|version| version != "2.0")
-            {
-                return Err("unsupported entity version".to_owned());
-            }
+        limited(payload, &["entityVersion", "objectType", "extensions"])?;
+        if payload
+            .get("entityVersion")
+            .is_some_and(|version| version != "2.0")
+        {
+            return Err("unsupported entity version".to_owned());
         }
         let stored = payload.get("objectType").ok_or("missing object type")?;
         let name = text(stored.get("name"))?;
@@ -50,7 +49,9 @@ pub(super) fn check_metadata(subject: &Subject<'_>, fields: &Shape) -> Result<()
             state.inherit(name, stored, typed, fields)?;
         }
         for iface in items(stored, "implements")? {
-            state.interfaces.insert(text(Some(iface))?);
+            if !state.interfaces.insert(text(Some(iface))?) {
+                return Err("duplicate implemented interface".to_owned());
+            }
         }
         state.add_keys(stored, typed.is_some(), fields)?;
         if let Some(object) = typed {
@@ -181,13 +182,12 @@ impl<'a> Metadata<'a> {
         if entries.is_empty() && stored.get("identity").is_some() {
             return Err("empty row identity".to_owned());
         }
-        let mut names = BTreeSet::new();
         for entry in entries {
             limited(entry, &["name", "properties"])?;
             let name = text(entry.get("name"))?;
             let parts = items(entry, "properties")?;
             if self.keys.len() >= MAX_RULES
-                || !names.insert(name)
+                || !self.key_names.insert(name)
                 || (typed && name != format!("unique_{}", self.keys.len()))
                 || parts.is_empty()
                 || parts.len() > fields.len()
@@ -213,10 +213,13 @@ impl<'a> Metadata<'a> {
     }
 
     fn check_object(&self, object: &Value) -> Result<()> {
-        for iface in items(object, "implements")? {
-            if !self.interfaces.contains(text(Some(iface))?) {
-                return Err("undeclared implemented interface".to_owned());
-            }
+        let declared = items(object, "implements")?;
+        let interfaces = declared
+            .iter()
+            .map(|value| text(Some(value)))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if declared.len() != interfaces.len() || interfaces != self.interfaces {
+            return Err("inconsistent implemented interfaces".to_owned());
         }
         let keys = items(object, "unique")?;
         if (self.keys.is_empty() && object.get("unique").is_some())

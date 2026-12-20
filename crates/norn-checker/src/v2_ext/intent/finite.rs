@@ -286,6 +286,13 @@ fn stored_fields(object_type: &Value) -> Result<&[Value]> {
     }
 }
 
+fn restates_numeric_bounds(ty: &CoreType) -> bool {
+    matches!(
+        ty.non_optional(),
+        CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
+    )
+}
+
 fn retain_supported_fields(
     subject: &Subject<'_>,
     shape: &mut Shape,
@@ -312,8 +319,11 @@ fn retain_supported_fields(
             let supplied = !object.is_null()
                 && at(object, "/properties").get(key).is_some()
                 && needs_storage.remove(key);
-            if !(inherited.insert(key) || supplied)
-                || (local.contains(key) && !refinement)
+            let restated = !object.is_null()
+                && restates_numeric_bounds(ty)
+                && matches_stored(field, ty, false);
+            if !(inherited.insert(key) || supplied || restated)
+                || (local.contains(key) && !refinement && !restated)
                 || limited(field, &["id", "type", "constraints", "default"]).is_err()
                 || field
                     .get("default")
@@ -337,7 +347,7 @@ fn retain_supported_fields(
             }
             for (key, prop) in declared {
                 if shape.get(key).is_some_and(|ty| {
-                    local.contains(key.as_str())
+                    (local.contains(key.as_str()) && !restates_numeric_bounds(ty))
                         || !inherited.contains(key.as_str())
                         || needs_storage.contains(key.as_str())
                         || limited(prop, &["type"]).is_err()
