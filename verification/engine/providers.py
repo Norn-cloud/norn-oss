@@ -9,7 +9,7 @@ PROVIDERS = [
         "id": "COMMIT-SOURCE-REVISIONS",
         "bridge": "versions",
         "link": "commit->durable",
-        "assumption": "the catalog supplies every declared parent, the staged expectations are complete and SQL answers each resolved address from one snapshot",
+        "assumption": "one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
         "claim": "Prove the captured and staged keys resolve to the checked storage counters throughout the transaction.",
         "producers": [
             {"domain": "commit", "path": "crates/norn-kernel/src/action_commit/v2_publication.rs", "symbol": "Publication::capture"},
@@ -37,6 +37,21 @@ PROVIDERS = [
         "consumer": {"domain": "durable", "path": "crates/norn-cell/src/host.rs", "symbol": "SqliteCell::commit_admitted"},
         "model": {"path": "verification/engine/version_handoff.rs", "symbol": "source_versions_permit_commit"},
         "open": "The path decision is checked over supplied definitions. Extraction from the installed catalog, complete staging, SQL snapshot isolation and durable application of all effects remain open.",
+    },
+    {
+        "id": "COMMIT-STAGED-EXPECTATIONS",
+        "bridge": "versions",
+        "link": "commit->durable",
+        "assumption": "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world",
+        "claim": "Prove publication defers only to a matching exact key and that commit checks every staged key against its storage counter.",
+        "producers": [
+            {"domain": "commit", "path": "crates/norn-kernel/src/action_commit/v2_publication.rs", "symbol": "Publication::check"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/commit/mod.rs", "symbol": "CommitModel::canonical"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/commit/mod.rs", "symbol": "check_commit"},
+        ],
+        "consumer": {"domain": "durable", "path": "crates/norn-cell/src/host.rs", "symbol": "SqliteCell::commit_admitted"},
+        "model": {"path": "verification/engine/version_handoff.rs", "symbol": "read_for_publication"},
+        "open": "Matching one supplied expectation is checked. Map construction, duplicate rejection and checks on other staged keys remain open.",
     },
     {
         "id": "GRID-CLASSIFICATION-REVISION",
@@ -227,6 +242,11 @@ REQUIRED_PRODUCERS = {
         ("durable", "crates/norn-cell/src/host.rs", "GuardView::version"),
         ("durable", "crates/norn-cell/src/host.rs", "version_of"),
     },
+    "COMMIT-STAGED-EXPECTATIONS": {
+        ("commit", "crates/norn-kernel/src/action_commit/v2_publication.rs", "Publication::check"),
+        ("commit", "crates/norn-kernel/src/commit/mod.rs", "CommitModel::canonical"),
+        ("commit", "crates/norn-kernel/src/commit/mod.rs", "check_commit"),
+    },
     "GRID-CLASSIFICATION-REVISION": {
         ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::classified_records"),
         ("durable", "crates/norn-cell/src/read/markings_batch.rs", "classified_record"),
@@ -335,6 +355,7 @@ REQUIRED_PRODUCERS = {
 
 REQUIRED_BINDINGS = {
     "COMMIT-SOURCE-REVISIONS": ("crates/norn-cell/src/host.rs", "SqliteCell::commit_admitted", "source_versions_permit_commit"),
+    "COMMIT-STAGED-EXPECTATIONS": ("crates/norn-cell/src/host.rs", "SqliteCell::commit_admitted", "read_for_publication"),
     "GRID-FIELD-POLICIES": ("crates/norn-api/src/privacy.rs", "project", "exact_grid_field_release"),
     "GRID-CLASSIFICATION-REVISION": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
     "GRID-CURRENT-AUTHORITY": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),

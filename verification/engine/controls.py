@@ -139,6 +139,14 @@ CONTROLS = [
      "if first != leaf {\n        return None;", "if first != leaf {\n        return Some(Vec::new());"),
     ("accept-broken-parent-link", "admission-soundness", COUNTER, "rooted_chain",
      "if !linked {\n            return None;", "if !linked {\n            return Some(names);"),
+    ("accept-truncated-terminal", "admission-soundness", COUNTER, "rooted_chain",
+     "if !linked {\n            return None;",
+     "if !linked {\n            if parent.is_some() && path.len() == 1 {\n"
+     "                names.push(name.to_owned());\n                return Some(names);\n            }\n            return None;"),
+    ("swap-rooted-chain-order", "execution-refinement", COUNTER, "rooted_chain",
+     "\n    Some(names)", "\n    let last = names.pop();\n    let prev = names.pop();\n"
+     "    if let Some(item) = last { names.push(item); }\n"
+     "    if let Some(item) = prev { names.push(item); }\n    Some(names)"),
     ("reject-all-rooted-chains", "feature-completeness", COUNTER, "rooted_chain",
      "\n    Some(names)", "\n    None"),
     ("read-leaf-counter", "execution-refinement", HISTORY, "storage_root",
@@ -524,8 +532,9 @@ class Bridge(NamedTuple):
 BRIDGES = {
     "versions": Bridge(
         VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, COUNTER, VERSION_HANDOFF),
-        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. The version checks accept exactly complete paths with current captured and staged versions. Missing counters decode as zero and read errors refuse.",
+        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
         {"resolve_version_key": ("exec", {
+            "substitute-counter-world": ("Some((row.world, root, id))", "Some((row.key.0, root, id))"),
             "swap-world-and-id": ("Some((row.world, root, id))", "Some((id, root, row.world))"),
             "query-declared-type": ("Some((row.world, root, id))", "Some((row.world, row.key.0, id))"),
             "drop-resolved-counter": ("Some((row.world, root, id))", "None"),
@@ -554,8 +563,10 @@ BRIDGES = {
          }),
          "source_check_equivalence": ("proof", {}),
          "consistent_aliases_have_one_version": ("proof", {})},
-        ("the catalog supplies every declared parent, the staged expectations are complete and SQL answers each resolved address from one snapshot",),
-        ("prove catalog extraction, complete staging and the SQL snapshot implementation",
+        ("one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
+         "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world"),
+        ("prove catalog extraction, complete staging, canonical duplicate rejection and the SQL snapshot implementation",
+         "check staged keys outside the supplied sources and preserve counter identity across definition changes",
          "bind the policy revision and all submitted effects to authorization",
          "prove publication, crash recovery and response correspondence")),
     "grid": Bridge(
@@ -693,7 +704,8 @@ def check_bridge_queries(file, response, expected):
     result = response["verification-results"]
     if (result["success"] is not True or result["is-verifying-entire-crate"] is not True
             or result["encountered-error"] is not False or result["encountered-vir-error"] is not False
-            or result["errors"] != 0 or result["verified"] < 1 or not expected):
+            or result["errors"] != 0 or type(result["verified"]) is not int
+            or result["verified"] < len(expected) or not expected):
         raise ValueError(f"{file.name}: incomplete handoff proof")
     modes = {}
     for module in response["times-ms"]["smt"]["smt-run-module-times"]:
@@ -702,7 +714,7 @@ def check_bridge_queries(file, response, expected):
             if query["success"] is not True or name in modes:
                 raise ValueError(f"{file.name}: failed or ambiguous verification for {name}")
             if name in expected:
-                modes[name] = query["mode:"]
+                modes[name] = query.get("mode:")
     if modes != {name: item["mode"] for name, item in expected.items()}:
         raise ValueError(f"{file.name}: incorrect or missing handoff queries {modes}")
 

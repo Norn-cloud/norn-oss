@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
 use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
-use norn_cell::{CellError, HostStore, Model, SqliteCell};
+use norn_cell::{CellError, HostStore, Model, SqliteCell, StoreOptions};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
@@ -307,6 +307,7 @@ fn capture_counter(
     cell: &Cell,
     call: &ActionCallRecord,
     source: &str,
+    id: &str,
     version: u64,
 ) -> Result<V2Admitted, Box<dyn std::error::Error>> {
     let public = norn_ir::v2::label::LabelExpr::Static {
@@ -334,7 +335,7 @@ fn capture_counter(
         catalog: &LabelCatalog::new([]),
         clearance: &LabelSet::default(),
         sinks: &BTreeMap::new(),
-        rows: &BTreeMap::from([(path, (FactKey::new(source, "s1"), FactVersion(version)))]),
+        rows: &BTreeMap::from([(path, (FactKey::new(source, id), FactVersion(version)))]),
         links: &BTreeMap::new(),
         delta: &ClaimDelta::default(),
         claim_reads: &[],
@@ -351,13 +352,128 @@ fn stage_counter(ty: &str, id: &str, expected: u64) -> FactExpectation {
     }
 }
 
+fn check_staged_aliases(
+    cell: &mut Cell,
+    call: &ActionCallRecord,
+    stale: &V2Admitted,
+    fresh: &V2Admitted,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let saved = cell.owner().image()?;
+    let delta = ClaimDelta::default();
+    for (admission, staged, expected, current, conflict) in [
+        (fresh, SHIFT, 1, 2, SHIFT),
+        (stale, SHIFT, 1, 2, DESK),
+        (fresh, OTHER, 9, 1, OTHER),
+    ] {
+        let mut proposal = commit(call, &delta, None);
+        proposal.reads.push(stage_counter(staged, "s1", expected));
+        let result = cell.commit_v2(proposal, admission, None, None, None);
+        assert!(matches!(result, Err(CommitError::Conflict {
+            key, expected: FactVersion(e), current: FactVersion(c),
+        }) if key == FactKey::new(conflict, "s1") && (e, c) == (expected, current)));
+        assert_eq!(cell.owner().image()?, saved);
+    }
+    let mut overwrite = commit(call, &delta, None);
+    overwrite.reads.push(stage_counter(DESK, "s1", 2));
+    overwrite.writes.push(FactWrite {
+        key: FactKey::new(DESK, "s1"),
+        expected: FactVersion(1),
+        mutation: FactMutation::Delete,
+    });
+    let result = cell.commit_v2(overwrite, stale, None, None, None);
+    assert!(
+        matches!(result, Err(CommitError::DuplicateKey { key }) if key == FactKey::new(DESK, "s1"))
+    );
+    assert_eq!(cell.owner().image()?, saved);
+    Ok(())
+}
+
+fn delete_and_capture_stale(
+    cell: &mut Cell,
+    call: &ActionCallRecord,
+) -> Result<(V2Admitted, V2Admitted), Box<dyn std::error::Error>> {
+    let stale_root = capture_counter(cell, call, SHIFT, "s1", 2)?;
+    let stale_child = capture_counter(cell, call, DESK, "s1", 2)?;
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(DESK, "s1"),
+            expected: FactVersion(2),
+            mutation: FactMutation::Delete,
+        }],
+        ..CellCommit::empty()
+    })?;
+    Ok((stale_root, stale_child))
+}
+
+fn check_deleted_counter_after_reopen(
+    path: &std::path::Path,
+    deleted: &ActionCallRecord,
+    stale: (&V2Admitted, &V2Admitted),
+    positive: (&ActionCallRecord, &V2Admitted),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (stale_root, stale_child) = stale;
+    let (other_id, control) = positive;
+    let mut cell = Cell::open(
+        path,
+        inherited_model()?,
+        StoreOptions::default(),
+        SCOPE,
+        |_| (),
+    )?;
+    let delta = ClaimDelta::default();
+    let reader = cell.owner().read();
+    for ty in [SHIFT, BRANCH, DESK, "till.OtherShift"] {
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, ty, "s1")?, 3);
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, ty, "s2")?, 1);
+        assert_eq!(reader.version("another-world", ty, "s1")?, 0);
+        let loaded = cell.load(&FactKey::new(ty, "s1"))?;
+        assert_eq!(loaded.version, FactVersion(3));
+        assert!(loaded.values.is_none());
+    }
+    assert_eq!(reader.version(norn_cell::MAIN_WORLD, OTHER, "s1")?, 1);
+    assert!(
+        cell.load(&FactKey::new("till.OtherShift", "s2"))?
+            .values
+            .is_none()
+    );
+    let saved = cell.owner().image()?;
+    for (admission, captured, staged) in [
+        (stale_root, SHIFT, None),
+        (stale_child, DESK, None),
+        (stale_root, SHIFT, Some(stage_counter(DESK, "s1", 3))),
+        (stale_child, DESK, Some(stage_counter(SHIFT, "s1", 3))),
+        (stale_child, DESK, Some(stage_counter(DESK, "s1", 2))),
+    ] {
+        let mut submission = commit(deleted, &delta, None);
+        if let Some(read) = staged {
+            submission.reads.push(read);
+        }
+        let result = cell.commit_v2(submission, admission, None, None, None);
+        assert!(matches!(result, Err(CommitError::Conflict {
+            key, expected: FactVersion(2), current: FactVersion(3),
+        }) if key == FactKey::new(captured, "s1")));
+        assert_eq!(cell.owner().image()?, saved);
+    }
+    let mut ok = commit(other_id, &delta, None);
+    ok.reads = vec![
+        stage_counter(BRANCH, "s2", 1),
+        stage_counter(OTHER, "s1", 1),
+    ];
+    cell.commit_v2(ok, control, None, None, None)?;
+    let slot = FactKey::new(ACTION_CALL_TYPE, "till.reconcile/counter-s2");
+    assert_eq!(cell.load(&slot)?.version, FactVersion(1));
+    Ok(())
+}
+
 #[test]
 fn inherited_source_uses_the_same_counter_at_publication_and_commit()
 -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("inherited-counter.sqlite");
     let model = inherited_model()?;
     let catalog = model.action_catalog();
     let kernel = norn_kernel::CommitModel::new(&catalog);
-    let mut store = HostStore::open_in_memory(model.clone())?;
+    let mut store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
     let row = |ty, id, status: &str| {
         put_row(
             ty,
@@ -377,8 +493,10 @@ fn inherited_source_uses_the_same_counter_at_publication_and_commit()
     let mut cell = Cell::new(store, SCOPE, |_| ())?;
     let delta = ClaimDelta::default();
     let call = record("counter-test", &delta);
-    let root = capture_counter(&cell, &call, SHIFT, 1)?;
-    let child = capture_counter(&cell, &call, DESK, 1)?;
+    let other_id = record("counter-s2", &delta);
+    let root = capture_counter(&cell, &call, SHIFT, "s1", 1)?;
+    let child = capture_counter(&cell, &call, DESK, "s1", 1)?;
+    let control = capture_counter(&cell, &other_id, SHIFT, "s2", 1)?;
     cell.commit(CellCommit {
         writes: crate::governed::fact_writes(&cell, &[row(DESK, "s1", "closed")])?,
         ..CellCommit::empty()
@@ -419,7 +537,8 @@ fn inherited_source_uses_the_same_counter_at_publication_and_commit()
         }) if key == FactKey::new(captured, "s1")));
         assert_eq!(cell.owner().image()?, saved);
     }
-    let fresh = capture_counter(&cell, &call, DESK, 2)?;
+    let fresh = capture_counter(&cell, &call, DESK, "s1", 2)?;
+    check_staged_aliases(&mut cell, &call, &child, &fresh)?;
     let mut duplicate = commit(&call, &delta, None);
     duplicate.reads = vec![stage_counter(SHIFT, "s1", 2), stage_counter(DESK, "s1", 2)];
     let result = cell.commit_v2(duplicate, &fresh, None, None, None);
@@ -436,5 +555,14 @@ fn inherited_source_uses_the_same_counter_at_publication_and_commit()
     cell.commit_v2(retry, &fresh, None, None, None)?;
     let slot = FactKey::new(ACTION_CALL_TYPE, "till.reconcile/counter-test");
     assert_eq!(cell.load(&slot)?.version, FactVersion(1));
+    let deleted = record("counter-deleted", &delta);
+    let (stale_root, stale_child) = delete_and_capture_stale(&mut cell, &deleted)?;
+    drop(cell);
+    check_deleted_counter_after_reopen(
+        &path,
+        &deleted,
+        (&stale_root, &stale_child),
+        (&other_id, &control),
+    )?;
     Ok(())
 }

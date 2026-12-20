@@ -454,12 +454,22 @@ def check_controls(controls, units):
             <= projection["theorem_statements"].keys(), "missing field masking or release theorem")
     replay = units["crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
     require({"claim_delta_bound", "same_call_identity", "decide_v2_replay", "same_authorized_call",
-             "check_publication_sources"}
+             "reusable_source_version", "check_publication_sources"}
             <= replay["executable_contracts"].keys()
             and {"unbound_delta_always_refuses", "fresh_iff_bound_and_empty_slot",
                  "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay",
                  "publication_requires_every_current_source", "published_request_replays_its_record"}
             <= replay["theorem_statements"].keys(), "unbound V2 replay decision")
+    counter = units[COUNTER]
+    history = units[HISTORY]
+    cas = units[CAS]
+    require({"canonical_fact", "rooted_chain"} <= counter["executable_contracts"].keys()
+            and {"shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"}
+            <= counter["theorem_statements"].keys()
+            and {"storage_root", "decode_high_water"} <= history["executable_contracts"].keys()
+            and "compare_version" in cas["executable_contracts"]
+            and "cas_safe" in cas["theorem_statements"],
+            "unbound counter identity or version comparison theorem")
     revisions = units["crates/norn-cell/src/search/revision_core.rs"]
     visibility = units["crates/norn-cell/src/search/visibility_core.rs"]
     require("selects_live_revision" in revisions["executable_contracts"]
@@ -558,6 +568,13 @@ SOURCE_CALLS = {
 }
 
 
+SOURCE_THEOREMS = {
+    COUNTER: ("shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"),
+    REPLAY: ("publication_requires_every_current_source",),
+    CAS: ("cas_safe",),
+}
+
+
 def source_version_decision(bridge, units):
     material, _ = bridge_material("versions")
     require(bridge.get("model") == "checked-proof" and bridge.get("handoff") == "unknown"
@@ -565,10 +582,18 @@ def source_version_decision(bridge, units):
             and bridge["queries"].get("resolve_version_key", {}).get("mode") == "exec"
             and bridge["queries"].get("counter_alias_exactly_when_paths_meet", {}).get("mode") == "proof"
             and bridge["queries"].get("canonical_lookup_preserves_address", {}).get("mode") == "proof"
+            and bridge["queries"].get("read_for_publication", {}).get("mode") == "exec"
+            and bridge["queries"].get("staged_version_matches", {}).get("mode") == "exec"
             and bridge["queries"].get("source_versions_permit_commit", {}).get("mode") == "exec"
             and bridge["queries"].get("consistent_aliases_have_one_version", {}).get("mode") == "proof"
-            and bridge["queries"].get("source_check_equivalence", {}).get("mode") == "proof",
+            and bridge["queries"].get("source_check_equivalence", {}).get("mode") == "proof"
+            and isinstance(bridge.get("production_units"), dict)
+            and set(bridge["production_units"]) == {path for path, _ in SOURCE_CALLS},
             "incomplete source version proof or unsupported handoff grade")
+    for path, theorems in SOURCE_THEOREMS.items():
+        unit = units.get(path, {})
+        require(set(theorems) <= set(unit.get("theorem_statements", {})),
+                f"missing source version theorem in {path}")
     contracts = {}
     for (path, symbol), callers in SOURCE_CALLS.items():
         unit = units.get(path, {})
@@ -583,6 +608,7 @@ def source_version_decision(bridge, units):
     return {"decision": "checked-proof", "scope": bridge["scope"], "contracts": contracts,
             "queries": bridge["queries"], "assumptions": bridge["assumptions"], "caller_wiring": "structural",
             "catalog_extraction": "structural", "staging_completeness": "unknown",
+            "staged_map_correspondence": "unknown", "schema_transitions": "unknown",
             "snapshot_correspondence": "unknown", "whole_commit": "unknown"}
 
 
@@ -591,11 +617,30 @@ def challenge_source_binding(bridge, units):
         unit = units[path]
         for site in callers:
             remaining = [other for other in unit["direct_callers"][symbol] if other != site]
-            bad = {**unit, "direct_callers": {**unit["direct_callers"], symbol: remaining}}
-            reject(lambda: source_version_decision(bridge, {**units, path: bad}), f"omitted version caller {site}")
+            for mutated in (remaining, [*remaining, site + "_other"]):
+                bad = {**unit, "direct_callers": {**unit["direct_callers"], symbol: mutated}}
+                reject(lambda b=bad, p=path: source_version_decision(bridge, {**units, p: b}),
+                       f"omitted or substituted version caller {site}")
+    for path, theorems in SOURCE_THEOREMS.items():
+        unit = units[path]
+        for theorem in theorems:
+            trimmed = {k: v for k, v in unit["theorem_statements"].items() if k != theorem}
+            bad = {**unit, "theorem_statements": trimmed}
+            reject(lambda b=bad, p=path: source_version_decision(bridge, {**units, p: b}),
+                   f"omitted version theorem {path}#{theorem}")
+    for name, info in bridge["queries"].items():
+        omitted = {k: v for k, v in bridge["queries"].items() if k != name}
+        flipped = {**bridge["queries"], name: {**info, "mode": "proof" if info["mode"] == "exec" else "exec"}}
+        reject(lambda q=omitted: source_version_decision({**bridge, "queries": q}, units),
+               f"omitted version query {name}")
+        reject(lambda q=flipped: source_version_decision({**bridge, "queries": q}, units),
+               f"mismatched version query mode {name}")
+    stale_inputs = {**bridge["inputs_sha256"], COUNTER: "0" * 64}
+    stale_units = {**bridge["production_units"], COUNTER: {**bridge["production_units"][COUNTER], "key": "0" * 64}}
     for key, value in (("queries", {}), ("assumptions", []), ("handoff", "checked-proof"),
-                       ("production_units", {}), ("rejected_mutants", {})):
-        reject(lambda: source_version_decision({**bridge, key: value}, units), f"substituted version {key}")
+                       ("production_units", {}), ("production_units", stale_units),
+                       ("inputs_sha256", stale_inputs), ("rejected_mutants", {})):
+        reject(lambda k=key, v=value: source_version_decision({**bridge, k: v}, units), f"substituted version {key}")
 
 
 def progress(engine, units, controls):
@@ -839,6 +884,28 @@ def combine(folder, revision, base, expected):
                          {"function": "unrelated", "mode:": "exec", "success": True}]}]}}}
         reject(lambda: check_bridge_queries(Path(composition.path), unrelated, bridge["queries"]),
                "unrelated composition theorem")
+        stem = Path(composition.path).stem
+        valid_queries = [{"function": f"{stem}::{name}", "mode:": item["mode"], "success": True}
+                         for name, item in bridge["queries"].items()]
+        first_name, first_item = next(iter(bridge["queries"].items()))
+        if len(valid_queries) > 1:
+            short_count = {"verification-results": {"success": True, "is-verifying-entire-crate": True,
+                           "encountered-error": False, "encountered-vir-error": False,
+                           "verified": len(valid_queries) - 1, "errors": 0},
+                           "times-ms": {"smt": {"smt-run-module-times": [{"function-breakdown": valid_queries}]}}}
+            reject(lambda r=short_count: check_bridge_queries(Path(composition.path), r, bridge["queries"]),
+                   "understated composition verified count")
+        submodule_spoof = [{"function": f"other::{first_name}", "mode:": first_item["mode"], "success": True},
+                           *valid_queries[1:]]
+        wrong_mode = [{"function": f"{stem}::{first_name}",
+                       "mode:": "proof" if first_item["mode"] == "exec" else "exec", "success": True},
+                      *valid_queries[1:]]
+        for label, entries in (("submodule query spoof", submodule_spoof), ("wrong query mode", wrong_mode)):
+            spoofed = {"verification-results": {"success": True, "is-verifying-entire-crate": True,
+                       "encountered-error": False, "encountered-vir-error": False,
+                       "verified": len(valid_queries), "errors": 0},
+                       "times-ms": {"smt": {"smt-run-module-times": [{"function-breakdown": entries}]}}}
+            reject(lambda r=spoofed: check_bridge_queries(Path(composition.path), r, bridge["queries"]), label)
         omitted = {k: v for k, v in controls[group].items() if k != key}
         reject(lambda: check_controls({**controls, group: omitted}, units), "omitted composition proof")
     reject(lambda: check_units({**engine["binding"], "tree": "stale"}, scopes, replay), "stale source")

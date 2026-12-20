@@ -124,9 +124,9 @@ The [catalog traversal](../../crates/norn-kernel/src/decision_commit.rs) follows
 
 For complete paths with consistent parent definitions, two requests share a counter exactly when the paths meet and both the world and object ID match. Looking up the canonical root again selects the same address. Siblings can share a counter even though a read through one sibling cannot return the other sibling’s row. Row visibility is a separate decision.
 
-If a captured source expects version 7 and a staged write expects 7, publication can defer its read. The staged comparison must still see 7. A stored 8, a failed read or an invalid counter refuses. If no matching staged expectation exists, publication reads the counter directly. A missing counter means zero. Two aliases of the same address cannot both pass at different versions in a consistent snapshot.
+Publication looks up the exact type and ID in the staged reads and writes for the commit world. If a captured child and the staged child both expect version 7, publication can defer the read. The staged comparison must still see 7. If only the parent is staged, publication reads the child’s counter directly, even though the two share an address. A missing counter means zero. A stored 8, a failed read or an invalid counter refuses the request.
 
-The checked decision starts with supplied catalog paths and versions. Structural checks follow the installed definitions through the catalog, model and SQL parameters. They do not prove that the catalog contains the right definitions, that staging captured every read or that SQLite answered each lookup from one snapshot. The host rejects duplicate canonical keys separately. Grant continuity, effects, atomic publication, recovery and delivery remain open.
+The checked decision takes one path, counter result and optional same-key expectation per supplied source. The host separately checks staged entries with other keys and rejects duplicate canonical keys. Structural checks follow the installed definitions through the catalog, model and SQL parameters. Proving the map construction, complete staging, catalog extraction, one SQL snapshot and counter continuity across schema changes remains open. Grant continuity, effects, atomic publication, recovery and delivery also remain open.
 
 ## Capacity decisions
 
