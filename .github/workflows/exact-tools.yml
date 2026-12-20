@@ -1,0 +1,283 @@
+name: Build pinned Exact Linux tool set
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/exact-tools-bd65cc14-20261220]
+
+permissions: {}
+
+jobs:
+  exact-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXACT_REV: bd65cc14719c60eec5823098dd8f2d532248ff55
+      EXACT_REV_SHORT: bd65cc14
+      EXACT_TRIPLE: x86_64-unknown-linux-gnu
+      BUN_VERSION: "1.4.2"
+      RUST_CHANNEL: "1.100.1"
+      WEB_TOOLCHAIN: nightly-2026-08-21
+      BINARYEN_VERSION: version_132
+      BINARYEN_SHA256: 195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572
+      HERMES_LEAN_SYS_OFFLINE: "1"
+    steps:
+      - name: Free disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.2"
+
+      - name: Fetch pinned public Exact source and verify pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)/$(uname -m)" = "Linux/x86_64"
+          command -v strip >/dev/null
+          git init -q exact
+          cd exact
+          git fetch --no-tags --depth=1 https://github.com/expo/exact.git "$EXACT_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXACT_REV"
+          test "$(git rev-parse --short=8 HEAD)" = "$EXACT_REV_SHORT"
+          test "$(bun --version)" = "$BUN_VERSION"
+          test "$(python3 -c 'import json; print(json.load(open("package.json"))["packageManager"])')" = "bun@${BUN_VERSION}"
+          test "$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')" = "$RUST_CHANNEL"
+          grep -Fxq "export const WEB_TOOLCHAIN = '${WEB_TOOLCHAIN}';" scripts/cargo-check.mjs
+          grep -Fxq "export const BINARYEN = '${BINARYEN_VERSION/_/ }';" host/web/stages.mjs
+
+      - name: Install pinned Rust toolchains and Binaryen
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_CHANNEL" \
+            --profile minimal \
+            --component rustfmt \
+            --component clippy \
+            --component llvm-tools \
+            --target wasm32-unknown-unknown \
+            --no-self-update
+          test "$(rustc +"$RUST_CHANNEL" -Vv | awk '/^release:/ {print $2}')" = "$RUST_CHANNEL"
+          test "$(rustc +"$RUST_CHANNEL" -Vv | awk '/^host:/ {print $2}')" = "$EXACT_TRIPLE"
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          test -d "$rustup_home/toolchains/${RUST_CHANNEL}-${EXACT_TRIPLE}"
+
+          rustup toolchain install "$WEB_TOOLCHAIN" \
+            --profile minimal \
+            --component rust-src \
+            --component llvm-tools \
+            --target wasm32-unknown-unknown \
+            --no-self-update
+          web_sysroot="$(rustc +"$WEB_TOOLCHAIN" --print sysroot)"
+          test -f "$web_sysroot/lib/rustlib/src/rust/library/Cargo.lock"
+          cargo +"$WEB_TOOLCHAIN" fetch --locked --manifest-path "$web_sysroot/lib/rustlib/src/rust/library/Cargo.toml"
+
+          binaryen_dir="$HOME/.cache/exact/binaryen/$BINARYEN_VERSION"
+          binaryen_archive="binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          binaryen_url="https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${binaryen_archive}"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          curl -fsSL --retry 3 -o "$stage/$binaryen_archive" "$binaryen_url"
+          printf '%s  %s\n' "$BINARYEN_SHA256" "$stage/$binaryen_archive" | sha256sum --check -
+          rm -rf "$binaryen_dir"
+          mkdir -p "$binaryen_dir"
+          tar -xzf "$stage/$binaryen_archive" --strip-components=1 -C "$binaryen_dir"
+          echo "$binaryen_dir/bin" >> "$GITHUB_PATH"
+          "$binaryen_dir/bin/wasm-opt" --version | grep -Fq "wasm-opt ${BINARYEN_VERSION/_/ }"
+
+      - name: Fetch locked dependencies and build Exact tool set
+        shell: bash
+        working-directory: exact
+        run: |
+          set -euo pipefail
+          unset RUSTUP_TOOLCHAIN CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTDOCFLAGS CLIPPY_ARGS CARGO_RESOLVER_LOCKFILE_PATH CARGO_BUILD_DEP_INFO_BASEDIR
+          for var in $(compgen -v CARGO_PROFILE_ || true) $(compgen -v CARGO_TARGET_ || true); do
+            unset "$var"
+          done
+          test "$(rustc -Vv | awk '/^release:/ {print $2}')" = "$RUST_CHANNEL"
+          test "$(rustc -Vv | awk '/^host:/ {print $2}')" = "$EXACT_TRIPLE"
+          wasm-opt --version | grep -Fq "wasm-opt ${BINARYEN_VERSION/_/ }"
+          rm -rf "$HOME/.cache/exact/tools/$EXACT_TRIPLE"
+          bun install --frozen-lockfile
+          cargo fetch --locked
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          bun scripts/tools.mjs keep
+          test -z "$(git status --porcelain --untracked-files=normal)"
+
+      - name: Package, verify, and checksum exact-tools.tar.gz
+        shell: bash
+        working-directory: exact
+        run: |
+          set -euo pipefail
+          set_root="$HOME/.cache/exact/tools/$EXACT_TRIPLE"
+          mapfile -t set_dirs < <(find "$set_root" -mindepth 1 -maxdepth 1 -type d ! -name '*.*')
+          test "${#set_dirs[@]}" -eq 1
+          set_dir="${set_dirs[0]}"
+
+          SET_DIR="$set_dir" bun -e '
+            import { createHash } from "node:crypto";
+            import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+            import { resolve } from "node:path";
+            import { fromSet, setMetadata } from "./scripts/tools.mjs";
+
+            const setDir = process.env.SET_DIR;
+            const executables = ["contract", "exact-web-js", "exact-filesystem"];
+            const leaves = ["markdown.wasm", "motion.wasm", "markup-editor.wasm", "textflow.wasm"];
+            const expectedProducts = [...executables, ...leaves].sort();
+            const expectedFiles = ["manifest.json", ...expectedProducts].sort();
+
+            const actualFiles = readdirSync(setDir).sort();
+            if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
+              throw new Error(`unexpected tool set directory entries: ${actualFiles.join(", ")}`);
+            }
+
+            const manifest = JSON.parse(readFileSync(resolve(setDir, "manifest.json"), "utf8"));
+            if (manifest.version !== 1) throw new Error(`unexpected manifest version: ${manifest.version}`);
+            if (manifest.triple !== process.env.EXACT_TRIPLE) throw new Error(`unexpected triple: ${manifest.triple}`);
+            if (manifest.commit !== process.env.EXACT_REV) throw new Error(`unexpected commit: ${manifest.commit}`);
+            if (manifest.source !== "built") throw new Error(`unexpected source: ${manifest.source}`);
+            if (manifest.verifiedBuild !== true) throw new Error(`expected verifiedBuild=true, got ${manifest.verifiedBuild}`);
+
+            const resolvedMeta = setMetadata({ manifest }, process.cwd());
+            if (!resolvedMeta || !Array.isArray(resolvedMeta.packages) || resolvedMeta.packages.length === 0) {
+              throw new Error("manifest metadata failed setMetadata validation");
+            }
+
+            const actualProducts = Object.keys(manifest.products ?? {}).sort();
+            if (JSON.stringify(actualProducts) !== JSON.stringify(expectedProducts)) {
+              throw new Error(`unexpected manifest products: ${actualProducts.join(", ")}`);
+            }
+
+            for (const name of expectedProducts) {
+              const product = manifest.products[name];
+              const filePath = resolve(setDir, name);
+              if (product.file !== name) throw new Error(`${name}: product.file mismatch (${product.file})`);
+              if (product.target !== process.env.EXACT_TRIPLE) throw new Error(`${name}: target mismatch (${product.target})`);
+              if (!Array.isArray(product.inputs) || product.inputs.length === 0) throw new Error(`${name}: empty inputs`);
+              if (!Array.isArray(product.closure) || product.closure.length === 0) throw new Error(`${name}: empty closure`);
+              if (!/^[0-9a-f]{64}$/.test(product.workspace ?? "")) throw new Error(`${name}: invalid workspace digest`);
+
+              const st = statSync(filePath);
+              if (!st.isFile()) throw new Error(`${name}: not a regular file`);
+              const bytes = readFileSync(filePath);
+              const digest = createHash("sha256").update(bytes).digest("hex");
+              if (bytes.length === 0 || bytes.length !== product.size) {
+                throw new Error(`${name}: size mismatch (${bytes.length} vs ${product.size})`);
+              }
+              if (digest !== product.sha256) {
+                throw new Error(`${name}: sha256 mismatch (${digest} vs ${product.sha256})`);
+              }
+
+              if (executables.includes(name)) {
+                accessSync(filePath, constants.X_OK);
+                if (product.toolchain !== process.env.RUST_CHANNEL) {
+                  throw new Error(`${name}: toolchain mismatch (${product.toolchain})`);
+                }
+              } else {
+                new WebAssembly.Module(bytes);
+                if (product.toolchain !== process.env.WEB_TOOLCHAIN) {
+                  throw new Error(`${name}: toolchain mismatch (${product.toolchain})`);
+                }
+                const expectedBinaryen = process.env.BINARYEN_VERSION.replace("_", " ");
+                if (typeof product.wasmOpt !== "string" || !product.wasmOpt.includes(expectedBinaryen)) {
+                  throw new Error(`${name}: wasmOpt mismatch (${product.wasmOpt})`);
+                }
+              }
+
+              const matched = fromSet(name, "built", process.env, { requireVerifiedBuild: true, rehash: true });
+              if (!matched || realpathSync(matched.path) !== realpathSync(filePath)) {
+                throw new Error(`${name}: fromSet did not resolve ${filePath}`);
+              }
+            }
+          '
+
+          rm -rf ../artifact
+          mkdir -p ../artifact
+          tar -czf ../artifact/exact-tools.tar.gz -C "$set_dir" \
+            manifest.json \
+            contract \
+            exact-web-js \
+            exact-filesystem \
+            markdown.wasm \
+            motion.wasm \
+            markup-editor.wasm \
+            textflow.wasm
+
+          test "$(find ../artifact -mindepth 1 -maxdepth 1 | wc -l)" -eq 1
+          test -f ../artifact/exact-tools.tar.gz
+
+          expected_entries=$'manifest.json\ncontract\nexact-web-js\nexact-filesystem\nmarkdown.wasm\nmotion.wasm\nmarkup-editor.wasm\ntextflow.wasm'
+          actual_entries="$(tar -tzf ../artifact/exact-tools.tar.gz)"
+          test "$actual_entries" = "$expected_entries"
+
+          verify_root="$(mktemp -d)"
+          trap 'rm -rf "$verify_root"' EXIT
+          verify_real="$(realpath "$verify_root")"
+          tools_dir="$verify_real/tools"
+          work_dir="$verify_real/smoke"
+          mkdir -p "$tools_dir" "$work_dir"
+          tar -xzf ../artifact/exact-tools.tar.gz -C "$tools_dir"
+
+          TOOLS_DIR="$tools_dir" bun -e '
+            import { createHash } from "node:crypto";
+            import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
+            import { resolve } from "node:path";
+
+            const toolsDir = process.env.TOOLS_DIR;
+            const executables = ["contract", "exact-web-js", "exact-filesystem"];
+            const leaves = ["markdown.wasm", "motion.wasm", "markup-editor.wasm", "textflow.wasm"];
+            const expectedProducts = [...executables, ...leaves].sort();
+            const expectedFiles = ["manifest.json", ...expectedProducts].sort();
+
+            const actualFiles = readdirSync(toolsDir).sort();
+            if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
+              throw new Error(`unexpected unpacked archive entries: ${actualFiles.join(", ")}`);
+            }
+
+            const manifest = JSON.parse(readFileSync(resolve(toolsDir, "manifest.json"), "utf8"));
+            if (manifest.commit !== process.env.EXACT_REV || manifest.triple !== process.env.EXACT_TRIPLE) {
+              throw new Error("unpacked manifest identity mismatch");
+            }
+
+            for (const name of expectedProducts) {
+              const product = manifest.products[name];
+              const filePath = resolve(toolsDir, name);
+              if (!statSync(filePath).isFile()) throw new Error(`unpacked ${name}: not a regular file`);
+              const bytes = readFileSync(filePath);
+              const digest = createHash("sha256").update(bytes).digest("hex");
+              if (bytes.length !== product.size || digest !== product.sha256) {
+                throw new Error(`unpacked ${name}: hash or size mismatch`);
+              }
+              if (executables.includes(name)) accessSync(filePath, constants.X_OK);
+              else new WebAssembly.Module(bytes);
+            }
+          '
+
+          printf 'component App\n  view\n    text "Hello"\n' > "$work_dir/app.contract"
+          EXACT_ROOT="$PWD" "$tools_dir/contract" build "$work_dir/app.contract" -o "$work_dir/app.plan"
+          EXACT_ROOT="$PWD" "$tools_dir/exact-web-js" js "$work_dir/app.plan" -o "$work_dir/web"
+          inventory="$(printf '{"op":"inventory","root":"%s/web"}\n' "$work_dir" | "$tools_dir/exact-filesystem")"
+          INVENTORY="$inventory" bun -e '
+            const parsed = JSON.parse(process.env.INVENTORY);
+            if (!(parsed?.value?.["app.js"]?.bytes > 0)) {
+              throw new Error(`synthetic offline check failed: ${process.env.INVENTORY}`);
+            }
+          '
+
+          echo "ARCHIVE_SHA256=$(sha256sum ../artifact/exact-tools.tar.gz | awk '{print $1}')"
+          sha256sum ../artifact/exact-tools.tar.gz
+          ls -lh ../artifact/exact-tools.tar.gz
+          tar -tzvf ../artifact/exact-tools.tar.gz
+
+      - name: Upload Exact tool set artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-tools-linux-x86_64-bd65cc14
+          path: artifact/exact-tools.tar.gz
+          if-no-files-found: error
