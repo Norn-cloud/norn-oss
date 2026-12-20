@@ -40,27 +40,90 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for crate::store::QuantityBatch<
     }
 }
 
-impl crate::store::ReceiptBody {
-    pub(crate) fn quantity_requests(&self) -> &[norn_ir::quantity_ledger::QuantityRequest] {
-        self.quantity.as_ref().map_or(&[], |r| &r.0)
+#[derive(Clone, Copy)]
+pub(super) struct ValidatedQuantityPairs<'a> {
+    requests: &'a [QuantityRequest],
+    results: &'a [QuantityResult],
+}
+
+impl<'a> ValidatedQuantityPairs<'a> {
+    pub(super) const fn requests(self) -> &'a [QuantityRequest] {
+        self.requests
     }
-    fn quantity_pairs(
-        &self,
-    ) -> Result<impl Iterator<Item = (&QuantityRequest, &QuantityResult)>, QuantityError> {
-        let requests = self.quantity.as_ref().ok_or(QuantityError::Corrupt)?;
-        let results = self
-            .quantity_result
-            .as_ref()
-            .ok_or(QuantityError::Corrupt)?;
-        if requests.len() != results.len() || !super::distinct_batch(requests) {
-            return Err(QuantityError::Corrupt);
+
+    pub(super) fn iter(self) -> impl Iterator<Item = (&'a QuantityRequest, &'a QuantityResult)> {
+        self.requests.iter().zip(self.results.iter())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ValidatedQuantityReceipt<'a> {
+    body: &'a crate::store::ReceiptBody,
+    pairs: Option<ValidatedQuantityPairs<'a>>,
+}
+
+impl<'a> ValidatedQuantityReceipt<'a> {
+    pub(crate) fn requests(self) -> Option<&'a [QuantityRequest]> {
+        self.pairs.map(ValidatedQuantityPairs::requests)
+    }
+
+    pub(crate) fn verify_expiry_schedules(self) -> Result<(), CellError> {
+        let mut scheduled = self
+            .body
+            .scheduled
+            .iter()
+            .filter(|id| id.starts_with(super::EXPIRY_TIMER_PREFIX));
+        if let Some(pairs) = self.pairs {
+            for (request, result) in pairs.iter() {
+                if let Some((id, reservation)) = &result.reservation
+                    && reservation.status.is_open()
+                    && scheduled.next()
+                        != Some(&super::expiry_timer_id(
+                            &self.body.world,
+                            &request.ledger_id,
+                            id,
+                        )?)
+                {
+                    return Err(QuantityError::Corrupt.into());
+                }
+            }
         }
-        Ok(requests.iter().zip(results.iter()))
+        if scheduled.next().is_some() {
+            return Err(QuantityError::Corrupt.into());
+        }
+        Ok(())
+    }
+}
+
+impl crate::store::ReceiptBody {
+    pub(crate) fn validate_quantity(&self) -> Result<ValidatedQuantityReceipt<'_>, QuantityError> {
+        let pairs = match (self.quantity.as_ref(), self.quantity_result.as_ref()) {
+            (None, None) if self.quantity_intent.is_none() => None,
+            (Some(requests), Some(results))
+                if requests.len() == results.len() && super::distinct_batch(requests) =>
+            {
+                Some(ValidatedQuantityPairs {
+                    requests: requests.0.as_slice(),
+                    results: results.0.as_slice(),
+                })
+            }
+            (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) | (None, None) => {
+                return Err(QuantityError::Corrupt);
+            }
+        };
+        Ok(ValidatedQuantityReceipt { body: self, pairs })
+    }
+
+    pub(super) fn require_quantity_pairs(&self) -> Result<ValidatedQuantityPairs<'_>, CellError> {
+        let checked = self.validate_quantity()?;
+        checked.verify_expiry_schedules()?;
+        checked.pairs.ok_or_else(super::corrupt)
     }
 
     pub(crate) fn quantity_result(&self, ledger: &str) -> Option<&QuantityResult> {
-        self.quantity_pairs()
+        self.require_quantity_pairs()
             .ok()?
+            .iter()
             .find_map(|(q, r)| (q.ledger_id == ledger).then_some(r))
     }
 }
@@ -272,31 +335,23 @@ impl QuantityReplay {
     }
 
     pub(crate) fn step_receipt(&mut self, receipt: &Receipt) -> Result<(), CellError> {
-        let body = &receipt.body;
+        self.step_validated(receipt.body.validate_quantity()?)
+    }
+
+    pub(crate) fn step_validated(
+        &mut self,
+        checked: ValidatedQuantityReceipt<'_>,
+    ) -> Result<(), CellError> {
+        let body = checked.body;
         if body.logical_time < self.floor {
             return Err(QuantityError::Corrupt.into());
         }
+        checked.verify_expiry_schedules()?;
         self.floor = body.logical_time;
-        if body.quantity.is_none() && body.quantity_result.is_none() {
-            return Ok(());
-        }
-        let mut timers = Vec::new();
-        for (req, res) in body.quantity_pairs()? {
-            self.apply_request(body, req, res)?;
-            if let Some((id, v)) = &res.reservation
-                && v.status.is_open()
-            {
-                timers.push(super::expiry_timer_id(&body.world, &req.ledger_id, id)?);
+        if let Some(pairs) = checked.pairs {
+            for (req, res) in pairs.iter() {
+                self.apply_request(body, req, res)?;
             }
-        }
-        let scheduled: Vec<_> = body
-            .scheduled
-            .iter()
-            .filter(|id| id.starts_with(super::EXPIRY_TIMER_PREFIX))
-            .cloned()
-            .collect();
-        if scheduled != timers {
-            return Err(QuantityError::Corrupt.into());
         }
         Ok(())
     }

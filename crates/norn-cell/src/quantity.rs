@@ -17,6 +17,8 @@ pub(crate) mod install;
 mod replay;
 pub(crate) use replay::QuantityReplay;
 #[cfg(all(test, feature = "native"))]
+mod coherence_tests;
+#[cfg(all(test, feature = "native"))]
 mod tests;
 
 pub(crate) const EXPIRY_TIMER_PREFIX: &str = "norn.quantity.expiry/";
@@ -967,8 +969,20 @@ pub(crate) fn verify_replay<S: SqlEngine>(
     batch: &CommitBatch,
     requests: &crate::store::QuantityBatch<QuantityRequest>,
 ) -> Result<(), CellError> {
-    for request in requests.iter() {
-        clock_floor(engine)?;
+    if !distinct_batch(requests) {
+        return Err(corrupt());
+    }
+    clock_floor(engine)?;
+    let key = batch.idempotency_key.as_deref().ok_or_else(corrupt)?;
+    let prior = crate::read::receipt_by_key(engine, &batch.world, key)?.ok_or_else(corrupt)?;
+    if receipt_evidence(engine, &batch.world, prior.body.commit_seq)? != prior.body {
+        return Err(corrupt());
+    }
+    let pairs = prior.body.require_quantity_pairs()?;
+    if pairs.requests() != requests.0.as_slice() {
+        return Err(corrupt());
+    }
+    for (request, result) in pairs.iter() {
         let current =
             ledger_projection(engine, &batch.world, &request.ledger_id)?.ok_or_else(corrupt)?;
         let latest =
@@ -977,21 +991,6 @@ pub(crate) fn verify_replay<S: SqlEngine>(
             return Err(corrupt());
         }
         let mut state = load_verified_ledger_state(engine, &batch.world, &request.ledger_id)?
-            .ok_or_else(corrupt)?;
-        let key = batch.idempotency_key.as_deref().ok_or_else(corrupt)?;
-        let prior = crate::read::receipt_by_key(engine, &batch.world, key)?.ok_or_else(corrupt)?;
-        if receipt_evidence(engine, &batch.world, prior.body.commit_seq)? != prior.body
-            || prior
-                .body
-                .quantity
-                .as_ref()
-                .is_none_or(|reqs| !reqs.iter().any(|p| p == request))
-        {
-            return Err(corrupt());
-        }
-        let result = prior
-            .body
-            .quantity_result(&request.ledger_id)
             .ok_or_else(corrupt)?;
         if let Some((id, exp)) = &result.posting
             && posting(engine, &batch.world, &request.ledger_id, id)?.as_ref() != Some(exp)
@@ -1004,12 +1003,12 @@ pub(crate) fn verify_replay<S: SqlEngine>(
             );
             verify_reservation(engine, &batch.world, &request.ledger_id, id, &state)?;
         }
-        for key in &result.balance_keys {
+        for balance_key in &result.balance_keys {
             verified_balance(
                 engine,
                 &batch.world,
                 &request.ledger_id,
-                key,
+                balance_key,
                 state.version,
                 true,
             )?;
@@ -1081,9 +1080,10 @@ fn transition_requests<S: SqlEngine>(
     commit_seq: i64,
 ) -> Result<Vec<QuantityRequest>, CellError> {
     let receipt = receipt_evidence(engine, world, to_u64(commit_seq, "quantity commit seq")?)?;
-    let requests = receipt.quantity_requests();
+    let pairs = receipt.require_quantity_pairs()?;
+    let requests = pairs.requests();
     let count = u64::try_from(requests.len()).map_err(|_r| corrupt())?;
-    if count == 0 || count > 100 || receipt.event_count < count {
+    if receipt.event_count < count {
         return Err(corrupt());
     }
     let start = receipt

@@ -9,9 +9,9 @@ use crate::store::{EffectRow, QuantityBatch, TimerEntry};
 use crate::suites::quantity_support as fixture;
 use crate::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model, Receipt};
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const SCOPE: &str = "tenant/dev";
+pub(super) const SCOPE: &str = "tenant/dev";
 
 fn define(ledger: &str) -> QuantityRequest {
     QuantityRequest {
@@ -20,7 +20,7 @@ fn define(ledger: &str) -> QuantityRequest {
     }
 }
 
-fn post(ledger: &str, id: &str, template: &str, amount: i128) -> QuantityRequest {
+pub(super) fn post(ledger: &str, id: &str, template: &str, amount: i128) -> QuantityRequest {
     QuantityRequest {
         ledger_id: ledger.into(),
         ..fixture::post(0, id, template, amount)
@@ -70,7 +70,7 @@ fn void_all(ledger: &str, reservation_id: &str) -> QuantityRequest {
     }
 }
 
-fn fence_all(
+pub(super) fn fence_all(
     store: &HostStore,
     mut requests: Vec<QuantityRequest>,
 ) -> TestResult<Vec<QuantityRequest>> {
@@ -80,7 +80,7 @@ fn fence_all(
     Ok(requests)
 }
 
-fn make_batch(
+pub(super) fn make_batch(
     key: &str,
     logical_time: u64,
     requests: Option<Vec<QuantityRequest>>,
@@ -97,14 +97,14 @@ fn make_batch(
     }
 }
 
-fn commit(store: &mut HostStore, batch: &CommitBatch) -> TestResult<Receipt> {
+pub(super) fn commit(store: &mut HostStore, batch: &CommitBatch) -> TestResult<Receipt> {
     Ok(store
         .commit_probed_unchecked(batch, &mut |_| Ok(()))?
         .receipt()
         .clone())
 }
 
-fn seeded_store(ledgers: &[&str]) -> TestResult<HostStore> {
+pub(super) fn seeded_store(ledgers: &[&str]) -> TestResult<HostStore> {
     let mut store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
     store.bind("scope", SCOPE)?;
     let defs = ledgers.iter().map(|ledger| define(ledger)).collect();

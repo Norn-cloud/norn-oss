@@ -528,19 +528,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 return Err(corrupt("receipt logical time goes back"));
             }
             time_floor = body.logical_time;
-            if body.quantity.is_some() != body.quantity_result.is_some()
-                || (body.quantity_intent.is_some() && body.quantity.is_none())
-                || body.quantity.as_ref().is_some_and(|reqs| {
-                    reqs.is_empty()
-                        || reqs.len() > 100
-                        || body
-                            .quantity_result
-                            .as_ref()
-                            .is_none_or(|res| res.len() != reqs.len())
-                })
-            {
-                return Err(corrupt("quantity receipt provenance is incomplete"));
-            }
+            let checked_quantity = body
+                .validate_quantity()
+                .map_err(|_err| corrupt("quantity receipt provenance is incomplete"))?;
             if body.first_event_seq != next(expected_seq, "seq")? {
                 return Err(corrupt("receipt span does not continue the ledger"));
             }
@@ -581,7 +571,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 {
                     return Err(corrupt("an event does not belong to its receipt"));
                 }
-                if let Some(requests) = body.quantity.as_ref() {
+                if let Some(requests) = checked_quantity.requests() {
                     let q_corrupt =
                         || CellError::from(norn_kernel::quantity::QuantityError::Corrupt);
                     if let Some(marker) = crate::quantity::boundary_marker(&entry, body)?
@@ -612,7 +602,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if body.ledger_head != prev {
                 return Err(corrupt("receipt head does not match the ledger"));
             }
-            if let Some(requests) = body.quantity.as_ref() {
+            if let Some(requests) = checked_quantity.requests() {
                 if body.event_count
                     < u64::try_from(requests.len())
                         .map_err(|_r| norn_kernel::quantity::QuantityError::Corrupt)?
@@ -620,7 +610,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
                 }
                 if base > 0 {
-                    for request in requests.iter() {
+                    for request in requests {
                         crate::quantity::verify_transition_projection(
                             self.conn,
                             &body.world,
@@ -631,7 +621,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 }
             }
             if let Some(replay) = qty_replay.as_mut() {
-                replay.step_receipt(&receipt)?;
+                replay.step_validated(checked_quantity)?;
+            } else {
+                checked_quantity.verify_expiry_schedules()?;
             }
             if let Some(log) = transparency.as_deref_mut() {
                 log.push(&receipt.hash);
