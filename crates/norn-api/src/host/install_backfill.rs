@@ -64,7 +64,9 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 pub(super) fn map_install_error(error: CellError) -> Refusal {
-    if let Some(refusal) = crate::cell_definitions::live_law_refusal(&error) {
+    if let Some(refusal) = crate::guest::commit_refusal(&error)
+        .or_else(|| crate::cell_definitions::live_law_refusal(&error))
+    {
         return refusal;
     }
     if matches!(error, CellError::DefinitionSnapshotConflict) {

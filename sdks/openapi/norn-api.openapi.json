@@ -497,6 +497,791 @@
       },
       "x-norn-commits": []
     },
+    "/v1/guest/access": {
+      "get": {
+        "tags": [
+          "crate::guest::routes"
+        ],
+        "operationId": "guest_access",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current effective access in this cell",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest access unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
+    "/v1/guest/audit": {
+      "get": {
+        "tags": [
+          "crate::guest::routes"
+        ],
+        "operationId": "guest_audit",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grantId",
+            "in": "query",
+            "description": "One direct grant in this cell",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current grant and recent activity for a customer administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestAudit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Audit unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
+    "/v1/guest/evidence": {
+      "post": {
+        "tags": [
+          "crate::guest::routes"
+        ],
+        "operationId": "read_guest_evidence",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestScope"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Audited field projection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestEvidence"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest access unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cell changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/guest/grants": {
+      "post": {
+        "tags": [
+          "crate::guest::routes"
+        ],
+        "operationId": "change_guest_grants",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cell-local grant changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest management unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cell or grant changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/guest/proposals": {
+      "post": {
+        "tags": [
+          "crate::guest::proposals"
+        ],
+        "operationId": "submit_guest_proposal",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Durable submission or authenticated replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest proposal unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Proposal or preflight changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/guest/proposals:preflight": {
+      "post": {
+        "tags": [
+          "crate::guest::proposals"
+        ],
+        "operationId": "preflight_guest_proposal",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Review scope and preflight for these exact bytes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestPreflight"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Guest proposal unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Proposal already submitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
+    "/v1/guest/proposals:publish": {
+      "post": {
+        "tags": [
+          "crate::guest::proposals"
+        ],
+        "operationId": "publish_guest_proposal",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestPublish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Change installed by the reviewing customer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsApplied"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Publication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Review is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": [
+        "post"
+      ]
+    },
+    "/v1/guest/proposals:review": {
+      "post": {
+        "tags": [
+          "crate::guest::proposals"
+        ],
+        "operationId": "review_guest_proposal",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exact proposal and independent customer impact review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Signed identity required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Review unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Review is stale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/labels": {
       "get": {
         "tags": [
@@ -1848,6 +2633,609 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "GuestAccess": {
+        "type": "object",
+        "required": [
+          "orgId",
+          "environmentId",
+          "grantId",
+          "generation",
+          "revision",
+          "expiresAt",
+          "scope"
+        ],
+        "properties": {
+          "environmentId": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "grantId": {
+            "type": "string"
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GuestScope"
+          }
+        }
+      },
+      "GuestActivity": {
+        "type": "object",
+        "required": [
+          "commitSeq",
+          "atMs",
+          "personId",
+          "operation",
+          "grant"
+        ],
+        "properties": {
+          "atMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "commitSeq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "grant": {
+            "$ref": "#/components/schemas/GuestBinding"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "personId": {
+            "type": "string"
+          },
+          "proposal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GuestSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "GuestApproval": {
+        "type": "object",
+        "required": [
+          "grantId",
+          "subject",
+          "personId",
+          "firmId",
+          "engagementId",
+          "purpose",
+          "expiresAt",
+          "scope"
+        ],
+        "properties": {
+          "engagementId": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firmId": {
+            "type": "string"
+          },
+          "grantId": {
+            "type": "string"
+          },
+          "personId": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GuestScope"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestAudit": {
+        "type": "object",
+        "required": [
+          "orgId",
+          "environmentId",
+          "issuer",
+          "sponsorId",
+          "approval",
+          "grant",
+          "revoked",
+          "activities",
+          "truncated"
+        ],
+        "properties": {
+          "activities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GuestActivity"
+            }
+          },
+          "approval": {
+            "$ref": "#/components/schemas/GuestApproval"
+          },
+          "environmentId": {
+            "type": "string"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/GuestBinding"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "sponsorId": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GuestBinding": {
+        "type": "object",
+        "required": [
+          "grantId",
+          "generation",
+          "revision"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "grantId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "approval",
+              "operation"
+            ],
+            "properties": {
+              "approval": {
+                "$ref": "#/components/schemas/GuestApproval"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "approve"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "grant",
+              "expiresAt",
+              "operation"
+            ],
+            "properties": {
+              "expiresAt": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "grant": {
+                "$ref": "#/components/schemas/GuestBinding"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "renew"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "grant",
+              "expiresAt",
+              "operation"
+            ],
+            "properties": {
+              "expiresAt": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "grant": {
+                "$ref": "#/components/schemas/GuestBinding"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "reissue"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "grant",
+              "operation"
+            ],
+            "properties": {
+              "grant": {
+                "$ref": "#/components/schemas/GuestBinding"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "revoke"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "firmId",
+              "engagementId",
+              "operation"
+            ],
+            "properties": {
+              "engagementId": {
+                "type": "string"
+              },
+              "firmId": {
+                "type": "string"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "revokeEngagement"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GuestConfirmation": {
+        "type": "object",
+        "required": [
+          "orgId",
+          "environmentId",
+          "commitSeq",
+          "grants"
+        ],
+        "properties": {
+          "commitSeq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "environmentId": {
+            "type": "string"
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GuestBinding"
+            }
+          },
+          "orgId": {
+            "type": "string"
+          }
+        }
+      },
+      "GuestDraft": {
+        "type": "object",
+        "required": [
+          "proposalId",
+          "artifactJson"
+        ],
+        "properties": {
+          "artifactJson": {
+            "type": "string"
+          },
+          "proposalId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestEvidence": {
+        "type": "object",
+        "required": [
+          "objectType",
+          "objectId",
+          "version",
+          "values",
+          "masked"
+        ],
+        "properties": {
+          "masked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "objectId": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "values": {
+            "type": "object",
+            "description": "Approved scalar fields after disclosure policy and masking.",
+            "additionalProperties": true
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "GuestPreflight": {
+        "type": "object",
+        "required": [
+          "selection",
+          "preflight"
+        ],
+        "properties": {
+          "preflight": {
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/GuestSelection"
+          }
+        }
+      },
+      "GuestPublish": {
+        "type": "object",
+        "required": [
+          "selection",
+          "expectedSnapshot"
+        ],
+        "properties": {
+          "expectedSnapshot": {
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/GuestSelection"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestReceipt": {
+        "type": "object",
+        "required": [
+          "selection",
+          "commitSeq",
+          "replayed"
+        ],
+        "properties": {
+          "commitSeq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/GuestSelection"
+          }
+        }
+      },
+      "GuestReview": {
+        "type": "object",
+        "required": [
+          "selection",
+          "draft",
+          "scope",
+          "before",
+          "after",
+          "plan"
+        ],
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/GuestViewSettings"
+          },
+          "before": {
+            "$ref": "#/components/schemas/GuestViewSettings"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/GuestDraft"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/DefinitionsPlan"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GuestScope"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/GuestSelection"
+          }
+        }
+      },
+      "GuestScope": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "objectType",
+              "objectId",
+              "version",
+              "fields",
+              "kind"
+            ],
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "evidence"
+                ]
+              },
+              "objectId": {
+                "type": "string"
+              },
+              "objectType": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "artifactId",
+              "viewId",
+              "version",
+              "kind"
+            ],
+            "properties": {
+              "artifactId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "proposal"
+                ]
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "viewId": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "GuestSelection": {
+        "type": "object",
+        "required": [
+          "grant",
+          "proposalId",
+          "digest"
+        ],
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/GuestBinding"
+          },
+          "proposalId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestSubmission": {
+        "type": "object",
+        "required": [
+          "draft",
+          "preflight"
+        ],
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/GuestDraft"
+          },
+          "preflight": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestViewOrder": {
+        "type": "object",
+        "required": [
+          "column",
+          "descending"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "descending": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GuestViewSettings": {
+        "type": "object",
+        "required": [
+          "defaultLimit",
+          "orderBy"
+        ],
+        "properties": {
+          "defaultLimit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "orderBy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GuestViewOrder"
+            }
           }
         }
       },

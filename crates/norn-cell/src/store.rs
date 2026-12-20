@@ -1,3 +1,4 @@
+pub mod guest;
 mod install;
 mod optional_fields;
 mod system_write;
@@ -766,6 +767,7 @@ enum CommitOrigin<'a> {
         link_context: crate::link_lineage::HostLinkContext<'a>,
     },
     Current,
+    Guest,
     Provisioning(&'a str, &'a ProvisionIdentity<'a>),
     Retained(&'a crate::export::ExportRecord),
 }
@@ -1551,7 +1553,7 @@ impl<E: SqlEngine> HostStore<E> {
         input: &InstalledDefinitionInput,
         expected_version: Option<u64>,
         scope: &str,
-        snapshot: Option<&DefinitionSnapshot>,
+        snapshot: Option<guest::DefinitionReview<'_>>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.install_definitions_inner(
             candidate_model,
@@ -1585,7 +1587,7 @@ impl<E: SqlEngine> HostStore<E> {
         &mut self,
         candidate_model: Model,
         input: &InstalledDefinitionInput,
-        (expected_version, snapshot): (Option<u64>, Option<&DefinitionSnapshot>),
+        (expected_version, review): (Option<u64>, Option<guest::DefinitionReview<'_>>),
         scope: &str,
         (retained, riding): (
             Option<&crate::retained::RetainedDefinitionChange>,
@@ -1598,6 +1600,13 @@ impl<E: SqlEngine> HostStore<E> {
             scope: scope.to_owned(),
             logical_time: input.installed_at,
             ..CommitBatch::default()
+        };
+        let snapshot = review.map(|review| review.snapshot);
+        let fence = review.and_then(|review| review.guest);
+        let origin = if fence.is_some() {
+            CommitOrigin::Guest
+        } else {
+            origin
         };
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
@@ -1615,8 +1624,8 @@ impl<E: SqlEngine> HostStore<E> {
             Some(install),
             None,
             origin,
-            |_| Ok::<_, CellError>(()),
-            &mut |_| Ok(()),
+            |reader| fence.map_or(Ok(()), |guard| guard.check(reader, scope)),
+            &mut |point| fence.map_or(Ok(()), |guard| guard.probe(point, input.installed_at)),
         ) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;
@@ -1723,6 +1732,11 @@ impl<E: SqlEngine> HostStore<E> {
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
         self.refuse_fork_write()?;
+        guest::check_origin(
+            origin,
+            batch,
+            installation.as_ref().map(|install| install.input),
+        )?;
         if batch.effects.iter().any(|e| {
             matches!(
                 e,
@@ -1762,7 +1776,7 @@ impl<E: SqlEngine> HostStore<E> {
             self.refuse_fork_write()?;
             let retained = match origin {
                 CommitOrigin::Retained(record) => Some(record),
-                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
+                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => None,
             };
             let actual_version = active_definition_version(&self.conn)?;
             if let Some(expected) = *self.action_definitions_version.lock().map_err(|e| {
@@ -1888,7 +1902,7 @@ impl<E: SqlEngine> HostStore<E> {
             let commit_store_format = match origin {
                 CommitOrigin::Retained(record) => record.store_format.as_str(),
                 CommitOrigin::Host { .. }
-                | CommitOrigin::Current
+                | CommitOrigin::Current | CommitOrigin::Guest
                 | CommitOrigin::Provisioning(..) => STORE_FORMAT,
             };
             let (quantity_batch, new_boundary) = crate::quantity::admit_events(
@@ -1933,7 +1947,7 @@ impl<E: SqlEngine> HostStore<E> {
                 CommitOrigin::Host { link_context, .. } => {
                     crate::link_lineage::traversed_link_markings(&reader, &effective_batch.world, link_context.link_reads)?
                 }
-                CommitOrigin::Current | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => BTreeSet::new(),
+                CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => BTreeSet::new(),
             };
             let consumed_input = export_journal::consumed_input(&reader, effective_batch.consumes.as_ref())?;
             let commit_seq = reader.next_commit_seq()?;
@@ -1952,7 +1966,7 @@ impl<E: SqlEngine> HostStore<E> {
             writer.link_context = crate::link_lineage::WriterLinkContext {
                 cleared_markings: match origin {
                     CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
-                    CommitOrigin::Current | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => None,
+                    CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) | CommitOrigin::Retained(_) => None,
                 },
                 extra_read_markings: traversed_link_markings,
             };
@@ -1978,7 +1992,7 @@ impl<E: SqlEngine> HostStore<E> {
             let guard_origin = match origin {
                 CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
                 CommitOrigin::Host { .. } => crate::link_guard::CommitGuardOrigin::Host,
-                CommitOrigin::Current | CommitOrigin::Provisioning(..) => crate::link_guard::CommitGuardOrigin::DirectStore,
+                CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => crate::link_guard::CommitGuardOrigin::DirectStore,
             };
             let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin))?;
             probe(CommitPoint::LinksApplied)?;
@@ -2040,12 +2054,12 @@ impl<E: SqlEngine> HostStore<E> {
                 fork_pin: self.fork.clone(),
                 atomic_through: match origin {
                     CommitOrigin::Retained(r) => r.receipt.body.atomic_through,
-                    CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => AtomicBackfillSpan::None,
+                    CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => AtomicBackfillSpan::None,
                 },
             })?;
             let record_storage_version = match origin {
                 CommitOrigin::Retained(r) => r.storage_version.as_option(),
-                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
+                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Guest | CommitOrigin::Provisioning(..) => {
                     Some(crate::engine_release::STORAGE_VERSION)
                 }
             };

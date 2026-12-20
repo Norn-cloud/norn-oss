@@ -354,6 +354,14 @@ pub(super) fn route_request_outcome(
         }
         return RoutedResponse::plain(upgrade_required_response());
     }
+    observe_dispatch(cell, req, || cell.dispatch(req, actor))
+}
+
+pub(super) fn observe_dispatch(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    dispatch: impl FnOnce() -> HttpResponse,
+) -> RoutedResponse {
     let may_commit = route_may_commit(req);
     let (before_commit, before_defs) = if may_commit {
         (
@@ -363,7 +371,7 @@ pub(super) fn route_request_outcome(
     } else {
         (None, None)
     };
-    let response = cell.dispatch(req, actor);
+    let response = dispatch();
     let committed = if may_commit {
         let after_commit = cell.head_commit_seq();
         let after_defs = cell.active_definitions_version().ok().flatten();
