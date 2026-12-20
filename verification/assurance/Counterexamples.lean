@@ -82,9 +82,7 @@ def model : Engine where
 theorem publicInput_injective (p : model.Program) (o : model.Observer) (a b : Action)
     (same : model.publicInput p o a = model.publicInput p o b) : a = b := by
   change [Signal.action a] = [Signal.action b] at same
-  injection same with head _
-  injection head with eq
-  exact eq
+  cases a <;> cases b <;> first | rfl | cases same
 
 def baseRules : Rules model where
   admission := {
@@ -243,7 +241,7 @@ theorem lost_delivery_breaks_fair_progress :
   have stuck (n : Nat) : progressFault.stream true pending events n = pending := by
     induction n with
     | zero => rfl
-    | succ _ ih => rw [Engine.stream, ih]
+    | succ _ ih => exact congrArg (fun s => (progressFault.execute true s .finish).1) ih
   have fair : progressFault.fair true pending events := by
     intro _ time _
     refine ⟨time, Nat.le_refl _, ⟨?_, rfl⟩⟩
