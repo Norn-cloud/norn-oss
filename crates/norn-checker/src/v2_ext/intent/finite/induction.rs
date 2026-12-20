@@ -17,7 +17,7 @@ use crate::residual_slicer::{CertBudget, LawCertificate, LawSite};
 
 const CERT_STEPS: u64 = 16_384;
 
-fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
+pub(super) fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
     let writers: Vec<_> = subject
         .writers
         .iter()
@@ -33,11 +33,12 @@ fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
     Ok(Sha256::digest(bytes).into())
 }
 
-fn certify(
+pub(super) fn certify(
     law: &str,
     core: &norn_core::AdmittedCore,
     writer_set_digest: [u8; 32],
     arithmetic_scale: u32,
+    steps: u64,
     fuel: &mut TurnFuel,
 ) -> Result<Value> {
     let site = LawSite {
@@ -50,7 +51,7 @@ fn certify(
     };
     let context = GoalContext::for_site(&site, site.semantics_version, arithmetic_scale);
     let budget = CertBudget {
-        steps: CERT_STEPS,
+        steps,
         ..CertBudget::default()
     };
     let certificates = match prove_core_program_metered(core, &context, &budget, fuel) {
@@ -93,10 +94,17 @@ pub(super) fn analyze(
         let mut proofs = BTreeMap::new();
         for (law, target) in laws {
             fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
-            let condition = condition(&row, laws, target, &projection)
+            let condition = condition(&row, laws.values(), target, &projection)
                 .map_err(|why| format!("{name}: {why}"))?;
-            let proof = certify(law, &condition, writer_set_digest, projection.scale, fuel)
-                .map_err(|why| format!("{name}: {why}"))?;
+            let proof = certify(
+                law,
+                &condition,
+                writer_set_digest,
+                projection.scale,
+                CERT_STEPS,
+                fuel,
+            )
+            .map_err(|why| format!("{name}: {why}"))?;
             proofs.insert(law, proof);
         }
         evidence.insert(name, proofs);

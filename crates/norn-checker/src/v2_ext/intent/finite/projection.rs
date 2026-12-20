@@ -7,7 +7,7 @@ use super::{Action, Program, Result, Shape};
 
 const MAX_FIELDS: usize = 16;
 
-fn check_size(shape: &Shape) -> Result<()> {
+pub(super) fn check_size(shape: &Shape) -> Result<()> {
     if shape.len() > MAX_FIELDS {
         return Err(format!(
             "more than {MAX_FIELDS} fields in a writer condition"

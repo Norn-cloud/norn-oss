@@ -22,7 +22,7 @@ pub mod v2_commit;
 pub mod v2_exec;
 pub mod v2_labels;
 pub mod v2_lcwa;
-mod v2_lcwa_core;
+pub(crate) mod v2_lcwa_core;
 mod v2_live;
 pub mod v2_row_laws;
 pub mod v2_witness;

@@ -98,6 +98,7 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.commit.callers]
 "crates/norn-kernel/src/action_commit/v2_claims_core.rs#decide" = ["crates/norn-kernel/src/action_commit/v2_claims.rs::check_delta"]
 "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#accumulate_observation" = ["crates/norn-kernel/src/action_commit/v2_lcwa.rs::accumulate"]
+"crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#admits_integrity" = ["crates/norn-kernel/src/commit/mod.rs::check_object_invariants"]
 "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#check_watermark" = ["crates/norn-kernel/src/action_commit/v2_lcwa.rs::evaluate_slice_closure"]
 "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs#gate_write_law" = ["crates/norn-kernel/src/action_commit/v2_lcwa.rs::admit_write_law"]
 "crates/norn-kernel/src/action_commit/v2_replay_core.rs#check_publication_sources" = ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"]

@@ -277,10 +277,12 @@ mod admission_summary;
 mod base_writer;
 mod catalog;
 mod currency;
+mod currency_preservation;
 mod induction;
 mod journal;
 mod lifecycle;
 mod metadata;
+mod preservation;
 
 fn aggregate(artifacts: &mut [Value]) -> Result<&mut Value> {
     artifacts

@@ -144,9 +144,9 @@ impl Formula {
     }
 }
 
-pub(super) fn condition(
+pub(super) fn condition<'a>(
     shape: &Shape,
-    laws: &BTreeMap<String, Program>,
+    laws: impl Iterator<Item = &'a Program>,
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
@@ -157,7 +157,7 @@ pub(super) fn condition(
         Slots::new()
     } else {
         let row = formula.variables(shape)?;
-        for law in laws.values() {
+        for law in laws {
             hypotheses.push(formula.append(law, &row, &empty)?);
         }
         row

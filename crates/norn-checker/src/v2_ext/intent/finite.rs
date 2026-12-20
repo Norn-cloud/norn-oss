@@ -13,6 +13,7 @@ use super::{Assessment, Subject, repair};
 mod condition;
 mod induction;
 mod lifecycle;
+pub(super) mod preservation;
 mod projection;
 mod reach;
 use crate::v2_ext::{EXT, array, at, trigger};
@@ -109,7 +110,7 @@ fn plain_text_within_stored_ceiling(max_bytes: u32) -> bool {
     u64::from(max_bytes) <= ceiling
 }
 
-fn matches_stored(field: &Value, ty: &CoreType) -> bool {
+fn matches_stored(field: &Value, ty: &CoreType, project: bool) -> bool {
     let Some(stored_type) = field.get("type") else {
         return false;
     };
@@ -152,6 +153,13 @@ fn matches_stored(field: &Value, ty: &CoreType) -> bool {
             }
             if let Some(rounding) = &range.rounding {
                 expected_type.insert("rounding".to_owned(), json!(rounding));
+            }
+            if project {
+                for name in ["additivity", "currencySource"] {
+                    if let Some(annotation) = stored_type.get(name) {
+                        expected_type.insert(name.to_owned(), annotation.clone());
+                    }
+                }
             }
             *stored_type == Value::Object(expected_type)
                 && matches_constraints(
@@ -258,13 +266,31 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "lifecycles",
         ],
     )?;
+    let shape = declared_fields(subject, object, object_type, false)?;
+    if !plain_keys(object, object_type, &shape) {
+        return Err("row proofs require matching plain unique keys".to_owned());
+    }
+    Ok(shape)
+}
+
+fn declared_fields(
+    subject: &Subject<'_>,
+    object: &Value,
+    object_type: &Value,
+    project: bool,
+) -> Result<Shape> {
     let fields = object
         .get("properties")
         .and_then(Value::as_object)
         .ok_or("missing row properties")?;
     let mut shape = Shape::new();
     for (name, prop) in fields {
-        limited(prop, &["type"])?;
+        if let Err(reason) = limited(prop, &["type"]) {
+            if project {
+                continue;
+            }
+            return Err(reason);
+        }
         let raw_type = prop.get("type").ok_or("missing property type")?;
         let ty = serde_json::from_value(raw_type.clone()).map_err(|why| why.to_string())?;
         shape.insert(name.clone(), ty);
@@ -273,8 +299,8 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
         .get("properties")
         .and_then(Value::as_array)
         .ok_or("missing or inconsistent row fields")?;
-    if shape.is_empty()
-        || stored.len() != shape.len()
+    if fields.is_empty()
+        || stored.len() != fields.len()
         || object.get("name").and_then(Value::as_str) != Some(subject.name)
         || object_type.get("name").and_then(Value::as_str) != Some(subject.name)
     {
@@ -282,7 +308,6 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
     }
     let mut seen = BTreeSet::new();
     for field in stored {
-        limited(field, &["id", "type", "constraints"])?;
         let key = field
             .get("id")
             .and_then(Value::as_str)
@@ -290,17 +315,27 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
         if !seen.insert(key) {
             return Err(format!("duplicate stored property {key}"));
         }
-        if !shape.get(key).is_some_and(|ty| matches_stored(field, ty)) {
+        if !fields.contains_key(key) {
+            return Err(format!("unknown stored property {key}"));
+        }
+        let plain = limited(field, &["id", "type", "constraints"]);
+        if plain.is_err()
+            || !shape
+                .get(key)
+                .is_some_and(|ty| matches_stored(field, ty, project))
+        {
+            if project {
+                shape.remove(key);
+                continue;
+            }
+            plain?;
             return Err(format!("{key} needs a matching plain Core and stored type"));
         }
-    }
-    if !plain_keys(object, object_type, &shape) {
-        return Err("row proofs require matching plain unique keys".to_owned());
     }
     Ok(shape)
 }
 
-fn checked_shape(subject: &Subject<'_>) -> Result<Shape> {
+fn check_writers(subject: &Subject<'_>) -> Result<()> {
     if let Some(reason) = subject.boundaries.first() {
         return Err(reason.clone());
     }
@@ -313,14 +348,15 @@ fn checked_shape(subject: &Subject<'_>) -> Result<Shape> {
     {
         return Err(format!("need 1 to {MAX_RULES} laws and writers per object"));
     }
-    properties(subject)
+    Ok(())
 }
 
 pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<Assessment> {
     if fuel.remaining() == 0 {
         return Err("the project exhausted its finite analysis budget".into());
     }
-    let shape = checked_shape(subject)?;
+    check_writers(subject)?;
+    let shape = properties(subject)?;
     let lifecycle = lifecycle::Lifecycle::load(
         at(at(subject.payload, EXT), "/object"),
         at(subject.payload, "/objectType"),
@@ -399,6 +435,23 @@ struct Action {
     writes: BTreeMap<String, Program>,
 }
 
+fn input_shape(action: &Value) -> Result<Shape> {
+    let inputs: Shape = action
+        .get("inputSchema")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|why| why.to_string())?
+        .unwrap_or_default();
+    if let Some(key) = inputs
+        .keys()
+        .find(|k| k.starts_with(norn_ir::v2::ingress::SYSTEM_PREFIX))
+    {
+        return Err(format!("reserved system input {key}"));
+    }
+    Ok(inputs)
+}
+
 impl Action {
     fn load(
         name: &str,
@@ -438,19 +491,7 @@ impl Action {
         {
             return Err("need a single direct constructor or update".to_owned());
         }
-        let inputs: Shape = action
-            .get("inputSchema")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|why| why.to_string())?
-            .unwrap_or_default();
-        if let Some(key) = inputs
-            .keys()
-            .find(|k| k.starts_with(norn_ir::v2::ingress::SYSTEM_PREFIX))
-        {
-            return Err(format!("reserved system input {key}"));
-        }
+        let inputs = input_shape(action)?;
         let load = |entry, expected: &CoreType| {
             Program::for_row(
                 at(entry, "/rule"),

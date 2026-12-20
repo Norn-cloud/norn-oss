@@ -66,7 +66,7 @@ export const access = Norn.access(mix, {{ id: "access", roles: ["editor"], grant
 }
 
 fn blend_row(report: &Value) -> Result<(&Value, Vec<&str>)> {
-    assert!(arr(report, "/obligations/intent/records")?.is_empty());
+    assert_eq!(arr(report, "/obligations/intent/records")?, &[] as &[Value]);
     let row = arr(report, "/obligations/intent/objects")?
         .iter()
         .find(|entry| s(entry, "/objectType") == Some("mix.Blend"))
@@ -142,7 +142,7 @@ fn a_different_key_contract_cannot_reuse_the_row_proof() -> Result<()> {
             "missing" => {
                 *record
                     .pointer_mut("/objectType/identity")
-                    .ok_or("identity")? = json!([])
+                    .ok_or("identity")? = json!([]);
             }
             "unknown" | "duplicate" => {
                 let v = if case == "duplicate" {

@@ -231,6 +231,7 @@ impl Statements {
         assessment: Option<&Assessment>,
         linked: &BTreeSet<&str>,
         pins: &ArtifactSetRef,
+        fuel: &mut norn_core::TurnFuel,
     ) -> Result<(), ChallengeError> {
         let start = self.writers.len();
         for (action, writer) in &subject.writers {
@@ -295,13 +296,22 @@ impl Statements {
             .keys()
             .filter(|law| !linked.contains(law.as_str()))
             .collect::<Vec<_>>();
-        self.objects.push(json!({
+        let mut object = json!({
             "objectType":subject.name, "artifactId":subject.artifact, "status":status,
             "laws":subject.laws.keys().collect::<Vec<_>>(), "unlinkedLaws":unlinked,
             "writers":subject.writers.keys().collect::<Vec<_>>(), "readPins":subject.reads,
             "boundaries":subject.boundaries, "analysis":assessment.map(|a|&a.evidence),
             "modelDigests":model_digests(subject, assessment, pins)?,
-        }));
+        });
+        if status == "unknown"
+            && let Some(fields) = object.as_object_mut()
+        {
+            fields.insert(
+                "preservation".to_owned(),
+                super::finite::preservation::assess(subject, pins, fuel),
+            );
+        }
+        self.objects.push(object);
         Ok(())
     }
 }
@@ -356,9 +366,16 @@ pub(crate) fn challenge(
     }
     let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     let mut statements = Statements::default();
+    let mut fuel = norn_core::TurnFuel::new(super::PROJECT_FUEL);
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {
-            statements.add(subject, assessments.get(subject.name), &linked, &pins)?;
+            statements.add(
+                subject,
+                assessments.get(subject.name),
+                &linked,
+                &pins,
+                &mut fuel,
+            )?;
         }
     }
     let issues: Vec<_> = graph

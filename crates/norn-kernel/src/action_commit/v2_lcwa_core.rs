@@ -41,6 +41,13 @@ pub(crate) enum LawGate {
 }
 
 #[cfg(verus_keep_ghost)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+enum RecordDecision<K, V> {
+    Put(K, V, Option<bool>),
+    Delete(K),
+}
+
+#[cfg(verus_keep_ghost)]
 verus! {
     spec fn spec_not(a: TriVal) -> TriVal {
         if a == TriVal::True {
@@ -251,6 +258,123 @@ verus! {
             (spec_gate(verdict, policy) == LawGate::Admit) <==> (verdict == TriVal::True),
             verdict == TriVal::Unknown ==> spec_gate(verdict, policy) != LawGate::Admit,
     {}
+
+    spec fn spec_admits_integrity(result: Option<bool>) -> bool { result == Some(true) }
+
+    spec fn all_records_valid<K, V>(store: Map<K, V>, holds: spec_fn(K, V) -> bool) -> bool {
+        forall|k: K| #[trigger] store.dom().contains(k) ==> holds(k, store[k])
+    }
+
+    spec fn decision_admitted<K, V>(decision: RecordDecision<K, V>) -> bool {
+        match decision {
+            RecordDecision::Put(_, _, result) => spec_admits_integrity(result),
+            RecordDecision::Delete(_) => true,
+        }
+    }
+
+    spec fn evaluation_sound<K, V>(decision: RecordDecision<K, V>, holds: spec_fn(K, V) -> bool) -> bool {
+        match decision {
+            RecordDecision::Put(k, v, result) => result == Some(true) ==> holds(k, v),
+            RecordDecision::Delete(_) => true,
+        }
+    }
+
+    spec fn decisions_sound<K, V>(decisions: Seq<RecordDecision<K, V>>, holds: spec_fn(K, V) -> bool) -> bool {
+        forall|i: int| 0 <= i < decisions.len() ==> evaluation_sound(#[trigger] decisions[i], holds)
+    }
+
+    spec fn all_admitted<K, V>(decisions: Seq<RecordDecision<K, V>>) -> bool {
+        forall|i: int| 0 <= i < decisions.len() ==> decision_admitted(#[trigger] decisions[i])
+    }
+
+    spec fn apply_record_decision<K, V>(store: Map<K, V>, decision: RecordDecision<K, V>) -> Map<K, V> {
+        match decision {
+            RecordDecision::Put(k, v, _) => store.insert(k, v),
+            RecordDecision::Delete(k) => store.remove(k),
+        }
+    }
+
+    spec fn apply_record_decisions<K, V>(initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>) -> Map<K, V>
+        decreases decisions.len(),
+    {
+        if decisions.len() == 0 { initial } else {
+            apply_record_decision(apply_record_decisions(initial, decisions.drop_last()), decisions.last())
+        }
+    }
+
+    spec fn commit_record_decisions<K, V>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, publish: bool,
+    ) -> Map<K, V> {
+        if publish && all_admitted(decisions) { apply_record_decisions(initial, decisions) } else { initial }
+    }
+
+    #[verifier::verify]
+    proof fn step_preserves_record_invariants<K, V>(
+        store: Map<K, V>, decision: RecordDecision<K, V>, holds: spec_fn(K, V) -> bool,
+    )
+        requires
+            all_records_valid(store, holds),
+            evaluation_sound(decision, holds),
+            decision_admitted(decision),
+        ensures
+            all_records_valid(apply_record_decision(store, decision), holds),
+    {
+        let next = apply_record_decision(store, decision);
+        match decision {
+            RecordDecision::Put(key, value, _) => {
+                assert forall|k: K| #[trigger] next.dom().contains(k) implies holds(k, next[k]) by {
+                    if k == key { assert(next[k] == value); }
+                    else { assert(store.dom().contains(k) && next[k] == store[k]); }
+                };
+            }
+            RecordDecision::Delete(key) => {
+                assert forall|k: K| #[trigger] next.dom().contains(k) implies holds(k, next[k]) by {
+                    assert(k != key && store.dom().contains(k) && next[k] == store[k]);
+                };
+            }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn decisions_preserve_record_invariants<K, V>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, publish: bool, holds: spec_fn(K, V) -> bool,
+    )
+        requires
+            all_records_valid(initial, holds),
+            decisions_sound(decisions, holds),
+        ensures
+            all_records_valid(commit_record_decisions(initial, decisions, publish), holds),
+            (publish && all_admitted(decisions)) ==> commit_record_decisions(initial, decisions, publish) == apply_record_decisions(initial, decisions),
+            (!publish || !all_admitted(decisions)) ==> commit_record_decisions(initial, decisions, publish) == initial,
+        decreases decisions.len(),
+    {
+        if publish && all_admitted(decisions) && decisions.len() != 0 {
+            let prefix = decisions.drop_last();
+            assert forall|i: int| 0 <= i < prefix.len() implies evaluation_sound(#[trigger] prefix[i], holds) by {
+                assert(prefix[i] == decisions[i]);
+            };
+            assert forall|i: int| 0 <= i < prefix.len() implies decision_admitted(#[trigger] prefix[i]) by {
+                assert(prefix[i] == decisions[i]);
+            };
+            decisions_preserve_record_invariants(initial, prefix, true, holds);
+            let last_idx: int = decisions.len() - 1;
+            assert(decisions[last_idx] == decisions.last());
+            step_preserves_record_invariants(apply_record_decisions(initial, prefix), decisions.last(), holds);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn one_rejected_row_refuses_the_batch<K, V>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, index: int, publish: bool,
+    )
+        requires
+            0 <= index < decisions.len(),
+            !decision_admitted(decisions[index]),
+        ensures
+            commit_record_decisions(initial, decisions, publish) == initial,
+    {
+        assert(!all_admitted(decisions));
+    }
 }
 
 #[must_use]
@@ -397,4 +521,15 @@ pub(crate) const fn gate_write_law(verdict: TriVal, policy: UnknownGate) -> LawG
             UnknownGate::RequireApproval => LawGate::NeedsApproval,
         },
     }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == spec_admits_integrity(result),
+    r <==> (result == Some(true)),
+    result == None ==> !r,
+    result == Some(false) ==> !r,
+))]
+pub(crate) const fn admits_integrity(result: Option<bool>) -> bool {
+    matches!(result, Some(true))
 }

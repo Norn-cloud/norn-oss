@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
-use norn_ir::v2::core::{Op, ReadPath};
+use norn_ir::v2::core::{Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
 use crate::ifc::v2::admission::within;
-use crate::v2_ext::{ProgramFacts, at, decode, each_op, env};
+use crate::v2_ext::{ProgramFacts, decode, each_op, env};
 
 pub(super) type Row = BTreeMap<String, Cell>;
 pub(super) type Shape = BTreeMap<String, CoreType>;
@@ -165,7 +165,10 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        let rule = decode(value)?;
+        Self::direct(decode(value)?, alias, object, inputs)
+    }
+
+    fn direct(rule: RulePayloadV3, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
         if !rule
             .params
             .iter()
@@ -174,7 +177,8 @@ impl Program {
             || rule.slice.iter().any(|entry| {
                 entry.name != alias
                     || entry.object_type.0 != object
-                    || at(value, "/slice/0/key").as_str() != Some("triggerObject")
+                    || entry.optional
+                    || entry.key != norn_ir::SliceKey::TriggerObject
             })
         {
             return Err(format!(
@@ -226,31 +230,47 @@ impl Program {
         row: &Shape,
         expected: &CoreType,
     ) -> Result<Self> {
-        let program = Self::load(value, alias, object, inputs)?;
-        let core = program.facts.admitted();
-        for path in &program.reads {
+        Self::load(value, alias, object, inputs)?.in_row(row, expected)
+    }
+
+    pub(super) fn for_proposal(
+        value: &Value,
+        alias: &str,
+        object: &str,
+        inputs: &Shape,
+        row: &Shape,
+        expected: &CoreType,
+    ) -> Result<Self> {
+        let mut rule = decode(value)?;
+        rule.slice.retain(|entry| entry.name == alias);
+        Self::direct(rule, alias, object, inputs)?.in_row(row, expected)
+    }
+
+    fn in_row(self, row: &Shape, expected: &CoreType) -> Result<Self> {
+        let core = self.facts.admitted();
+        for path in &self.reads {
             let field = path.property.as_str();
             let Some(actual) = row.get(field) else {
-                return Err(format!("{} reads unknown field {field}", program.id));
+                return Err(format!("{} reads unknown field {field}", self.id));
             };
             let Some(declared) = core.read_types().get(path) else {
-                return Err(format!("{} has an unadmitted row read", program.id));
+                return Err(format!("{} has an unadmitted row read", self.id));
             };
             if Abs::of(actual)? != Abs::of(declared)? {
                 return Err(format!(
                     "{} reads {field} with an incompatible type",
-                    program.id
+                    self.id
                 ));
             }
         }
         let target = Abs::of(expected)?;
-        if !within(&Abs::of(&program.output)?, &target) || !within(core.range(), &target) {
+        if !within(&Abs::of(&self.output)?, &target) || !within(core.range(), &target) {
             return Err(format!(
                 "{} output does not match the declared target type",
-                program.id
+                self.id
             ));
         }
-        Ok(program)
+        Ok(self)
     }
 
     pub(super) fn read_fields(&self) -> impl Iterator<Item = &str> {

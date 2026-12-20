@@ -386,7 +386,7 @@ mod tests {
             .iter()
             .cloned()
             .partition(|a| a.kind() == norn_ir::ArtifactKind::Action);
-        assert!(!base.is_empty());
+        assert_eq!(base.len(), 2);
         for installed in [base.as_slice(), &[]] {
             let stale = grade_with(&app, installed);
             assert!(

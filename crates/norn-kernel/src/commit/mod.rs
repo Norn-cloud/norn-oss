@@ -598,11 +598,16 @@ fn check_object_invariants<E, C, T, X>(
                 if inv.classification != ConstraintClass::Integrity {
                     continue;
                 }
-                match crate::action_commit::v2_row_laws::evaluate_invariant_row(
+                let result = crate::action_commit::v2_row_laws::evaluate_invariant_row(
                     &inv.rule, &effective,
+                );
+                if crate::action_commit::v2_lcwa_core::admits_integrity(
+                    result.as_ref().ok().copied(),
                 ) {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    continue;
+                }
+                match result {
+                    Ok(_) => {
                         return Err(CommitError::InvariantViolation {
                             key: Box::new(write.key.clone()),
                             owner: InvariantOwner::Object(def.name.clone()),
