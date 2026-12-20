@@ -382,6 +382,7 @@ impl Program {
         if rule.slice != slice {
             return Err(format!("{} needs the action's exact slice", rule.rule_id));
         }
+        let stored = rule.output.clone();
         let expected = proposal_output(&mut rule, expected);
         let mut site = Self::admit(rule, inputs)?;
         for path in std::mem::take(&mut site.reads) {
@@ -413,7 +414,9 @@ impl Program {
                 site.peers.insert(path, name);
             }
         }
-        site.in_row(row, &expected)
+        let mut checked = site.in_row(row, &expected)?;
+        checked.output = stored;
+        Ok(checked)
     }
 
     pub(super) fn peer_input(&self, path: &ReadPath) -> Option<&str> {

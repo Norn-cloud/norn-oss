@@ -8,9 +8,9 @@ use sha2::{Digest, Sha256};
 
 use super::super::{
     Assessment, CHECKED, Subject,
-    program::{Analysis, FUEL_ERROR, Program, Result, Shape},
+    program::{Analysis, FUEL_ERROR, Result},
 };
-use super::{Action, condition::condition, projection, reach};
+use super::{condition::condition, projection, reach};
 use crate::obligations::{
     GENERATOR_PROFILE, exact_commitment,
     solver::{CoreProofOutcome, GoalContext, prove_core_program_metered},
@@ -29,6 +29,7 @@ pub(super) fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
         GENERATOR_PROFILE,
         subject.artifact,
         subject.payload,
+        &subject.laws,
         &subject.ancestors,
         subject
             .inherited
@@ -83,15 +84,20 @@ pub(super) fn certify(
 
 pub(super) fn analyze(
     subject: &Subject<'_>,
-    shape: &Shape,
-    laws: &BTreeMap<String, Program>,
-    actions: &BTreeMap<String, Action>,
+    prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
+    peer: Option<&super::dependency::Dependency<'_>>,
     fuel: &mut TurnFuel,
-) -> Analysis<Assessment> {
+) -> Analysis<(Assessment, Vec<super::Row>)> {
+    let super::Prepared {
+        shape,
+        laws,
+        actions,
+    } = prepared;
     let row = projection::model(shape, laws, actions)?;
     let mut weakened = BTreeMap::new();
-    let writer_set_digest = binding(subject)?;
+    let direct = binding(subject)?;
+    let writer_set_digest = peer.map_or(direct, |p| p.bind(direct));
     let mut evidence = BTreeMap::new();
     for (name, action) in actions {
         let projection = projection::Projection::new(&row, action, laws.values())
@@ -121,17 +127,33 @@ pub(super) fn analyze(
         }
         evidence.insert(name, proofs);
     }
-    let witnessed = reach::establish(laws, actions, effective, fuel)?;
-    Ok(Assessment {
-        status: CHECKED,
-        evidence: json!({
-            "method":"affine-induction",
-            "checkedFields":row.keys().collect::<Vec<_>>(),
-            "omittedRefusals":weakened,
-            "writerCertificates":evidence,
-            "witnessedWriters":witnessed
-        }),
-    })
+    let samples = reach::establish(
+        laws,
+        actions,
+        effective,
+        peer.map(super::dependency::Dependency::rows),
+        fuel,
+    )?;
+    let mut report = json!({
+        "method":"affine-induction",
+        "checkedFields":row.keys().collect::<Vec<_>>(),
+        "omittedRefusals":weakened,
+        "writerCertificates":evidence,
+        "witnessedWriters":actions.len()
+    });
+    if let Some(peer) = peer {
+        report
+            .as_object_mut()
+            .ok_or("missing evidence record")?
+            .insert("pinnedRecord".to_owned(), peer.evidence()?);
+    }
+    Ok((
+        Assessment {
+            status: CHECKED,
+            evidence: report,
+        },
+        samples,
+    ))
 }
 
 #[test]

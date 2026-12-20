@@ -14,9 +14,11 @@ use super::{Assessment, Subject, repair};
 mod ancestry_tests;
 mod annotations;
 mod condition;
+mod dependency;
 mod induction;
 mod lifecycle;
 mod lineage;
+mod linked;
 mod named;
 pub(super) mod preservation;
 mod projection;
@@ -236,6 +238,7 @@ fn properties(subject: &Subject<'_>, effective: Option<&EffectiveObjectType>) ->
             "extends",
             "invariants",
             "identity",
+            "links",
             "lifecycles",
         ],
     )?;
@@ -469,57 +472,95 @@ fn check_writers(subject: &Subject<'_>) -> Result<()> {
     Ok(())
 }
 
+struct Prepared {
+    shape: Shape,
+    laws: BTreeMap<String, Program>,
+    actions: BTreeMap<String, Action>,
+}
+
+impl Prepared {
+    fn load(
+        subject: &Subject<'_>,
+        effective: Option<&EffectiveObjectType>,
+        peer: Option<&dependency::Dependency<'_>>,
+    ) -> Analysis<Self> {
+        check_writers(subject)?;
+        let shape = properties(subject, effective)?;
+        let lifecycle = lifecycle::Lifecycle::load(
+            at(at(subject.payload, EXT), "/object"),
+            at(subject.payload, "/objectType"),
+            &shape,
+        )?
+        .map(Rc::new);
+        let mut laws = BTreeMap::new();
+        for (law, raw) in subject.effective_laws() {
+            let alias = trigger(raw);
+            if alias.is_empty() || raw.get("onUnknown").is_some() {
+                return Err("expected one closed trigger row".into());
+            }
+            let program = Program::for_row(
+                raw,
+                &alias,
+                subject.name,
+                &Shape::new(),
+                &shape,
+                &CoreType::Bool,
+            )?;
+            laws.insert(law.clone(), program);
+        }
+        let mut actions = BTreeMap::new();
+        for (id, writer) in &subject.writers {
+            let action = Action::load(
+                subject.name,
+                &shape,
+                writer.extension,
+                lifecycle.clone(),
+                peer,
+            )
+            .map_err(|why| format!("{id}: {why}"))?;
+            if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys())
+            {
+                return Err(format!(
+                    "{id}: constructor needs a write for every field of {}",
+                    subject.name
+                )
+                .into());
+            }
+            actions.insert((*id).to_owned(), action);
+        }
+        Ok(Self {
+            shape,
+            laws,
+            actions,
+        })
+    }
+}
+
 pub(super) fn analyze(
     subject: &Subject<'_>,
-    effective: Option<&EffectiveObjectType>,
+    graph: &super::Graph<'_>,
+    types: &super::ResolvedTypes<'_, '_>,
     fuel: &mut TurnFuel,
 ) -> Analysis<Assessment> {
     if fuel.remaining() == 0 {
         return Err("the project exhausted its finite analysis budget".into());
     }
-    check_writers(subject)?;
-    let shape = properties(subject, effective)?;
-    let lifecycle = lifecycle::Lifecycle::load(
-        at(at(subject.payload, EXT), "/object"),
-        at(subject.payload, "/objectType"),
-        &shape,
-    )?
-    .map(Rc::new);
-    let mut laws = BTreeMap::new();
-    for (law, raw) in subject.effective_laws() {
-        let alias = trigger(raw);
-        if alias.is_empty() || raw.get("onUnknown").is_some() {
-            return Err("expected one closed trigger row".into());
-        }
-        let program = Program::for_row(
-            raw,
-            &alias,
-            subject.name,
-            &Shape::new(),
-            &shape,
-            &CoreType::Bool,
-        )?;
-        laws.insert(law.clone(), program);
-    }
-    let mut actions = BTreeMap::new();
-    for (id, writer) in &subject.writers {
-        let action = Action::load(subject.name, &shape, writer.extension, lifecycle.clone())
-            .map_err(|why| format!("{id}: {why}"))?;
-        if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys()) {
-            return Err(format!(
-                "{id}: constructor needs a write for every field of {}",
-                subject.name
-            )
-            .into());
-        }
-        actions.insert((*id).to_owned(), action);
-    }
+    let effective = types.get(subject.name).copied();
+    let peer = dependency::Dependency::resolve(subject, graph, types, fuel)?;
+    let prepared = Prepared::load(subject, effective, peer.as_ref())?;
     if effective.is_some()
-        || !enumerable(&shape)
-        || actions.values().any(|a| !enumerable(&a.inputs))
+        || peer.is_some()
+        || !enumerable(&prepared.shape)
+        || prepared.actions.values().any(|a| !enumerable(&a.inputs))
     {
-        return induction::analyze(subject, &shape, &laws, &actions, effective, fuel);
+        return induction::analyze(subject, &prepared, effective, peer.as_ref(), fuel)
+            .map(|(assessment, _)| assessment);
     }
+    let Prepared {
+        shape,
+        laws,
+        actions,
+    } = prepared;
     let states = rows(&shape)?;
     let mut permitted: BTreeSet<_> = (0..states.len()).collect();
     let empty = Row::new();
@@ -583,6 +624,7 @@ impl Action {
         shape: &Shape,
         extension: &Value,
         lifecycle: Option<Rc<lifecycle::Lifecycle>>,
+        peer: Option<&dependency::Dependency<'_>>,
     ) -> Result<Self> {
         limited(extension, &["action", "refusals"])?;
         let action = at(extension, "/action");
@@ -593,6 +635,7 @@ impl Action {
                 "inputSchema",
                 "slice",
                 "writes",
+                "linkWrites",
                 "preconditions",
                 "refusals",
                 "access",
@@ -603,32 +646,14 @@ impl Action {
         let bindings: Vec<ResourceBinding> =
             serde_json::from_value(at(action, "/contract/bindings").clone())
                 .map_err(|why| why.to_string())?;
-        let [binding] = bindings.as_slice() else {
-            return Err("multiple or absent row bindings".to_owned());
-        };
-        if binding.object_type.0 != name
-            || binding.mode == BindingMode::Consume
-            || array(at(action, "/slice")).iter().any(|item| {
-                at(item, "/key").as_str() != Some("triggerObject")
-                    || at(item, "/name").as_str() != Some(binding.name.as_str())
-                    || at(item, "/objectType").as_str() != Some(name)
-            })
-        {
-            return Err("need a single direct constructor or update".to_owned());
-        }
+        let site = dependency::Site::select(name, action, &bindings, peer)?;
+        let binding = site.primary;
         let inputs = input_shape(action)?;
         let refusals = array(at(action, "/preconditions"))
             .iter()
             .map(|guard| {
                 limited(guard, &["refusal", "rule"])?;
-                Program::for_row(
-                    at(guard, "/rule"),
-                    &binding.name,
-                    name,
-                    &inputs,
-                    shape,
-                    &CoreType::Bool,
-                )
+                site.program(at(guard, "/rule"), &inputs, shape, &CoreType::Bool)
             })
             .collect::<Result<_>>()?;
         let mut writes = BTreeMap::new();
@@ -646,14 +671,7 @@ impl Action {
             let target = shape
                 .get(field)
                 .ok_or_else(|| format!("unknown assignment target {field}"))?;
-            let program = Program::for_write(
-                at(write, "/rule"),
-                &binding.name,
-                name,
-                &inputs,
-                shape,
-                target,
-            )?;
+            let program = site.program(at(write, "/rule"), &inputs, shape, target)?;
             writes.insert(field.to_owned(), program);
         }
         Ok(Self {

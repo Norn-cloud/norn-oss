@@ -47,6 +47,15 @@ pub(super) fn check_metadata(subject: &Subject<'_>, fields: &Shape) -> Result<()
         }
         if !local {
             state.inherit(name, stored, typed, fields)?;
+        } else if let Some(link) = super::linked::inspect(subject)? {
+            if !state.links.is_empty() || fields.contains_key(link.name) {
+                return Err("required row links must be distinct and local".to_owned());
+            }
+            let declared = typed
+                .and_then(|object| object.get("links"))
+                .and_then(|links| links.get(link.name))
+                .ok_or("missing required link")?;
+            state.links.insert(link.name.to_owned(), declared.clone());
         }
         for iface in items(stored, "implements")? {
             if !state.interfaces.insert(text(Some(iface))?) {

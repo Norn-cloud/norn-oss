@@ -30,6 +30,7 @@ impl<'a> Search<'a> {
         writers: &[Writer<'a>],
         before: &Row,
         cap: usize,
+        peer: Option<&Row>,
         fuel: &mut TurnFuel,
     ) -> Analysis<bool> {
         let empty = Row::new();
@@ -46,8 +47,22 @@ impl<'a> Search<'a> {
                     return Ok(false);
                 }
                 self.trials = self.trials.saturating_add(1);
+                let mut inputs = std::borrow::Cow::Borrowed(input);
+                for (alias, key) in action
+                    .refusals
+                    .iter()
+                    .chain(action.writes.values())
+                    .flat_map(Program::peer_reads)
+                {
+                    let value = peer
+                        .and_then(|row| row.get(key))
+                        .ok_or("missing required peer field")?;
+                    inputs
+                        .to_mut()
+                        .insert(super::super::program::peer_key(alias, key), value.clone());
+                }
                 let Some(after) = action
-                    .result(before, input, fuel)
+                    .result(before, &inputs, fuel)
                     .map_err(|why| why.writer(id))?
                 else {
                     continue;
@@ -230,8 +245,9 @@ pub(super) fn establish(
     laws: &BTreeMap<String, Program>,
     actions: &BTreeMap<String, Action>,
     effective: Option<&super::EffectiveObjectType>,
+    peers: Option<&[Row]>,
     fuel: &mut TurnFuel,
-) -> Analysis<usize> {
+) -> Analysis<Vec<Row>> {
     if fuel.remaining() == 0 {
         return Err(FUEL_ERROR.into());
     }
@@ -261,17 +277,28 @@ pub(super) fn establish(
         witnessed: BTreeSet::new(),
     };
     let cap = if pins.is_empty() { MAX_ROWS } else { SEED_ROWS };
-    if search.run(&producers, &Row::new(), cap, fuel)? {
-        return Ok(search.witnessed.len());
-    }
-    let mut cursor = 0_usize;
-    while !pins.is_empty() && search.trials < MAX_TRIALS {
-        let Some(before) = search.reached.get(cursor).cloned() else {
+    let direct = peers.is_none().then_some(None);
+    for peer in direct
+        .into_iter()
+        .chain(peers.into_iter().flatten().map(Some))
+    {
+        if search.trials >= MAX_TRIALS {
             break;
-        };
-        cursor = cursor.saturating_add(1);
-        if search.run(&pins, &before, MAX_ROWS, fuel)? {
-            return Ok(search.witnessed.len());
+        }
+        search.reached.clear();
+        search.witnessed.clear();
+        if search.run(&producers, &Row::new(), cap, peer, fuel)? {
+            return Ok(search.reached);
+        }
+        let mut cursor = 0_usize;
+        while !pins.is_empty() && search.trials < MAX_TRIALS {
+            let Some(before) = search.reached.get(cursor).cloned() else {
+                break;
+            };
+            cursor = cursor.saturating_add(1);
+            if search.run(&pins, &before, MAX_ROWS, peer, fuel)? {
+                return Ok(search.reached);
+            }
         }
     }
     let missing: Vec<&str> = actions

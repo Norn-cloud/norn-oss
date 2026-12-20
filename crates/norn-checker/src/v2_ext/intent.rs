@@ -158,9 +158,8 @@ impl<'a> Graph<'a> {
                 {
                     continue;
                 }
-                let assessment =
-                    finite::analyze(subject, named.get(subject.name).copied(), &mut fuel)
-                        .unwrap_or_else(program::Incomplete::assessment);
+                let assessment = finite::analyze(subject, self, named, &mut fuel)
+                    .unwrap_or_else(program::Incomplete::assessment);
                 results.insert(subject.name, assessment);
             }
         }
