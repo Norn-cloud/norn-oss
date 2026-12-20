@@ -29,7 +29,7 @@ use self::fs_io::{
 };
 pub(crate) use self::fs_io::{
     InvocationBudget, PinnedSourceTarget, TrustedDir, find_norn_app_root_from_dir,
-    lexical_absolute, open_source_target_pinned, write_file_atomic,
+    has_typescript_extension, lexical_absolute, open_source_target_pinned, write_file_atomic,
 };
 #[cfg(unix)]
 pub(crate) use self::fs_io::{

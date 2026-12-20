@@ -337,9 +337,13 @@ pub(crate) fn is_tooling_file(file_name: &str) -> bool {
     )
 }
 
+pub(crate) fn has_typescript_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx"))
+}
+
 pub(crate) fn classify_source_file(path: &Path) -> Option<SourceLang> {
-    let ext = path.extension()?;
-    if ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("tsx") {
+    if has_typescript_extension(path) {
         let name = path.file_name().and_then(std::ffi::OsStr::to_str)?;
         if !is_declaration_file(name) {
             return Some(SourceLang::TypeScript);

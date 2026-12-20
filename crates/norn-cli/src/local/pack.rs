@@ -702,8 +702,7 @@ fn is_authoring_target(path: &Path) -> Result<bool, PackLoadError> {
         )));
     }
     if meta.is_file() {
-        let ext = path.extension().and_then(std::ffi::OsStr::to_str);
-        return Ok(matches!(ext, Some("ts" | "tsx" | "py")));
+        return Ok(is_authoring_file(path));
     }
     if !meta.is_dir() {
         return Err(PackLoadError::Io(format!(
@@ -715,30 +714,25 @@ fn is_authoring_target(path: &Path) -> Result<bool, PackLoadError> {
         .map_err(|err| PackLoadError::Io(format!("{}: {err}", path.display())))?;
     for entry in entries {
         let entry = entry.map_err(|err| PackLoadError::Io(format!("{}: {err}", path.display())))?;
-        let name = entry.file_name();
-        if name == "norn.json" {
-            return Ok(true);
-        }
-        let ext = Path::new(&name)
-            .extension()
-            .and_then(std::ffi::OsStr::to_str);
-        if matches!(ext, Some("ts" | "tsx" | "py")) {
+        if is_authoring_name(&entry.file_name()) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
+fn is_authoring_file(path: &Path) -> bool {
+    crate::authoring::has_typescript_extension(path) || path.extension() == Some(OsStr::new("py"))
+}
+
 fn is_authoring_name(name: &OsStr) -> bool {
-    let ext = Path::new(name).extension().and_then(OsStr::to_str);
-    name == "norn.json" || matches!(ext, Some("ts" | "tsx" | "py"))
+    name == "norn.json" || is_authoring_file(Path::new(name))
 }
 
 fn is_authoring_target_confined(path: &Path) -> Result<bool, PackLoadError> {
     let mut visits = MAX_VISITED_ENTRIES;
     match list_confined(path, is_authoring_name, &mut visits, 1).map_err(PackLoadError::Io)? {
-        None => Ok(is_authoring_name(path.file_name().unwrap_or_default())
-            && path.file_name() != Some(OsStr::new("norn.json"))),
+        None => Ok(is_authoring_file(path)),
         Some(names) => Ok(!names.is_empty()),
     }
 }

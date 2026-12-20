@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,13 +23,46 @@ use crate::local::{
 struct BaseKey<'a> {
     org: &'a str,
     env: &'a str,
-    base: Arc<[PathBuf]>,
+    base: Arc<[OsString]>,
     boundary: Option<&'a Path>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ExactPack<'a> {
+    spelling: &'a OsStr,
+    input: &'a PackInput,
+}
+
+impl<'a> From<&'a PackInput> for ExactPack<'a> {
+    fn from(input: &'a PackInput) -> Self {
+        let path = match input {
+            PackInput::Source(path) | PackInput::Artifacts(path) => path,
+        };
+        Self {
+            spelling: path.as_os_str(),
+            input,
+        }
+    }
+}
+
+fn base_key(paths: Vec<PathBuf>) -> Arc<[OsString]> {
+    let mut foundation = false;
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            if !crate::authoring::base_packs::is_foundation_alias(&path) {
+                return Some(path.into_os_string());
+            }
+            let first = !foundation;
+            foundation = true;
+            first.then(|| OsString::from("foundation"))
+        })
+        .collect()
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct AppKey<'a> {
-    app: Option<&'a PackInput>,
+    app: Option<ExactPack<'a>>,
     seeds: Vec<SeedTargetKey>,
 }
 
@@ -208,11 +242,16 @@ pub(in crate::local) fn run(
     let mut groups = BTreeMap::<BaseKey<'_>, BTreeMap<AppKey<'_>, Vec<Case<'_>>>>::new();
     let mut resolved = BTreeMap::new();
     for (scenario, result) in scenarios.iter().zip(&mut outcomes) {
-        let paths = scenario.base_packs.as_slice();
-        let pack = scenario.pack.as_ref();
+        let paths: Vec<_> = scenario
+            .base_packs
+            .iter()
+            .map(|path| path.as_os_str())
+            .collect();
+        let pack = scenario.pack.as_ref().map(ExactPack::from);
         let boundary = scenario.boundary_root.as_deref();
         let effective = resolved.entry((paths, pack, boundary)).or_insert_with(|| {
-            effective_base_paths(paths, pack, boundary).map(Arc::<[PathBuf]>::from)
+            effective_base_paths(&scenario.base_packs, scenario.pack.as_ref(), boundary)
+                .map(base_key)
         });
         let base_paths = match effective {
             Ok(paths) => Arc::clone(paths),
@@ -240,12 +279,18 @@ pub(in crate::local) fn run(
             .push(Case { scenario, result });
     }
     for (key, apps) in groups {
-        let loaded = load_boot_base_layers(key.org, key.env, &key.base, key.boundary);
+        let paths: Vec<_> = key.base.iter().map(PathBuf::from).collect();
+        let loaded = load_boot_base_layers(key.org, key.env, &paths, key.boundary);
         let mut base = None;
         for (app, mut cases) in apps {
             let result = loaded.as_ref().map_err(Clone::clone).and_then(|layers| {
-                let mut packs =
-                    load_boot_app_layer(layers, key.org, key.env, app.app, key.boundary)?;
+                let mut packs = load_boot_app_layer(
+                    layers,
+                    key.org,
+                    key.env,
+                    app.app.map(|pack| pack.input),
+                    key.boundary,
+                )?;
                 append_scenario_seeds(key.org, key.env, &mut packs, &app.seeds)?;
                 run_group(&mut cases, &key, &mut base, &packs, progress)
             });

@@ -132,15 +132,70 @@ fn warm_runs_recheck_source_permissions_and_project_rules() -> TestResult {
         ws.write("src/ticket.TS", &V2_TICKET_TS.replace("member", "other"))?;
         let denied = check();
         assert_eq!(denied.exit_code, 1, "{denied:?}");
-        assert!(denied.stdout.contains("action.permission_denied"));
+        let result: serde_json::Value = serde_json::from_str(&denied.stdout)?;
+        assert!(
+            result
+                .pointer("/scenarios/0/steps/1/error")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|error| error.contains("action.permission_denied"))
+        );
         ws.write("src/ticket.TS", V2_TICKET_TS)?;
-        assert_eq!(run(&files, 1)?.0, first);
+        let (restored, counts) = run(&files, 1)?;
+        assert_eq!(restored, first);
+        assert!(counts.contains("cached 1  steps 0/6"), "{counts}");
         ws.write(".github/workflows/ci.yml", "name: local")?;
         let rejected = check();
         assert_eq!(rejected.exit_code, 1, "{rejected:?}");
-        assert!(rejected.stdout.contains("NORN-PROJECT-CI"), "{rejected:?}");
+        let result: serde_json::Value = serde_json::from_str(&rejected.stdout)?;
+        assert!(
+            result
+                .pointer("/scenarios/0/startupError")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|error| error.contains("NORN-PROJECT-CI")),
+            "{rejected:?}"
+        );
         Ok(())
     })
+}
+
+#[test]
+fn json_bases_cannot_hide_mixed_case_typescript() -> TestResult {
+    let ws = TempWorkspace::new("mixed-case-base")?;
+    let app = PackInput::Source(ws.write("model.ts", V2_TICKET_TS)?);
+    let loaded = load_boot_packs("org_demo", "dev", &[], Some(&app), None)
+        .map_err(|why| format!("{:?}", why.into_output()))?;
+    let member = json!({"userId":"reader","roles":["member"]});
+    let guest = json!({"userId":"visitor","roles":["guest"]});
+    for (number, extension) in ["ts", "TS", "TsX"].iter().enumerate() {
+        let dir = format!("base-{number}");
+        for (index, artifact) in loaded.app_artifacts.iter().enumerate() {
+            ws.write(&format!("{dir}/{index}.json"), artifact.get())?;
+        }
+        let case = json!({"name":"mixed", "org":"org_demo","env":"dev","basePacks":[dir],
+            "steps":ticket_steps(29,&member,&guest,"hello")});
+        let files = vec![ws.write(&format!("{dir}.json"), &case.to_string())?];
+        run(&files, 1)?;
+        ws.write(
+            &format!("{dir}/bad.{extension}"),
+            r#"import { Norn } from "@norn/authoring/v2"
+export const invalid = Norn.object(null, { name: "NotLinked" })
+"#,
+        )?;
+        let batch = crate::local::execute_test(&args_for(files.clone()));
+        let independent = confined(ws.path(), files);
+        for refusal in [batch, independent] {
+            assert_eq!(refusal.exit_code, 1, "{refusal:?}");
+            let result: serde_json::Value = serde_json::from_str(&refusal.stdout)?;
+            assert!(
+                result
+                    .pointer("/scenarios/0/startupError")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|error| error.contains("NORN-V2-DOMAIN")),
+                "{refusal:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -197,15 +252,64 @@ fn sibling_manifests_resolve_their_own_base_and_reject_repeat_definitions() -> T
 }
 
 #[test]
-fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> TestResult {
-    let ws = TempWorkspace::new("batch-upgrade")?;
+fn builtin_aliases_share_the_same_admission() -> TestResult {
+    let ws = TempWorkspace::new("batch-builtins")?;
+    let mut files = Vec::new();
+    for bases in [
+        json!(["std"]),
+        json!(["foundation"]),
+        json!(["std", "foundation"]),
+    ] {
+        let case = json!({"name":"alias","org":"org_demo","env":"dev","basePacks":bases,
+            "steps":[{"op":"advance_clock","ms":1}]});
+        files.push(ws.write(&format!("case-{}.json", files.len()), &case.to_string())?);
+    }
+    let (_, counts) = run(&files, 1)?;
+    assert!(
+        counts.ends_with("base admissions 1  app admissions 0"),
+        "{counts}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_cannot_satisfy_another_cases_directory_input() -> TestResult {
+    let ws = TempWorkspace::new("batch-file-paths")?;
+    ws.write("app.ts", V2_TICKET_TS)?;
     ws.write(
-        "before.ts",
-        include_str!("../../../tests/fixtures/v2/batch/upgrade_v1.ts"),
+        "base.ts",
+        &V2_TICKET_TS
+            .replace("ops", "stock")
+            .replace("subject", "description"),
     )?;
-    let updated = include_str!("../../../tests/fixtures/v2/batch/upgrade_v2.ts");
-    ws.write("after.ts", updated)?;
-    ws.write("restricted.ts", &updated.replace("clerk", "editor"))?;
+    let write = |name: &str, app: &str, base: &str| {
+        let case = json!({"name":"paths","org":"org_demo","env":"dev","basePacks":[base],
+            "pack":{"source":app},"steps":[{"op":"advance_clock","ms":1}]});
+        ws.write(name, &case.to_string())
+    };
+    let valid = write("valid.json", "app.ts", "base.ts")?;
+    run(std::slice::from_ref(&valid), 1)?;
+    for invalid in [
+        write("bad-app.json", "app.ts/", "base.ts")?,
+        write("bad-base.json", "app.ts", "base.ts/")?,
+    ] {
+        let alone = crate::local::execute_test(&args_for(vec![invalid.clone()]));
+        assert_eq!(alone.exit_code, 2, "{alone:?}");
+        assert!(!alone.stderr.is_empty());
+        for pair in [
+            vec![valid.clone(), invalid.clone()],
+            vec![invalid, valid.clone()],
+        ] {
+            let grouped = crate::local::execute_test(&args_for(pair));
+            assert_eq!(grouped.exit_code, alone.exit_code, "{grouped:?}");
+            assert_eq!(grouped.stderr, alone.stderr);
+        }
+    }
+    Ok(())
+}
+
+fn upgrade_steps() -> [Vec<serde_json::Value>; 6] {
     let clerk = json!({"userId":"c1","roles":["clerk"]});
     let editor = json!({"userId":"e1","roles":["editor"]});
     let apply = |source: &str| {
@@ -214,10 +318,23 @@ fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> Test
             "source":source, "expectedVersion":2, "expect":{"definitionsVersion":3}
         })
     };
-    let open = || {
+    let open = |actor: &serde_json::Value| {
         json!({
-            "op":"action", "actionId":"batch.open", "idempotencyKey":"create", "actor":clerk,
+            "op":"action", "actionId":"batch.open", "idempotencyKey":"create", "actor":actor,
             "input":{"ids":{"note":"n1"},"input":{"title":"first"}}, "expect":{"replayed":false}
+        })
+    };
+    let denied_open = |actor: &serde_json::Value| {
+        json!({
+            "op":"action", "actionId":"batch.open", "idempotencyKey":"rejected", "actor":actor,
+            "input":{"ids":{"note":"private"},"input":{"title":"first"}},
+            "expect":{"refusalCode":"action.permission_denied"}
+        })
+    };
+    let denied_read = |actor: &serde_json::Value| {
+        json!({
+            "op":"get_object", "type":"batch.Note", "id":"n1", "actor":actor,
+            "expect":{"refusalCode":"authz.denied"}
         })
     };
     let update = |actor: &serde_json::Value, key: &str, expect: &serde_json::Value| {
@@ -234,23 +351,34 @@ fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> Test
     };
     let untouched = || {
         vec![
-            open(),
+            open(&clerk),
+            denied_open(&editor),
+            denied_read(&editor),
             update(&clerk, "update", &json!({"refusalCode":"action.unknown"})),
             read(&clerk, "first"),
         ]
     };
-    let mut files = Vec::new();
-    for steps in [
+    [
+        vec![
+            apply("restricted.ts"),
+            denied_open(&clerk),
+            open(&editor),
+            denied_read(&clerk),
+            update(&editor, "update", &json!({"ok":true})),
+            read(&editor, "next"),
+        ],
+        untouched(),
         vec![
             apply("after.ts"),
-            open(),
+            open(&clerk),
             update(&clerk, "update", &json!({"ok":true})),
             read(&clerk, "next"),
         ],
         untouched(),
         vec![
-            open(),
+            open(&clerk),
             apply("restricted.ts"),
+            denied_read(&clerk),
             update(
                 &clerk,
                 "denied",
@@ -260,7 +388,21 @@ fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> Test
             read(&editor, "next"),
         ],
         untouched(),
-    ] {
+    ]
+}
+
+#[test]
+fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> TestResult {
+    let ws = TempWorkspace::new("batch-upgrade")?;
+    ws.write(
+        "before.ts",
+        include_str!("../../../tests/fixtures/v2/batch/upgrade_v1.ts"),
+    )?;
+    let updated = include_str!("../../../tests/fixtures/v2/batch/upgrade_v2.ts");
+    ws.write("after.ts", updated)?;
+    ws.write("restricted.ts", &updated.replace("clerk", "editor"))?;
+    let mut files = Vec::new();
+    for steps in upgrade_steps() {
         let doc = json!({"name":"upgrade","org":"org_demo","env":"dev","pack":{"source":"before.ts"},"steps":steps});
         files.push(ws.write(&format!("run-{}.json", files.len()), &doc.to_string())?);
     }
@@ -334,6 +476,7 @@ fn fresh_stores_retain_private_receipts_and_their_own_installation_times() -> Te
     )
     .err()
     .ok_or("duplicate accepted")?;
+    assert_eq!(direct.code, "request.invalid");
     for now in [100, 200] {
         assert_eq!(rejected.open(now).err().as_ref(), Some(&direct));
     }
