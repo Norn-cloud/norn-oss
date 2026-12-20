@@ -209,7 +209,7 @@ impl<'a> SetPasses<'a> {
             self.kinds.contains(&ArtifactKind::Connector),
             CheckPhase::ToolEffects,
             || {
-                let mut findings = crate::tool_effect::check_artifact_set(artifacts, base);
+                let mut findings = crate::tool_effect::check_artifact_set(artifacts);
                 findings.extend(crate::webhook_binding::check_set(artifacts, base));
                 findings
             },
