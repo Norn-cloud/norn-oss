@@ -2,7 +2,7 @@ import { Agg, E, Norn, T } from "@norn/authoring/v2"
 
 export const purchasing = Norn.domain({
   namespace: "purchasing",
-  version: "1.0.0",
+  version: "2.0.0",
   scope: ["org", "environment"],
   access: "purchasing.review",
 })
@@ -11,8 +11,10 @@ export const review = Norn.access(purchasing, { id: "review", roles: ["buyer"] }
 
 export const Order = Norn.object(purchasing, {
   name: "Order",
-  implements: ["rea.Commitment"],
+  implements: ["source.Synced"],
+  unique: [["id"]],
   properties: {
+    id: T.text({ maxBytes: 64 }),
     customer: T.text({ maxBytes: 120 }),
     placed: T.date(),
     currency: T.enum(["USD"]),
@@ -28,10 +30,10 @@ export const Order = Norn.object(purchasing, {
 export const recordOrder = Norn.action(purchasing, {
   id: "record_order",
   produces: { order: Order },
-  input: { customer: Order.properties.customer, placed: Order.properties.placed,
+  input: { id: Order.properties.id, customer: Order.properties.customer, placed: Order.properties.placed,
     reported: Order.properties.reported, reference: Order.properties.reference,
     amount: Order.properties.amount, received: Order.properties.received },
-  decide: ctx => ({ write: { order: { customer: ctx.input.customer, placed: ctx.input.placed,
+  decide: ctx => ({ write: { order: { id: ctx.input.id, customer: ctx.input.customer, placed: ctx.input.placed,
     currency: "USD", reported: ctx.input.reported, reference: ctx.input.reference,
     amount: ctx.input.amount, received: ctx.input.received, flagged: false } } }),
 })

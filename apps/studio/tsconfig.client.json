@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.authoring.json",
+  "compilerOptions": {
+    "rootDir": "./node_modules/@norn/authoring/src",
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
+    "emitDeclarationOnly": true
+  },
+  "include": [],
+  "files": ["node_modules/@norn/authoring/src/client/index.ts"]
+}

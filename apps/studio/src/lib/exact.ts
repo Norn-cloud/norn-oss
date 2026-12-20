@@ -24,6 +24,7 @@ export function numberTexts(source: string): ReadonlyMap<string, string> {
     if (first === '"') return stringEnd(source, at)
     if (first === "{" || first === "[") {
       const close = first === "{" ? "}" : "]"
+      const keys = new Set<string>()
       let index = space(source, at + 1)
       for (let position = 0; source[index] !== close; position += 1) {
         let token = String(position)
@@ -31,6 +32,8 @@ export function numberTexts(source: string): ReadonlyMap<string, string> {
           if (source[index] !== '"') malformed()
           const keyEnd = stringEnd(source, index)
           token = member(JSON.parse(source.slice(index, keyEnd)) as string)
+          if (keys.has(token)) malformed()
+          keys.add(token)
           index = space(source, keyEnd)
           if (source[index] !== ":") malformed()
           index += 1

@@ -19,9 +19,12 @@
       ],
       "status": "partial",
       "evidenceTier": "unverified",
-      "surfaces": [],
+      "surfaces": [
+        "studio:/operations/Views"
+      ],
       "sourcePaths": [
         "apps/studio/exact/dashboard.ts",
+        "apps/studio/exact/installed-views.ts",
         "apps/studio/exact/screens.ts",
         "crates/norn-authoring/src/compiler/v2/dx_view.rs",
         "crates/norn-api/src/runtime.rs",
@@ -31,8 +34,8 @@
         "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
       "probe": {
-        "drive": "Compare the saved dashboard reader with the admitted definition catalog and views. Open a view using a real member session, add a record and reload.",
-        "observableEndState": "The installed view shows the new aggregate and role loss clears the result. A saved dashboard must load its own persisted definition.",
+        "drive": "Run `cd apps/studio && bun test ./test/installed-views.test.ts ./test/binding-admission.test.ts` for the reader contract. In a signed-in test workspace, open `/operations/Views`, select an installed view and refresh after changing workspace, role or definitions. Check dashboard editing and durable saves separately against an isolated hosted cell.",
+        "observableEndState": "The menu lists installed views in the current workspace. Selecting one shows its authorized rows, exact values and snapshot. A denied read or changed selection clears the result. Editing and reloading saved dashboards require separate evidence.",
         "gotchas": [
           "The current saved reader calls /v1/definitions:list and /v1/questions:evaluate. Neither operation is served by this native host."
         ]
@@ -79,7 +82,10 @@
         "apps/studio/exact/app.contract",
         "apps/studio/exact/app.forma",
         "apps/studio/exact/navigation.ts",
-        "apps/studio/exact/app.ts"
+        "apps/studio/exact/app.ts",
+        "apps/studio/scripts/binding-admission.ts",
+        "apps/studio/scripts/shell-admission.ts",
+        "packs/studio-ui/exact/shell.norn.ts"
       ],
       "invariants": [],
       "probe": {

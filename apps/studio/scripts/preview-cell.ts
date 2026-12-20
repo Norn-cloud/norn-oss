@@ -44,7 +44,7 @@ export async function provisionOrders(dir: string) {
   const cell = await start(dir, "purchasing")
   try {
     for (const { id, day, ...fields } of sampleOrders) {
-      const input = { ...fields, placed: "2026-12-" + String(day).padStart(2, "0"),
+      const input = { id, ...fields, placed: "2026-12-" + String(day).padStart(2, "0"),
         reported: id === "ORD-1045" ? 20000 : 0, reference: id === "ORD-1045" ? "Email and purchase order 7781" : "" }
       const result = await installedAction(buyer(cell), "purchasing.record_order", { order: id }, input, "sample-" + id)
       if (result.kind !== "committed") throw Error("Could not provision " + id)
@@ -128,7 +128,7 @@ export function previewCell(home: string) {
     const raw = await req.json().catch(() => null)
     const drawer = raw?.ids?.drawer
     const currency = raw?.input?.currency
-    if (typeof drawer !== "string" || !/^[a-zA-Z0-9_-]{1,36}$/.test(drawer) ||
+    if (typeof drawer !== "string" || raw.input?.id !== drawer || !/^[a-zA-Z0-9_-]{1,36}$/.test(drawer) ||
         !["USD", "EGP"].includes(currency) || raw.idempotencyKey !== "open-" + drawer) return deny(400)
     try {
       pending ??= start(dir)
@@ -138,7 +138,7 @@ export function previewCell(home: string) {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(6000),
         headers: { "content-type": "application/json", "x-norn-dev-token": local.token,
           "x-norn-actor": "studio-preview", "x-norn-roles": "cashier" },
-        body: JSON.stringify({ ids: { drawer }, input: { currency }, idempotencyKey: raw.idempotencyKey }),
+        body: JSON.stringify({ ids: { drawer }, input: { id: drawer, currency }, idempotencyKey: raw.idempotencyKey }),
       })
       const value = await result.json()
       const headers = { "cache-control": "no-store" }

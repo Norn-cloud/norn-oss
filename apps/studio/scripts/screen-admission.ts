@@ -1,7 +1,9 @@
+import { domainPath } from "./work-sources.ts"
+import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { cashDesk, chart, columns, heading, note, orders as orderTable, present, review, row, screen } from "../exact/screens.ts"
 import { uiLimits, validateLimits } from "../exact/cardinality.ts"
@@ -15,8 +17,8 @@ type View = { viewId: string; access: string; from: string; select: Select[]; fi
 type Definition = {
   object?: {name: string; scope: string[]; properties: Record<string,{ type:{kind:string}; markings?:unknown }> }
   views?: View[]
-  action?: {access: string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
-  access?: {policyId:string; roles:string[]}
+  action?: {access: string; timezone?:string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
+  access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
 type Artifact = { artifactId:string; payload:{ extensions?:Record<string,Definition> } }
 
@@ -34,7 +36,8 @@ export function uiPack(dir: string) {
 }
 
 function run(args: string[], cwd?:string) {
-  const result = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"], {cwd,timeout: 10000})
+  const binary = nativeCli()
+  const result = Bun.spawnSync([binary, ...args, "--org", "local", "--env", "dev"], {...(cwd ? {cwd} : {}),timeout: 10000})
   if (result.exitCode !== 0) {
     const code = /refused \(\d+\) ([a-z0-9._]+):/i.exec(result.stdout.toString() + result.stderr.toString())?.[1]
     throw Error("Native admission refused" + (code ? " (" + code + ")" : ""))
@@ -67,13 +70,16 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
   return artifacts
 }
 
-function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
-  const domain = name === "purchasing" || name === "cash-desk"
-  const program: Artifact[] = domain ? run(["compile", join(dir,name + ".norn.ts")]) : run(["compile","exact"],uiPack(dir))
+export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
+  const finance = name === "cash-desk" || name === "receivables"
+  const domain = name === "purchasing" || name === "drawer" || finance
+  const file = domain ? domainPath(dir,name) : "exact"
+  const owner = finance ? resolve(dirname(file),"..") : uiPack(dir)
+  const program: Artifact[] = run(["compile",file],owner)
   const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
-  const flags = name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []
-  const checked = compiled(artifacts, file => run(["check", "--artifacts", file, "--format", "compact", ...flags]))
+  const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
+    ...(finance || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary
@@ -82,10 +88,10 @@ function load(dir: string, name: string, selector?: { actionId: string; objectTy
   if (name === "pack") {
     if (checked.anchoringSummary?.total !== 0) throw Error("Unanchored Studio catalog")
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
-    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels"]) {
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 74 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 113 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }
@@ -102,12 +108,13 @@ export function checkBindings(artifacts: Artifact[], drawer: boolean) {
     requireBinding(matches.length === 1 && result, id)
     return result
   }
-  function action(id: string, access: string, role: string, mode: string, name: string, objectType: string, key: string, kind: string) {
+  function action(id: string, access: string, role: string, mode: string, name: string, objectType: string, inputs: Record<string,string>) {
     const def = definition(id + ".action").action
     const policy = definition(access + ".policy").access
     requireBinding(policy?.policyId === access && isDeepStrictEqual(policy.roles,[role]) && def?.access === access && isDeepStrictEqual(def.scope,scope) &&
       def.contract.actionId === id && isDeepStrictEqual(def.contract.bindings, [{mode,name,objectType}]) &&
-      isDeepStrictEqual(Object.keys(def.inputSchema), [key]) && def.inputSchema[key]?.kind === kind, id)
+      isDeepStrictEqual(Object.keys(def.inputSchema).sort(), Object.keys(inputs).sort()) &&
+      Object.entries(inputs).every(([key,kind]) => def.inputSchema[key]?.kind === kind), id)
   }
   const order = definition("purchasing.Order.entity")
   requireBinding(order.object?.name === "purchasing.Order" && isDeepStrictEqual(order.object.scope,scope), "purchasing.Order")
@@ -140,8 +147,8 @@ export function checkBindings(artifacts: Artifact[], drawer: boolean) {
   aggregate("balances","received","sum","received")
   aggregate("balances","orders","count")
   aggregate("outstanding","unpaid","count")
-  action("purchasing.set_flag","purchasing.review","buyer","pin","order","purchasing.Order","flagged","bool")
-  if (drawer) action("treasury.open_drawer","treasury.cash_office","cashier","produce","drawer","treasury.Float","currency","enum")
+  action("purchasing.set_flag","purchasing.review","buyer","pin","order","purchasing.Order",{flagged:"bool"})
+  if (drawer) action("treasury.open_drawer","treasury.cash_office","cashier","produce","drawer","treasury.Float",{id:"text",currency:"enum"})
 }
 
 function fields(plan: Plan) {
@@ -189,7 +196,7 @@ function perform<T>(policy: ReturnType<typeof load>, namespace:string, action:st
   const id = namespace + "." + action
   const result = compiled(policy.artifacts, file => run(["perform",id,"--artifacts",file,
     "--actor","preview-author","--role","designer","--idempotency-key",key,
-    "--input", JSON.stringify({ids:{change:key},input:{...facts,id:key}})]))
+    "--input", JSON.stringify({ids:{change:key},input:{...facts,id:key}})],dirname(file)))
   const { id:revision, code, label, ...projection } = result.output?.change ?? {}
   if (result.outcome !== "committed" || result.actionId !== id || result.objectType !== namespace + "." + object ||
     result.objectId !== key || result.idempotencyKey !== key || revision !== key ||
@@ -214,7 +221,7 @@ export function admission(dir: string) {
   const limits = validateLimits(build.limits)
   const policy = load(dir, "screen-change",{actionId:"studio.admit",objectType:"studio.ScreenChange"})
   const orders = load(dir, "purchasing")
-  const treasury = load(dir, "cash-desk")
+  const treasury = load(dir, "drawer")
   checkBindings([...orders.artifacts,...treasury.artifacts],true)
   const definitions = {policy:policy.receipt, orders:orders.receipt, treasury:treasury.receipt}
   const bindings = hash(definitions)
