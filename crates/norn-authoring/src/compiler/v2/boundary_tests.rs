@@ -1,0 +1,830 @@
+use norn_ir::v2::core::Op;
+use norn_ir::v2::ty::CoreType;
+use serde_json::{Value, json};
+
+use super::{Options, Outcome, Payload, base_objects_from_envelopes, compile_project, envelopes};
+use crate::compiler::types::EnvelopeOptions;
+use crate::{AuthoringProgram, BoundedVfs, Profile, ProfileDiagnostic};
+
+const ORDERS_READ_COMPOSITION: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "orders",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "orders.ops",
+  timezone: "UTC",
+})
+export const Order = Norn.object(app, {
+  name: "Order",
+  implements: ["core.Entity"],
+  properties: { qty: T.int({ lo: 0, hi: 100 }) },
+  links: { shift: T.link("roster.Shift", "one") },
+  invariants: {
+    has_start: (row) => E.orElse(row.shift.start, E.date("2026-01-01")) <= E.date("2026-12-31"),
+  },
+})
+export const RushOrder = Norn.object(app, {
+  name: "RushOrder",
+  extends: Order,
+  properties: { priority: T.int({ lo: 1, hi: 5 }) },
+  invariants: {
+    positive_cap: (row) => row.qty <= row.shift.cap,
+  },
+})
+export const future = Norn.refusal(app, { code: "future" })
+export const remind = Norn.action(app, {
+  id: "remind",
+  pins: { order: Order },
+  decide: (ctx) => ({ write: { order: { qty: ctx.order.qty } } }),
+})
+export const assign = Norn.action(app, {
+  id: "assign",
+  pins: { shift: "roster.Shift" },
+  produces: { order: Order },
+  refusal: [future],
+  timers: [
+    {
+      id: "day_end",
+      at: { kind: "nextLocalDayStart", binding: "shift", property: "day" },
+      action: remind,
+    },
+  ],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.orElse(ctx.shift.start, ctx.today) > ctx.today, future)],
+    write: { order: { qty: ctx.shift.cap, shift: ctx.shift } },
+  }),
+})
+export const summary = Norn.view(app, {
+  id: "summary",
+  from: Order,
+  where: (row) => row.shift.active,
+  select: {
+    qty: (row) => row.qty,
+    cap: (row) => row.shift.cap,
+  },
+})
+export const ops = Norn.access(app, {
+  id: "ops",
+  grants: { worker: [assign, remind] },
+})"#;
+
+const ROSTER_INDEPENDENT: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "roster",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "roster.ops",
+  timezone: "UTC",
+})
+export const Shift = Norn.object(app, {
+  name: "Shift",
+  implements: ["core.Entity"],
+  properties: {
+    start: T.option(T.date()),
+    day: T.date(),
+    cap: T.int({ lo: 0, hi: 100 }),
+    active: T.bool(),
+  },
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["viewer"] })"#;
+
+const VAULT_OWNER: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const vault = Norn.domain({
+  namespace: "vault",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault.ops",
+  timezone: "UTC",
+})
+export const Line = Norn.object(vault, {
+  name: "Line",
+  implements: ["core.Entity"],
+  properties: {
+    row_id: T.text({ maxBytes: 32 }),
+    position: T.int({ lo: 1, hi: 5 }),
+    note: T.text({ maxBytes: 32 }),
+  },
+})
+export const Box = Norn.object(vault, {
+  name: "Box",
+  implements: ["core.Entity"],
+  consumption: "affine",
+  properties: {
+    balance: T.int({ lo: 0, hi: 1000 }),
+    start: T.date(),
+    end: T.date(),
+    digest: T.text({ maxBytes: 128 }),
+  },
+  lifecycle: { states: ["open", "closed"], initial: "open" },
+  ownedRows: { lines: { of: Line, max: 5 } },
+})
+export const drain = Norn.action(vault, {
+  id: "drain",
+  pins: { box: Box },
+  decide: (_ctx) => ({ write: { box: { status: "closed", balance: 0 } } }),
+})
+export const ops = Norn.access(vault, { id: "ops", grants: { admin: [drain] } })"#;
+
+const OTHER_BASE: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "other",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "other.ops",
+  timezone: "UTC",
+})
+export const Note = Norn.object(app, {
+  name: "Note",
+  implements: ["core.Entity"],
+  properties: {
+    x: T.int({ lo: 0, hi: 9 }),
+    created_by: T.text({ maxBytes: 32 }),
+  },
+})
+export const ping = Norn.action(app, {
+  id: "ping",
+  pins: { note: Note },
+  decide: (ctx) => ({ write: { note: { x: ctx.note.x } } }),
+})
+export const ops = Norn.access(app, { id: "ops", roles: ["user"] })"#;
+
+const VAULT_CONNECTED_EXT: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+import { Box, Line, drain, vault } from "../vault/vault.ts"
+export const SubBox = Norn.object(vault, {
+  name: "SubBox",
+  extends: Box,
+  properties: { tag: T.text({ maxBytes: 16 }) },
+})
+export const ExtraOwner = Norn.object(vault, {
+  name: "ExtraOwner",
+  implements: ["core.Entity"],
+  properties: { label: T.text({ maxBytes: 32 }) },
+  ownedRows: { items: { of: Line, max: 5 } },
+})
+export const boxLaw = Norn.law(vault, {
+  id: "box_non_negative",
+  on: Box,
+  invariant: (box) => box.balance >= 0,
+})
+export const boxLedger = Norn.ledger(vault, {
+  id: "box_balance",
+  on: Box,
+  quantity: "balance",
+})
+export const boxNoOverlap = Norn.noOverlap(vault, {
+  id: "box_dates",
+  on: Box,
+  start: "start",
+  end: "end",
+})
+export const boxView = Norn.view(vault, {
+  id: "box_view",
+  from: Box,
+  select: { balance: (box) => box.balance },
+})
+export const scheduleDrain = Norn.action(vault, {
+  id: "schedule_drain",
+  pins: { box: Box },
+  timers: [{ id: "auto", after: "PT1H", action: drain }],
+  decide: (ctx) => ({ write: { box: { balance: ctx.box.balance } } }),
+})"#;
+
+fn compile_files(files: &[(&str, &str)], options: &Options) -> Outcome {
+    let mut vfs = BoundedVfs::default();
+    let mut paths = Vec::new();
+    for (file, text) in files {
+        paths.push(vfs.add_file(file, *text).unwrap());
+    }
+    let roots: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let program = AuthoringProgram::new(vfs, &roots, Profile::load().unwrap()).unwrap();
+    compile_project(&program, &roots, options).unwrap()
+}
+
+fn expect_ok(files: &[(&str, &str)], options: &Options) -> super::Output {
+    match compile_files(files, options) {
+        Outcome::Ok(output) => *output,
+        Outcome::Err { diagnostics } => panic!("expected Ok, got diagnostics: {diagnostics:#?}"),
+    }
+}
+
+fn expect_err(files: &[(&str, &str)], options: &Options) -> Vec<ProfileDiagnostic> {
+    match compile_files(files, options) {
+        Outcome::Err { diagnostics } => diagnostics,
+        Outcome::Ok(_) => panic!("expected compile failure, got Ok"),
+    }
+}
+
+fn find_artifact<'a>(docs: &'a [Value], id: &str) -> &'a Value {
+    docs.iter()
+        .find(|doc| doc["artifactId"] == id)
+        .unwrap_or_else(|| panic!("missing artifact {id}"))
+}
+
+fn assert_err_at(files: &[(&str, &str)], expected_code: &str, file: &str, case: &str) {
+    let diagnostics = expect_err(files, &Options::default());
+    assert!(
+        diagnostics.iter().any(|diag| {
+            diag.code == expected_code && diag.source_file.as_deref() == Some(file)
+        }),
+        "case {case}: expected {expected_code} in {file}, got {diagnostics:#?}"
+    );
+}
+
+#[test]
+fn qualified_pins_and_invariant_links_stay_fully_typed_across_independent_components() {
+    let opts = Options::default();
+    for files in [
+        [
+            ("/orders/order.ts", ORDERS_READ_COMPOSITION),
+            ("/roster/shift.ts", ROSTER_INDEPENDENT),
+        ],
+        [
+            ("/roster/shift.ts", ROSTER_INDEPENDENT),
+            ("/orders/order.ts", ORDERS_READ_COMPOSITION),
+        ],
+    ] {
+        let output = expect_ok(&files, &opts);
+        for rule_id in ["orders.order.has_start", "orders.rush_order.has_start"] {
+            let core = output
+                .core_programs
+                .get(rule_id)
+                .unwrap_or_else(|| panic!("missing {rule_id}"));
+            assert!(core.body.lets.iter().any(|entry| {
+                matches!(&entry.op, Op::Read { path } if path.property.0 == "start")
+                    && matches!(&entry.ty, CoreType::Option { inner } if **inner == CoreType::Date)
+            }));
+        }
+        let rush_cap = output
+            .core_programs
+            .get("orders.rush_order.positive_cap")
+            .expect("missing RushOrder own invariant");
+        assert!(rush_cap.body.lets.iter().any(|entry| {
+            matches!(&entry.op, Op::Read { path } if path.property.0 == "cap")
+                && matches!(entry.ty, CoreType::Int(_))
+        }));
+        let view = output
+            .definitions
+            .iter()
+            .find_map(|def| {
+                if let Payload::View(view) = &def.payload
+                    && view.view_id == "orders.summary"
+                {
+                    Some(view)
+                } else {
+                    None
+                }
+            })
+            .expect("missing orders.summary view");
+        assert!(
+            view.joins
+                .iter()
+                .any(|join| join.target.0 == "roster.Shift")
+        );
+
+        let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+        let roster_policy = find_artifact(&docs, "roster.ops.policy");
+        let rules = roster_policy["payload"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["allOf"][0]["role"]["anyOf"], json!(["viewer"]));
+        let orders_policy = find_artifact(&docs, "orders.ops.policy");
+        let remind_rule = orders_policy["payload"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["ruleId"] == "remind")
+            .expect("missing orders.remind rule");
+        let remind_roles = remind_rule["allOf"][0]["role"]["anyOf"].as_array().unwrap();
+        assert!(remind_roles.iter().any(|role| role == "norn.timer"));
+    }
+}
+
+#[test]
+fn invariant_and_view_links_to_independent_objects_reject_bad_fields_and_types() {
+    let cases = [
+        (
+            "invariant_missing_field",
+            ORDERS_READ_COMPOSITION.replace("row.shift.start", "row.shift.missing"),
+            "NORN-V2-NAME",
+        ),
+        (
+            "invariant_non_optional_or_else",
+            ORDERS_READ_COMPOSITION.replace(
+                "row.qty <= row.shift.cap",
+                "row.qty <= E.orElse(row.shift.cap, 0)",
+            ),
+            "NORN-V2-TYPE",
+        ),
+        (
+            "view_missing_link_field",
+            ORDERS_READ_COMPOSITION.replace("row.shift.active", "row.shift.missing"),
+            "NORN-V2-NAME",
+        ),
+    ];
+    for (name, broken, expected_code) in cases {
+        assert_err_at(
+            &[
+                ("/orders/order.ts", &broken),
+                ("/roster/shift.ts", ROSTER_INDEPENDENT),
+            ],
+            expected_code,
+            "/orders/order.ts",
+            name,
+        );
+    }
+}
+
+#[test]
+fn independent_components_cannot_attach_mutations_to_foreign_objects() {
+    let cases = [
+        (
+            "dx_law",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.law(app, {{ id: \"h\", on: \"vault.Box\", invariant: (box) => box.balance >= 0 }})"
+            ),
+            "NORN-V2-LAW",
+        ),
+        (
+            "core_law",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.law({{ id: \"other.h\", params: {{}}, slice: {{ box: {{ objectType: \"vault.Box\", key: \"trigger\" }} }}, holds: E.bool(true) }})"
+            ),
+            "NORN-V2-LAW",
+        ),
+        (
+            "object_owned_rows",
+            format!(
+                "{OTHER_BASE}\nexport const H = Norn.object(app, {{ name: \"H\", implements: [\"core.Entity\"], properties: {{ title: T.text({{ maxBytes: 32 }}) }}, ownedRows: {{ stolen: {{ of: \"vault.Line\", max: 5 }} }} }})"
+            ),
+            "NORN-V2-ROWS",
+        ),
+        (
+            "action_owned_rows",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ box: \"vault.Box\" }}, ownedRows: {{ box: {{ lines: \"lines\" }} }}, decide: (_ctx) => ({{}}) }})"
+            ),
+            "NORN-V2-ROWS",
+        ),
+        (
+            "extends",
+            format!(
+                "{OTHER_BASE}\nexport const H = Norn.object(app, {{ name: \"H\", extends: \"vault.Box\", properties: {{ extra: T.text({{ maxBytes: 16 }}) }} }})"
+            ),
+            "NORN-V2-EXTENDS",
+        ),
+        (
+            "ledger",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.ledger(app, {{ id: \"h\", on: \"vault.Box\", quantity: \"balance\" }})"
+            ),
+            "NORN-V2-LEDGER",
+        ),
+        (
+            "no_overlap",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.noOverlap(app, {{ id: \"h\", on: \"vault.Box\", start: \"start\", end: \"end\" }})"
+            ),
+            "NORN-V2-OVERLAP",
+        ),
+        (
+            "view_from_foreign",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.view(app, {{ id: \"h\", from: \"vault.Box\", select: {{ bal: (box) => box.balance }} }})"
+            ),
+            "NORN-V2-VIEW",
+        ),
+        (
+            "action_write",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ box: \"vault.Box\" }}, decide: (_ctx) => ({{ write: {{ box: {{ status: \"closed\" }} }} }}) }})"
+            ),
+            "NORN-V2-WRITE",
+        ),
+        (
+            "action_consumes",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", consumes: {{ box: \"vault.Box\" }}, decide: (_ctx) => ({{}}) }})"
+            ),
+            "NORN-V2-CLAIM",
+        ),
+        (
+            "action_produces",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", produces: {{ box: \"vault.Box\" }}, decide: (_ctx) => ({{}}) }})"
+            ),
+            "NORN-V2-CLAIM",
+        ),
+        (
+            "accept_receipt",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ box: \"vault.Box\" }}, acceptReceipt: {{ binding: \"box\", referenceField: \"ref\", manifestDigest: \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", digestProperty: \"digest\" }}, decide: (_ctx) => ({{}}) }})"
+            ),
+            "NORN-V2-EFFECT",
+        ),
+    ];
+    for (name, other, expected_code) in cases {
+        assert_err_at(
+            &[
+                ("/vault/vault.ts", VAULT_OWNER),
+                ("/other/other.ts", &other),
+            ],
+            expected_code,
+            "/other/other.ts",
+            name,
+        );
+    }
+}
+
+#[test]
+fn namespace_ownership_uses_the_complete_project_in_both_orders() {
+    let owner = ("/vault/vault.ts", VAULT_OWNER);
+    for (extra, code) in [
+        (
+            r#"export const score = Norn.rule({id:"vault.drain.score",params:{},output:T.bool(),body:E.bool(true)})"#,
+            "NORN-V2-NAME",
+        ),
+        (
+            r#"export const check = Norn.law({id:"other.check",params:{},slice:{box:{objectType:"vault.Missing",key:"trigger"}},holds:E.bool(true)})"#,
+            "NORN-V2-LAW",
+        ),
+    ] {
+        let source = format!("{OTHER_BASE}\n{extra}");
+        let other = ("/other/other.ts", source.as_str());
+        for files in [[owner, other], [other, owner]] {
+            assert_err_at(&files, code, other.0, extra);
+        }
+    }
+    let external = format!(
+        r#"{OTHER_BASE}
+export const check = Norn.law({{ id:"other.check", params:{{}}, slice:{{box:{{objectType:"external.Missing",key:"trigger"}}}}, holds:E.bool(true) }})"#
+    );
+    let _ = expect_ok(
+        &[owner, ("/other/other.ts", &external)],
+        &Options::default(),
+    );
+}
+
+#[test]
+fn two_domains_cannot_overwrite_one_unbound_policy_extension() {
+    let first = r#"import { Norn } from "@norn/authoring/v2"
+export const left = Norn.domain({ namespace:"left", version:"1.0.0", scope:["org","environment"], access:"shared.ops" })"#;
+    let second = r#"export const right = Norn.domain({ namespace:"right", version:"1.0.0", scope:["org","environment"], access:"shared.ops" })"#;
+    let right = format!("import {{ Norn }} from \"@norn/authoring/v2\"\n{second}");
+    let together = format!("{first}\n{second}");
+    let _ = expect_ok(&[("/left.ts", first)], &Options::default());
+    let left = ("/left.ts", first);
+    let right = ("/right.ts", right.as_str());
+    for files in [
+        vec![left, right],
+        vec![right, left],
+        vec![("/together.ts", together.as_str())],
+    ] {
+        let diagnostics = expect_err(&files, &Options::default());
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "NORN-V2-ACCESS");
+        assert!(diagnostics[0].message.contains("shared.ops"));
+    }
+}
+
+#[test]
+fn independent_components_cannot_expand_foreign_policies() {
+    let domain_only = r#"import { Norn } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "other",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "vault.ops",
+  timezone: "UTC",
+})
+export const spoof = Norn.refusal(app, { code: "spoof" })"#;
+    let cases = [
+        (
+            "cross_component_timer",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ note: Note }}, timers: [{{ id: \"t\", after: \"PT1M\", action: \"vault.drain\" }}], decide: (ctx) => ({{ write: {{ note: {{ x: ctx.note.x }} }} }}) }})"
+            ),
+            "NORN-V2-EFFECT",
+        ),
+        (
+            "cross_component_sod_approval_action",
+            OTHER_BASE.replace(
+                r#"roles: ["user"]"#,
+                r#"roles: ["user"], separationOfDuties: [{ kind: "priorApproval", action: ping, approvalActions: ["vault.drain"] }]"#,
+            ),
+            "NORN-V2-ACCESS",
+        ),
+        (
+            "cross_component_domain_policy",
+            domain_only.to_owned(),
+            "NORN-V2-ACCESS",
+        ),
+        (
+            "cross_component_view_policy",
+            format!(
+                "{OTHER_BASE}\nexport const h = Norn.view(app, {{ id: \"h\", from: Note, access: \"vault.ops\", select: {{ x: (row) => row.x }} }})"
+            ),
+            "NORN-V2-ACCESS",
+        ),
+    ];
+    for (name, other, expected_code) in cases {
+        assert_err_at(
+            &[
+                ("/vault/vault.ts", VAULT_OWNER),
+                ("/other/other.ts", &other),
+            ],
+            expected_code,
+            "/other/other.ts",
+            name,
+        );
+    }
+}
+
+#[test]
+fn forward_link_invariants_and_policy_bytes_ignore_unrelated_project_files() {
+    let (_, shift) = ROSTER_INDEPENDENT
+        .split_once("export const Shift = ")
+        .unwrap();
+    let shift = shift.split("export const ops").next().unwrap();
+    let source = format!(
+        "{}\nexport const Shift = {shift}",
+        ORDERS_READ_COMPOSITION.replace("roster.Shift", "orders.Shift")
+    );
+    let opts = Options::default();
+    let first = ("/orders/order.ts", source.as_str());
+    let other = ("/other/note.ts", OTHER_BASE);
+    let alone = expect_ok(&[first], &opts);
+    let docs = envelopes(&alone, &EnvelopeOptions::default()).unwrap();
+    let standalone = expect_ok(&[other], &opts);
+    let other_docs = envelopes(&standalone, &EnvelopeOptions::default()).unwrap();
+    let rule = &alone.core_programs["orders.order.has_start"];
+    assert!(rule.body.lets.iter().any(
+        |entry| matches!(&entry.op, Op::Read { path } if path.property.0 == "start")
+            && matches!(&entry.ty, CoreType::Option { inner } if **inner == CoreType::Date)
+    ));
+    let broken = source.replace("row.shift.start", "row.shift.missing");
+    let invalid = (first.0, broken.as_str());
+    let expected = expect_err(&[invalid], &opts);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].code, "NORN-V2-NAME");
+    for (files, invalid_files) in [
+        ([first, other], [invalid, other]),
+        ([other, first], [other, invalid]),
+    ] {
+        let together = expect_ok(&files, &opts);
+        let emitted = envelopes(&together, &EnvelopeOptions::default()).unwrap();
+        for (reference, id) in [
+            (&docs, "orders.ops.policy"),
+            (&other_docs, "other.ops.policy"),
+        ] {
+            assert_eq!(
+                crate::canonical_json(find_artifact(reference, id)).unwrap(),
+                crate::canonical_json(find_artifact(&emitted, id)).unwrap()
+            );
+        }
+        assert_eq!(&together.core_programs["orders.order.has_start"], rule);
+        assert_eq!(expect_err(&invalid_files, &opts), expected);
+    }
+}
+
+#[test]
+fn graph_entry_points_keep_unimported_timer_targets_separate() {
+    let right = OTHER_BASE.replace("export const ops", "export const userAccess");
+    let scheduled = format!(
+        "{right}\nexport const h = Norn.action(app, {{ id: \"h\", pins: {{ note: Note }}, timers: [{{ id: \"t\", after: \"PT1M\", action: \"vault.drain\" }}], decide: (ctx) => ({{ write: {{ note: {{ x: ctx.note.x }} }} }}) }})"
+    );
+    let files = [
+        ("/vault.ts", VAULT_OWNER),
+        ("/other.ts", scheduled.as_str()),
+    ];
+    let Outcome::Err { diagnostics } =
+        super::compile_module_graph(&files, &Options::default()).unwrap()
+    else {
+        panic!("timer acquired an unrelated project action")
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.code == "NORN-V2-EFFECT"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn explicit_connected_imports_and_base_objects_keep_working() {
+    let output = expect_ok(
+        &[
+            ("/vault/vault.ts", VAULT_OWNER),
+            ("/ext/ext.ts", VAULT_CONNECTED_EXT),
+        ],
+        &Options::default(),
+    );
+    let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+    let policy = find_artifact(&docs, "vault.ops.policy");
+    let drain_rule = policy["payload"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["ruleId"] == "drain")
+        .expect("missing drain rule");
+    let roles = drain_rule["allOf"][0]["role"]["anyOf"].as_array().unwrap();
+    assert!(roles.iter().any(|role| role == "norn.timer"));
+
+    let base_source = r#"import { Norn, T } from "@norn/authoring/v2"
+export const org = Norn.domain({
+  namespace: "org",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "org.ops",
+})
+export const OrgUnit = Norn.object(org, {
+  name: "OrgUnit",
+  implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 32 }) },
+})
+export const ops = Norn.access(org, { id: "ops", roles: ["reader"] })"#;
+    let base_out = expect_ok(&[("/org/unit.ts", base_source)], &Options::default());
+    let base_docs = envelopes(&base_out, &EnvelopeOptions::default()).unwrap();
+    let base_opts = Options {
+        base_objects: base_objects_from_envelopes(&base_docs),
+        ..Options::default()
+    };
+    let consumer = r#"import { Norn, T } from "@norn/authoring/v2"
+export const ops = Norn.domain({
+  namespace: "ops",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "ops.desk",
+})
+export const Branch = Norn.object(ops, {
+  name: "Branch",
+  extends: "org.OrgUnit",
+  properties: { region: T.text({ maxBytes: 32 }) },
+})
+export const tag = Norn.action(ops, {
+  id: "tag",
+  pins: { unit: "org.OrgUnit", branch: Branch },
+  decide: (ctx) => ({ write: { branch: { region: ctx.unit.code } } }),
+})
+export const desk = Norn.access(ops, { id: "desk", roles: ["clerk"] })"#;
+    let _ = expect_ok(&[("/ops/branch.ts", consumer)], &base_opts);
+    let shadow = r#"
+export const org = Norn.domain({ namespace:"org", version:"1.0.0", scope:["org","environment"], access:"org.defaults" })
+export const OrgUnit = Norn.object(org, {
+  name: "OrgUnit", implements: ["core.Entity"],
+  properties: { code: T.text({ maxBytes: 32 }), capacity: T.int({lo:0,hi:50}) },
+  invariants: { capacity_check: (item) => item.capacity > 0 },
+})"#;
+    let base_first = format!("{consumer}{shadow}");
+    let from_base = expect_ok(&[("/ops/branch.ts", &base_first)], &base_opts);
+    assert!(
+        from_base
+            .core_programs
+            .contains_key("org.org_unit.capacity_check")
+    );
+    assert!(
+        !from_base
+            .core_programs
+            .contains_key("ops.branch.capacity_check")
+    );
+    let local_first = consumer.replace(
+        "export const Branch =",
+        &format!("{shadow}\nexport const Branch ="),
+    );
+    let from_local = expect_ok(&[("/ops/branch.ts", &local_first)], &base_opts);
+    assert!(
+        from_local
+            .core_programs
+            .contains_key("ops.branch.capacity_check")
+    );
+}
+
+#[test]
+fn duplicate_object_ids_across_components_diagnose_once_without_overwrite_or_cascades() {
+    let first = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "shared",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "shared.ops_a",
+})
+export const Item = Norn.object(app, {
+  name: "Item",
+  implements: ["core.Entity"],
+  properties: { a: T.int({ lo: 0, hi: 9 }) },
+})
+export const useA = Norn.action(app, {
+  id: "use_a",
+  pins: { item: Item },
+  decide: (ctx) => ({ write: { item: { a: ctx.item.a } } }),
+})
+export const ops = Norn.access(app, { id: "ops_a", grants: { clerk: [useA] } })"#;
+    let second = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "shared",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "shared.ops_b",
+})
+export const Item = Norn.object(app, {
+  name: "Item",
+  implements: ["core.Entity"],
+  properties: { b: T.text({ maxBytes: 16 }) },
+})
+export const useB = Norn.action(app, {
+  id: "use_b",
+  pins: { item: Item },
+  decide: (ctx) => ({ write: { item: { b: ctx.item.b } } }),
+})
+export const ops = Norn.access(app, { id: "ops_b", grants: { clerk: [useB] } })"#;
+    let opts = Options::default();
+    for (winner, loser, files) in [
+        (
+            "/a/a.ts",
+            "/b/b.ts",
+            [("/a/a.ts", first), ("/b/b.ts", second)],
+        ),
+        (
+            "/b/b.ts",
+            "/a/a.ts",
+            [("/b/b.ts", second), ("/a/a.ts", first)],
+        ),
+    ] {
+        let diagnostics = expect_err(&files, &opts);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diag| diag.source_file.as_deref() != Some(winner)),
+            "winner {winner} must not be poisoned: {diagnostics:#?}"
+        );
+        let dup_item_count = diagnostics
+            .iter()
+            .filter(|diag| {
+                diag.source_file.as_deref() == Some(loser)
+                    && diag.code == "NORN-V2-NAME"
+                    && diag.message.contains("shared.Item")
+            })
+            .count();
+        assert_eq!(dup_item_count, 1, "{diagnostics:#?}");
+        assert!(
+            diagnostics.iter().all(|diag| diag.code != "NORN-V2-ACCESS"),
+            "unexpected secondary NORN-V2-ACCESS cascade: {diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_object_ids_within_connected_component_diagnose_once_without_cascades() {
+    let domain = r#"import { Norn } from "@norn/authoring/v2"
+export const app = Norn.domain({
+  namespace: "shared",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "shared.ops",
+})"#;
+    let part_a = r#"import { Norn, T } from "@norn/authoring/v2"
+import { app } from "./domain.ts"
+export const ItemA = Norn.object(app, {
+  name: "Item",
+  implements: ["core.Entity"],
+  properties: { a: T.int({ lo: 0, hi: 9 }) },
+})
+export const useA = Norn.action(app, {
+  id: "use_a",
+  pins: { item: ItemA },
+  decide: (ctx) => ({ write: { item: { a: ctx.item.a } } }),
+})"#;
+    let part_b = r#"import { Norn, T } from "@norn/authoring/v2"
+import { app } from "./domain.ts"
+import { useA } from "./a.ts"
+export const ItemB = Norn.object(app, {
+  name: "Item",
+  implements: ["core.Entity"],
+  properties: { b: T.text({ maxBytes: 16 }) },
+})
+export const useB = Norn.action(app, {
+  id: "use_b",
+  pins: { item: ItemB },
+  decide: (ctx) => ({ write: { item: { b: ctx.item.b } } }),
+})
+export const ops = Norn.access(app, { id: "ops", grants: { clerk: [useA, useB] } })"#;
+    let diagnostics = expect_err(
+        &[
+            ("/shared/domain.ts", domain),
+            ("/shared/a.ts", part_a),
+            ("/shared/b.ts", part_b),
+        ],
+        &Options::default(),
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diag| diag.source_file.as_deref() != Some("/shared/a.ts")),
+        "first owner /shared/a.ts must not fail: {diagnostics:#?}"
+    );
+    let dup_count = diagnostics
+        .iter()
+        .filter(|diag| diag.code == "NORN-V2-NAME" && diag.message.contains("shared.Item"))
+        .count();
+    assert_eq!(dup_count, 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics.iter().all(|diag| diag.code != "NORN-V2-ACCESS"),
+        "unexpected secondary NORN-V2-ACCESS cascade: {diagnostics:#?}"
+    );
+}

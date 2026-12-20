@@ -46,7 +46,7 @@ const $NornMaskedProperty = Schema.Struct({ markings: Schema.mutable(Schema.Arra
 const $NornQueriedRecord = Schema.Struct({ id: Schema.String, masked: Schema.optionalKey(Schema.Record(Schema.String, $NornMaskedProperty)), objectType: Schema.String, scope: Schema.String, values: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)), version: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), withheld: Schema.Boolean, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
 const $NornObjectQueryPage = Schema.Struct({ next: Schema.NullOr(Schema.String), objectType: Schema.String, quarantineCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), query: $NornAppliedQuery, records: Schema.mutable(Schema.Array($NornQueriedRecord)), total: Schema.NullOr($NornQueryTotal) })
 const $NornRevealReceipt = Schema.Struct({ actor: Schema.String, commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), id: Schema.String, markings: Schema.mutable(Schema.Array(Schema.String)), objectType: Schema.String, property: Schema.String, purpose: Schema.String, receiptHash: Schema.String, replayed: Schema.Boolean, revealedAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
-const $NornRevealRequest = Schema.Struct({ idempotencyKey: Schema.String, property: Schema.String, purpose: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $NornRevealRequest = Schema.Struct({ expectedVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))), idempotencyKey: Schema.String, property: Schema.String, purpose: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornRevealed = Schema.Struct({ receipt: $NornRevealReceipt, value: Schema.Unknown })
 const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), revealPurposes: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), rows: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
@@ -63,6 +63,7 @@ const $query_objects$path = Schema.Struct({ type: Schema.String })
 const $get_object$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_object$path = Schema.Struct({ type: Schema.String, id: Schema.String })
 const $reveal_object_property$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $reveal_object_property$header = Schema.Struct({ "If-Match": Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $reveal_object_property$path = Schema.Struct({ type: Schema.String, id: Schema.String })
 const $query_view$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
 const $query_view$path = Schema.Struct({ viewId: Schema.String })
@@ -456,7 +457,7 @@ export interface operations {
   reveal_object_property: {
     parameters: {
       query: typeof $reveal_object_property$query.Type
-      header?: never
+      header?: typeof $reveal_object_property$header.Type
       path: typeof $reveal_object_property$path.Type
       cookie?: never
     }
@@ -467,6 +468,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      412: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
