@@ -192,7 +192,7 @@ impl<'a> Context<'a> {
             inputs.extend(system);
         }
         let peers = targets
-            .pins
+            .peers
             .iter()
             .filter_map(|(alias, ty)| {
                 self.shapes

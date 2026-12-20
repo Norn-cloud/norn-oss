@@ -19,9 +19,9 @@ impl Operand {
     }
 }
 
-fn lookup(mapped: &Scope<'_>, key: &ValueId) -> Result<Operand> {
+fn lookup(mapped: &Scope<'_>, key: ValueId) -> Result<Operand> {
     mapped
-        .get(key)
+        .get(&key)
         .map(|(value, _)| *value)
         .ok_or_else(|| "unbound optional operand".into())
 }
@@ -59,7 +59,7 @@ impl Formula {
             arg,
         } = &term.op
         {
-            let Operand::Optional { present, .. } = lookup(mapped, arg)? else {
+            let Operand::Optional { present, .. } = lookup(mapped, *arg)? else {
                 return Err("expected optional presence operand".into());
             };
             present
@@ -84,7 +84,7 @@ impl Formula {
                     present: b,
                     payload: y,
                 },
-            ) = (lookup(mapped, lhs)?, lookup(mapped, rhs)?)
+            ) = (lookup(mapped, *lhs)?, lookup(mapped, *rhs)?)
         {
             let mut bind = |op| self.bind_local(local, CoreType::Bool, op);
             let same = bind(Op::Bin {

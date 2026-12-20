@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
-use norn_ir::v2::core::{Op, ReadPath, RulePayloadV3};
+use norn_ir::v2::core::{BinOp, Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{SliceDeclaration, SliceKey};
 use serde_json::{Value, json};
@@ -166,6 +166,49 @@ pub(super) struct Program {
     peers: BTreeMap<ReadPath, String>,
 }
 
+fn same_numeric_type(result: &CoreType, target: &CoreType) -> bool {
+    if matches!((result, target), (CoreType::Int(_), CoreType::Int(_))) {
+        return true;
+    }
+    let (Some((a, unit)), Some((b, target_unit))) =
+        (result.decimal_parts(), target.decimal_parts())
+    else {
+        return false;
+    };
+    unit == target_unit
+        && a.scale == b.scale
+        && a.scale <= 18
+        && a.rounding.is_none()
+        && b.rounding.is_none()
+}
+
+fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
+    let body = &rule.program.body;
+    if &rule.output == target
+        && let Some(result) = body.lets.iter().find(|term| term.id == body.result)
+    {
+        if let CoreType::Option { inner } = target
+            && !matches!(inner.as_ref(), CoreType::Option { .. })
+            && !matches!(result.ty, CoreType::Option { .. })
+        {
+            rule.output.clone_from(inner);
+            return rule.output.clone();
+        }
+        if matches!(
+            result.op,
+            Op::Bin {
+                fun: BinOp::Add | BinOp::Sub,
+                ..
+            }
+        ) && same_numeric_type(&result.ty, target)
+        {
+            rule.output.clone_from(&result.ty);
+            return rule.output.clone();
+        }
+    }
+    target.clone()
+}
+
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
         let rule: RulePayloadV3 = decode(value)?;
@@ -257,20 +300,7 @@ impl Program {
         if rule.slice != slice {
             return Err(format!("{} needs the action's exact slice", rule.rule_id));
         }
-        let body = &rule.program.body;
-        let expected = if let CoreType::Option { inner } = expected
-            && &rule.output == expected
-            && !matches!(inner.as_ref(), CoreType::Option { .. })
-            && body
-                .lets
-                .iter()
-                .any(|term| term.id == body.result && !matches!(term.ty, CoreType::Option { .. }))
-        {
-            rule.output = (**inner).clone();
-            inner.as_ref()
-        } else {
-            expected
-        };
+        let expected = proposal_output(&mut rule, expected);
         let mut site = Self::admit(rule, inputs)?;
         for path in std::mem::take(&mut site.reads) {
             let alias = path.alias.as_str();
@@ -290,7 +320,7 @@ impl Program {
                 let field = peers
                     .get(alias)
                     .and_then(|fields| fields.get(key))
-                    .ok_or("expected a direct field of a required pin")?;
+                    .ok_or("expected a direct field of a required input record")?;
                 if site.facts.admitted().read_types().get(&path) != Some(field) {
                     return Err("peer read type differs from its stored declaration".into());
                 }
@@ -301,7 +331,7 @@ impl Program {
                 site.peers.insert(path, name);
             }
         }
-        site.in_row(row, expected)
+        site.in_row(row, &expected)
     }
 
     pub(super) fn peer_input(&self, path: &ReadPath) -> Option<&str> {

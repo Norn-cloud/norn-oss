@@ -58,7 +58,8 @@ struct Bindings<'a> {
 
 #[derive(Default)]
 struct Formula {
-    options: bool,
+    proposal: bool,
+    bounds: Vec<ValueId>,
     params: IdxVec<ParamId, Param>,
     allocated: u32,
     terms: Vec<Let>,
@@ -106,7 +107,7 @@ impl Formula {
         let mut slots = Slots::new();
         for (key, ty) in fields {
             let value = if let CoreType::Option { inner } = ty {
-                if !self.options || !exact_type(inner) {
+                if !self.proposal || !exact_type(inner) {
                     return Err("unsupported optional writer field".into());
                 }
                 Operand::Optional {
@@ -161,7 +162,7 @@ impl Formula {
                     .ok_or("unknown parameter")?;
                 let slot = bindings.input.get(&key.name).ok_or("missing proof input")?;
                 slot.substitute(&term.ty)?
-            } else if self.options
+            } else if self.proposal
                 && let Some(value) = self.option_op(term, &mapped, &mut lets)?
             {
                 value
@@ -249,6 +250,62 @@ impl Formula {
         Ok(result)
     }
 
+    fn check_assignment(&mut self, value: ValueId, target: &CoreType) -> Result<()> {
+        let (lo, hi) = if let CoreType::Int(bounds) = target {
+            (Literal::Int(bounds.lo), Literal::Int(bounds.hi))
+        } else if let Some((bounds, _)) = target.decimal_parts()
+            && bounds.rounding.is_none()
+            && bounds.scale <= 18
+        {
+            (
+                Literal::Decimal(bounds.lo.clone()),
+                Literal::Decimal(bounds.hi.clone()),
+            )
+        } else {
+            return Err("unsupported write range".into());
+        };
+        for (fun, bound) in [(BinOp::Ge, lo), (BinOp::Le, hi)] {
+            let rhs = self.bind(target.clone(), Op::Const { value: bound })?;
+            let test = self.bind(
+                CoreType::Bool,
+                Op::Bin {
+                    fun,
+                    lhs: value,
+                    rhs,
+                },
+            )?;
+            self.bounds.push(test);
+        }
+        Ok(())
+    }
+
+    fn assignment(&mut self, rule: &Program, value: Operand, target: &CoreType) -> Result<Slot> {
+        let mut range = rule.range().clone();
+        if self.proposal {
+            if let (CoreType::Option { .. }, Operand::Scalar(payload)) = (target, value) {
+                let present = self.bind(
+                    CoreType::Bool,
+                    Op::Const {
+                        value: Literal::Bool(true),
+                    },
+                )?;
+                return Ok(Slot {
+                    value: Operand::Optional { present, payload },
+                    range: Abs::Opt {
+                        may_none: false,
+                        inner: Box::new(range),
+                    },
+                });
+            }
+            let declared = Abs::of(target)?;
+            if !crate::ifc::v2::admission::within(&range, &declared) {
+                self.check_assignment(value.scalar()?, target)?;
+                range = declared;
+            }
+        }
+        Ok(Slot { value, range })
+    }
+
     fn not(&mut self, arg: ValueId) -> Result<ValueId> {
         self.bind(
             CoreType::Bool,
@@ -260,6 +317,16 @@ impl Formula {
     }
 
     fn imply(mut self, hypotheses: Vec<ValueId>, mut result: ValueId) -> Result<AdmittedCore> {
+        for lhs in std::mem::take(&mut self.bounds) {
+            result = self.bind(
+                CoreType::Bool,
+                Op::Bin {
+                    fun: BinOp::And,
+                    lhs,
+                    rhs: result,
+                },
+            )?;
+        }
         for hypothesis in hypotheses {
             let lhs = self.not(hypothesis)?;
             result = self.bind(
@@ -311,7 +378,7 @@ fn build<'a>(
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
     let mut formula = Formula {
-        options: action.scope == super::projection::Scope::Proposal,
+        proposal: action.scope == super::projection::Scope::Proposal,
         ..Formula::default()
     };
     let mut hypotheses = Vec::new();
@@ -333,27 +400,10 @@ fn build<'a>(
     let mut after = before.clone();
     for (&field, &rule) in &action.writes {
         let value = formula.append(rule, &before, &input)?;
-        let range = rule.range().clone();
-        let slot = if formula.options
-            && matches!(shape.get(field), Some(CoreType::Option { .. }))
-            && let Operand::Scalar(payload) = value
-        {
-            let present = formula.bind(
-                CoreType::Bool,
-                Op::Const {
-                    value: Literal::Bool(true),
-                },
-            )?;
-            Slot {
-                value: Operand::Optional { present, payload },
-                range: Abs::Opt {
-                    may_none: false,
-                    inner: Box::new(range),
-                },
-            }
-        } else {
-            Slot { value, range }
-        };
+        let declared = shape
+            .get(field)
+            .ok_or("write target is outside the projected row")?;
+        let slot = formula.assignment(rule, value, declared)?;
         after.insert(field.to_owned(), slot);
     }
     if after.keys().ne(shape.keys()) {

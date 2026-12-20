@@ -11,7 +11,7 @@ const SLOT_LIMIT: usize = 4;
 pub(super) struct Targets {
     pub(super) slice: Vec<SliceDeclaration>,
     pub(super) groups: Vec<Vec<ResourceBinding>>,
-    pub(super) pins: BTreeMap<String, String>,
+    pub(super) peers: BTreeMap<String, String>,
 }
 
 impl Targets {
@@ -37,15 +37,15 @@ impl Targets {
             return Err("need distinct bindings without implicit child writes".into());
         }
         let written = law_flow::written(action);
-        let mut pins = BTreeMap::new();
+        let mut peers = BTreeMap::new();
         let mut updates = Vec::new();
         let mut groups = Vec::new();
         for (index, binding) in bindings.iter().enumerate() {
-            if binding.mode == BindingMode::Pin
+            if matches!(binding.mode, BindingMode::Pin | BindingMode::Consume)
                 && slice.iter().any(|s| s.name == binding.name)
                 && check_source(&bindings, index, binding, &slice).is_ok()
             {
-                pins.insert(binding.name.clone(), binding.object_type.0.clone());
+                peers.insert(binding.name.clone(), binding.object_type.0.clone());
             }
             if binding.object_type.0 != name || !written.contains(&(binding.name.as_str(), name)) {
                 continue;
@@ -73,7 +73,7 @@ impl Targets {
         Ok(Self {
             slice,
             groups,
-            pins,
+            peers,
         })
     }
 }
@@ -129,9 +129,9 @@ fn check_source(
     {
         if entry.object_type != binding.object_type
             || entry.optional
-            || binding.mode != BindingMode::Pin
+            || binding.mode == BindingMode::Produce
         {
-            return Err("expected a non-optional pin on the declared type".into());
+            return Err("expected an existing, non-optional input of the declared type".into());
         }
         if let SliceKey::Link { from, link } = &entry.key {
             let origin = bindings
@@ -151,7 +151,7 @@ fn check_source(
                 return Err("expected a direct link from a non-optional trigger".into());
             }
         } else if entry.key != SliceKey::TriggerObject {
-            return Err("expected a direct or linked pin".into());
+            return Err("expected a direct or linked input".into());
         }
     }
     Ok(())

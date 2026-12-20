@@ -161,3 +161,155 @@ fn excludes_unresolved_inherited_donor_while_keeping_plain_local_field() {
     let parent = entity("Parent", None, json!([]), None);
     assert_eq!(infer(&child, vec![&parent]), Ok(shape(&["local"])));
 }
+
+#[test]
+fn inherited_plain_text_from_typed_parent_narrowing_legacy_root() {
+    let code = |max_bytes| CoreType::Text { max_bytes };
+    let typed =
+        |name, base, storage, ty| entity(name, base, storage, Some(json!({"code":{"type":ty}})));
+    let text = json!({"id":"code","type":{"kind":"text"}});
+    let computed = json!({"id":"code","type":{"kind":"text"},"computed":{}});
+    let root = entity("Root", None, json!([text]), None);
+    let parent = typed("Parent", Some("Root"), json!([text]), code(64));
+    let child = typed("Child", Some("Parent"), json!([]), code(64));
+    assert_eq!(
+        infer(&child, vec![&parent, &root]),
+        Ok(Shape::from([("code".into(), code(64))]))
+    );
+
+    let narrower_child = typed("Child", Some("Parent"), json!([]), code(32));
+    let wider_child = typed("Child", Some("Parent"), json!([]), code(128));
+    let computed_parent = typed("Parent", Some("Root"), json!([computed]), code(64));
+    let computed_root = entity("Root", None, json!([computed]), None);
+    let absent_parent = typed("Parent", None, json!([]), code(64));
+    let empty_root = entity("Root", None, json!([]), None);
+    let absent_over_empty = typed("Parent", Some("Root"), json!([]), code(64));
+    let bool_stored_parent = typed(
+        "Parent",
+        Some("Root"),
+        json!([stored_bool("code")]),
+        code(64),
+    );
+    let bool_typed_parent = typed("Parent", Some("Root"), json!([text]), CoreType::Bool);
+    let narrow_typed_parent = typed("Parent", Some("Root"), json!([text]), code(32));
+    let mid = typed("Mid", Some("Root"), json!([text]), code(64));
+    let second_typed_override = typed("Parent", Some("Mid"), json!([text]), code(64));
+    let child_with_local = typed("Child", Some("Parent"), json!([text]), code(64));
+    let typed_root = typed("Root", None, json!([text]), code(64));
+    let legacy_mid = entity("Mid", Some("Root"), json!([text]), None);
+    let legacy_after_typed = entity("Parent", Some("Mid"), json!([text]), None);
+
+    for (row, ancestors) in [
+        (&narrower_child, vec![&parent, &root]),
+        (&wider_child, vec![&parent, &root]),
+        (&child, vec![&computed_parent, &root]),
+        (&child, vec![&parent, &computed_root]),
+        (&child, vec![&absent_parent]),
+        (&child, vec![&absent_over_empty, &empty_root]),
+        (&child, vec![&absent_over_empty, &root]),
+        (&child, vec![&bool_stored_parent, &root]),
+        (&child, vec![&bool_typed_parent, &root]),
+        (&child, vec![&narrow_typed_parent, &root]),
+        (&child, vec![&second_typed_override, &mid, &root]),
+        (&child_with_local, vec![&parent, &root]),
+        (&child, vec![&parent, &typed_root]),
+        (&child, vec![&second_typed_override, &legacy_mid, &root]),
+        (&child, vec![&legacy_after_typed, &mid, &root]),
+    ] {
+        assert_eq!(infer(row, ancestors), Ok(Shape::new()));
+    }
+}
+
+#[test]
+fn nullable_legacy_integer_needs_an_explicit_stored_range() {
+    let root = entity(
+        "Root",
+        None,
+        json!([{
+            "id":"order","type":{"kind":"integer"},"constraints":{"nullable":true}
+        }]),
+        None,
+    );
+    let ty = CoreType::Option {
+        inner: Box::new(CoreType::Int(norn_ir::v2::ty::IntRange { lo: -2, hi: 4 })),
+    };
+    let typed = json!({"order":{"type":ty}});
+    let bounded = json!({"id":"order","type":{"kind":"integer"},"constraints":{"nullable":true,"min":"-2","max":"4"}});
+    let child = entity("Child", Some("Root"), json!([bounded]), Some(typed.clone()));
+    assert_eq!(
+        infer(&child, vec![&root]),
+        Ok(Shape::from([("order".into(), ty)]))
+    );
+    let partial = entity("Child", Some("Root"), json!([]), Some(typed.clone()));
+    let wider = entity(
+        "Child",
+        Some("Root"),
+        json!([{
+            "id":"order","type":{"kind":"integer"},"constraints":{"nullable":true,"min":"-2","max":"5"}
+        }]),
+        Some(typed),
+    );
+    for row in [&partial, &wider] {
+        assert_eq!(infer(row, vec![&root]), Ok(Shape::new()));
+    }
+}
+
+#[test]
+fn optional_plain_legacy_text_refinement_requires_matching_nullability() {
+    let ty = CoreType::Text { max_bytes: 64 };
+    let opt_ty = CoreType::Option {
+        inner: Box::new(ty.clone()),
+    };
+    let plain_text = json!({ "id": "code", "type": { "kind": "text" } });
+    let nullable_text = json!({
+        "id": "code",
+        "type": { "kind": "text" },
+        "constraints": { "nullable": true },
+    });
+    let legacy_nullable = entity("Parent", None, json!([nullable_text]), None);
+    let nullable_child = entity(
+        "Child",
+        Some("Parent"),
+        json!([nullable_text]),
+        Some(json!({ "code": { "type": opt_ty } })),
+    );
+    assert_eq!(
+        infer(&nullable_child, vec![&legacy_nullable]),
+        Ok(Shape::from([("code".into(), opt_ty.clone())]))
+    );
+
+    let legacy_plain = entity("Parent", None, json!([plain_text]), None);
+    let plain_child = entity(
+        "Child",
+        Some("Parent"),
+        json!([plain_text]),
+        Some(json!({ "code": { "type": ty } })),
+    );
+    let stored_nullable_typed_plain = entity(
+        "Child",
+        Some("Parent"),
+        json!([nullable_text]),
+        Some(json!({ "code": { "type": ty } })),
+    );
+    let stored_plain_typed_opt = entity(
+        "Child",
+        Some("Parent"),
+        json!([plain_text]),
+        Some(json!({ "code": { "type": opt_ty } })),
+    );
+    let typed_nullable = entity(
+        "Parent",
+        None,
+        json!([nullable_text]),
+        Some(json!({ "code": { "type": opt_ty } })),
+    );
+    for (row, parent) in [
+        (&nullable_child, &legacy_plain),
+        (&plain_child, &legacy_nullable),
+        (&stored_nullable_typed_plain, &legacy_nullable),
+        (&stored_plain_typed_opt, &legacy_nullable),
+        (&nullable_child, &typed_nullable),
+    ] {
+        assert_eq!(infer(row, vec![parent]), Ok(Shape::new()));
+    }
+}

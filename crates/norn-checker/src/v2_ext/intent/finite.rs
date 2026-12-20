@@ -279,12 +279,34 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
     Ok(shape)
 }
 
+fn legacy_refinement(field: &Value, ty: &CoreType) -> bool {
+    match ty.non_optional() {
+        CoreType::Text { max_bytes } => {
+            u64::from(*max_bytes) < ValueLimits::DEFAULT.effective_string_max_bytes(None)
+                && matches_stored(field, ty, true)
+        }
+        CoreType::Int(bounds) => {
+            [bounds.lo, bounds.hi]
+                .into_iter()
+                .all(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+                && field.get("type") == Some(&json!({"kind":"integer"}))
+                && matches_constraints(
+                    field.get("constraints"),
+                    Map::new(),
+                    matches!(ty, CoreType::Option { .. }),
+                )
+        }
+        _ => false,
+    }
+}
+
 fn retain_projected(
     subject: &Subject<'_>,
     shape: &mut Shape,
     local: &BTreeSet<&str>,
 ) -> Result<()> {
     let mut inherited = BTreeSet::new();
+    let mut needs_storage = BTreeSet::new();
     for parent in subject.ancestors.iter().rev() {
         let object = at(at(parent, EXT), "/object");
         let fields = at(parent, "/objectType/properties")
@@ -295,16 +317,21 @@ fn retain_projected(
             let Some(ty) = shape.get(key) else {
                 continue;
             };
-            let text_refinement = object.is_null() && matches!(ty, CoreType::Text { .. });
-            if !inherited.insert(key)
-                || (local.contains(key) && !text_refinement)
+            let refinement = object.is_null() && legacy_refinement(field, ty);
+            let supplied = !object.is_null()
+                && at(object, "/properties").get(key).is_some()
+                && needs_storage.remove(key);
+            if !(inherited.insert(key) || supplied)
+                || (local.contains(key) && !refinement)
                 || limited(field, &["id", "type", "constraints", "default"]).is_err()
                 || field
                     .get("default")
                     .is_some_and(|v| !matches!(ty, CoreType::Bool) || !v.is_boolean())
-                || !matches_stored(field, ty, true)
+                || !(refinement || matches_stored(field, ty, true))
             {
                 shape.remove(key);
+            } else if refinement {
+                needs_storage.insert(key);
             }
         }
         if !object.is_null() {
@@ -315,6 +342,7 @@ fn retain_projected(
                 if shape.get(key).is_some_and(|ty| {
                     local.contains(key.as_str())
                         || !inherited.contains(key.as_str())
+                        || needs_storage.contains(key.as_str())
                         || limited(prop, &["type"]).is_err()
                         || serde_json::from_value::<CoreType>(at(prop, "/type").clone())
                             .as_ref()
@@ -326,7 +354,10 @@ fn retain_projected(
             }
         }
     }
-    shape.retain(|key, _| local.contains(key.as_str()) || inherited.contains(key.as_str()));
+    shape.retain(|key, _| {
+        local.contains(key.as_str())
+            || (inherited.contains(key.as_str()) && !needs_storage.contains(key.as_str()))
+    });
     Ok(())
 }
 
