@@ -110,6 +110,8 @@ def make_manifest(
     source: str = "built",
     verified_build: bool = True,
     meta_sha: str | None = None,
+    meta_inputs: list[list[str]] | None = None,
+    meta_packages: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     products = {
         name: {
@@ -124,6 +126,12 @@ def make_manifest(
         }
         for name in PRODUCTS
     }
+    packages = (
+        [{"id": "exact-web-js 0.1.0", "name": "exact-web-js", "source": None}]
+        if meta_packages is None
+        else meta_packages
+    )
+    inputs = [["input.txt", meta_sha or input_sha]] if meta_inputs is None else meta_inputs
     return {
         "version": 1,
         "triple": TRIPLE,
@@ -133,8 +141,8 @@ def make_manifest(
         "built": 1766200000000,
         "products": products,
         "metadata": {
-            "record": {"packages": [], "resolve": {"nodes": []}},
-            "inputs": [["input.txt", meta_sha or input_sha]],
+            "record": {"packages": packages, "resolve": {"nodes": []}},
+            "inputs": inputs,
         },
     }
 
@@ -451,6 +459,144 @@ class InstallExactTest(unittest.TestCase):
             cmd, cwd = bun_calls[0]
             self.assertEqual(cmd[1:4], ["--no-env-file", "--no-install", "-e"])
             self.assertEqual(cwd, str(checkout.resolve()))
+
+    def test_home_normalization_and_symlink_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            checkout = base / "exact"
+            commit, input_sha = make_checkout(checkout)
+            payloads = make_payloads(base / "ran")
+            manifest_bytes = json.dumps(make_manifest(payloads, commit, input_sha)).encode("utf-8")
+            arc = base / "good.tar.gz"
+            sha = write_tar_gz(arc, manifest_bytes, payloads)
+
+            raw_cli_home = f"{base}/sub/../cli-home/."
+            rc, out, err = invoke_in_process(
+                ["--archive", str(arc), "--sha256", sha, "--checkout", str(checkout), "--home", raw_cli_home],
+                commit,
+                base / "unused",
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("installed", out)
+            self.assertTrue((base / "cli-home/.cache/exact/tools" / TRIPLE / sha[:24] / "manifest.json").is_file())
+
+            raw_env_home = Path(f"{base}/nested/../env-home")
+            rc2, out2, err2 = invoke_in_process(
+                ["--archive", str(arc), "--sha256", sha, "--checkout", str(checkout)],
+                commit,
+                raw_env_home,
+            )
+            self.assertEqual(rc2, 0, err2)
+            self.assertIn("installed", out2)
+            self.assertTrue((base / "env-home/.cache/exact/tools" / TRIPLE / sha[:24] / "manifest.json").is_file())
+
+            victim = base / "victim"
+            victim.mkdir()
+            (victim / "keep").write_text("safe", encoding="utf-8")
+            sym_home = base / "sym-home"
+            tools_root = sym_home / ".cache/exact/tools" / TRIPLE
+            tools_root.mkdir(parents=True)
+            (tools_root / sha[:24]).symlink_to(victim)
+            rc3, _, err3 = invoke_in_process(
+                ["--archive", str(arc), "--sha256", sha, "--checkout", str(checkout), "--home", f"{base}/x/../sym-home"],
+                commit,
+                base / "unused",
+            )
+            self.assertNotEqual(rc3, 0)
+            self.assertIn("refusing symlink destination", err3)
+            self.assertEqual((victim / "keep").read_text(encoding="utf-8"), "safe")
+
+    def test_os_errors_separated_from_corrupt_archive_and_metadata_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            checkout = base / "exact"
+            commit, input_sha = make_checkout(checkout)
+            payloads = make_payloads(base / "ran")
+            manifest_bytes = json.dumps(make_manifest(payloads, commit, input_sha)).encode("utf-8")
+            arc = base / "good.tar.gz"
+            sha = write_tar_gz(arc, manifest_bytes, payloads)
+
+            blocked_home = base / "blocked-home"
+            blocked_home.mkdir()
+            (blocked_home / ".cache").write_text("not-a-dir", encoding="utf-8")
+            rc, _, err = invoke_in_process(
+                ["--archive", str(arc), "--sha256", sha, "--checkout", str(checkout), "--home", str(blocked_home)],
+                commit,
+                base / "unused",
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("cannot prepare cache path", err)
+            self.assertNotIn("corrupt tar.gz", err)
+
+            not_dir = base / "file-parent"
+            not_dir.write_text("file", encoding="utf-8")
+            rc_path, _, err_path = invoke_in_process(
+                ["--archive", str(not_dir / "arc.tar.gz"), "--sha256", sha, "--checkout", str(checkout)],
+                commit,
+                base / "h-path",
+            )
+            self.assertNotEqual(rc_path, 0)
+            self.assertIn("archive not found", err_path)
+            self.assertNotIn("corrupt tar.gz", err_path)
+
+            with mock.patch.object(Path, "open", side_effect=PermissionError("denied")):
+                rc_open, _, err_open = invoke_in_process(
+                    ["--archive", str(arc), "--sha256", sha, "--checkout", str(checkout)],
+                    commit,
+                    base / "h-open",
+                )
+            self.assertNotEqual(rc_open, 0)
+            self.assertIn("cannot open archive", err_open)
+            self.assertNotIn("corrupt tar.gz", err_open)
+
+            empty_inputs_arc = base / "empty-inputs.tar.gz"
+            empty_inputs_sha = write_tar_gz(
+                empty_inputs_arc,
+                json.dumps(make_manifest(payloads, commit, input_sha, meta_inputs=[])).encode("utf-8"),
+                payloads,
+            )
+            rc_in, _, err_in = invoke_in_process(
+                ["--archive", str(empty_inputs_arc), "--sha256", empty_inputs_sha, "--checkout", str(checkout)],
+                commit,
+                base / "h-empty-in",
+            )
+            self.assertNotEqual(rc_in, 0)
+            self.assertIn("manifest metadata inputs must be non-empty", err_in)
+
+            empty_pkgs_arc = base / "empty-pkgs.tar.gz"
+            empty_pkgs_sha = write_tar_gz(
+                empty_pkgs_arc,
+                json.dumps(make_manifest(payloads, commit, input_sha, meta_packages=[])).encode("utf-8"),
+                payloads,
+            )
+            rc_pk, _, err_pk = invoke_in_process(
+                ["--archive", str(empty_pkgs_arc), "--sha256", empty_pkgs_sha, "--checkout", str(checkout)],
+                commit,
+                base / "h-empty-pk",
+            )
+            self.assertNotEqual(rc_pk, 0)
+            self.assertIn("manifest metadata packages must be non-empty", err_pk)
+
+            empty_sdk_checkout = base / "exact-empty-meta"
+            commit2, input_sha2 = make_checkout(empty_sdk_checkout)
+            stub = (empty_sdk_checkout / "scripts/tools.mjs").read_text(encoding="utf-8").replace(
+                "return rec.record ?? null;",
+                "return { packages: [], resolve: { nodes: [] } };",
+            )
+            (empty_sdk_checkout / "scripts/tools.mjs").write_text(stub, encoding="utf-8")
+            arc2 = base / "good2.tar.gz"
+            sha2 = write_tar_gz(
+                arc2,
+                json.dumps(make_manifest(payloads, commit2, input_sha2)).encode("utf-8"),
+                payloads,
+            )
+            rc_sdk, _, err_sdk = invoke_in_process(
+                ["--archive", str(arc2), "--sha256", sha2, "--checkout", str(empty_sdk_checkout)],
+                commit2,
+                base / "h-empty-sdk",
+            )
+            self.assertNotEqual(rc_sdk, 0)
+            self.assertIn("SDK metadata check failed", err_sdk)
 
 
 if __name__ == "__main__":

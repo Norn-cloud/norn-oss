@@ -1,4 +1,5 @@
 import argparse
+import gzip
 import hashlib
 import hmac
 import io
@@ -24,6 +25,7 @@ CHUNK = 65536
 MAX_MEMBERS = 16
 MAX_MANIFEST = 32 * 1024 * 1024
 MAX_PRODUCT = 512 * 1024 * 1024
+ARCHIVE_ERRORS = (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile)
 GIT_REPO_VARS = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
@@ -38,13 +40,32 @@ const env = { HOME: home, CARGO_TARGET_DIR: target, EXACT_TOOLS_ORIGIN: "none" }
 for (const name of JSON.parse(productsJson)) {
   const match = fromSet(name, "built", env, { requireVerifiedBuild: true, rehash: true });
   if (!match || match.set.dir !== setDir) fail(`SDK input check failed for ${name}`);
-  if (name === "exact-web-js" && !setMetadata(match.set)) fail("SDK metadata check failed");
+  if (name === "exact-web-js") {
+    const recorded = match.set.manifest?.metadata;
+    if (!Array.isArray(recorded?.inputs) || recorded.inputs.length === 0) {
+      fail("SDK metadata inputs check failed");
+    }
+    const meta = setMetadata(match.set, checkout);
+    if (!meta || !Array.isArray(meta.packages) || meta.packages.length === 0) {
+      fail("SDK metadata check failed");
+    }
+  }
 }
 """
 
 
 class InstallError(Exception):
     pass
+
+
+def normalize_home(home: str | Path) -> Path:
+    raw = os.fspath(home)
+    if not raw or "\x00" in raw or not os.path.isabs(raw):
+        raise InstallError("HOME must be set to an absolute path")
+    norm = os.path.normpath(raw)
+    if norm.startswith("//") and not norm.startswith("///"):
+        norm = norm[1:]
+    return Path(norm)
 
 
 def sha256_stream(stream) -> tuple[str, int]:
@@ -60,16 +81,25 @@ def mode_for(name: str) -> int:
 
 
 def fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise InstallError(f"cannot sync directory {path}: {exc}") from exc
 
 
 def inspect_members(tf: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
     seen_root, by_name, count = False, {}, 0
-    while (m := tf.next()) is not None:
+    while True:
+        try:
+            m = tf.next()
+        except ARCHIVE_ERRORS as exc:
+            raise InstallError(f"corrupt tar.gz archive: {exc}") from exc
+        if m is None:
+            break
         count += 1
         if count > MAX_MEMBERS:
             raise InstallError(f"archive has too many members (>{MAX_MEMBERS})")
@@ -103,6 +133,24 @@ def inspect_members(tf: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
     return by_name
 
 
+def validate_metadata(metadata: object) -> None:
+    if not isinstance(metadata, dict):
+        raise InstallError("manifest products/metadata incomplete")
+    inputs = metadata.get("inputs")
+    record = metadata.get("record")
+    if not isinstance(inputs, list) or len(inputs) == 0:
+        raise InstallError("manifest metadata inputs must be non-empty")
+    for entry in inputs:
+        if (
+            not isinstance(entry, list) or len(entry) != 2
+            or not isinstance(entry[0], str) or not entry[0]
+            or not isinstance(entry[1], str) or not SHA256_RE.fullmatch(entry[1])
+        ):
+            raise InstallError("invalid manifest metadata input entry")
+    if not isinstance(record, dict) or not isinstance(record.get("packages"), list) or len(record["packages"]) == 0:
+        raise InstallError("manifest metadata packages must be non-empty")
+
+
 def parse_manifest(raw: bytes, members: dict[str, tarfile.TarInfo]) -> dict[str, object]:
     if raw.startswith(b"\xef\xbb\xbf"):
         raise InstallError("manifest.json starts with a UTF-8 BOM")
@@ -128,8 +176,9 @@ def parse_manifest(raw: bytes, members: dict[str, tarfile.TarInfo]) -> dict[str,
     if doc.get("source") != "built" or doc.get("verifiedBuild") is not True:
         raise InstallError("manifest must declare source='built' and verifiedBuild=true")
     products = doc.get("products")
-    if not isinstance(products, dict) or set(products) != set(PRODUCTS) or not isinstance(doc.get("metadata"), dict):
+    if not isinstance(products, dict) or set(products) != set(PRODUCTS):
         raise InstallError("manifest products/metadata incomplete")
+    validate_metadata(doc.get("metadata"))
     for name, prod in products.items():
         if (
             not isinstance(prod, dict) or prod.get("file") != name or prod.get("target") != TRIPLE
@@ -144,18 +193,39 @@ def parse_manifest(raw: bytes, members: dict[str, tarfile.TarInfo]) -> dict[str,
 def write_bounded(path: Path, mode: int, reader, expected_size: int) -> str:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     h, written = hashlib.sha256(), 0
-    with os.fdopen(os.open(path, flags, mode), "wb") as out:
-        while chunk := reader.read(CHUNK):
+    try:
+        fd = os.open(path, flags, mode)
+    except OSError as exc:
+        raise InstallError(f"cannot create staged file {path}: {exc}") from exc
+    with os.fdopen(fd, "wb") as out:
+        while True:
+            try:
+                chunk = reader.read(CHUNK)
+            except ARCHIVE_ERRORS as exc:
+                raise InstallError(f"corrupt tar.gz archive: {exc}") from exc
+            except OSError as exc:
+                raise InstallError(f"cannot read archive member {path.name!r}: {exc}") from exc
+            if not chunk:
+                break
             written += len(chunk)
             if written > expected_size:
                 raise InstallError(f"member {path.name!r} exceeded declared size {expected_size}")
-            out.write(chunk)
+            try:
+                out.write(chunk)
+            except OSError as exc:
+                raise InstallError(f"cannot write staged file {path}: {exc}") from exc
             h.update(chunk)
-        out.flush()
-        os.fsync(out.fileno())
+        try:
+            out.flush()
+            os.fsync(out.fileno())
+        except OSError as exc:
+            raise InstallError(f"cannot sync staged file {path}: {exc}") from exc
     if written != expected_size:
         raise InstallError(f"member {path.name!r} size {written} != {expected_size}")
-    os.chmod(path, mode)
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        raise InstallError(f"cannot set mode on staged file {path}: {exc}") from exc
     return h.hexdigest()
 
 
@@ -182,23 +252,35 @@ def same_installed(dest: Path, manifest_bytes: bytes, products: dict[str, object
 
 
 def verify_checkout(checkout: Path) -> None:
-    if not checkout.is_dir() or not (checkout / "scripts/tools.mjs").is_file():
+    try:
+        valid = checkout.is_dir() and (checkout / "scripts/tools.mjs").is_file()
+    except OSError as exc:
+        raise InstallError(f"cannot inspect checkout {checkout}: {exc}") from exc
+    if not valid:
         raise InstallError(f"invalid expo/exact checkout: {checkout}")
     git_env = {k: v for k, v in os.environ.items() if k.upper() not in GIT_REPO_VARS}
-    head = subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
-        capture_output=True, text=True, env=git_env, check=False,
-    )
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            capture_output=True, text=True, env=git_env, check=False,
+        )
+    except OSError as exc:
+        raise InstallError(f"cannot run git for checkout {checkout}: {exc}") from exc
     if head.returncode != 0 or head.stdout.strip().lower() != PINNED_COMMIT:
         raise InstallError(f"checkout HEAD must equal {PINNED_COMMIT}")
 
 
 def read_manifest(tf: tarfile.TarFile, members: dict[str, tarfile.TarInfo]) -> tuple[bytes, dict[str, object]]:
-    mf = tf.extractfile(members["manifest.json"])
-    if mf is None:
-        raise InstallError("cannot read manifest.json")
-    with mf:
-        manifest_bytes = mf.read(MAX_MANIFEST + 1)
+    try:
+        mf = tf.extractfile(members["manifest.json"])
+        if mf is None:
+            raise InstallError("cannot read manifest.json")
+        with mf:
+            manifest_bytes = mf.read(MAX_MANIFEST + 1)
+    except ARCHIVE_ERRORS as exc:
+        raise InstallError(f"corrupt tar.gz archive: {exc}") from exc
+    except OSError as exc:
+        raise InstallError(f"cannot read manifest.json from archive: {exc}") from exc
     if len(manifest_bytes) != members["manifest.json"].size:
         raise InstallError("manifest.json size mismatch")
     return manifest_bytes, parse_manifest(manifest_bytes, members)
@@ -211,10 +293,18 @@ def stage_products(
     products: dict[str, object],
     staged_set: Path,
 ) -> None:
-    staged_set.mkdir(parents=True)
-    os.chmod(staged_set, 0o755)
+    try:
+        staged_set.mkdir(parents=True)
+        os.chmod(staged_set, 0o755)
+    except OSError as exc:
+        raise InstallError(f"cannot prepare staging directory {staged_set}: {exc}") from exc
     for name, prod in products.items():
-        pf = tf.extractfile(members[name])
+        try:
+            pf = tf.extractfile(members[name])
+        except ARCHIVE_ERRORS as exc:
+            raise InstallError(f"corrupt tar.gz archive: {exc}") from exc
+        except OSError as exc:
+            raise InstallError(f"cannot read archive member {name!r}: {exc}") from exc
         if pf is None:
             raise InstallError(f"cannot read {name!r}")
         with pf:
@@ -226,16 +316,19 @@ def stage_products(
 
 
 def verify_sdk(bun: str, checkout: Path, probe_home: Path, staged_set: Path) -> None:
-    sdk = subprocess.run(
-        [
-            bun, "--no-env-file", "--no-install", "-e", BUN_VERIFY_SCRIPT,
-            str(checkout), str(probe_home), str(probe_home / "target"),
-            str(staged_set), json.dumps(PRODUCTS),
-        ],
-        cwd=str(checkout),
-        env={"HOME": str(probe_home), "EXACT_TOOLS_ORIGIN": "none"},
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        sdk = subprocess.run(
+            [
+                bun, "--no-env-file", "--no-install", "-e", BUN_VERIFY_SCRIPT,
+                str(checkout), str(probe_home), str(probe_home / "target"),
+                str(staged_set), json.dumps(PRODUCTS),
+            ],
+            cwd=str(checkout),
+            env={"HOME": str(probe_home), "EXACT_TOOLS_ORIGIN": "none"},
+            capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        raise InstallError(f"cannot run bun for SDK verification: {exc}") from exc
     if sdk.returncode != 0:
         msg = (sdk.stderr or sdk.stdout).strip().splitlines()[:1] or ["unknown error"]
         raise InstallError(f"SDK verification failed: {msg[0]}")
@@ -274,12 +367,17 @@ def install_from_tar(
     set_id = actual_sha[:24]
     cache_root = home / ".cache/exact/tools" / TRIPLE
     dest = cache_root / set_id
-    if dest.is_symlink():
-        raise InstallError(f"refusing symlink destination {dest}")
-    if dest.exists() and not dest.is_dir():
-        raise InstallError(f"refusing non-directory destination {dest}")
-    cache_root.mkdir(parents=True, exist_ok=True)
-    probe_home = Path(tempfile.mkdtemp(prefix=f".stage-{set_id}.", dir=cache_root))
+    try:
+        if dest.is_symlink():
+            raise InstallError(f"refusing symlink destination {dest}")
+        if dest.exists() and not dest.is_dir():
+            raise InstallError(f"refusing non-directory destination {dest}")
+        cache_root.mkdir(parents=True, exist_ok=True)
+        probe_home = Path(tempfile.mkdtemp(prefix=f".stage-{set_id}.", dir=cache_root))
+    except InstallError:
+        raise
+    except OSError as exc:
+        raise InstallError(f"cannot prepare cache path {cache_root}: {exc}") from exc
     try:
         staged_set = probe_home / ".cache/exact/tools" / TRIPLE / set_id
         products = manifest["products"]
@@ -291,24 +389,38 @@ def install_from_tar(
 
 
 def install_archive(archive_path: Path, expected_sha: str, checkout: Path, home: Path) -> tuple[str, Path]:
+    norm_home = normalize_home(home)
     verify_checkout(checkout)
-    if not archive_path.is_file():
-        raise InstallError(f"archive not found: {archive_path}")
+    try:
+        if not archive_path.is_file():
+            raise InstallError(f"archive not found: {archive_path}")
+    except OSError as exc:
+        raise InstallError(f"cannot inspect archive path {archive_path}: {exc}") from exc
     bun = shutil.which("bun")
     if not bun:
         raise InstallError("bun is required to verify SDK inputs")
-    with archive_path.open("rb") as fh:
-        actual_sha, _ = sha256_stream(fh)
-        if not hmac.compare_digest(actual_sha, expected_sha):
-            raise InstallError(f"archive sha256 {actual_sha} != expected {expected_sha}")
-        fh.seek(0)
+    try:
+        fh = archive_path.open("rb")
+    except OSError as exc:
+        raise InstallError(f"cannot open archive {archive_path}: {exc}") from exc
+    with fh:
         try:
-            with tarfile.open(fileobj=fh, mode="r:gz") as tf:
-                return install_from_tar(tf, actual_sha, checkout, home, bun)
+            actual_sha, _ = sha256_stream(fh)
+            if not hmac.compare_digest(actual_sha, expected_sha):
+                raise InstallError(f"archive sha256 {actual_sha} != expected {expected_sha}")
+            fh.seek(0)
         except InstallError:
             raise
-        except (tarfile.TarError, EOFError, zlib.error, OSError) as exc:
+        except OSError as exc:
+            raise InstallError(f"cannot read archive {archive_path}: {exc}") from exc
+        try:
+            tf = tarfile.open(fileobj=fh, mode="r:gz")
+        except ARCHIVE_ERRORS as exc:
             raise InstallError(f"corrupt tar.gz archive: {exc}") from exc
+        except OSError as exc:
+            raise InstallError(f"cannot read archive {archive_path}: {exc}") from exc
+        with tf:
+            return install_from_tar(tf, actual_sha, checkout, norm_home, bun)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,9 +435,8 @@ def main(argv: list[str] | None = None) -> int:
         if not SHA256_RE.fullmatch(sha):
             raise InstallError(f"invalid sha256: {args.sha256!r}")
         raw_home = args.home if args.home is not None else os.environ.get("HOME", "")
-        if not raw_home or not Path(raw_home).is_absolute():
-            raise InstallError("HOME must be set to an absolute path")
-        status, dest = install_archive(Path(args.archive), sha, Path(args.checkout).resolve(), Path(raw_home))
+        norm_home = normalize_home(raw_home)
+        status, dest = install_archive(Path(args.archive), sha, Path(args.checkout).resolve(), norm_home)
     except InstallError as exc:
         print(f"exact-tools: {exc}", file=sys.stderr)
         return 1
