@@ -9,6 +9,7 @@ use norn_ir::{JsonValue, MarkingId, ObjectTypeName};
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
 };
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::RefusalCategory;
 
@@ -363,8 +364,14 @@ where
     record.transition = format!("refused:{refusal_code}");
     let mut commit = build_refusal_commit::<H>(ctx, &record);
     lineage::fence(&mut commit, ctx.snapshot, ctx.bound, ctx.log);
+    let commit_model = CommitModel::new(catalog);
     let written_keys: BTreeSet<&FactKey> = commit.writes.iter().map(|w| &w.key).collect();
-    admitted.drop_written_pin_fences(catalog, &written_keys);
+    let written_canonical: BTreeSet<CanonicalKey> = commit
+        .writes
+        .iter()
+        .map(|w| commit_model.canonical_key(&w.key))
+        .collect();
+    admitted.drop_written_pin_fences(commit_model, &written_canonical);
     bind_refusal_intent::<H>(call, ctx, &commit, &admitted, capture)?;
     let (filtered_summary, targets) =
         filtered_lineage(ctx.decl, ctx.bound, ctx.summary, &written_keys);

@@ -11,6 +11,7 @@ use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
 };
+use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
@@ -52,8 +53,8 @@ mod transitions;
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
-pub use bind::claim_key;
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
+pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -731,6 +732,7 @@ where
                 claim_reads: &claim_reads,
                 laws,
                 now_ms,
+                types: KeyScope::Catalog(catalog),
             },
             declassify_clearance,
             outcome_label,
@@ -887,8 +889,12 @@ where
         )?;
         let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
         super::append_command_events(&mut events, &staged.effects, &action_call);
+        let commit_model = CommitModel::new(catalog);
         for claim in &delta.consume {
-            let key = claim_key(claim);
+            let canonical = commit_model
+                .try_canonical_claim(claim)
+                .ok_or_else(|| invalid("claim.type"))?;
+            let key = claim_key(&canonical);
             let expected = host.load(&key).map_err(super::host_failure)?.version;
             fact_writes.push(FactWrite {
                 key,
@@ -947,8 +953,12 @@ where
                 return Err(error);
             }
         };
-    let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
-    admitted.drop_written_pin_fences(catalog, &written_keys);
+    let commit_model = CommitModel::new(catalog);
+    let written_keys: BTreeSet<CanonicalKey> = fact_writes
+        .iter()
+        .map(|write| commit_model.canonical_key(&write.key))
+        .collect();
+    admitted.drop_written_pin_fences(commit_model, &written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.extend(staged.function_commands);

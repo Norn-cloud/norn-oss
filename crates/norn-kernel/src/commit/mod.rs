@@ -1,9 +1,12 @@
 mod acyclic;
+mod canonical_key;
 #[allow(
     dead_code,
     reason = "Verus-verified overlay core retained for nightly proofs"
 )]
 pub(crate) mod overlay_core;
+
+pub use canonical_key::{CanonicalKey, KeyScope};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,11 +32,49 @@ impl<'m, 'a> CommitModel<'m, 'a> {
     }
 
     #[must_use]
-    pub fn canonical(&self, key: &FactKey) -> FactKey {
+    pub fn try_canonical_key(&self, key: &FactKey) -> Option<CanonicalKey> {
+        let path = self.catalog.checked_counter_path(&key.object_type)?;
+        let (root, id) =
+            crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        Some(CanonicalKey::from_canonical(FactKey::new(root, id)))
+    }
+
+    #[must_use]
+    pub fn try_canonical_claim(
+        &self,
+        claim: &norn_ir::v2::claims::ClaimRef,
+    ) -> Option<CanonicalKey> {
+        let path = self.catalog.checked_counter_path(&claim.object_type)?;
+        let (root, id) = crate::counter_identity::canonical_fact(
+            claim.object_type.as_str(),
+            &claim.object_id,
+            &path,
+        );
+        Some(CanonicalKey::from_canonical(FactKey::new(root, id)))
+    }
+
+    #[must_use]
+    pub fn canonical_key(&self, key: &FactKey) -> CanonicalKey {
         let path = self.catalog.counter_path(&key.object_type);
         let (root, id) =
             crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
-        FactKey::new(root, id)
+        CanonicalKey::from_canonical(FactKey::new(root, id))
+    }
+
+    #[must_use]
+    pub fn canonical_claim(&self, claim: &norn_ir::v2::claims::ClaimRef) -> CanonicalKey {
+        let path = self.catalog.counter_path(&claim.object_type);
+        let (root, id) = crate::counter_identity::canonical_fact(
+            claim.object_type.as_str(),
+            &claim.object_id,
+            &path,
+        );
+        CanonicalKey::from_canonical(FactKey::new(root, id))
+    }
+
+    #[must_use]
+    pub fn canonical(&self, key: &FactKey) -> FactKey {
+        self.canonical_key(key).into_fact_key()
     }
 
     #[must_use]
@@ -278,27 +319,35 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     }
     let mut seen_facts = BTreeSet::new();
     for read in &commit.reads {
-        let canonical = model.canonical(&read.key);
+        let canonical = model.canonical_key(&read.key);
         if !seen_facts.insert(canonical.clone()) {
             return Err(CommitError::DuplicateKey {
                 key: read.key.clone(),
             });
         }
-        check_fact_version(&read.key, read.expected, view.version(&canonical))?;
+        check_fact_version(
+            &read.key,
+            read.expected,
+            view.version(canonical.as_fact_key()),
+        )?;
     }
     let mut written = Vec::with_capacity(commit.writes.len());
-    let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
+    let mut post_types: BTreeMap<CanonicalKey, Option<ObjectTypeName>> = BTreeMap::new();
     let mut has_deletes = false;
     for write in &commit.writes {
-        let canonical = model.canonical(&write.key);
+        let canonical = model.canonical_key(&write.key);
         if !seen_facts.insert(canonical.clone()) {
             return Err(CommitError::DuplicateKey {
                 key: write.key.clone(),
             });
         }
-        let current = view.version(&canonical).map_err(CommitError::Host)?;
+        let current = view
+            .version(canonical.as_fact_key())
+            .map_err(CommitError::Host)?;
         if matches!(write.mutation, FactMutation::Put { .. }) {
-            let live = view.concrete(&canonical).map_err(CommitError::Host)?;
+            let live = view
+                .concrete(canonical.as_fact_key())
+                .map_err(CommitError::Host)?;
             if current.has_committed_deletion(live.is_some()) {
                 return Err(CommitError::IdentityReuse);
             }
@@ -360,9 +409,9 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
         });
     }
     for link_read in &commit.link_reads {
-        let source = model.canonical(&link_read.source);
+        let source = model.canonical_key(&link_read.source);
         let Some(actual) = view
-            .link_targets(&source, &link_read.link)
+            .link_targets(source.as_fact_key(), &link_read.link)
             .map_err(CommitError::Host)?
         else {
             return Err(CommitError::UnsupportedLinkRead {
@@ -429,7 +478,7 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
-    post_types: &BTreeMap<FactKey, Option<ObjectTypeName>>,
+    post_types: &BTreeMap<CanonicalKey, Option<ObjectTypeName>>,
 ) -> Result<(), CommitError<V::Error>> {
     let mut post_changes: Vec<(LinkKey, bool)> = Vec::with_capacity(commit.links.len());
     let mut removed_links: BTreeSet<LinkKey> = BTreeSet::new();
@@ -441,13 +490,14 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         }
         post_changes.push((key, is_add));
     }
-    let resolve_type =
-        |canonical: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
-            if let Some(ty) = post_types.get(canonical) {
-                return Ok(ty.clone());
-            }
-            view.concrete(canonical).map_err(CommitError::Host)
-        };
+    let resolve_type = |key: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
+        let canonical = model.canonical_key(key);
+        if let Some(ty) = post_types.get(&canonical) {
+            return Ok(ty.clone());
+        }
+        view.concrete(canonical.as_fact_key())
+            .map_err(CommitError::Host)
+    };
     let mut resolved_adds = Vec::new();
     for (link, (key, is_add)) in commit.links.iter().zip(&post_changes) {
         if !*is_add {
@@ -483,16 +533,19 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         if !matches!(write.mutation, FactMutation::Delete) {
             continue;
         }
-        let canonical = model.canonical(&write.key);
+        let canonical = model.canonical_key(&write.key);
         let mut live: BTreeSet<LinkKey> = view
-            .links_of(&canonical)
+            .links_of(canonical.as_fact_key())
             .map_err(CommitError::Host)?
             .into_iter()
             .map(|existing| model.canonical_link(&existing))
             .filter(|edge| !removed_links.contains(edge))
             .collect();
         for (edge, is_add) in &post_changes {
-            if *is_add && (edge.source == canonical || edge.target == canonical) {
+            if *is_add
+                && (edge.source == *canonical.as_fact_key()
+                    || edge.target == *canonical.as_fact_key())
+            {
                 live.insert(edge.clone());
             }
         }

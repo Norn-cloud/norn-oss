@@ -229,17 +229,23 @@ impl<'a> TypeCatalog<'a> {
             .unwrap_or_default()
     }
 
-    pub(crate) fn counter_path(
+    pub(crate) fn checked_counter_path(
         &self,
         object_type: &ObjectTypeName,
-    ) -> Vec<crate::counter_identity::Level<'a>> {
+    ) -> Option<Vec<crate::counter_identity::Level<'a>>> {
         self.project_ancestry(object_type, |def| {
             (
                 def.name.as_str(),
                 def.extends.as_ref().map(ObjectTypeName::as_str),
             )
         })
-        .unwrap_or_default()
+    }
+
+    pub(crate) fn counter_path(
+        &self,
+        object_type: &ObjectTypeName,
+    ) -> Vec<crate::counter_identity::Level<'a>> {
+        self.checked_counter_path(object_type).unwrap_or_default()
     }
 
     #[must_use]

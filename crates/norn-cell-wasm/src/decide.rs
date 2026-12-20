@@ -14,7 +14,7 @@ use norn_kernel::action_commit::v2_commit::{
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
-    ClaimBinding, CommitModel, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable,
+    ClaimBinding, FactKey, FactMutation, FactState, FactVersion, FactWrite, KeyScope, Refusable,
     Refusal, RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
@@ -243,7 +243,11 @@ fn run<H: CellHost + ?Sized>(
         .iter()
         .map(|(_, rule)| evaluate(rule, &inputs, &rows))
         .collect();
-    let (delta, claim_reads) = claims(&bound, ctx.consumed, ctx.defs, catalog)?;
+    let key_scope = catalog.map_or(
+        KeyScope::Parents(&ctx.defs.object_parents),
+        KeyScope::Catalog,
+    );
+    let (delta, claim_reads) = claims(&bound, ctx.consumed, key_scope)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -283,6 +287,7 @@ fn run<H: CellHost + ?Sized>(
         claim_reads: &claim_reads,
         laws: &[],
         now_ms: ctx.now_ms,
+        types: key_scope,
     };
     let grants = ctx
         .defs
@@ -315,7 +320,7 @@ fn run<H: CellHost + ?Sized>(
         record,
         &preview,
         (record_key, FactVersion::ABSENT),
-        &delta,
+        (&delta, key_scope),
         after,
         &rows,
     )?;
@@ -359,7 +364,7 @@ fn build_writes<H: CellHost + ?Sized>(
     mut stored: ActionCallRecord,
     preview: &Preview,
     (record_key, record_version): (FactKey, FactVersion),
-    delta: &ClaimDelta,
+    (delta, key_scope): (&ClaimDelta, KeyScope<'_>),
     after: BTreeMap<&str, RuntimeObject>,
     rows: &BTreeMap<&str, &Bound>,
 ) -> Result<Vec<FactWrite>, Box<RefusalV2>> {
@@ -387,7 +392,10 @@ fn build_writes<H: CellHost + ?Sized>(
         },
     });
     for claim in &delta.consume {
-        let key = claim_key(claim);
+        let canonical = key_scope
+            .try_canonical_claim(claim)
+            .ok_or_else(|| Box::new(internal()))?;
+        let key = claim_key(&canonical);
         let expected = host
             .load(&key)
             .map_err(|_error| Box::new(internal()))?
@@ -550,26 +558,16 @@ type Claims = (ClaimDelta, Vec<ClaimRead>);
 fn claims(
     bound: &[Bound],
     consumed: &BTreeSet<ClaimRef>,
-    defs: &Definitions,
-    catalog: Option<&TypeCatalog<'_>>,
+    key_scope: KeyScope<'_>,
 ) -> Result<Claims, Box<RefusalV2>> {
-    let refs: Vec<(BindingMode, ClaimRef)> = bound
-        .iter()
-        .map(|row| {
-            let key = catalog.map_or_else(
-                || FactKey {
-                    object_type: defs.canonical_type(&row.key.object_type),
-                    key: row.key.key.clone(),
-                },
-                |types| CommitModel::new(types).canonical(&row.key),
-            );
-            let claim = ClaimRef {
-                object_type: key.object_type,
-                object_id: key.key,
-            };
-            (row.mode, claim)
-        })
-        .collect();
+    let mut refs: Vec<(BindingMode, ClaimRef)> = Vec::with_capacity(bound.len());
+    for row in bound {
+        let claim = key_scope
+            .try_canonical_key(&row.key)
+            .ok_or_else(|| Box::new(invalid("claim.type", "unknown object type")))?
+            .into_claim_ref();
+        refs.push((row.mode, claim));
+    }
     let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
         .map_err(|refused| Box::new(refuse(V2Stop::<()>::Claims(refused).refusal())))?;
     let reads = bound

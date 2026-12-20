@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::cell_host::{
     CellHost, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
-use crate::commit::CommitModel;
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::naming_series::type_series;
 
@@ -805,16 +805,35 @@ pub(super) fn read_target<H: CellHost + ?Sized>(
 }
 
 #[must_use]
-pub fn claim_key(claim: &ClaimRef) -> FactKey {
-    let object_type = claim.object_type.as_str();
+pub fn claim_key(key: &CanonicalKey) -> FactKey {
+    let object_type = key.object_type().as_str();
     FactKey::new(
         ACTION_CALL_TYPE,
         format!(
             "{CLAIM_PREFIX}{}:{object_type}/{}",
             object_type.len(),
-            claim.object_id
+            key.key()
         ),
     )
+}
+
+#[must_use]
+pub fn legacy_family_claim_keys(catalog: &TypeCatalog<'_>, key: &CanonicalKey) -> Vec<FactKey> {
+    catalog
+        .storage_family(key.object_type())
+        .into_iter()
+        .map(|member| {
+            let object_type = member.as_str();
+            FactKey::new(
+                ACTION_CALL_TYPE,
+                format!(
+                    "{CLAIM_PREFIX}{}:{object_type}/{}",
+                    object_type.len(),
+                    key.key()
+                ),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn claims<H: CellHost + ?Sized>(
@@ -823,29 +842,22 @@ pub(super) fn claims<H: CellHost + ?Sized>(
     bound: &[Bound],
 ) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
     let model = CommitModel::new(catalog);
-    let refs: Vec<(BindingMode, ClaimRef)> = bound
-        .iter()
-        .map(|row| {
-            let canonical = model.canonical(&row.key);
-            let claim = ClaimRef {
-                object_type: canonical.object_type,
-                object_id: canonical.key,
-            };
-            (row.mode, claim)
-        })
-        .collect();
-    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+    let mut refs: Vec<(BindingMode, CanonicalKey, ClaimRef)> = Vec::with_capacity(bound.len());
+    for row in bound {
+        let canonical = model
+            .try_canonical_key(&row.key)
+            .ok_or_else(|| invalid("claim.type"))?;
+        let claim = canonical.to_claim_ref();
+        refs.push((row.mode, canonical, claim));
+    }
+    let delta = bind_claims(refs.iter().map(|(mode, _, claim)| (*mode, claim)))
         .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
-    for (row, (_, claim)) in bound.iter().zip(refs) {
+    for (row, (_, canonical, claim)) in bound.iter().zip(refs) {
         let mut spent = false;
-        for member in catalog.storage_family(&row.key.object_type) {
-            let candidate = ClaimRef {
-                object_type: member,
-                object_id: claim.object_id.clone(),
-            };
+        for candidate_key in legacy_family_claim_keys(catalog, &canonical) {
             if host
-                .load(&claim_key(&candidate))
+                .load(&candidate_key)
                 .map_err(super::super::host_failure)?
                 .exists()
             {

@@ -81,10 +81,10 @@ fn only_loop<'a>(b: &'a Block, pat: &str, iter: &str) -> Option<&'a Block> {
 }
 
 fn writes_ok(b: &Block) -> Option<()> {
-    let lookup = "view.version(&canonical).map_err(CommitError::Host)?";
+    let lookup = "view.version(canonical.as_fact_key()).map_err(CommitError::Host)?";
     let is_put = "matches!(write.mutation, FactMutation::Put { .. })";
     let canon = (!shadows(b, &["model", "view", "write", "check_fact_version"]))
-        .then(|| local_pos(b, "canonical", "model.canonical(&write.key)"))??;
+        .then(|| local_pos(b, "canonical", "model.canonical_key(&write.key)"))??;
     let curr = local_pos(b, "current", lookup)?;
     let (pos, br) = only_stmt(b, |s| match s {
         Stmt::Expr(Expr::If(n), _) if expr_eq(&n.cond, is_put) => Some(n),
@@ -164,12 +164,40 @@ fn unique_facts(c: &Block) -> bool {
 fn selects_root(file: &File) -> bool {
     same_body(
         file,
-        "canonical",
+        "try_canonical_key",
+        "{
+        let path = self.catalog.checked_counter_path(&key.object_type)?;
+        let (root, id) = crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        Some(CanonicalKey::from_canonical(FactKey::new(root, id)))
+    }",
+    ) && same_body(
+        file,
+        "try_canonical_claim",
+        "{
+        let path = self.catalog.checked_counter_path(&claim.object_type)?;
+        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path);
+        Some(CanonicalKey::from_canonical(FactKey::new(root, id)))
+    }",
+    ) && same_body(
+        file,
+        "canonical_key",
         "{
         let path = self.catalog.counter_path(&key.object_type);
         let (root, id) = crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
-        FactKey::new(root, id)
+        CanonicalKey::from_canonical(FactKey::new(root, id))
     }",
+    ) && same_body(
+        file,
+        "canonical_claim",
+        "{
+        let path = self.catalog.counter_path(&claim.object_type);
+        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path);
+        CanonicalKey::from_canonical(FactKey::new(root, id))
+    }",
+    ) && same_body(
+        file,
+        "canonical",
+        "{ self.canonical_key(key).into_fact_key() }",
     )
 }
 
@@ -178,12 +206,13 @@ fn valid(file: &File) -> bool {
         && fn_params(file, "check_fact_version", &["key", "expected", "observed"])
         && same_body(file, "check_fact_version", FACT_VER)
         && fn_params(file, "check_commit", &["commit", "model", "view"]);
-    let read = "check_fact_version(&read.key, read.expected, view.version(&canonical))?";
+    let read =
+        "check_fact_version(&read.key, read.expected, view.version(canonical.as_fact_key()))?";
     sigs && body(file, "check_commit").is_some_and(|c| {
         let writes = only_loop(c, "write", "&commit.writes").and_then(writes_ok);
         !shadows(c, &["commit", "model", "view", "check_fact_version"])
             && unique_facts(c)
-            && loop_ok(c, "read", "reads", "canonical", read)
+            && loop_ok(c, "read", "reads", "canonical_key", read)
             && writes.is_some()
             && loop_ok(c, "link", "links", "canonical_link", LINK_VER)
     })
@@ -209,11 +238,18 @@ fn commit_version_checks_cover_reads_writes_and_links() {
         ),
         ("&key.key, &path", "&key.key, &[]"),
         ("FactKey::new(root, id)", "FactKey::new(id, root)"),
+        ("self.canonical_key(key).into_fact_key()", "key.clone()"),
         ("observed.map(|version| version.0)", "Ok(expected.0)"),
         ("CommitError::Conflict", "CommitError::LinkConflict"),
         ("let mut seen_facts", "let view = view; let mut seen_facts"),
-        ("view.version(&canonical))?;", "view.version(&read.key))?;"),
-        ("view.version(&canonical))?;", "view.version(&canonical));"),
+        (
+            "view.version(canonical.as_fact_key()),\n        )?;",
+            "view.version(&read.key),\n        )?;",
+        ),
+        (
+            "view.version(canonical.as_fact_key()),\n        )?;",
+            "view.version(canonical.as_fact_key()),\n        );",
+        ),
         ("let live =", "let current = write.expected; let live ="),
         ("Ok(current))?;", "Ok(write.expected))?;"),
         (

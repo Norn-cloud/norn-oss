@@ -93,13 +93,17 @@ impl<'ast> Visit<'ast> for Probe {
 fn valid_finalize(file: &syn::File) -> Option<()> {
     let b = commit_checks_method(file, "finalize", "VersionsChecked")?;
     let aliased = local(b, "plan").is_some_and(|(_, e)| eq(e, "self.plan"));
-    let direct = "Publication::capture(self.plan.record, self.plan.idempotency_key, self.plan.delta, self.plan.rows,)";
-    let plan = "Publication::capture(plan.record, plan.idempotency_key, plan.delta, plan.rows,)";
+    let direct = "Publication::capture(self.plan.record, self.plan.idempotency_key, self.plan.delta, self.plan.rows, self.plan.types,).ok_or(V2Stop::DeltaDigestUnbound)?";
+    let plan = "Publication::capture(plan.record, plan.idempotency_key, plan.delta, plan.rows, plan.types,).ok_or(V2Stop::DeltaDigestUnbound)?";
+    let captured =
+        local(b, "publication").is_some_and(|(_, e)| eq(e, direct) || (aliased && eq(e, plan)));
     (probe(&b.stmts).3 == 0 && n_calls("capture", |c| c.visit_block(b)) == 1
         && matches!(b.stmts.last(), Some(syn::Stmt::Expr(syn::Expr::Call(ok), None)) if is_ident(&ok.func, "Ok") && ok.args.len() == 1
             && matches!(ok.args.first(), Some(syn::Expr::Struct(p)) if p.qself.is_none() && p.rest.is_none()
                 && single_segment_ident(&p.path, "CertifiedParts")
-                && (field_eq(p, "publication", direct) || (aliased && field_eq(p, "publication", plan))))))
+                && ((captured && field_eq(p, "publication", "publication"))
+                    || field_eq(p, "publication", direct)
+                    || (aliased && field_eq(p, "publication", plan))))))
     .then_some(())
 }
 
@@ -109,7 +113,7 @@ fn valid_v2_exec(file: &syn::File) -> Option<()> {
         && c.args.len() == 3
         && matches!(c.args.first(), Some(syn::Expr::Reference(r)) if r.mutability.is_none()
             && matches!(r.expr.as_ref(), syn::Expr::Struct(p) if p.qself.is_none() && p.rest.is_none()
-                && single_segment_ident(&p.path, "V2CommitPlan") && field_eq(p, "idempotency_key", "&call.idempotency_key") && field_eq(p,"delta","&delta") && field_eq(p, "record", "&record") && field_eq(p, "rows", "&snapshot.0"))))
+                && single_segment_ident(&p.path, "V2CommitPlan") && field_eq(p, "idempotency_key", "&call.idempotency_key") && field_eq(p,"delta","&delta") && field_eq(p, "record", "&record") && field_eq(p, "rows", "&snapshot.0") && field_eq(p, "types", "KeyScope::Catalog(catalog)"))))
     };
     let body_ok = |e: &syn::Expr| {
         call_ok(e)
@@ -216,14 +220,14 @@ fn guards_v2_publication_capture_and_sqlite_handoff() {
     );
     bad(
         commit,
-        "                plan.rows,",
-        "                &BTreeMap::new(),",
+        "            plan.rows,",
+        "            &BTreeMap::new(),",
         valid_finalize,
     );
     bad(
         commit,
-        "                plan.delta,",
-        "                &ClaimDelta::default(),",
+        "            plan.delta,",
+        "            &ClaimDelta::default(),",
         valid_finalize,
     );
     bad(
