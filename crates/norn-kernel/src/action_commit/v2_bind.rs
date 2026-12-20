@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::cell_host::{
     CellHost, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
+use crate::commit::CommitModel;
 use crate::decision_commit::TypeCatalog;
 use crate::naming_series::type_series;
 
@@ -862,14 +863,17 @@ pub fn claim_key(claim: &ClaimRef) -> FactKey {
 
 pub(super) fn claims<H: CellHost + ?Sized>(
     host: &H,
+    catalog: &TypeCatalog<'_>,
     bound: &[Bound],
 ) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
+    let model = CommitModel::new(catalog);
     let refs: Vec<(BindingMode, ClaimRef)> = bound
         .iter()
         .map(|row| {
+            let canonical = model.canonical(&row.key);
             let claim = ClaimRef {
-                object_type: row.key.object_type.clone(),
-                object_id: row.key.key.clone(),
+                object_type: canonical.object_type,
+                object_id: canonical.key,
             };
             (row.mode, claim)
         })
@@ -878,10 +882,21 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
     for (row, (_, claim)) in bound.iter().zip(refs) {
-        let spent = host
-            .load(&claim_key(&claim))
-            .map_err(super::super::host_failure)?
-            .exists();
+        let mut spent = false;
+        for member in catalog.storage_family(&row.key.object_type) {
+            let candidate = ClaimRef {
+                object_type: member,
+                object_id: claim.object_id.clone(),
+            };
+            if host
+                .load(&claim_key(&candidate))
+                .map_err(super::super::host_failure)?
+                .exists()
+            {
+                spent = true;
+                break;
+            }
+        }
         let state = match (spent, row.state.exists()) {
             (true, _) => ClaimSnapshotState::Consumed,
             (false, true) => ClaimSnapshotState::Live,
