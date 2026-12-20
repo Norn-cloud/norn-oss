@@ -526,6 +526,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .attribution
             .rule_binding
             .map(|rule_binding| ActionWriteProof {
+                receipt_hash: receipt.hash.clone(),
                 actor: record.actor,
                 rule_binding,
                 written: receipt

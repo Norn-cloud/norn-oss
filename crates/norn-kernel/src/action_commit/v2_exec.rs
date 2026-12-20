@@ -872,9 +872,9 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
-            issuance::check_write(&*host, ctx, call, first, after)?;
             review::check_correction(catalog, &policy.evidence_fields, first, after)?;
             let moved = transitions(policy, call, first, after)?;
+            issuance::check_write(&*host, ctx, call, first, after)?;
             for row in rows {
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
             }

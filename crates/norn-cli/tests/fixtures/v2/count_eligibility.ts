@@ -185,6 +185,17 @@ export const grantAuthority = Norn.action(authority, {
   },
 })
 
+export const reviseNote = Norn.action(authority, {
+  id: "revise_note",
+  pins: { auth: Authorization },
+  input: { note: Authorization.properties.governance_note },
+  refusal: [invalidAuthority],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.auth.status !== "active", invalidAuthority)],
+    write: { auth: { governance_note: ctx.input.note } },
+  }),
+})
+
 export const suspendAuthority = Norn.action(authority, {
   id: "suspend_authority",
   pins: { auth: Authorization },
@@ -318,7 +329,7 @@ export const governance = Norn.access(authority, {
     { kind: "emergencyStop", action: revokeAuthority },
   ],
   grants: {
-    registrar: [grantAuthority, suspendAuthority, revokeAuthority],
+    registrar: [grantAuthority, reviseNote, suspendAuthority, revokeAuthority],
     owner: [grantAuthority, suspendAuthority, revokeAuthority],
   },
 })

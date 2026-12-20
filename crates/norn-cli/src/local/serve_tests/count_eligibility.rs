@@ -138,6 +138,27 @@ fn effects(cell: &SignedCell) -> Test<Value> {
     Ok(Value::Array(values))
 }
 
+fn amend_private_note(cell: &SignedCell, note: &str) -> Test {
+    let amended = format!("{note} amended");
+    let payload = json!({"ids":{"auth":"own"},"idempotencyKey":"revise","input":{"note":amended}});
+    cell.call(
+        "editor",
+        &["registrar"],
+        "/v2/actions/authority.revise_note",
+        &payload.to_string(),
+        200,
+    )?;
+    let path = "/v1/objects/authority.Authorization/own";
+    let edited = cell.call("issuer", &["registrar"], path, "", 200)?;
+    assert_eq!(
+        edited.pointer("/values/governance_note"),
+        Some(&json!(amended))
+    );
+    let denied = cell.call(USER, ROLE, path, "", 403)?;
+    assert!(!denied.to_string().contains(note));
+    Ok(())
+}
+
 fn exercise(note: &str) -> Test<Vec<Value>> {
     let dir = TempWorkspace::new("count-owner")?;
     let cell = SignedCell::open(&dir, Some(MODEL))?;
@@ -168,12 +189,17 @@ fn exercise(note: &str) -> Test<Vec<Value>> {
         ));
     }
     let saved = effects(&cell)?;
+    amend_private_note(&cell, note)?;
     drop(cell);
     let cell = SignedCell::open(&dir, None)?;
     assert_eq!(saved, effects(&cell)?);
     for (path, receipt) in &receipts {
         let body = count(path, "own");
+        let preview = cell.call(USER, ROLE, &format!("{path}/preflight"), &body, 200)?;
+        assert_eq!(preview, json!({"ok":true}));
+        visible.push(preview);
         let replay = cell.call(USER, ROLE, path, &body, 200)?;
+        assert!(!replay.to_string().contains(note));
         assert_eq!(
             replay.get("receiptHash").and_then(Value::as_str),
             Some(receipt.as_str())

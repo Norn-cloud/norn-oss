@@ -954,6 +954,30 @@ mod tests {
     }
 
     #[test]
+    fn an_initial_active_state_still_requires_the_authenticated_issuer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let initial = source.replace("          status: \"active\",\n", "");
+        assert_ne!(initial, source);
+        let (report, admitted) = count_fixture_admission(&initial)?;
+        assert!(admitted, "{report}");
+        let supplied = initial
+            .replace(
+                "    principal: Authorization.properties.principal,",
+                "    principal: Authorization.properties.principal,\n    issued_by: Authorization.properties.issued_by,",
+            )
+            .replace("issued_by: ctx.actor.id,", "issued_by: ctx.input.issued_by,");
+        assert!(supplied.contains("issued_by: ctx.input.issued_by,"));
+        fixture_envelopes("count_eligibility.ts", &supplied)?;
+        let (report, admitted) = count_fixture_admission(&supplied)?;
+        assert!(
+            !admitted && report.contains("immutable authenticated issuer"),
+            "{report}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn count_eligibility_excludes_marked_metadata_from_the_authority_identity()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");

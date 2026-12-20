@@ -527,6 +527,7 @@ pub enum LinkMarkingsLookup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionWriteProof {
+    pub receipt_hash: String,
     pub actor: String,
     pub rule_binding: String,
     pub written: Vec<FactKey>,

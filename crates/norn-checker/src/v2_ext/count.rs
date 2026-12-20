@@ -13,11 +13,7 @@ use serde_json::Value;
 
 use super::{World, array, at, decode, member};
 
-pub fn validate_count_contract(
-    binding: &CountBinding,
-    basis: DecisionBasis,
-    contract: &ActionContractV2,
-) -> Result<(), String> {
+fn check_binding_fields(binding: &CountBinding) -> Result<(), String> {
     let fields = [
         &binding.subject,
         &binding.actor_field,
@@ -42,8 +38,18 @@ pub fn validate_count_contract(
     {
         return Err("a count needs distinct subject, authority and field bindings".into());
     }
+    Ok(())
+}
+
+pub fn validate_count_contract(
+    binding: &CountBinding,
+    basis: DecisionBasis,
+    contract: &ActionContractV2,
+) -> Result<(), String> {
+    check_binding_fields(binding)?;
+    let implicit = binding.eligibility.is_some();
     let (size, mode) = match (basis, &binding.source) {
-        (DecisionBasis::BeginCount, None) => (2, BindingMode::Pin),
+        (DecisionBasis::BeginCount, None) => (if implicit { 1 } else { 2 }, BindingMode::Pin),
         (DecisionBasis::RecordCount, Some(source)) => {
             if source.binding.trim().is_empty()
                 || source.binding == binding.subject
@@ -62,7 +68,7 @@ pub fn validate_count_contract(
                     "a count needs a measured field and a distinct pinned source with a key".into(),
                 );
             }
-            (4, BindingMode::Consume)
+            (if implicit { 3 } else { 4 }, BindingMode::Consume)
         }
         (DecisionBasis::BeginCount, Some(_))
         | (DecisionBasis::RecordCount, None)
@@ -74,19 +80,13 @@ pub fn validate_count_contract(
         ) => return Err("only a final count takes a pinned source".into()),
     };
     let bindings = &contract.bindings;
-    let (size, valid_authority) = match &binding.eligibility {
-        Some(ty) => (
-            size - 1,
-            bindings
-                .iter()
-                .all(|row| row.name != binding.authority && &row.object_type != ty),
-        ),
-        None => (
-            size,
-            bindings
-                .iter()
-                .any(|row| row.name == binding.authority && row.mode == BindingMode::Pin),
-        ),
+    let valid_authority = match &binding.eligibility {
+        Some(ty) => bindings
+            .iter()
+            .all(|row| row.name != binding.authority && &row.object_type != ty),
+        None => bindings
+            .iter()
+            .any(|row| row.name == binding.authority && row.mode == BindingMode::Pin),
     };
     let has = |name: &str, required| {
         bindings

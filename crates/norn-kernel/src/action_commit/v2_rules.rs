@@ -1052,9 +1052,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             })
             .or_else(|| {
                 let path = liveness_path(super::eligibility::LIVENESS);
-                let canonical = model.canonical(&rows.get(&path)?.0);
-                (canonical.object_type == claim.object_type && canonical.key == claim.object_id)
-                    .then_some(path)
+                (model.try_canonical_key(&rows.get(&path)?.0)? == canonical_claim).then_some(path)
             })
             .map_or_else(public, |path| LabelExpr::RowMarkings { path })
     });

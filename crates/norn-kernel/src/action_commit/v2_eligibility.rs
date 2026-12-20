@@ -214,7 +214,7 @@ pub(super) fn check<H: CellHost + ?Sized>(
         ctx.today,
     )
     .ok_or_else(denied)?;
-    super::issuance::verify(host, ctx.policy, &call.scope, &source, grant, owner)?;
+    let issuance = super::issuance::verify(host, ctx.policy, &call.scope, &source, grant, owner)?;
     let rule = domain_hash_hex(
         b"norn.count.eligibility.v1\0",
         &(
@@ -226,7 +226,8 @@ pub(super) fn check<H: CellHost + ?Sized>(
             owner,
             &subject.key,
             scope,
-            &source,
+            &source.key,
+            issuance,
         ),
     )
     .map_err(|_error| denied())?;

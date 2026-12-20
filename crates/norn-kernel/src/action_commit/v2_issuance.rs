@@ -4,6 +4,8 @@ use norn_ir::canonical::domain_hash_hex;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::decision::CountEligibility;
 
+use crate::cell_host::{ActionWriteProof, FactVersion};
+
 use super::super::host_failure;
 use super::{
     ActionCall, ActionRefusal, Bound, CellHost, FactExpectation, FactKey, JsonObject, Refused,
@@ -39,6 +41,26 @@ pub(super) fn binding<'a, X>(
         .map_err(|error| unwired(&error.to_string()))
 }
 
+fn authenticate<X>(
+    policy: &V2Policy,
+    scope: &BTreeMap<String, String>,
+    source: &FactExpectation,
+    issuer: &str,
+    proof: Option<ActionWriteProof>,
+) -> Result<String, Refused<X>> {
+    let proof = proof.ok_or(ActionRefusal::TargetNotFound)?;
+    if source.expected.0 == 0
+        || proof.receipt_hash.is_empty()
+        || !proof.written.contains(&source.key)
+        || (source.expected.0 == 1 && issuer != proof.actor)
+        || binding(policy, scope, &proof.actor, proof.written.iter())?.as_deref()
+            != Some(proof.rule_binding.as_str())
+    {
+        return Err(ActionRefusal::TargetNotFound);
+    }
+    Ok(proof.receipt_hash)
+}
+
 pub(super) fn verify<H: CellHost + ?Sized>(
     host: &H,
     policy: &V2Policy,
@@ -46,19 +68,31 @@ pub(super) fn verify<H: CellHost + ?Sized>(
     source: &FactExpectation,
     row: &JsonObject,
     owner: &CountEligibility,
-) -> Result<(), Refused<H::Error>> {
-    let Some(proof) = host.action_write_proof(source, row).map_err(host_failure)? else {
-        return Err(ActionRefusal::TargetNotFound);
+) -> Result<String, Refused<H::Error>> {
+    let issuer = text(row, &owner.issuer_field).ok_or(ActionRefusal::TargetNotFound)?;
+    let issued_fields = owner
+        .fields()
+        .into_iter()
+        .map(|name| {
+            row.get(name)
+                .map(|value| (name.to_owned(), value.clone()))
+                .ok_or(ActionRefusal::TargetNotFound)
+        })
+        .collect::<Result<JsonObject, Refused<H::Error>>>()?;
+    let check = |version| {
+        let proof = host
+            .action_write_proof(version, &issued_fields)
+            .map_err(host_failure)?;
+        authenticate(policy, scope, version, issuer, proof)
     };
-    if source.expected.0 == 0
-        || !proof.written.contains(&source.key)
-        || (source.expected.0 == 1 && text(row, &owner.issuer_field) != Some(proof.actor.as_str()))
-        || binding(policy, scope, &proof.actor, proof.written.iter())?.as_deref()
-            != Some(proof.rule_binding.as_str())
-    {
-        return Err(ActionRefusal::TargetNotFound);
+    let latest = check(source)?;
+    if source.expected.0 == 1 {
+        return Ok(latest);
     }
-    Ok(())
+    check(&FactExpectation {
+        key: source.key.clone(),
+        expected: FactVersion(1),
+    })
 }
 
 pub(super) fn check_write<H: CellHost + ?Sized>(
@@ -71,9 +105,6 @@ pub(super) fn check_write<H: CellHost + ?Sized>(
     let Some(owner) = ctx.policy.count_owners.get(&row.key.object_type) else {
         return Ok(());
     };
-    if text(after, &owner.active_field) != Some("active") {
-        return Ok(());
-    }
     if row.mode == BindingMode::Produce {
         let mut stamps = ctx
             .ext
@@ -92,6 +123,9 @@ pub(super) fn check_write<H: CellHost + ?Sized>(
         }
         return Ok(());
     }
+    if text(after, &owner.active_field).ok_or(ActionRefusal::TargetNotFound)? != "active" {
+        return Ok(());
+    }
     let before = row
         .state
         .values
@@ -108,5 +142,78 @@ pub(super) fn check_write<H: CellHost + ?Sized>(
         key: row.key.clone(),
         expected: row.state.version,
     };
-    verify(host, ctx.policy, &call.scope, &source, before, owner)
+    verify(host, ctx.policy, &call.scope, &source, before, owner).map(|_| ())
+}
+
+#[test]
+fn validate_each_issued_authority_against_its_action_witness() {
+    let source = FactExpectation {
+        key: FactKey::new("desk.Grant", "first"),
+        expected: FactVersion(1),
+    };
+    let second = FactKey::new("desk.Grant", "second");
+    let other = FactKey::new("desk.Person", "third");
+    let scope = BTreeMap::from([("orgId".to_owned(), "org_example".to_owned())]);
+    let owner = serde_json::from_value(serde_json::json!({
+        "subjectType": "desk.Shift", "beginAction": "desk.begin", "recordAction": "desk.record",
+        "actorField": "counter", "subjectCompanyField": "company", "subjectBranchField": "branch",
+        "principalField": "assignee", "issuerField": "issuer", "activeField": "status",
+        "companyField": "company", "branchField": "branch", "grantScopeField": "scope",
+        "roleField": "role", "branchRoles": ["counter"], "validFromField": "start",
+        "validToField": "end"
+    }))
+    .expect("owner");
+    let mut policy = V2Policy::default();
+    policy
+        .count_owners
+        .insert(source.key.object_type.clone(), owner);
+    let grants = [&second, &source.key];
+    let actor = "user:issuer";
+    let proof = ActionWriteProof {
+        receipt_hash: "original receipt".to_owned(),
+        actor: actor.to_owned(),
+        rule_binding: binding::<()>(&policy, &scope, actor, grants.into_iter())
+            .expect("binding")
+            .expect("signed grants"),
+        written: vec![source.key.clone(), other, second.clone()],
+    };
+    let accepted = authenticate::<()>(&policy, &scope, &source, actor, Some(proof.clone()));
+    assert_eq!(accepted.ok(), Some(proof.receipt_hash.clone()));
+    let missing = ActionWriteProof {
+        written: vec![second],
+        ..proof.clone()
+    };
+    let unrelated = ActionWriteProof {
+        written: vec![source.key.clone()],
+        ..proof.clone()
+    };
+    let foreign = BTreeMap::from([("orgId".to_owned(), "org_other".to_owned())]);
+    let rewritten = ActionWriteProof {
+        actor: "user:other".to_owned(),
+        ..proof.clone()
+    };
+    let updated = FactExpectation {
+        key: source.key.clone(),
+        expected: FactVersion(2),
+    };
+    for result in [
+        authenticate::<()>(&policy, &scope, &source, actor, None),
+        authenticate(&policy, &scope, &source, actor, Some(missing)),
+        authenticate(&policy, &scope, &source, actor, Some(unrelated)),
+        authenticate(&policy, &scope, &source, "user:other", Some(proof.clone())),
+        authenticate(&policy, &scope, &updated, actor, Some(rewritten)),
+        authenticate(&policy, &foreign, &source, actor, Some(proof.clone())),
+    ] {
+        assert!(matches!(result, Err(ActionRefusal::TargetNotFound)));
+    }
+    policy
+        .count_owners
+        .get_mut(&source.key.object_type)
+        .expect("grant")
+        .branch_roles
+        .clear();
+    assert!(matches!(
+        authenticate::<()>(&policy, &scope, &source, actor, Some(proof)),
+        Err(ActionRefusal::TargetNotFound)
+    ));
 }
