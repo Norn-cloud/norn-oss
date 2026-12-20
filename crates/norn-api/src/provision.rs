@@ -658,4 +658,58 @@ mod tests {
         let err = kernel_set::kernel_model(&[sup, sub]).err();
         assert!(matches!(err, Some(KernelRefusal::Refused(_))), "{err:?}");
     }
+
+    #[test]
+    fn admit_submission_enforces_direct_artifact_write_governance() {
+        use serde_json::json;
+        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
+        let entity = |lifecycle: &str| {
+            json!({
+                "irVersion": "0.1",
+                "artifactId": "shop.Item.entity",
+                "kind": "entity",
+                "namespace": "shop",
+                "name": "Item",
+                "version": "1.0.0",
+                "lifecycle": lifecycle,
+                "scope": {"orgId": "org_a", "environmentId": "prod"},
+                "dependencies": [],
+                "provenance": {"source": "authoring_sdk"},
+                "payload": {
+                    "entityVersion": "2.0",
+                    "objectType": {
+                        "name": "shop.Item",
+                        "properties": [{"id": "code", "type": {"kind": "text"}}],
+                        "identity": [{"name": "primary", "properties": ["code"]}]
+                    }
+                }
+            })
+        };
+        let source_schema = json!({
+            "irVersion": "0.1",
+            "artifactId": "shop.Import.source_schema",
+            "kind": "source_schema",
+            "namespace": "shop",
+            "name": "Import",
+            "version": "1.0.0",
+            "lifecycle": "active",
+            "scope": {"orgId": "org_a", "environmentId": "prod"},
+            "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {}
+        });
+        let submit = |artifact: serde_json::Value| {
+            let body = json!({"baseSha256": base.sha256(), "artifacts": [artifact]}).to_string();
+            admit_submission(&base, &cell(), &body)
+        };
+        let err = submit(entity("active")).expect_err("active entity must be refused");
+        assert_eq!(err.code, codes::PROVISION_REFUSED);
+        assert_eq!(err.status, 422);
+        assert!(err.diagnostics.iter().any(|d| {
+            d.code == codes::DIRECT_WRITE_FORBIDDEN
+                && d.span.as_ref().map(|s| s.pointer.as_str()) == Some("/artifacts/0/lifecycle")
+        }));
+        assert!(submit(entity("draft")).is_ok());
+        assert!(submit(source_schema).is_ok());
+    }
 }

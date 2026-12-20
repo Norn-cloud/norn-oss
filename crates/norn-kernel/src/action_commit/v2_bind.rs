@@ -1028,13 +1028,12 @@ mod tests {
 
     use super::{Bound, resolve_linked_target};
     use crate::action_commit::types::ActionRefusal;
-    use crate::action_commit::v2_commit::V2Stop;
     use crate::action_commit::v2_exec::V2Policy;
-    use crate::action_commit::v2_labels::{ClearanceStage, LabelRefusal};
     use crate::cell_host::{
         CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
         FactVersion, LinkKey, LinkMarkingsLookup, LinkReadTarget, LinkState, Observed, Performed,
     };
+    use crate::refusal::RefusalCategory;
 
     struct MarkedLinkHost {
         edge: LinkKey,
@@ -1122,12 +1121,11 @@ mod tests {
         let catalog = LabelCatalog::new([&marking]);
         let cleared = catalog
             .label([&marking.id])
-            .map_err(|unknown| format!("unknown marking {}", unknown.0))?;
+            .map_err(|unknown| format!("unknown marking {}", unknown.0.as_str()))?;
         let uncleared = LabelSet::default();
-        let source_type = ObjectTypeName("hr.Employee".to_owned());
         let target_type = ObjectTypeName("hr.Payroll".to_owned());
-        let source_key = FactKey::new(source_type, "emp-1");
-        let target_key = FactKey::new(target_type.clone(), "pay-1");
+        let source_key = FactKey::new("hr.Employee", "emp-1");
+        let target_key = FactKey::new(target_type.as_str(), "pay-1");
         let edge = LinkKey::new(source_key.clone(), "payroll", target_key);
         let host = MarkedLinkHost {
             edge,
@@ -1135,17 +1133,15 @@ mod tests {
         };
         let source = Bound {
             name: "emp".to_owned(),
-            mode: BindingMode::Read,
+            mode: BindingMode::Pin,
             key: source_key,
             state: FactState {
                 version: FactVersion(1),
                 values: Some(BTreeMap::new()),
             },
         };
-        let policy = V2Policy {
-            markings: vec![marking],
-            ..V2Policy::default()
-        };
+        let mut policy = V2Policy::default();
+        policy.markings.push(marking);
         let log = RefCell::new(BTreeMap::new());
         let refused = resolve_linked_target(
             &host,
@@ -1156,15 +1152,10 @@ mod tests {
         );
         assert!(matches!(
             refused,
-            Err(ActionRefusal::V2Stopped {
-                reason: V2Stop::Labels(ref label_refusal)
-            }) if matches!(
-                label_refusal.as_ref(),
-                LabelRefusal::Uncleared {
-                    stage: ClearanceStage::CommitPc,
-                    ..
-                }
-            )
+            Err(ActionRefusal::V2Domain {
+                category: RefusalCategory::Permission,
+                refusal,
+            }) if refusal.code == "ifc.v2.uncleared"
         ));
         let admitted = resolve_linked_target(
             &host,

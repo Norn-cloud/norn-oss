@@ -65,7 +65,7 @@ gap = "Admission and certificate completeness beyond checked fragments"
 [layers.execution]
 requires = ["checker"]
 laws = ["tree-vm-equivalence", "columnar-equivalence", "fuel-and-traps", "exact-arithmetic", "temporal-semantics", "ordered-footprints"]
-sources = ["crates/norn-checker/src/formal/octagon/guard_lowering.rs", "crates/norn-core/src/eval.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-expr/src/temporal/allen.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs", "crates/norn-core/src/fuel.rs", "crates/norn-core/src/scaled.rs", "crates/norn-ir/src/decimal_sum.rs"]
+sources = ["crates/norn-core/src/eval.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-expr/src/temporal/allen.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs", "crates/norn-core/src/fuel.rs", "crates/norn-core/src/scaled.rs", "crates/norn-ir/src/decimal_sum.rs"]
 units = ["crates/norn-core/src/fuel_core.rs", "crates/norn-core/src/scaled_alignment.rs", "crates/norn-core/src/scaled_policy.rs", "crates/norn-core/src/scaled_quotient.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-ir/src/exact_sum.rs"]
 gap = "Refinement of every lowering, fast path, native and WASM binary"
 
@@ -78,7 +78,6 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 "crates/norn-core/src/scaled_policy.rs#rounding_site" = ["crates/norn-core/src/scaled.rs::rounding_site"]
 "crates/norn-core/src/scaled_quotient.rs#rounded_quotient" = ["crates/norn-core/src/scaled.rs::rounded_quotient"]
 "crates/norn-expr/src/temporal/allen_core.rs#classify" = ["crates/norn-expr/src/temporal/allen.rs::allen_relation_by"]
-"crates/norn-expr/src/temporal/allen_core.rs#converse" = ["crates/norn-checker/src/formal/octagon/guard_lowering.rs::add_allen_relation"]
 "crates/norn-expr/src/temporal/allen_core.rs#is_less" = ["crates/norn-expr/src/temporal/allen.rs::allen_relation_by"]
 "crates/norn-expr/src/temporal/allen_core.rs#shares_instant" = ["crates/norn-expr/src/temporal/allen.rs::AllenRelation::shares_instant"]
 "crates/norn-ir/src/exact_sum.rs#ExactSum::add" = ["crates/norn-ir/src/decimal_sum.rs::DecimalSum::push"]

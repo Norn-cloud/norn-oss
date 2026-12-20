@@ -169,3 +169,34 @@ pub(crate) const fn next_visible_slice(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::select_known_version;
+    use crate::hegel_support::{Gen, TestCase, VecOf, cases, draw, gs};
+
+    #[hegel::test(cases(256))]
+    fn selection_equals_rebuild_and_later_knowledge_preserves_old_answer(tc: TestCase) {
+        let recorded = draw(&tc, VecOf(Gen(gs::integers::<u64>()), 0..64));
+        let cutoff = draw(&tc, 0u64..u64::MAX);
+        let versions: Vec<_> = (1u64..).zip(recorded).collect();
+        let selected = versions
+            .iter()
+            .fold(None, |s, &(v, k)| select_known_version(cutoff, s, v, k));
+        let rebuilt = versions
+            .iter()
+            .filter(|(_, k)| *k <= cutoff)
+            .map(|(v, _)| *v)
+            .max();
+        assert_eq!(selected, rebuilt);
+        let reversed = versions
+            .iter()
+            .rev()
+            .fold(None, |s, &(v, k)| select_known_version(cutoff, s, v, k));
+        assert_eq!(selected, reversed);
+        assert_eq!(
+            select_known_version(cutoff, selected, u64::MAX, cutoff.saturating_add(1)),
+            selected
+        );
+    }
+}
