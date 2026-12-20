@@ -20,6 +20,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 #[path = "anf_ext.rs"]
 mod ext;
+#[path = "anf_lists.rs"]
+mod lists;
 #[path = "anf_lit.rs"]
 mod lit;
 
@@ -468,6 +470,10 @@ impl<'a> Core<'a> {
             }
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
+            ("at" | "hasKey" | "lookup" | "distinctCount", _) => {
+                self.list_query(name, args, call, depth)
+            }
+            ("agreeBy", [list, fields, step]) => self.agree_by(*list, *fields, *step, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(

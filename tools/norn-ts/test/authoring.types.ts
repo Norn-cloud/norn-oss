@@ -32,6 +32,14 @@ const fill = Norn.action(pay, {
 })
 type Entry = Parameters<typeof fill.decide>[0]["input"]["entries"] extends Expr<readonly (infer Row)[]> ? Row : never
 
+const pairs = E.param<readonly { page: number; line: number; bucket: string; valid: boolean }[]>("pairs")
+const pairKey = E.record(T.record({ page: T.int({ lo: 1, hi: 100 }) }), { page: 2 })
+const matched = E.lookup(pairs, pairKey, ["line", "bucket"])
+const position = E.at(E.param<readonly string[]>("digests"), 0)
+const agreed = E.agreeBy(pairs, ["page", "line"], row => ({ when: row.valid, value: row.bucket }))
+const unique = E.distinctCount(pairs, ["page", "line"])
+const hasRecord = E.hasKey(pairs, pairKey)
+const hasText = E.hasKey(E.param<readonly string[]>("tags"), "first")
 const a = E.read<Decimal>("invoice", "total")
 const b = E.dec("1.00")
 const over = Norn.declassify(a > b, "pay.amount", "comparison")
@@ -161,7 +169,22 @@ type BeginCountBasis = Extract<NonNullable<(typeof beginCount)["decisionBasis"]>
 type RecordCountBasis = Extract<NonNullable<(typeof recordCount)["decisionBasis"]>, { kind: "recordCount" }>
 type RecordedSource = Extract<RecordCountBasis, { authority: "authority" }>["source"]
 
+type MatchFields = typeof matched extends Expr<infer R> ? keyof NonNullable<R> : never
+type Projected = { page: number; line: number; cost: Decimal }
 export type AuthoringContract = [
+  Require<typeof matched extends Expr<{ line: number; bucket: string } | null> ? true : false>,
+  Require<"page" extends MatchFields ? false : true>,
+  Require<typeof position extends Expr<string | null> ? true : false>,
+  Require<typeof position extends Expr<string> ? false : true>,
+  Require<typeof agreed extends Expr<boolean> ? true : false>,
+  Require<typeof unique extends Expr<number> ? true : false>,
+  Require<typeof hasRecord extends Expr<boolean> ? true : false>,
+  Require<typeof hasText extends Expr<boolean> ? true : false>,
+  Require<["missing"] extends Parameters<typeof E.distinctCount<Projected>>[1] ? false : true>,
+  Require<["cost"] extends Parameters<typeof E.distinctCount<Projected>>[1] ? false : true>,
+  Require<[] extends Parameters<typeof E.distinctCount<Projected>>[1] ? false : true>,
+  Require<Parameters<typeof E.hasKey<Projected, { line: string }>>[1] extends never ? true : false>,
+  Require<Parameters<typeof E.hasKey<Projected, { line: number; extra: number }>>[1] extends never ? true : false>,
   Require<typeof over extends Expr<boolean> ? true : false>,
   Require<typeof band extends Expr<"high" | "low"> ? true : false>,
   Require<typeof amount extends Expr<Decimal> ? true : false>,

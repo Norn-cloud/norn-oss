@@ -12,6 +12,7 @@
 )]
 #[path = "cases.rs"]
 mod cases;
+mod lists;
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,

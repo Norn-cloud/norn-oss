@@ -950,7 +950,7 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
                 scan_block(then, reads, reveals);
                 scan_block(otherwise, reads, reveals);
             }
-            Op::Fold { step, .. } => scan_block(step, reads, reveals),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => scan_block(step, reads, reveals),
             Op::Declassify { rule, .. } => {
                 let purpose = rule
                     .rsplit_once('/')
@@ -983,6 +983,7 @@ fn scan_block(block: &Block, reads: &mut BTreeSet<String>, reveals: &mut BTreeSe
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::ReadSetting { .. } => {}
         }
     }
@@ -1002,7 +1003,7 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                     walk_block(then, out);
                     walk_block(otherwise, out);
                 }
-                Op::Fold { step, .. } => walk_block(step, out),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => walk_block(step, out),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Read { .. }
@@ -1029,6 +1030,7 @@ fn collect_declassify_rules(view: &ViewIrV2) -> BTreeSet<String> {
                 | Op::ListConcat { .. }
                 | Op::ScaledBinary { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::ReadSetting { .. } => {}
             }
         }

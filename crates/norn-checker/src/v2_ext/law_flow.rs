@@ -412,9 +412,11 @@ fn linear(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -478,7 +480,7 @@ pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let
                     walk(then, visit);
                     walk(otherwise, visit);
                 }
-                Op::Fold { step, .. } => walk(step, visit),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => walk(step, visit),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Read { .. }
@@ -499,6 +501,7 @@ pub(super) fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let
                 | Op::ListConcat { .. }
                 | Op::ScaledBinary { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }
@@ -580,9 +583,11 @@ pub fn holds(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -642,9 +647,11 @@ pub fn framed(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }

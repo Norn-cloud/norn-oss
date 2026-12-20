@@ -177,7 +177,7 @@ impl CongruenceClosure {
                 self.block(then);
                 self.block(otherwise);
             }
-            Op::Fold { step, .. } => self.block(step),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => self.block(step),
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Read { .. }
@@ -198,6 +198,7 @@ impl CongruenceClosure {
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
@@ -249,9 +250,11 @@ impl CongruenceClosure {
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

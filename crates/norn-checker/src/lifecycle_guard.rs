@@ -146,9 +146,11 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::ResolveLocalTimestamp { .. }
             | Op::ListConcat { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

@@ -830,7 +830,7 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
                 reads(then, visit);
                 reads(otherwise, visit);
             }
-            Op::Fold { step, .. } => reads(step, visit),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => reads(step, visit),
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Un { .. }
@@ -845,6 +845,7 @@ pub(super) fn reads(block: &Block, visit: &mut impl FnMut(&ReadPath)) {
             | Op::DaysBetween { .. }
             | Op::SecondsBetween { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. }
             | Op::ResolveLocalTimestamp { .. }

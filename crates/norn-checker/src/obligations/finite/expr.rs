@@ -301,9 +301,11 @@ fn validate_op(op: &Op, fields: &BTreeMap<String, String>, alias: &str) -> Resul
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -399,9 +401,11 @@ fn lower_binding(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }

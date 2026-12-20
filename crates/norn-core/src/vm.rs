@@ -1348,7 +1348,9 @@ impl Lowerer<'_> {
             | CompiledOp::ListConcat { .. }
             | CompiledOp::Tokens { .. }
             | CompiledOp::Tally { .. }
+            | CompiledOp::ListQuery { .. }
             | CompiledOp::Fold { .. }
+            | CompiledOp::AgreeBy { .. }
             | CompiledOp::ReadSetting { .. } => return None,
         }
         Some(())

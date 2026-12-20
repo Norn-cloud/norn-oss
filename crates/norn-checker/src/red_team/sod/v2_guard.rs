@@ -461,9 +461,11 @@ pub(super) fn is_allowed_guard_op(op: &Op) -> bool {
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -564,9 +566,11 @@ fn refuses_on_actor_eq(
         | Op::ListConcat { .. }
         | Op::ScaledBinary { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::If { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
