@@ -443,6 +443,56 @@ fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn snapshot_text_invariant_meters_declared_bytes_and_still_refuses_invalid_values()
+-> Result<(), Box<dyn Error>> {
+    let workspace = TempWorkspace::new("snapshot-text")?;
+    let source = workspace.write(
+        "meter.ts",
+        include_str!("../../tests/fixtures/v2/snapshot_text.ts"),
+    )?;
+    let record = |key: &str, id: &str, code: &str, label: &str, expect: Value| {
+        json!({
+            "op": "action", "actionId": "meter.record",
+            "actor": { "userId": "one", "roles": ["clerk"] },
+            "idempotencyKey": key,
+            "input": { "ids": { "entry": key }, "input": { "id": id, "code": code, "label": label } },
+            "expect": expect,
+        })
+    };
+    let allowed = json!({"assertReceipt": true});
+    let violates_invariant = json!({"refusalCode": "meter.cost.clean"});
+    let too_long = json!({"refusalCode": "action.invalid_input"});
+    let edge = "é".repeat(32);
+    let label = "é".repeat(64);
+    let first = record(
+        "first",
+        "base-cost",
+        "base-cost",
+        "Default cost",
+        allowed.clone(),
+    );
+    let scenario = json!({
+        "name": "typed snapshot limits", "org": "org_demo", "env": "dev",
+        "steps": [
+            first,
+            record("second", &edge, "other", &label, violates_invariant.clone()),
+            record("second", &edge, &edge, " trailing ", violates_invariant),
+            record("second", &format!("{edge}x"), &edge, &label, too_long.clone()),
+            record("second", &edge, &edge, &format!("{label}x"), too_long),
+            record("second", &edge, &edge, &label, allowed),
+            first
+        ]
+    });
+    let path = workspace.write("text.scenario.json", &scenario.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn reveal_requires_the_granted_role_and_marking() -> Result<(), Box<dyn Error>> {
     let ws = TempWorkspace::new("reveal")?;
     ws.write(
