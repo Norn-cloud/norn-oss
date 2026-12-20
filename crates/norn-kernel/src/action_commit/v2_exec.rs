@@ -466,7 +466,7 @@ where
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
-    let eligibility = eligibility::check(&*host, ctx, call, &bound)?;
+    let eligibility = eligibility::check(&*host, ctx, catalog, call, &bound)?;
     let grant = eligibility.as_ref().map(|owner| &owner.source);
     let (delta, claim_reads) = claims(&*host, catalog, &bound, grant)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;

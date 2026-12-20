@@ -106,9 +106,30 @@ pub(super) fn declaration(object: &Value) -> Result<CountEligibility, String> {
     Ok(spec)
 }
 
-pub(in crate::v2_ext) fn check_owner(object: &Value) -> Result<(), String> {
-    if object.get("countEligibility").is_some() {
-        declaration(object)?;
+pub(in crate::v2_ext) fn check_owner(object: &Value, payload: &Value) -> Result<(), String> {
+    if object.get("countEligibility").is_none() {
+        return Ok(());
+    }
+    declaration(object)?;
+    let identity = array(at(payload, "/objectType/identity"))
+        .iter()
+        .flat_map(|key| array(at(key, "/properties")));
+    let unique = array(at(object, "/unique")).iter().flat_map(array);
+    for id in identity.chain(unique) {
+        let Some(name) = id.as_str() else {
+            return Err("count eligibility needs named identity properties".into());
+        };
+        let declared = member(at(object, "/properties"), name);
+        if declared.is_null()
+            || !array(at(declared, "/markings")).is_empty()
+            || array(at(payload, "/objectType/properties"))
+                .iter()
+                .any(|prop| at(prop, "/id") == name && !array(at(prop, "/markings")).is_empty())
+        {
+            return Err(format!(
+                "count eligibility needs an unmarked identity property {name}"
+            ));
+        }
     }
     Ok(())
 }

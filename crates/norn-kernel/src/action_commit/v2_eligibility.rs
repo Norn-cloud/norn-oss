@@ -7,8 +7,10 @@ use super::super::host_failure;
 use super::mandate::text;
 use super::{
     ActionCall, ActionRefusal, Bound, CellHost, FactExpectation, FactKey, JsonObject, Refused,
-    V2AttemptContext, V2Policy,
+    TypeCatalog, V2AttemptContext, V2Policy,
 };
+
+use super::effects::MAX_PREDICATE_BYTES;
 
 pub(super) const LIVENESS: &str = "$count-eligibility";
 
@@ -19,8 +21,14 @@ pub(super) struct VerifiedGrant {
 
 impl VerifiedGrant {
     pub(super) fn confirm<H: CellHost + ?Sized>(&self, host: &H) -> Result<(), Refused<H::Error>> {
-        let row = host.load(&self.source.key).map_err(host_failure)?;
-        if row.version != self.source.expected || !row.exists() {
+        let row = host
+            .load_reference(&self.source.key, MAX_PREDICATE_BYTES)
+            .map_err(host_failure)?
+            .ok_or(ActionRefusal::TargetNotFound)?;
+        if row.concrete_type.as_ref() != Some(&self.source.key.object_type)
+            || row.state.version != self.source.expected
+            || !row.state.exists()
+        {
             return Err(ActionRefusal::TargetNotFound);
         }
         Ok(())
@@ -30,19 +38,31 @@ impl VerifiedGrant {
 fn unmarked<H: CellHost + ?Sized>(
     host: &H,
     policy: &V2Policy,
+    catalog: &TypeCatalog<'_>,
     row: &FactExpectation,
     fields: &[&str],
 ) -> Result<(), Refused<H::Error>> {
     let ty = &row.key.object_type;
-    if policy.objects.get(ty).is_none_or(|marks| !marks.is_empty())
+    let entity = catalog
+        .effective_type(ty)
+        .ok_or(ActionRefusal::TargetNotFound)?;
+    let mut fields = fields.to_vec();
+    for field in entity.keys.iter().flat_map(|key| &key.components) {
+        fields.push(field.as_str());
+    }
+    if !entity.markings.is_empty()
+        || policy.objects.get(ty).is_none_or(|marks| !marks.is_empty())
         || fields.iter().any(|&field| {
-            policy
-                .properties
-                .get(&(ty.clone(), field.to_owned()))
-                .is_none_or(|marks| !marks.is_empty())
+            entity
+                .property(field)
+                .is_none_or(|prop| !prop.markings.is_empty())
+                || policy
+                    .properties
+                    .get(&(ty.clone(), field.to_owned()))
+                    .is_none_or(|marks| !marks.is_empty())
         })
         || host
-            .fact_property_markings(&row.key, row.expected, Some(fields))
+            .fact_property_markings(&row.key, row.expected, Some(&fields))
             .map_err(host_failure)?
             .is_none_or(|marks| !marks.is_empty())
     {
@@ -86,6 +106,7 @@ fn eligible<'a>(
 pub(super) fn check<H: CellHost + ?Sized>(
     host: &H,
     ctx: &V2AttemptContext<'_>,
+    catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     bound: &[Bound],
 ) -> Result<Option<VerifiedGrant>, Refused<H::Error>> {
@@ -117,6 +138,7 @@ pub(super) fn check<H: CellHost + ?Sized>(
     unmarked(
         host,
         ctx.policy,
+        catalog,
         &FactExpectation {
             key: subject.key.clone(),
             expected: subject.state.version,
@@ -128,13 +150,21 @@ pub(super) fn check<H: CellHost + ?Sized>(
     if crate::check_fact_key_identity::<H::Error>(&key).is_err() {
         return Err(denied());
     }
-    let row = host.load(&key).map_err(host_failure)?;
-    let grant = row.values.as_ref().ok_or_else(denied)?;
+    let required = owner.fields();
+    if !host.supports_projected_read(ty, &required) || !host.supports_reference_reads() {
+        return Err(denied());
+    }
+    let row = host
+        .load_projected(&key, &required, MAX_PREDICATE_BYTES)
+        .map_err(host_failure)?
+        .filter(|fact| fact.concrete_type.as_ref() == Some(ty))
+        .ok_or_else(denied)?;
+    let grant = row.state.values.as_ref().ok_or_else(denied)?;
     let source = FactExpectation {
         key,
-        expected: row.version,
+        expected: row.state.version,
     };
-    unmarked(host, ctx.policy, &source, &owner.fields())?;
+    unmarked(host, ctx.policy, catalog, &source, &required)?;
     let scope = eligible(
         owner,
         grant,
@@ -157,6 +187,6 @@ pub(super) fn check<H: CellHost + ?Sized>(
             &source,
         ),
     )
-    .map_err(|_| denied())?;
+    .map_err(|_error| denied())?;
     Ok(Some(VerifiedGrant { source, rule }))
 }

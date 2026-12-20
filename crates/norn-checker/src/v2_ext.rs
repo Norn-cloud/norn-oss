@@ -158,7 +158,7 @@ pub(crate) fn check_scoped(
         };
         presentation::check(&mut site, ext);
         if let Some(object) = ext.get("object")
-            && let Err(reason) = count::check_owner(object)
+            && let Err(reason) = count::check_owner(object, payload)
         {
             site.push(
                 codes::CORE_ADMIT,

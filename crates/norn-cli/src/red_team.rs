@@ -954,6 +954,31 @@ mod tests {
     }
 
     #[test]
+    fn count_eligibility_excludes_marked_metadata_from_the_authority_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let private = source.replace(
+            "governance_note: text256,",
+            r#"governance_note: marking("survey.private", text256),"#,
+        );
+        assert_ne!(private, source);
+        let (report, admitted) = count_fixture_admission(&private)?;
+        assert!(admitted, "{report}");
+        let identity = private.replace(
+            r#"unique: [["principal", "company"]]"#,
+            r#"unique: [["principal", "company"], ["governance_note"]]"#,
+        );
+        assert_ne!(identity, private);
+        let (report, admitted) = count_fixture_admission(&identity)?;
+        assert!(!admitted, "{report}");
+        assert!(
+            report.contains("unmarked identity property governance_note"),
+            "{report}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn count_eligibility_keeps_authority_out_of_counter_bindings_and_reads()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
