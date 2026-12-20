@@ -80,6 +80,12 @@ impl Formula {
         Ok(id)
     }
 
+    fn bind_local(&mut self, local: &mut Vec<Let>, ty: CoreType, op: Op) -> Result<ValueId> {
+        let id = self.alloc()?;
+        local.push(Let { id, ty, op });
+        Ok(id)
+    }
+
     fn parameter(&mut self, ty: &CoreType) -> Result<Op> {
         let param = self
             .params
@@ -164,13 +170,7 @@ impl Formula {
                     return Err("unsupported binding type in writer condition".into());
                 }
                 let op = self.lower_op(&term.op, bindings, &mapped, depth)?;
-                let id = self.alloc()?;
-                lets.push(Let {
-                    id,
-                    ty: term.ty.clone(),
-                    op,
-                });
-                Operand::Scalar(id)
+                Operand::Scalar(self.bind_local(&mut lets, term.ty.clone(), op)?)
             };
             if mapped.insert(term.id, (value, &term.ty)).is_some() {
                 return Err("duplicate proof binding".into());
@@ -293,7 +293,7 @@ pub(super) fn condition<'a>(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    build(Formula::default(), shape, laws, target, action)
+    build(shape, laws, target, action)
 }
 
 pub(super) fn proposal_condition(
@@ -301,20 +301,19 @@ pub(super) fn proposal_condition(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    let formula = Formula {
-        options: true,
-        ..Formula::default()
-    };
-    build(formula, shape, std::iter::once(target), target, action)
+    build(shape, std::iter::once(target), target, action)
 }
 
 fn build<'a>(
-    mut formula: Formula,
     shape: &Shape,
     laws: impl Iterator<Item = &'a Program>,
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
+    let mut formula = Formula {
+        options: action.scope == super::projection::Scope::Proposal,
+        ..Formula::default()
+    };
     let mut hypotheses = Vec::new();
     let empty = Slots::new();
     let before = if action.creates {

@@ -27,12 +27,6 @@ fn lookup(mapped: &Scope<'_>, key: &ValueId) -> Result<Operand> {
 }
 
 impl Formula {
-    fn emit(&mut self, local: &mut Vec<Let>, ty: CoreType, op: Op) -> Result<ValueId> {
-        let id = self.alloc()?;
-        local.push(Let { id, ty, op });
-        Ok(id)
-    }
-
     pub(super) fn option_op(
         &mut self,
         term: &Let,
@@ -49,7 +43,7 @@ impl Formula {
             {
                 return Err("unsupported optional expression in writer condition".into());
             }
-            let present = self.emit(
+            let present = self.bind_local(
                 local,
                 CoreType::Bool,
                 Op::Const {
@@ -57,7 +51,7 @@ impl Formula {
                 },
             )?;
             let value = self.parameter(inner)?;
-            let payload = self.emit(local, (**inner).clone(), value)?;
+            let payload = self.bind_local(local, (**inner).clone(), value)?;
             return Ok(Some(Operand::Optional { present, payload }));
         }
         let result = if let Op::Un {
@@ -92,7 +86,7 @@ impl Formula {
                 },
             ) = (lookup(mapped, lhs)?, lookup(mapped, rhs)?)
         {
-            let mut bind = |op| self.emit(local, CoreType::Bool, op);
+            let mut bind = |op| self.bind_local(local, CoreType::Bool, op);
             let same = bind(Op::Bin {
                 fun: BinOp::Eq,
                 lhs: a,

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
 use norn_ir::SliceDeclaration;
-use norn_ir::v2::core::{BinOp, Op, RulePayloadV3, UnOp};
+use norn_ir::v2::core::{BinOp, Literal, Op, RulePayloadV3, UnOp};
 use serde_json::{Value, json};
 
 use super::super::{Writer, program::FUEL_ERROR};
@@ -30,6 +30,44 @@ struct Group<'a> {
 }
 
 impl Group<'_> {
+    fn assignments(
+        &self,
+        fields: &Shape,
+        keys: &BTreeSet<&str>,
+    ) -> Result<BTreeMap<String, Program>> {
+        let mut writes = BTreeMap::new();
+        for entry in array(at(self.action, "/writes")) {
+            if !self
+                .members
+                .iter()
+                .any(|m| at(entry, "/binding").as_str() == Some(m.name.as_str()))
+            {
+                continue;
+            }
+            let key = at(entry, "/property")
+                .as_str()
+                .ok_or("unnamed assignment")?;
+            if !keys.contains(key) {
+                continue;
+            }
+            limited(entry, &["binding", "objectType", "property", "rule"])?;
+            let ty = fields.get(key).ok_or("unknown assignment type")?;
+            let rhs = Program::for_proposal(
+                decode(at(entry, "/rule"))?,
+                self.slice,
+                self.members,
+                self.peers,
+                self.inputs,
+                fields,
+                ty,
+            )?;
+            if writes.insert(key.to_owned(), rhs).is_some() {
+                return Err(format!("repeated assignment to {key}"));
+            }
+        }
+        Ok(writes)
+    }
+
     fn guard(&self, rule: &RulePayloadV3, row: &Shape) -> Option<Program> {
         Program::for_proposal(
             rule.clone(),
@@ -192,36 +230,7 @@ impl<'a> Context<'a> {
             .first()
             .ok_or("missing proposal binding")?
             .clone();
-        let mut writes = BTreeMap::new();
-        for entry in array(at(group.action, "/writes")) {
-            if !group
-                .members
-                .iter()
-                .any(|m| at(entry, "/binding").as_str() == Some(m.name.as_str()))
-            {
-                continue;
-            }
-            let key = at(entry, "/property")
-                .as_str()
-                .ok_or("unnamed assignment")?;
-            if !keys.contains(key) {
-                continue;
-            }
-            limited(entry, &["binding", "objectType", "property", "rule"])?;
-            let ty = self.fields.get(key).ok_or("unknown assignment type")?;
-            let rhs = Program::for_proposal(
-                decode(at(entry, "/rule"))?,
-                group.slice,
-                group.members,
-                group.peers,
-                group.inputs,
-                self.fields,
-                ty,
-            )?;
-            if writes.insert(key.to_owned(), rhs).is_some() {
-                return Err(format!("repeated assignment to {key}"));
-            }
-        }
+        let writes = group.assignments(self.fields, keys)?;
         let mut row = Shape::new();
         for key in target
             .read_fields()
@@ -259,7 +268,7 @@ impl<'a> Context<'a> {
             refusals,
             lifecycle: None,
         };
-        let projected = projection::Projection::new(&row, &proposal)?;
+        let projected = projection::Projection::new(&row, &proposal, projection::Scope::Proposal)?;
         projection::check_size(&projected.inputs)?;
         let core = proposal_condition(&row, target, &projected)?;
         let (core, observations) = text::abstract_text(core)?;
@@ -314,6 +323,16 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
                 .is_some_and(|(dec, _)| dec.scale > 18 || scale.is_some_and(|s| dec.scale != s))
         {
             return false;
+        }
+        if matches!(&term.ty, CoreType::Option { .. }) {
+            return matches!(
+                &term.op,
+                Op::Read { .. }
+                    | Op::Param { .. }
+                    | Op::Const {
+                        value: Literal::None
+                    }
+            );
         }
         if let Op::If {
             then, otherwise, ..

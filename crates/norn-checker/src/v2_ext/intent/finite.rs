@@ -252,6 +252,7 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "implements",
             "unique",
             "lifecycle",
+            "presentation",
         ],
     )?;
     let object_type = subject

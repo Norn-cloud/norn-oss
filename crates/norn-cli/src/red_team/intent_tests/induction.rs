@@ -298,6 +298,52 @@ fn linear_row_induction_proves_bounded_row_with_and_without_goals() -> Result<()
 }
 
 #[test]
+fn display_metadata_keeps_the_proof_bound_to_the_actual_declarations() -> Result<()> {
+    let source = counter_source(Some(BASE_GUARD), None, true);
+    let writers = ["cap.record", "cap.seed"];
+    let plain = assert_checked_proof(&source, true, &writers)?;
+    let labelled = source.replace(
+        r#"name: "Counter","#,
+        r#"name: "Counter", title: "Capacity", summaryColumns: ["used", "limit"], fields: { used: { label: "In use" } },"#,
+    );
+    let display = assert_checked_proof(&labelled, true, &writers)?;
+    assert_ne!(display, plain);
+    let explained = labelled.replace(
+        r#"code: "over_limit","#,
+        r#"code: "over_limit", message: "The amount exceeds the limit.","#,
+    );
+    assert_ne!(display, assert_checked_proof(&explained, true, &writers)?);
+    assert_unproved(
+        &explained.replace(
+            BASE_GUARD,
+            "Norn.refuseIf(ctx.input.amount < ctx.row.limit, overLimit)",
+        ),
+        true,
+    )
+}
+
+#[test]
+fn optional_guard_outside_the_row_cannot_disable_a_proof_or_justify_an_unsafe_writer() -> Result<()>
+{
+    let extra = "Norn.refuseIf(E.isSome(ctx.input.review), overLimit)";
+    let with_review = counter_source(Some(BASE_GUARD), None, false)
+        .replace("import { Norn, T }", "import { E, Norn, T }")
+        .replace(
+            "amount: Counter.properties.used",
+            "amount: Counter.properties.used, review: T.option(T.date())",
+        )
+        .replace(BASE_GUARD, &format!("{BASE_GUARD}, {extra}"));
+    let writers = ["cap.record", "cap.seed"];
+    assert_checked_proof(&with_review, false, &writers)?;
+    let report = check(&with_review, true)?;
+    assert_eq!(
+        counter_object(&report)?["analysis"]["omittedRefusals"]["cap.record"],
+        1
+    );
+    assert_unproved(&with_review.replace(&format!("{BASE_GUARD}, "), ""), false)
+}
+
+#[test]
 fn unguarded_or_missing_guard_writer_invalidates_row_induction() -> Result<()> {
     for (guard, extra) in [
         (None, None),

@@ -82,7 +82,14 @@ pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Opti
     Ok(scale)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Row,
+    Proposal,
+}
+
 pub(super) struct Projection<'a> {
+    pub(super) scope: Scope,
     pub(super) creates: bool,
     pub(super) inputs: Shape,
     pub(super) refusals: Vec<(usize, &'a Program)>,
@@ -91,7 +98,7 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(row: &Shape, action: &'a Action) -> Result<Self> {
+    pub(super) fn new(row: &Shape, action: &'a Action, scope: Scope) -> Result<Self> {
         let mut writes = BTreeMap::new();
         let mut inputs = Shape::new();
         for (field, rule) in &action.writes {
@@ -108,6 +115,13 @@ impl<'a> Projection<'a> {
             }
             let mut used = Shape::new();
             guard.include_inputs(&mut used)?;
+            if scope == Scope::Row
+                && used
+                    .values()
+                    .any(|ty| matches!(ty, CoreType::Option { .. }))
+            {
+                continue;
+            }
             let additional = used.keys().filter(|k| !inputs.contains_key(*k)).count();
             if inputs.len().saturating_add(additional) <= MAX_FIELDS
                 && let Ok(compatible) = extend_scale(scale, &used)
@@ -118,6 +132,7 @@ impl<'a> Projection<'a> {
             }
         }
         Ok(Self {
+            scope,
             creates: action.binding.mode == BindingMode::Produce,
             inputs,
             refusals,
