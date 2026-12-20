@@ -216,3 +216,84 @@ fn inferred_inputs_are_independent_of_write_order() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn lexicon_refusal_target_compiles_envelopes_and_rejects_missing_or_invalid_codes()
+-> Result<(), String> {
+    let source = include_str!("fixtures/v2/dx/lexicon_refusal.ts");
+    let compile = |text: &str| {
+        v2::compile_source("/app/lexicon_refusal.ts", text, &v2::Options::default())
+            .map_err(|e| format!("{e:?}"))
+    };
+    let v2::Outcome::Ok(output) = compile(source)? else {
+        return Err("lexicon_refusal fixture rejected".into());
+    };
+    let artifacts = v2::envelopes(&output, &EnvelopeOptions::default())?;
+    let base = artifacts
+        .iter()
+        .find(|doc| doc["artifactId"] == "sales.refusal_labels.labels")
+        .ok_or("missing base refusal labels envelope")?;
+    assert_eq!(base["kind"], "labels");
+    assert_eq!(base["payload"]["entries"][0]["target"]["kind"], "refusal");
+    assert_eq!(
+        base["payload"]["entries"][0]["target"]["code"],
+        "sales.over_limit"
+    );
+    assert_eq!(
+        base["payload"]["entries"][0]["label"]["en"],
+        "Approval limit exceeded"
+    );
+    assert_eq!(
+        base["payload"]["entries"][0]["description"]["en"],
+        "Ask a manager to approve this request."
+    );
+    let tenant = artifacts
+        .iter()
+        .find(|doc| doc["artifactId"] == "tenant.refusals.labels")
+        .ok_or("missing tenant refusal labels envelope")?;
+    assert_eq!(
+        tenant["payload"]["extensions"]["norn.v2/1.0.0"]["layer"],
+        "tenant"
+    );
+    assert_eq!(
+        tenant["payload"]["entries"][0]["target"]["code"],
+        "sales.over_limit"
+    );
+    let policy = artifacts
+        .iter()
+        .find(|doc| doc["artifactId"] == "sales.desk.policy")
+        .ok_or("missing sales.desk.policy envelope")?;
+    assert_eq!(
+        policy["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"][0]["code"],
+        "sales.over_limit"
+    );
+    let valid_target = r#"{ kind: "refusal", code: "sales.over_limit" }"#;
+    for (bad_target, expected_code) in [
+        (r#"{ kind: "refusal" }"#, "NORN-V2-LITERAL"),
+        (
+            r#"{ kind: "refusal", code: "sales.over_limit", extra: "x" }"#,
+            "NORN-V2-LITERAL",
+        ),
+        (r#"{ kind: "refusal", code: "" }"#, "NORN-V2-NAME"),
+        (r#"{ kind: "refusal", code: "over_limit" }"#, "NORN-V2-NAME"),
+        (
+            r#"{ kind: "refusal", code: "Sales.OverLimit" }"#,
+            "NORN-V2-NAME",
+        ),
+        (
+            r#"{ kind: "refusal", code: "sales.over-limit" }"#,
+            "NORN-V2-NAME",
+        ),
+    ] {
+        let mutated = source.replacen(valid_target, bad_target, 1);
+        assert!(
+            matches!(
+                compile(&mutated)?,
+                v2::Outcome::Err { diagnostics }
+                    if diagnostics.iter().any(|d| d.code == expected_code)
+            ),
+            "{bad_target} should fail with {expected_code}"
+        );
+    }
+    Ok(())
+}

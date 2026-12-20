@@ -348,7 +348,7 @@ impl Refusal {
     #[must_use]
     pub fn from_kernel(source: norn_kernel::Refusal, revealable: bool) -> Self {
         use norn_kernel::RefusalCategory as Kernel;
-        let (status, category, message) = match source.category {
+        let (status, category, fallback_message) = match source.category {
             Kernel::Visibility => (
                 StatusCode::NOT_FOUND,
                 RefusalCategory::Visibility,
@@ -384,6 +384,17 @@ impl Refusal {
                 RefusalCategory::Internal,
                 "the cell could not complete the request",
             ),
+        };
+        let message = if matches!(
+            category,
+            RefusalCategory::Visibility | RefusalCategory::Internal
+        ) {
+            fallback_message.to_owned()
+        } else {
+            source
+                .authored_message
+                .filter(|text| norn_ir::v2::refusal::is_valid_refusal_message(text))
+                .unwrap_or_else(|| fallback_message.to_owned())
         };
         let mut projected =
             Self::new(status, &source.code, message, source.message).with_category(category);
@@ -640,5 +651,70 @@ mod tests {
             Refusal::from_cell_error(&norn_cell::CellError::Engine("storage failure".to_owned()));
         assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR.as_u16());
         assert_eq!(refusal.code, codes::HOST_ERROR);
+    }
+
+    #[test]
+    fn authored_kernel_refusal_surfaces_copy_while_keeping_disclosure_and_visibility_guards() {
+        let mut kernel = norn_kernel::Refusal::new(
+            "treasury.variance_out_of_band",
+            norn_kernel::RefusalCategory::Precondition,
+            "Variance exceeds the allowed threshold.",
+        )
+        .with_authored_message(Some("Variance exceeds the allowed threshold."));
+        kernel.reason = Some(norn_ir::RefusalReason {
+            law: "treasury.reconcile_count.refuse.variance_out_of_band".into(),
+            subject: "treasury.CashShift/shift-1".into(),
+            values: std::collections::BTreeMap::from([(
+                "band".into(),
+                norn_ir::RuntimeValue::String("major".into()),
+            )]),
+            pin: None,
+        });
+
+        let opaque = Refusal::from_kernel(kernel.clone(), false);
+        assert_eq!(opaque.status, StatusCode::UNPROCESSABLE_ENTITY.as_u16());
+        assert_eq!(opaque.message, "Variance exceeds the allowed threshold.");
+        assert_eq!(opaque.explanation, Refusal::UNPROVEN_DETAIL);
+        assert!(opaque.reason.is_none());
+
+        let revealed = Refusal::from_kernel(kernel, true);
+        assert_eq!(revealed.message, "Variance exceeds the allowed threshold.");
+        assert_eq!(
+            revealed.explanation,
+            "Variance exceeds the allowed threshold."
+        );
+        assert_eq!(
+            revealed
+                .reason
+                .as_deref()
+                .and_then(|reason| reason.values.get("band")),
+            Some(&norn_ir::RuntimeValue::String("major".into()))
+        );
+
+        for (category, expected_message) in [
+            (norn_kernel::RefusalCategory::Visibility, "not found"),
+            (
+                norn_kernel::RefusalCategory::Internal,
+                "the cell could not complete the request",
+            ),
+        ] {
+            let mut protected = norn_kernel::Refusal::new("demo.hidden", category, "secret");
+            protected.authored_message = Some("Should never surface.".into());
+            protected.reason = Some(norn_ir::RefusalReason {
+                law: "demo.law".into(),
+                subject: "demo.Obj/1".into(),
+                values: std::collections::BTreeMap::from([(
+                    "secret".into(),
+                    norn_ir::RuntimeValue::String("classified".into()),
+                )]),
+                pin: None,
+            });
+            for revealable in [false, true] {
+                let projected = Refusal::from_kernel(protected.clone(), revealable);
+                assert_eq!(projected.message, expected_message);
+                assert_eq!(projected.explanation, Refusal::UNPROVEN_DETAIL);
+                assert!(projected.reason.is_none());
+            }
+        }
     }
 }

@@ -1,4 +1,5 @@
 #![deny(clippy::default_numeric_fallback)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -270,6 +271,405 @@ verus! {
             assert(false);
         }
     }
+
+    spec fn fits_i128(v: int) -> bool {
+        i128::MIN as int <= v && v <= i128::MAX as int
+    }
+
+    spec fn rows_view(rows: Seq<Vec<i128>>) -> Seq<Seq<i128>> {
+        Seq::new(rows.len(), |i: int| rows[i]@)
+    }
+
+    spec fn seq_i128_to_int(s: Seq<i128>) -> Seq<int> {
+        Seq::new(s.len(), |i: int| s[i] as int)
+    }
+
+    spec fn matrix_i128_to_int(rows: Seq<Seq<i128>>) -> Seq<Seq<int>> {
+        Seq::new(rows.len(), |i: int| seq_i128_to_int(rows[i]))
+    }
+
+    spec fn weighted_sum(m: Seq<int>, v: Seq<int>, k: nat) -> int
+        decreases k,
+    {
+        if k == 0 { 0 } else { weighted_sum(m, v, (k - 1) as nat) + m[k - 1] * v[k - 1] }
+    }
+
+    spec fn weighted_sum_fits(m: Seq<i128>, v: Seq<i128>, k: nat) -> bool
+        decreases k,
+    {
+        if k == 0 {
+            true
+        } else {
+            weighted_sum_fits(m, v, (k - 1) as nat)
+                && fits_i128((m[k - 1] as int) * (v[k - 1] as int))
+                && fits_i128(weighted_sum(seq_i128_to_int(m), seq_i128_to_int(v), k))
+        }
+    }
+
+    spec fn column_sum_fits(m: Seq<i128>, rows: Seq<Seq<i128>>, k: nat, j: int) -> bool
+        decreases k,
+    {
+        if k == 0 {
+            true
+        } else {
+            column_sum_fits(m, rows, (k - 1) as nat, j)
+                && fits_i128((m[k - 1] as int) * (rows[k - 1][j] as int))
+                && fits_i128(column(seq_i128_to_int(m), matrix_i128_to_int(rows), k, j))
+        }
+    }
+
+    spec fn uniform_matrix(rows: Seq<Seq<i128>>, cols: nat) -> bool {
+        forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).len() == cols
+    }
+
+    spec fn multipliers_nonneg(multipliers: Seq<i128>) -> bool {
+        forall|i: int| 0 <= i < multipliers.len() ==> #[trigger] multipliers[i] >= 0
+    }
+
+    spec fn farkas_matrix_valid(
+        rows: Seq<Seq<i128>>,
+        rhs: Seq<i128>,
+        multipliers: Seq<i128>,
+    ) -> bool {
+        rows.len() > 0
+            && rows.len() == rhs.len()
+            && rows.len() == multipliers.len()
+            && uniform_matrix(rows, rows[0].len())
+            && multipliers_nonneg(multipliers)
+            && (forall|j: int| 0 <= j < rows[0].len() ==>
+                column(seq_i128_to_int(multipliers), matrix_i128_to_int(rows), rows.len(), j) == 0)
+            && weighted_sum(seq_i128_to_int(multipliers), seq_i128_to_int(rhs), rows.len()) < 0
+    }
+
+    spec fn farkas_matrix_no_overflow(
+        rows: Seq<Seq<i128>>,
+        rhs: Seq<i128>,
+        multipliers: Seq<i128>,
+    ) -> bool {
+        rows.len() > 0
+            && rows.len() == rhs.len()
+            && rows.len() == multipliers.len()
+            && uniform_matrix(rows, rows[0].len())
+            && (forall|j: int| 0 <= j < rows[0].len() ==>
+                column_sum_fits(multipliers, rows, rows.len(), j))
+            && weighted_sum_fits(multipliers, rhs, rows.len())
+    }
+
+    spec fn all_le_constraints_hold(
+        rows: Seq<Seq<int>>,
+        rhs: Seq<int>,
+        x: Seq<int>,
+        cols: nat,
+    ) -> bool {
+        forall|i: int| 0 <= i < rows.len() ==> #[trigger] dot(rows[i], x, cols) <= rhs[i]
+    }
+
+    spec fn all_ge_constraints_hold(
+        rows: Seq<Seq<int>>,
+        rhs: Seq<int>,
+        x: Seq<int>,
+        cols: nat,
+    ) -> bool {
+        forall|i: int| 0 <= i < rows.len() ==> #[trigger] dot(rows[i], x, cols) + rhs[i] >= 0
+    }
+
+    proof fn lemma_weighted_sum_fits_prefix(m: Seq<i128>, v: Seq<i128>, k: nat, n: nat)
+        requires
+            k <= n,
+            weighted_sum_fits(m, v, n),
+        ensures
+            weighted_sum_fits(m, v, k),
+        decreases n,
+    {
+        if k < n {
+            lemma_weighted_sum_fits_prefix(m, v, k, (n - 1) as nat);
+        }
+    }
+
+    proof fn lemma_column_sum_fits_prefix(m: Seq<i128>, rows: Seq<Seq<i128>>, k: nat, n: nat, j: int)
+        requires
+            k <= n,
+            column_sum_fits(m, rows, n, j),
+        ensures
+            column_sum_fits(m, rows, k, j),
+        decreases n,
+    {
+        if k < n {
+            lemma_column_sum_fits_prefix(m, rows, k, (n - 1) as nat, j);
+        }
+    }
+
+    proof fn lemma_dot_push(a: Seq<int>, b: int, x: Seq<int>, y: int, n: nat)
+        requires
+            n <= a.len(),
+            n <= x.len(),
+        ensures
+            dot(a.push(b), x.push(y), n) == dot(a, x, n),
+        decreases n,
+    {
+        if n > 0 {
+            lemma_dot_push(a, b, x, y, (n - 1) as nat);
+            assert(a.push(b)[n - 1] == a[n - 1]);
+            assert(x.push(y)[n - 1] == x[n - 1]);
+        }
+    }
+
+    proof fn lemma_dot_neg(a: Seq<int>, x: Seq<int>, n: nat)
+        requires
+            n <= x.len(),
+        ensures
+            dot(a, Seq::new(x.len(), |j: int| -x[j]), n) == -dot(a, x, n),
+        decreases n,
+    {
+        let neg_x = Seq::new(x.len(), |j: int| -x[j]);
+        if n > 0 {
+            lemma_dot_neg(a, x, (n - 1) as nat);
+            assert(neg_x[n - 1] == -x[n - 1]);
+            assert(a[n - 1] * (-x[n - 1]) == -(a[n - 1] * x[n - 1])) by (nonlinear_arith);
+        }
+    }
+
+    proof fn lemma_column_augmented(
+        m: Seq<int>,
+        mat: Seq<Seq<int>>,
+        rhs: Seq<int>,
+        aug: Seq<Seq<int>>,
+        k: nat,
+        cols: nat,
+        j: int,
+    )
+        requires
+            k <= mat.len(),
+            mat.len() == rhs.len(),
+            aug.len() == mat.len(),
+            0 <= j < cols,
+            forall|i: int| 0 <= i < mat.len() ==> (#[trigger] mat[i]).len() == cols,
+            forall|i: int| 0 <= i < mat.len() ==> #[trigger] aug[i] == mat[i].push(rhs[i]),
+        ensures
+            column(m, aug, k, j) == column(m, mat, k, j),
+        decreases k,
+    {
+        if k > 0 {
+            lemma_column_augmented(m, mat, rhs, aug, (k - 1) as nat, cols, j);
+            assert(aug[k - 1] == mat[k - 1].push(rhs[k - 1]));
+            assert(aug[k - 1][j] == mat[k - 1][j]);
+        }
+    }
+
+    proof fn lemma_column_augmented_rhs(
+        m: Seq<int>,
+        mat: Seq<Seq<int>>,
+        rhs: Seq<int>,
+        aug: Seq<Seq<int>>,
+        k: nat,
+        cols: nat,
+    )
+        requires
+            k <= mat.len(),
+            mat.len() == rhs.len(),
+            aug.len() == mat.len(),
+            forall|i: int| 0 <= i < mat.len() ==> (#[trigger] mat[i]).len() == cols,
+            forall|i: int| 0 <= i < mat.len() ==> #[trigger] aug[i] == mat[i].push(rhs[i]),
+        ensures
+            column(m, aug, k, cols as int) == weighted_sum(m, rhs, k),
+        decreases k,
+    {
+        if k > 0 {
+            lemma_column_augmented_rhs(m, mat, rhs, aug, (k - 1) as nat, cols);
+            assert(aug[k - 1] == mat[k - 1].push(rhs[k - 1]));
+            assert(aug[k - 1][cols as int] == rhs[k - 1]);
+        }
+    }
+
+    proof fn lemma_farkas_matrix_refutes_ge(
+        rows: Seq<Seq<i128>>,
+        rhs: Seq<i128>,
+        multipliers: Seq<i128>,
+        x: Seq<int>,
+    )
+        requires
+            farkas_matrix_valid(rows, rhs, multipliers),
+            x.len() == rows[0].len(),
+        ensures
+            !all_ge_constraints_hold(
+                matrix_i128_to_int(rows),
+                seq_i128_to_int(rhs),
+                x,
+                rows[0].len(),
+            ),
+    {
+        let m = seq_i128_to_int(multipliers);
+        let mat = matrix_i128_to_int(rows);
+        let b = seq_i128_to_int(rhs);
+        let cols = rows[0].len();
+        let n = (cols + 1) as nat;
+        let aug = Seq::new(rows.len(), |i: int| mat[i].push(b[i]));
+        let x_aug = x.push(1int);
+        assert(m.len() == aug.len());
+        assert(x_aug.len() == n);
+        assert(x_aug[n - 1] == 1int);
+        assert forall|i: int| 0 <= i < mat.len() implies (#[trigger] mat[i]).len() == cols by {
+            assert(rows[i].len() == cols);
+        }
+        assert forall|i: int| 0 <= i < aug.len() implies #[trigger] aug[i].len() == n by {
+            assert(aug[i] == mat[i].push(b[i]));
+        }
+        assert forall|i: int| 0 <= i < m.len() implies m[i] >= 0 by {
+            assert(multipliers[i] >= 0);
+        }
+        assert forall|j: int| 0 <= j < n - 1 implies column(m, aug, m.len(), j) == 0 by {
+            lemma_column_augmented(m, mat, b, aug, m.len(), cols, j);
+        }
+        lemma_column_augmented_rhs(m, mat, b, aug, m.len(), cols);
+        assert(column(m, aug, m.len(), n - 1) < 0);
+        farkas_certificate_refutes(m, aug, x_aug, n);
+        if all_ge_constraints_hold(mat, b, x, cols) {
+            assert forall|i: int| 0 <= i < aug.len() implies #[trigger] dot(aug[i], x_aug, n) >= 0 by {
+                assert(aug[i] == mat[i].push(b[i]));
+                lemma_dot_push(mat[i], b[i], x, 1int, cols);
+                assert(aug[i][cols as int] == b[i]);
+                assert(x_aug[cols as int] == 1int);
+                assert(dot(aug[i], x_aug, n) == dot(mat[i], x, cols) + b[i] * 1int);
+                assert(dot(mat[i], x, cols) + b[i] >= 0);
+            }
+            assert(all_hypotheses_hold(aug, x_aug, n));
+            assert(false);
+        }
+    }
+
+    proof fn verify_farkas_matrix_implies_unsat(
+        rows: Seq<Seq<i128>>,
+        rhs: Seq<i128>,
+        multipliers: Seq<i128>,
+        x: Seq<int>,
+    )
+        requires
+            farkas_matrix_valid(rows, rhs, multipliers),
+            x.len() == rows[0].len(),
+        ensures
+            !all_le_constraints_hold(
+                matrix_i128_to_int(rows),
+                seq_i128_to_int(rhs),
+                x,
+                rows[0].len(),
+            ),
+            !all_ge_constraints_hold(
+                matrix_i128_to_int(rows),
+                seq_i128_to_int(rhs),
+                x,
+                rows[0].len(),
+            ),
+    {
+        let mat = matrix_i128_to_int(rows);
+        let b = seq_i128_to_int(rhs);
+        let cols = rows[0].len();
+        lemma_farkas_matrix_refutes_ge(rows, rhs, multipliers, x);
+        let neg_x = Seq::new(cols, |j: int| -x[j]);
+        lemma_farkas_matrix_refutes_ge(rows, rhs, multipliers, neg_x);
+        if all_le_constraints_hold(mat, b, x, cols) {
+            assert forall|i: int| 0 <= i < mat.len()
+                implies #[trigger] dot(mat[i], neg_x, cols) + b[i] >= 0 by {
+                lemma_dot_neg(mat[i], x, cols);
+                assert(dot(mat[i], x, cols) <= b[i]);
+            }
+            assert(all_ge_constraints_hold(mat, b, neg_x, cols));
+            assert(false);
+        }
+    }
+
+    proof fn lemma_farkas_matrix_soundness(
+        rows: Seq<Seq<i128>>,
+        rhs: Seq<i128>,
+        multipliers: Seq<i128>,
+    )
+        ensures
+            farkas_matrix_valid(rows, rhs, multipliers) ==> (
+                forall|x: Seq<int>| x.len() == rows[0].len() ==>
+                    !(#[trigger] all_le_constraints_hold(
+                        matrix_i128_to_int(rows),
+                        seq_i128_to_int(rhs),
+                        x,
+                        rows[0].len(),
+                    ))
+            ),
+            farkas_matrix_valid(rows, rhs, multipliers) ==> (
+                forall|x: Seq<int>| x.len() == rows[0].len() ==>
+                    !(#[trigger] all_ge_constraints_hold(
+                        matrix_i128_to_int(rows),
+                        seq_i128_to_int(rhs),
+                        x,
+                        rows[0].len(),
+                    ))
+            ),
+    {
+        if farkas_matrix_valid(rows, rhs, multipliers) {
+            assert forall|x: Seq<int>| x.len() == rows[0].len() implies
+                !(#[trigger] all_le_constraints_hold(
+                    matrix_i128_to_int(rows),
+                    seq_i128_to_int(rhs),
+                    x,
+                    rows[0].len(),
+                ))
+            by {
+                verify_farkas_matrix_implies_unsat(rows, rhs, multipliers, x);
+            }
+            assert forall|x: Seq<int>| x.len() == rows[0].len() implies
+                !(#[trigger] all_ge_constraints_hold(
+                    matrix_i128_to_int(rows),
+                    seq_i128_to_int(rhs),
+                    x,
+                    rows[0].len(),
+                ))
+            by {
+                verify_farkas_matrix_implies_unsat(rows, rhs, multipliers, x);
+            }
+        }
+    }
+
+    proof fn farkas_matrix_non_vacuous()
+        ensures
+            farkas_matrix_valid(
+                seq![seq![1_i128], seq![-1_i128]],
+                seq![0_i128, -1_i128],
+                seq![1_i128, 1_i128],
+            ),
+            farkas_matrix_no_overflow(
+                seq![seq![1_i128], seq![-1_i128]],
+                seq![0_i128, -1_i128],
+                seq![1_i128, 1_i128],
+            ),
+    {
+        let rows = seq![seq![1_i128], seq![-1_i128]];
+        let rhs = seq![0_i128, -1_i128];
+        let multipliers = seq![1_i128, 1_i128];
+        let m = seq_i128_to_int(multipliers);
+        let mat = matrix_i128_to_int(rows);
+        let b = seq_i128_to_int(rhs);
+        assert(rows.len() == 2);
+        assert(rows[0].len() == 1);
+        assert(rows[1].len() == 1);
+        assert(uniform_matrix(rows, 1));
+        assert(multipliers_nonneg(multipliers));
+        assert(m[0] == 1 && m[1] == 1);
+        assert(mat[0][0] == 1 && mat[1][0] == -1);
+        assert(b[0] == 0 && b[1] == -1);
+        assert(m[0] * mat[0][0] == 1 && m[1] * mat[1][0] == -1) by (nonlinear_arith)
+            requires m[0] == 1, m[1] == 1, mat[0][0] == 1, mat[1][0] == -1;
+        assert(m[0] * b[0] == 0 && m[1] * b[1] == -1) by (nonlinear_arith)
+            requires m[0] == 1, m[1] == 1, b[0] == 0, b[1] == -1;
+        assert(column(m, mat, 0, 0) == 0);
+        assert(column(m, mat, 1, 0) == 1);
+        assert(column(m, mat, 2, 0) == 0);
+        assert(weighted_sum(m, b, 0) == 0);
+        assert(weighted_sum(m, b, 1) == 0);
+        assert(weighted_sum(m, b, 2) == -1);
+        assert(column_sum_fits(multipliers, rows, 0, 0));
+        assert(column_sum_fits(multipliers, rows, 1, 0));
+        assert(column_sum_fits(multipliers, rows, 2, 0));
+        assert(weighted_sum_fits(multipliers, rhs, 0));
+        assert(weighted_sum_fits(multipliers, rhs, 1));
+        assert(weighted_sum_fits(multipliers, rhs, 2));
+    }
 }
 
 #[must_use]
@@ -330,6 +730,285 @@ pub(crate) const fn classify_finite_shape(
     } else {
         ShapeVerdict::Within
     }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r.is_some() <==> (values@.len() == multipliers@.len()
+        && weighted_sum_fits(multipliers@, values@, values@.len())),
+    r matches Some(total) ==> total as int
+        == weighted_sum(seq_i128_to_int(multipliers@), seq_i128_to_int(values@), values@.len()),
+))]
+pub(crate) fn farkas_weighted_sum(values: &[i128], multipliers: &[i128]) -> Option<i128> {
+    if values.len() != multipliers.len() {
+        return None;
+    }
+    let mut acc: i128 = 0_i128;
+    let mut i: usize = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            values@.len() == multipliers@.len(),
+            i <= values@.len(),
+            weighted_sum_fits(multipliers@, values@, i as nat),
+            acc as int == weighted_sum(
+                seq_i128_to_int(multipliers@),
+                seq_i128_to_int(values@),
+                i as nat,
+            ),
+        decreases values@.len() - i,
+    ))]
+    while i < values.len() {
+        let &m = multipliers.get(i)?;
+        let &v = values.get(i)?;
+        let Some(product) = m.checked_mul(v) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if weighted_sum_fits(multipliers@, values@, values@.len()) {
+                    lemma_weighted_sum_fits_prefix(
+                        multipliers@,
+                        values@,
+                        (i + 1) as nat,
+                        values@.len(),
+                    );
+                    assert(false);
+                }
+            }
+            return None;
+        };
+        let Some(next) = acc.checked_add(product) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if weighted_sum_fits(multipliers@, values@, values@.len()) {
+                    lemma_weighted_sum_fits_prefix(
+                        multipliers@,
+                        values@,
+                        (i + 1) as nat,
+                        values@.len(),
+                    );
+                    assert(false);
+                }
+            }
+            return None;
+        };
+        acc = next;
+        i = i.saturating_add(1_usize);
+    }
+    Some(acc)
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r.is_some() <==> (rows@.len() == multipliers@.len()
+        && (forall|i: int| 0 <= i < rows@.len() ==> (col as int) < (#[trigger] rows_view(rows@)[i]).len())
+        && column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int)),
+    r matches Some(total) ==> total as int
+        == column(
+            seq_i128_to_int(multipliers@),
+            matrix_i128_to_int(rows_view(rows@)),
+            rows@.len(),
+            col as int,
+        ),
+))]
+pub(crate) fn farkas_column_sum(
+    rows: &[Vec<i128>],
+    multipliers: &[i128],
+    col: usize,
+) -> Option<i128> {
+    if rows.len() != multipliers.len() {
+        return None;
+    }
+    let mut acc: i128 = 0_i128;
+    let mut i: usize = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            rows@.len() == multipliers@.len(),
+            i <= rows@.len(),
+            forall|k: int| 0 <= k < i as int ==> (col as int) < (#[trigger] rows_view(rows@)[k]).len(),
+            column_sum_fits(multipliers@, rows_view(rows@), i as nat, col as int),
+            acc as int == column(
+                seq_i128_to_int(multipliers@),
+                matrix_i128_to_int(rows_view(rows@)),
+                i as nat,
+                col as int,
+            ),
+        decreases rows@.len() - i,
+    ))]
+    while i < rows.len() {
+        let row = rows.get(i)?;
+        let Some(&coeff) = row.get(col) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((col as int) >= rows_view(rows@)[i as int].len());
+            }
+            return None;
+        };
+        let &m = multipliers.get(i)?;
+        let Some(product) = m.checked_mul(coeff) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {
+                    lemma_column_sum_fits_prefix(
+                        multipliers@,
+                        rows_view(rows@),
+                        (i + 1) as nat,
+                        rows@.len(),
+                        col as int,
+                    );
+                    assert(false);
+                }
+            }
+            return None;
+        };
+        let Some(next) = acc.checked_add(product) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {
+                    lemma_column_sum_fits_prefix(
+                        multipliers@,
+                        rows_view(rows@),
+                        (i + 1) as nat,
+                        rows@.len(),
+                        col as int,
+                    );
+                    assert(false);
+                }
+            }
+            return None;
+        };
+        acc = next;
+        i = i.saturating_add(1_usize);
+    }
+    Some(acc)
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == multipliers_nonneg(multipliers@),
+))]
+fn all_multipliers_nonneg(multipliers: &[i128]) -> bool {
+    let mut i: usize = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= multipliers@.len(),
+            forall|k: int| 0 <= k < i as int ==> #[trigger] multipliers@[k] >= 0,
+        decreases multipliers@.len() - i,
+    ))]
+    while i < multipliers.len() {
+        let Some(&m) = multipliers.get(i) else {
+            return false;
+        };
+        if m < 0_i128 {
+            return false;
+        }
+        i = i.saturating_add(1_usize);
+    }
+    true
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == uniform_matrix(rows_view(rows@), cols as nat),
+))]
+fn uniform_row_widths(rows: &[Vec<i128>], cols: usize) -> bool {
+    let mut i: usize = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= rows@.len(),
+            forall|k: int| 0 <= k < i as int ==> (#[trigger] rows_view(rows@)[k]).len() == cols as nat,
+        decreases rows@.len() - i,
+    ))]
+    while i < rows.len() {
+        let Some(row) = rows.get(i) else {
+            return false;
+        };
+        if row.len() != cols {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(rows_view(rows@)[i as int].len() != cols as nat);
+            }
+            return false;
+        }
+        i = i.saturating_add(1_usize);
+    }
+    true
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (farkas_matrix_valid(rows_view(rows@), rhs@, multipliers@)
+        && farkas_matrix_no_overflow(rows_view(rows@), rhs@, multipliers@)),
+    r ==> farkas_matrix_valid(rows_view(rows@), rhs@, multipliers@),
+    r ==> (forall|x: Seq<int>| x.len() == rows_view(rows@)[0].len() ==>
+        !(#[trigger] all_le_constraints_hold(
+            matrix_i128_to_int(rows_view(rows@)),
+            seq_i128_to_int(rhs@),
+            x,
+            rows_view(rows@)[0].len(),
+        ))),
+    r ==> (forall|x: Seq<int>| x.len() == rows_view(rows@)[0].len() ==>
+        !(#[trigger] all_ge_constraints_hold(
+            matrix_i128_to_int(rows_view(rows@)),
+            seq_i128_to_int(rhs@),
+            x,
+            rows_view(rows@)[0].len(),
+        ))),
+))]
+pub(crate) fn verify_farkas_matrix(rows: &[Vec<i128>], rhs: &[i128], multipliers: &[i128]) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_farkas_matrix_soundness(rows_view(rows@), rhs@, multipliers@);
+    }
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    if rows.len() != rhs.len() || rows.len() != multipliers.len() {
+        return false;
+    }
+    let cols = first.len();
+    if !uniform_row_widths(rows, cols) {
+        return false;
+    }
+    if !all_multipliers_nonneg(multipliers) {
+        return false;
+    }
+    let mut col: usize = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            rows@.len() > 0,
+            rows@.len() == rhs@.len(),
+            rows@.len() == multipliers@.len(),
+            cols as nat == rows_view(rows@)[0].len(),
+            uniform_matrix(rows_view(rows@), cols as nat),
+            col <= cols,
+            forall|j: int| 0 <= j < col as int ==>
+                #[trigger] column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), j),
+            forall|j: int| 0 <= j < col as int ==>
+                #[trigger] column(
+                    seq_i128_to_int(multipliers@),
+                    matrix_i128_to_int(rows_view(rows@)),
+                    rows@.len(),
+                    j,
+                ) == 0,
+        decreases cols - col,
+    ))]
+    while col < cols {
+        match farkas_column_sum(rows, multipliers, col) {
+            Some(col_sum) => {
+                if col_sum != 0_i128 {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+        col = col.saturating_add(1_usize);
+    }
+    let Some(rhs_sum) = farkas_weighted_sum(rhs, multipliers) else {
+        return false;
+    };
+    if rhs_sum >= 0_i128 {
+        return false;
+    }
+    matches!(farkas_evidence(0_u64, 0_u64, rhs_sum), Evidence::Checked)
 }
 
 #[must_use]

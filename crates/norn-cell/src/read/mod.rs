@@ -102,7 +102,10 @@ pub(crate) fn to_u64(value: i64, what: &'static str) -> Result<u64, CellError> {
 }
 
 pub(crate) fn next(value: u64, what: &'static str) -> Result<u64, CellError> {
-    value.checked_add(1).ok_or(CellError::OutOfRange(what))
+    norn_kernel::FactVersion(value)
+        .checked_next()
+        .map(|next| next.0)
+        .ok_or(CellError::OutOfRange(what))
 }
 pub(crate) fn placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")

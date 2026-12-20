@@ -10,6 +10,11 @@ test("maps admitted same-row fields and supported aggregates to their typed defi
   for (const kind of ["sum", "min", "max"] as const)
     expect(viewSource(column({ kind: "aggregate", fun: kind, path: { property: "amount_minor" } }), from))
       .toEqual({ kind, field: "amount_minor" })
+  for (const kind of ["decimal", "quantity"] as const) {
+    const average = column({ kind: "aggregate", fun: "avg", path: { property: "rating" } })
+    expect(viewSource({ ...average, ty: { kind: "option", inner: { kind } } }, from))
+      .toEqual({ kind: "avg", field: "rating" })
+  }
   expect(viewSource(column({ kind: "aggregate", fun: "count" }), from))
     .toEqual({ kind: "count", field: "" })
 })

@@ -169,7 +169,7 @@ pub mod canonical {
 
 pub const SUPPORTED_IR_VERSION: &str = "0.1";
 
-mod artifact_governance;
+pub mod artifact_governance;
 pub use artifact_governance::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]

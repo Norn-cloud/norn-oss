@@ -54,7 +54,7 @@
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
   "crates/norn-cell/src/history_selection.rs": {
-    "@specification": "79bf3f00e1d5db8791cc21ad52cef7fa9751242d5c123c0aa92d260f80fc364b",
+    "@specification": "ffa4101904848d4057ea8ece2c01adf057f29370aebc3e67c66ad001acc5abcc",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
     "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
     "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
@@ -106,13 +106,20 @@
     "proof:unbound_document_is_rejected": "proof fn unbound_document_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        actual: DocumentBinding,\n    )\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, None, actual),"
   },
   "crates/norn-cert/src/cert_core.rs": {
-    "@specification": "ebd08dbd83bf6af1b547dc947f817e4ce0adcb0fd33a8d69856dd1c569d557ab",
+    "@specification": "62e8fb21e3ce81b10c49b297646ed109c8c2c07f0948bc6349a0640a69093a8f",
     "admit": "r => ensures\n    r == (binding_spec(claimed, expected) && is_within(shape) && is_checked(evidence)),",
+    "all_multipliers_nonneg": "r => ensures\n    r == multipliers_nonneg(multipliers@),",
     "binding_matches": "r => ensures\n    r == binding_spec(claimed, expected),",
     "classify_farkas_shape": "r => ensures\n    r == farkas_shape_spec(shape, limits),",
     "classify_finite_shape": "r => ensures\n    r == finite_shape_spec(cases, domain, limits),",
+    "farkas_column_sum": "r => ensures\n    r.is_some() <==> (rows@.len() == multipliers@.len()\n        && (forall|i: int| 0 <= i < rows@.len() ==> (col as int) < (#[trigger] rows_view(rows@)[i]).len())\n        && column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int)),\n    r matches Some(total) ==> total as int\n        == column(\n            seq_i128_to_int(multipliers@),\n            matrix_i128_to_int(rows_view(rows@)),\n            rows@.len(),\n            col as int,\n        ),",
     "farkas_evidence": "r => ensures\n    is_checked(r) == (negative_multipliers == 0 && uncancelled_columns == 0 && constant_column < 0),",
-    "proof:substituted_certificate_rejected": "proof fn substituted_certificate_rejected(claimed: BindingKey, expected: BindingKey)\n        requires\n            !same_digest(claimed.goal, expected.goal)\n                || !same_digest(claimed.definition, expected.definition)\n                || !same_digest(claimed.frame_assumptions, expected.frame_assumptions)\n                || claimed.semantics_version != expected.semantics_version\n                || claimed.arithmetic_scale != expected.arithmetic_scale,\n        ensures\n            !binding_spec(claimed, expected),"
+    "farkas_weighted_sum": "r => ensures\n    r.is_some() <==> (values@.len() == multipliers@.len()\n        && weighted_sum_fits(multipliers@, values@, values@.len())),\n    r matches Some(total) ==> total as int\n        == weighted_sum(seq_i128_to_int(multipliers@), seq_i128_to_int(values@), values@.len()),",
+    "proof:farkas_matrix_non_vacuous": "proof fn farkas_matrix_non_vacuous()\n        ensures\n            farkas_matrix_valid(\n                seq![seq![1_i128], seq![-1_i128]],\n                seq![0_i128, -1_i128],\n                seq![1_i128, 1_i128],\n            ),\n            farkas_matrix_no_overflow(\n                seq![seq![1_i128], seq![-1_i128]],\n                seq![0_i128, -1_i128],\n                seq![1_i128, 1_i128],\n            ),",
+    "proof:substituted_certificate_rejected": "proof fn substituted_certificate_rejected(claimed: BindingKey, expected: BindingKey)\n        requires\n            !same_digest(claimed.goal, expected.goal)\n                || !same_digest(claimed.definition, expected.definition)\n                || !same_digest(claimed.frame_assumptions, expected.frame_assumptions)\n                || claimed.semantics_version != expected.semantics_version\n                || claimed.arithmetic_scale != expected.arithmetic_scale,\n        ensures\n            !binding_spec(claimed, expected),",
+    "proof:verify_farkas_matrix_implies_unsat": "proof fn verify_farkas_matrix_implies_unsat(\n        rows: Seq<Seq<i128>>,\n        rhs: Seq<i128>,\n        multipliers: Seq<i128>,\n        x: Seq<int>,\n    )\n        requires\n            farkas_matrix_valid(rows, rhs, multipliers),\n            x.len() == rows[0].len(),\n        ensures\n            !all_le_constraints_hold(\n                matrix_i128_to_int(rows),\n                seq_i128_to_int(rhs),\n                x,\n                rows[0].len(),\n            ),\n            !all_ge_constraints_hold(\n                matrix_i128_to_int(rows),\n                seq_i128_to_int(rhs),\n                x,\n                rows[0].len(),\n            ),",
+    "uniform_row_widths": "r => ensures\n    r == uniform_matrix(rows_view(rows@), cols as nat),",
+    "verify_farkas_matrix": "r => ensures\n    r == (farkas_matrix_valid(rows_view(rows@), rhs@, multipliers@)\n        && farkas_matrix_no_overflow(rows_view(rows@), rhs@, multipliers@)),\n    r ==> farkas_matrix_valid(rows_view(rows@), rhs@, multipliers@),\n    r ==> (forall|x: Seq<int>| x.len() == rows_view(rows@)[0].len() ==>\n        !(#[trigger] all_le_constraints_hold(\n            matrix_i128_to_int(rows_view(rows@)),\n            seq_i128_to_int(rhs@),\n            x,\n            rows_view(rows@)[0].len(),\n        ))),\n    r ==> (forall|x: Seq<int>| x.len() == rows_view(rows@)[0].len() ==>\n        !(#[trigger] all_ge_constraints_hold(\n            matrix_i128_to_int(rows_view(rows@)),\n            seq_i128_to_int(rhs@),\n            x,\n            rows_view(rows@)[0].len(),\n        ))),"
   },
   "crates/norn-checker/src/decision/frontier_core.rs": {
     "@specification": "309d1eaeac9ae0faf70c069418bb10a60105940c7a2d42c32406d341e2ab8a63",
@@ -197,15 +204,8 @@
     "to_signed": "r => ensures\n    r is Ok <==> fits_i128(signed_value(magnitude as int, negative)),\n    r matches Ok(val) ==> val as int == signed_value(magnitude as int, negative),\n    r is Err ==> r == Err(QuotientRefusal::Overflow),",
     "unsigned_abs": "r => ensures\n    r as int == abs_int(value as int),"
   },
-  "crates/norn-expr/src/fuel_core.rs": {
-    "@specification": "561f4621da38b0ebc7f0ef6bc5686278aca10ea5e23de13229e830684bbf0fad",
-    "FuelState::burn": "requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            final(self).spent >= old(self).spent,\n            final(self).spent <= final(self).limit,\n            final(self).exhausted == old(self).exhausted,",
-    "FuelState::charge": "r =>\n        requires old(self).wf(),\n        ensures\n            final(self).wf(),\n            final(self).limit == old(self).limit,\n            (r is Ok) == old(self).admits(units),\n            r is Ok ==> !final(self).exhausted\n                && final(self).spent as int == old(self).spent as int + units as int,\n            r matches Err(used) ==> final(self).exhausted\n                && final(self).spent == final(self).limit\n                && used as int == if old(self).spent as int + units as int <= u64::MAX as int {\n                    old(self).spent as int + units as int\n                } else {\n                    u64::MAX as int\n                },",
-    "FuelState::new": "r => ensures\n        r.wf(), r.limit == limit, r.spent == 0, !r.exhausted,",
-    "FuelState::remaining": "r =>\n        requires self.wf(),\n        ensures r as int == self.limit as int - self.spent as int,"
-  },
   "crates/norn-expr/src/temporal/allen_core.rs": {
-    "@specification": "1a88f1f718950aeb1fc74bbb18aefb01774cdaee3ad4a1d82c6d300a5eaf40e2",
+    "@specification": "b548f95f32cf2308e8101c4c81947f57915865be1044b938e2857a7d909e4587",
     "classify": "r => ensures\n    #![verifier::proof_note(\"classify\")]\n    r == spec_classify_orders(\n        start_end,\n        other_start_end,\n        start_other_start,\n        end_other_end,\n        end_other_start,\n        other_end_start,\n    ),",
     "converse": "r => ensures\n    #![verifier::proof_note(\"converse\")]\n    r == spec_converse(relation),",
     "holds": "r => ensures\n    #![verifier::proof_note(\"holds\")]\n    r == spec_holds_orders(\n        relation,\n        start_end,\n        other_start_end,\n        start_other_start,\n        end_other_end,\n        end_other_start,\n        other_end_start,\n    ),",
