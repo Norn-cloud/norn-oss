@@ -509,7 +509,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let def: ObjectTypeDef = serde_json::from_value(json!({
             "name": "demo.Item",
-            "keys": [{"id": "pk", "components": ["code"]}],
+            "identity": [{"name": "pk", "properties": ["code"]}],
             "properties": [
                 {"id": "code", "type": {"kind": "text"}},
                 {"id": "public", "type": {"kind": "text"}},
