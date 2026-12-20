@@ -114,3 +114,109 @@ fn assert_review_fence(
     assert_eq!(installed.version, 3);
     Ok(())
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    use norn_cell::engine::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine};
+    use norn_kernel::{
+        CellCommit, CellHost as _, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime,
+    };
+
+    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+    let mut entities: Vec<Value> = serde_json::from_str(text)?;
+    entities.retain(|doc| doc["kind"] == "entity");
+    for doc in &mut entities {
+        doc["scope"] = json!({});
+    }
+    let [bin, location] = entities.as_mut_slice() else {
+        return Err("expected stock.Bin and inventory.Location".into());
+    };
+    let mut rule = bin["payload"]["objectType"]["invariants"][0]["rule"].take();
+    bin["payload"]["objectType"]["invariants"] = json!([]);
+    rule["ruleId"] = json!("stock.bin.reserved_within_on_hand");
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    defs.push(from_value(bin["payload"]["objectType"].clone())?);
+    let interface = from_value(location["payload"]["interface"].clone())?;
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
+    let laws = json!([rule]);
+    let mut set = |rules: &Value, at: u64| {
+        bin["payload"]["extensions"]["norn.v2/1.0.0"]["laws"] = rules.clone();
+        let canonical =
+            String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
+        Ok::<_, Box<dyn std::error::Error>>(install_input(
+            canonical,
+            format!("v2-laws-rb-{at}"),
+            json!({}),
+            at,
+        ))
+    };
+    let switch = FaultSwitch::default();
+    let engine = FaultEngine::new(NativeEngine::open_in_memory()?, switch.clone());
+    let mut store = HostStore::from_engine(engine, model.clone())?;
+    store.install_definitions(model.clone(), set(&json!([]), 1)?, Some(0), "example/dev")?;
+    let row = from_value(json!({"on_hand": 5, "reserved": 1, "blocked": false}))?;
+    let mut cell = SqliteCell::<Value, (), (), _>::new(store, "example/dev", |_| ())?;
+    cell.advance_to(LogicalTime::from_millis(5));
+    let attached_event = RuntimeValue::from_json(json!({"type": "test.attached"}))?;
+    let stale_write = FactWrite {
+        key: FactKey::new("stock.Bin", "bin-rb"),
+        expected: FactVersion(1),
+        mutation: FactMutation::Put { values: row },
+    };
+    let fresh_write = FactWrite {
+        expected: FactVersion::ABSENT,
+        ..stale_write.clone()
+    };
+    cell.attributed(vec![attached_event], |c| {
+        assert!(
+            c.commit(CellCommit {
+                writes: vec![stale_write],
+                ..CellCommit::empty()
+            })
+            .is_err()
+        );
+        c.commit(CellCommit {
+            writes: vec![fresh_write],
+            ..CellCommit::empty()
+        })
+    })?;
+    let mut store = cell.into_store();
+    let ledger = store.read().ledger(0)?;
+    assert!(ledger.iter().any(
+        |entry| entry.event.get("type").and_then(RuntimeValue::as_str) == Some("test.attached")
+    ));
+    let before_head = store.verified_head()?;
+    assert_eq!(store.live_law_checked(), 0);
+
+    let clock_regressed =
+        store.install_definitions(model.clone(), set(&laws, 2)?, Some(1), "example/dev");
+    assert!(matches!(clock_regressed, Err(CellError::Quantity(_))));
+    assert_eq!(store.live_law_checked(), 0);
+    assert_eq!(store.verified_head()?, before_head);
+    assert_eq!(
+        store.read().installed_definitions(None)?.map(|d| d.version),
+        Some(1)
+    );
+
+    switch.arm(EngineFault {
+        kind: EngineFaultKind::Commit,
+        transaction: 1,
+        at_statement: 0,
+    });
+    let faulted = store.install_definitions(model.clone(), set(&laws, 6)?, Some(1), "example/dev");
+    assert!(faulted.is_err());
+    assert!(switch.disarm());
+    assert_eq!(store.live_law_checked(), 0);
+    assert_eq!(store.verified_head()?, before_head);
+    assert_eq!(
+        store.read().installed_definitions(None)?.map(|d| d.version),
+        Some(1)
+    );
+
+    let installed = store.install_definitions(model, set(&laws, 6)?, Some(1), "example/dev")?;
+    assert_eq!(installed.version, 2);
+    assert_eq!(store.live_law_checked(), 1);
+    Ok(())
+}
