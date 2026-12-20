@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::lifecycle::{Lifecycle, Transition};
-use norn_ir::v2::claims::{BindingMode, ClaimRef};
-use norn_kernel::action_commit::v2_claims::ClaimFence;
-use norn_kernel::action_commit::v2_exec::claim_key;
+use norn_ir::v2::claims::ClaimRef;
+use norn_kernel::action_commit::v2_claims::{ClaimFence, claim_fence_held};
+use norn_kernel::action_commit::v2_exec::legacy_family_claim_keys;
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, CommitModel, FactEvent, FactKey, FactMutation, FactVersion,
-    FactWrite,
+    CanonicalKey, CellCommit, CellHost, CommitError, CommitModel, FactEvent, FactKey, FactMutation,
+    FactVersion, FactWrite,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -68,18 +68,10 @@ where
         let model = CommitModel::new(&catalog);
         let mut consumed = BTreeSet::new();
         for key in keys {
-            let canonical = model.canonical(key);
-            let claim = ClaimRef {
-                object_type: canonical.object_type,
-                object_id: canonical.key,
-            };
-            for member in catalog.storage_family(&key.object_type) {
-                let candidate = ClaimRef {
-                    object_type: member,
-                    object_id: claim.object_id.clone(),
-                };
-                if self.load(&claim_key(&candidate))?.exists() {
-                    consumed.insert(claim);
+            let canonical = model.canonical_key(key);
+            for candidate_key in legacy_family_claim_keys(&catalog, &canonical) {
+                if self.load(&candidate_key)?.exists() {
+                    consumed.insert(canonical.into_claim_ref());
                     break;
                 }
             }
@@ -102,26 +94,20 @@ pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
 ) -> Result<(), CommitError<CellError>> {
     let catalog = reader.model().action_catalog();
     let model = CommitModel::new(&catalog);
-    let written: BTreeMap<FactKey, FactVersion> = commit
+    let written: BTreeMap<CanonicalKey, FactVersion> = commit
         .writes
         .iter()
         .rev()
-        .map(|write| (model.canonical(&write.key), write.expected))
+        .map(|write| (model.canonical_key(&write.key), write.expected))
         .collect();
     for fence in fences {
-        let key = model.canonical(&FactKey {
-            object_type: fence.claim.object_type.clone(),
-            key: fence.claim.object_id.clone(),
-        });
+        let key = model.canonical_claim(&fence.claim);
         let expected = FactVersion(fence.expected_version);
-        let current = version_of(reader, &key).map_err(CommitError::Host)?;
-        let held = match fence.mode {
-            BindingMode::Consume | BindingMode::Produce => written.get(&key) == Some(&expected),
-            BindingMode::Pin => !written.contains_key(&key),
-        };
+        let current = version_of(reader, key.as_fact_key()).map_err(CommitError::Host)?;
+        let held = claim_fence_held(&written, &key, fence.mode, expected);
         if current != expected || !held {
             return Err(CommitError::Conflict {
-                key,
+                key: key.into_fact_key(),
                 expected,
                 current,
             });

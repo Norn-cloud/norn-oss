@@ -6,6 +6,9 @@ use norn_ir::function::Digest;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef, ClaimRefusal, ClaimState, ClaimView};
 use norn_ir::v2::label::LabelExpr;
 
+use crate::cell_host::FactVersion;
+use crate::commit::CanonicalKey;
+
 use super::v2_witness::ReplayChecked;
 
 #[path = "v2_claims_core.rs"]
@@ -65,6 +68,19 @@ pub struct ClaimFence {
     pub claim: ClaimRef,
     pub mode: BindingMode,
     pub expected_version: u64,
+}
+
+#[must_use]
+pub fn claim_fence_held(
+    written: &BTreeMap<CanonicalKey, FactVersion>,
+    key: &CanonicalKey,
+    mode: BindingMode,
+    expected: FactVersion,
+) -> bool {
+    match mode {
+        BindingMode::Consume | BindingMode::Produce => written.get(key) == Some(&expected),
+        BindingMode::Pin => !written.contains_key(key),
+    }
 }
 
 pub fn bind_claims<'c>(
