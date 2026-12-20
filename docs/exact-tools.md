@@ -15,7 +15,7 @@ not dispatch CI or invoke Cargo when `EXACT_STUDIO_PREBUILT_ONLY=1` is set.
   `exact-web-js` requires `GLIBC_2.35`, and `exact-filesystem` requires
   `GLIBC_2.34`).
 - Python 3.10 or newer.
-- Bun `1.4.2`.
+- Bun `1.4.2` is pinned for the workflow runner, and local Bun `1.4.5` is smoke tested.
 - Git and the GitHub CLI (`gh`).
 - A current native `norn` CLI on `PATH` for Studio preview packaging.
 
@@ -108,7 +108,7 @@ python3 scripts/tools/install-exact.py \
   --checkout "$EXACT_CHECKOUT"
 ```
 
-The installer verifies the outer `exact-tools.tar.gz` SHA-256, bounds tar member
+The installer verifies the inner tar SHA-256, bounds tar member
 enumeration while reading, checks `manifest.json`, non-empty metadata inputs and
 packages, and all seven product sizes and digests in a dot-prefixed staging
 directory, runs upstream `scripts/tools.mjs` (`fromSet` with `rehash` and

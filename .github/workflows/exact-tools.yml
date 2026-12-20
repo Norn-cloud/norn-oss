@@ -237,13 +237,11 @@ jobs:
           ls -lh "$artifact_dir"
           tar -tzvf "$artifact_dir/exact-tools.tar.gz"
           {
-            printf '## Exact Linux x86_64 Tool Set\n\n'
-            printf -- '- Artifact: `%s` (retention: 90 days)\n' "exact-tools-linux-x86_64-${EXACT_REV_SHORT}"
-            printf -- '- Exact revision: `%s`\n' "$EXACT_REV"
-            printf -- '- Target triple: `%s`\n' "$EXACT_TRIPLE"
-            printf -- '- Archive: `exact-tools.tar.gz`\n'
-            printf -- '- SHA-256: `%s`\n' "$archive_sha"
-            printf -- '- Notices: `LICENSE`, `NOTICE`, `LICENSE-material-symbols`\n'
+            printf '## Exact Linux x86_64 tool set\n\n'
+            printf 'Built artifact `%s` for `%s` on `%s` with 90-day retention.\n\n' \
+              "exact-tools-linux-x86_64-${EXACT_REV_SHORT}" "$EXACT_REV" "$EXACT_TRIPLE"
+            printf 'Inner tar `exact-tools.tar.gz` sits beside `LICENSE`, `NOTICE`, and `LICENSE-material-symbols`.\n\n'
+            printf '```sh\nARCHIVE_SHA256=%s\n```\n' "$archive_sha"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Exact tool set artifact
