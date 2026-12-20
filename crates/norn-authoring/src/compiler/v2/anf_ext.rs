@@ -169,7 +169,7 @@ impl<'a> Core<'a> {
         Err(fold_error(at, "the fold accumulator type does not settle"))
     }
 
-    fn fresh(&mut self, at: P<Node>) -> Result<ValueId, CompileError> {
+    pub(super) fn fresh(&mut self, at: P<Node>) -> Result<ValueId, CompileError> {
         let id = ValueId::from_raw(self.next);
         self.next = self
             .next

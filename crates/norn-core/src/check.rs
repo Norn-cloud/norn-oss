@@ -15,6 +15,7 @@ use crate::footprint::{self, Footprints};
 use crate::ops::{self, Traps};
 use crate::{pat, tally, tokens};
 
+mod lists;
 mod narrow;
 mod ops_ext;
 
@@ -287,6 +288,9 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         traps: BTreeSet::new(),
         dead: 0,
         costs: BTreeMap::new(),
+        stable_lists: BTreeSet::new(),
+        list_costs: BTreeMap::new(),
+        index_bound: 0,
         reads: BTreeMap::new(),
         settings: BTreeMap::new(),
         matches: BTreeMap::new(),
@@ -296,6 +300,8 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
     let Analyzer {
         traps,
         costs,
+        list_costs,
+        index_bound,
         reads,
         settings,
         matches,
@@ -307,11 +313,11 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
             .into_iter()
             .map(|(at, kind)| TrapSite { at, kind })
             .collect(),
-        cost_bound,
+        cost_bound: cost_bound.saturating_add(index_bound),
     };
     let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
     let footprints = footprint::infer(&program, &env.aliases, &trapping);
-    let compiled = compiled::compile_program(&program, &costs, &elidable)?;
+    let compiled = compiled::compile_program(&program, &costs, &list_costs, &elidable)?;
     let (read_abs, has_required_reads) = compiled::compile_read_abs(&compiled.read_paths, &reads)?;
     let setting_abs = compiled::compile_setting_abs(&settings)?;
     Ok(AdmittedCore {
@@ -335,6 +341,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
 
 #[derive(Clone, Default)]
 struct Env {
+    repeated: bool,
     values: BTreeMap<ValueId, Abs>,
     reads: BTreeMap<ReadPath, Abs>,
 }
@@ -348,6 +355,9 @@ struct Analyzer<'p> {
     traps: BTreeSet<(ValueId, TrapKind)>,
     dead: u32,
     costs: BTreeMap<ValueId, u64>,
+    stable_lists: BTreeSet<ValueId>,
+    list_costs: BTreeMap<ValueId, u64>,
+    index_bound: u64,
     reads: BTreeMap<ReadPath, CoreType>,
     settings: BTreeMap<String, CoreType>,
     matches: BTreeMap<TableId, MatchReport>,
@@ -410,6 +420,11 @@ impl<'p> Analyzer<'p> {
         let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
         let mut kinds = Traps::new();
         let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
+        let result_weight = if matches!(binding.op, Op::ListQuery { .. }) {
+            inferred.weight().max(declared.weight())
+        } else {
+            declared.weight()
+        };
         let abs = if matches!(binding.op, Op::List { .. })
             || (matches!(binding.op, Op::Read { .. })
                 && matches!(binding.ty, CoreType::List { .. })
@@ -427,7 +442,19 @@ impl<'p> Analyzer<'p> {
             self.traps
                 .extend(kinds.into_iter().map(|kind| (binding.id, kind)));
         }
-        let own = declared.weight().saturating_add(1).saturating_add(extra);
+        let borrowed = matches!(binding.ty, CoreType::List { .. })
+            && (matches!(binding.op, Op::Read { .. })
+                || matches!(&binding.op, Op::Param { param }
+                    if self.program.params.get(*param).is_some_and(|p| p.ty == binding.ty)));
+        if borrowed {
+            self.stable_lists.insert(binding.id);
+        }
+        let weight = if env.repeated && borrowed {
+            1
+        } else {
+            result_weight
+        };
+        let own = weight.saturating_add(1).saturating_add(extra);
         self.costs.insert(binding.id, own);
         Ok((abs, own.saturating_add(nested)))
     }
@@ -560,6 +587,13 @@ impl<'p> Analyzer<'p> {
             Op::Match { table, scrutinees } => {
                 self.matching(binding, *table, scrutinees, env, kinds)
             }
+            Op::ListQuery { list, query } => self.list_query(binding.id, *list, query, env),
+            Op::AgreeBy {
+                list,
+                fields,
+                elem,
+                step,
+            } => self.agree_by(binding.id, *list, fields, *elem, step, env),
             Op::Fold {
                 list,
                 init,
@@ -661,12 +695,14 @@ impl<'p> Analyzer<'p> {
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
             | Op::ListConcat { .. }
             | Op::Tokens { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -749,12 +785,14 @@ impl<'p> Analyzer<'p> {
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
             | Op::ListConcat { .. }
             | Op::Tokens { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -840,6 +878,8 @@ impl<'p> Analyzer<'p> {
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
+            | Op::ListQuery { .. }
             | Op::Unwrap { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -1026,6 +1066,7 @@ impl<'p> Analyzer<'p> {
         self.define(elem)?;
         let declared = Abs::of(&binding.ty).map_err(typed)?;
         let mut scoped = env.clone();
+        scoped.repeated = true;
         scoped.values.insert(acc, declared.clone());
         scoped.values.insert(elem, *item);
         let (result, cost) = self.block(step, &scoped)?;

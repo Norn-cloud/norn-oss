@@ -1,5 +1,6 @@
 mod control;
 mod inputs;
+mod lists;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -377,6 +378,7 @@ fn run_on_slice(
         tzdb,
         slots,
         fold_borrows: Vec::new(),
+        indexes: BTreeMap::new(),
         fuel: 0,
         executed: ExecutedMask::default(),
     };
@@ -498,6 +500,7 @@ struct Machine<'a> {
     tzdb: &'a dyn TimeZoneResolver,
     slots: &'a mut [FrameSlot],
     fold_borrows: Vec<&'a Value>,
+    indexes: BTreeMap<ValueId, lists::Index<'a>>,
     fuel: u64,
     executed: ExecutedMask,
 }
@@ -757,6 +760,23 @@ impl<'a> Machine<'a> {
                 self.block(if taken { then } else { otherwise })
             }
             CompiledOp::Match { table, scrutinees } => self.matching(at, *table, scrutinees),
+            CompiledOp::ListQuery {
+                list,
+                query,
+                operand,
+                per_item,
+            } => self
+                .list_query(at, *list, query, *operand, *per_item)
+                .map(FrameSlot::Owned),
+            CompiledOp::AgreeBy {
+                list,
+                fields,
+                elem,
+                step,
+                per_item,
+            } => self
+                .agree_by(*list, fields, *elem, step, *per_item)
+                .map(FrameSlot::Owned),
             CompiledOp::Fold {
                 list,
                 init,
@@ -858,10 +878,12 @@ impl<'a> Machine<'a> {
             | CompiledOp::ListConcat { .. }
             | CompiledOp::Tokens { .. }
             | CompiledOp::Tally { .. }
+            | CompiledOp::ListQuery { .. }
             | CompiledOp::Field { .. }
             | CompiledOp::If { .. }
             | CompiledOp::Match { .. }
             | CompiledOp::Fold { .. }
+            | CompiledOp::AgreeBy { .. }
             | CompiledOp::Unwrap { .. }
             | CompiledOp::CopySlot { .. }
             | CompiledOp::ReadSetting { .. } => Err(Stop::Internal("scalar op")),
@@ -934,11 +956,13 @@ impl<'a> Machine<'a> {
             | CompiledOp::If { .. }
             | CompiledOp::Match { .. }
             | CompiledOp::Fold { .. }
+            | CompiledOp::AgreeBy { .. }
             | CompiledOp::Unwrap { .. }
             | CompiledOp::Record { .. }
             | CompiledOp::List { .. }
             | CompiledOp::ListConcat { .. }
             | CompiledOp::Tally { .. }
+            | CompiledOp::ListQuery { .. }
             | CompiledOp::Field { .. }
             | CompiledOp::CopySlot { .. }
             | CompiledOp::ReadSetting { .. } => Err(Stop::Internal("temporal op")),
@@ -1064,6 +1088,8 @@ impl<'a> Machine<'a> {
             | CompiledOp::If { .. }
             | CompiledOp::Match { .. }
             | CompiledOp::Fold { .. }
+            | CompiledOp::AgreeBy { .. }
+            | CompiledOp::ListQuery { .. }
             | CompiledOp::Unwrap { .. }
             | CompiledOp::CopySlot { .. }
             | CompiledOp::ReadSetting { .. } => Err(Stop::Internal("aggregate op")),

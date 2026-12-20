@@ -288,8 +288,10 @@ fn can_retype_empty_list_in_lets(lets: &[Let], id: ValueId) -> bool {
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -341,8 +343,10 @@ fn apply_retype_empty_list_in_lets(lets: &mut [Let], id: ValueId, elem: &CoreTyp
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }
@@ -408,11 +412,13 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::DaysBetween { .. }
         | Op::SecondsBetween { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::AddDays { .. }
         | Op::AddSeconds { .. }
         | Op::ResolveLocalTimestamp { .. }
         | Op::Match { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Unwrap { .. }
         | Op::Record { .. }
         | Op::List { .. }

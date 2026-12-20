@@ -1087,9 +1087,11 @@ pub(crate) fn observation_only(action: &Value) -> bool {
                         | Op::ListConcat { .. }
                         | Op::ScaledBinary { .. }
                         | Op::Tally { .. }
+                        | Op::ListQuery { .. }
                         | Op::If { .. }
                         | Op::Match { .. }
                         | Op::Fold { .. }
+                        | Op::AgreeBy { .. }
                         | Op::Unwrap { .. }
                         | Op::Record { .. }
                         | Op::List { .. }

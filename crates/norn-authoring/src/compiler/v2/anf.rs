@@ -20,6 +20,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 #[path = "anf_ext.rs"]
 mod ext;
+#[path = "anf_lists.rs"]
+mod lists;
 #[path = "anf_lit.rs"]
 mod lit;
 #[path = "anf_time.rs"]
@@ -208,7 +210,7 @@ impl<'a> Core<'a> {
             Some((Namespace::Norn, "match", call)) => self.matching(call, next),
             Some((Namespace::Norn, "setting", call)) => Err(CompileError::new(
                 "NORN-V2-SETTING",
-                "declare the Norn.setting above this lambda and name its binding",
+                "declare Norn.setting at module scope and reference its binding in the lambda",
                 call,
             )),
             Some((
@@ -466,6 +468,10 @@ impl<'a> Core<'a> {
             ("round", [value, scale, mode]) => self.round(*value, *scale, *mode, call, depth),
             ("record" | "list", [ty, values]) => self.construct(name, *ty, *values, call, depth),
             ("listConcat", [lhs, rhs]) => self.list_concat(*lhs, *rhs, call, depth),
+            ("at" | "hasKey" | "lookup" | "distinctCount", _) => {
+                self.list_query(name, args, call, depth)
+            }
+            ("agreeBy", [list, fields, step]) => self.agree_by(*list, *fields, *step, call, depth),
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(

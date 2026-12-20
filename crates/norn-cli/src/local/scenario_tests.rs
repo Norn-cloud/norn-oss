@@ -20,7 +20,36 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     }
 }
 
-use crate::test_support::TICKET_TS;
+const V2_TICKET_TS: &str = r#"
+import { Norn, T } from "@norn/authoring/v2"
+
+export const ops = Norn.domain({
+  namespace: "ops",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "ops.desk",
+})
+
+export const Ticket = Norn.object(ops, {
+  name: "Ticket",
+  implements: ["ops.WorkItem"],
+  properties: {
+    subject: T.text({ maxBytes: 64 }),
+  },
+})
+
+export const open = Norn.action(ops, {
+  id: "open",
+  produces: { ticket: Ticket },
+  input: { subject: Ticket.properties.subject },
+  decide: (ctx) => ({ write: { ticket: { subject: ctx.input.subject } } }),
+})
+
+export const desk = Norn.access(ops, {
+  id: "desk",
+  roles: ["member"],
+})
+"#;
 
 #[test]
 fn installed_time_laws_check_wall_clock_and_elapsed_seconds() {
@@ -143,6 +172,61 @@ fn list_rule_refuses_only_executions_that_exhaust_the_meter() -> Result<(), Box<
 }
 
 #[test]
+fn keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass() -> Result<(), Box<dyn Error>>
+{
+    let workspace = TempWorkspace::new("keyed-correction")?;
+    let source = workspace.write(
+        "model.ts",
+        include_str!("../../tests/fixtures/v2/list_queries.ts"),
+    )?;
+    let prior = (1..=100)
+        .map(|i| json!({"page":i,"token":i,"group":1}))
+        .collect::<Vec<_>>();
+    let pages = (1..=100).map(|i| format!("{i:071}")).collect::<Vec<_>>();
+    let mut revision = pages.clone();
+    *revision.first_mut().ok_or("pages")? = "z".repeat(71);
+    let links = (3..=100)
+        .map(|i| json!({"token":i,"owner":2}))
+        .collect::<Vec<_>>();
+    let revise = |key: &str, role: &str, after: &[String], groups: &[Value], expect: Value| {
+        json!({
+            "op": "action", "actionId": "archive.revise",
+            "actor": { "userId":"reader", "roles":[role] }, "idempotencyKey":key,
+            "input":{"ids":{"batch":key},"input":{"prior":prior,"before":pages,"after":after,"links":groups}},
+            "expect": expect,
+        })
+    };
+    let refused = json!({"refusalCode":"archive.inconsistent"});
+    let accepted = revise(
+        "good",
+        "clerk",
+        &revision,
+        &links,
+        json!({"assertReceipt":true}),
+    );
+    let mut moved = pages.clone();
+    moved.reverse();
+    let mut duplicate = links.clone();
+    duplicate.push(json!({"token":3,"owner":2}));
+    let path = workspace.write("correction.scenario.json", &json!({
+        "name":"retained groups","org":"org_demo","env":"dev",
+        "steps":[
+            revise("split","clerk",&revision,&[],refused.clone()),
+            revise("moved","clerk",&moved,&links,refused.clone()),
+            revise("duplicate","clerk",&revision,&duplicate,refused),
+            revise("good","viewer",&revision,&links,json!({"refusalCode":"action.permission_denied"})),
+            accepted, accepted
+        ]
+    }).to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn live_count_pins_scopes_and_records_once() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v2/count_recording.scenario.json");
@@ -186,14 +270,12 @@ fn oracle_batched_scenarios_match_isolated_cells() {
     crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let all = [
-            "projection/stock",
-            "v2/stock",
-            "v2/treasury",
-            "v2/vault",
-            "v2/sealed",
-            "v2/till",
-            "v2/rows",
-            "explore/chaos",
+            "v2/count_recording",
+            "v2/batch/rows",
+            "v2/batch/linked",
+            "v2/batch/marked",
+            "v2/batch/purchasing",
+            "v2/batch/upgrade",
         ]
         .map(|name| dir.join(format!("{name}.scenario.json")));
         let paths = tc.draw(gs::permutations(all.as_slice()));
@@ -218,6 +300,18 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
     execute_test_confined(&args_for(scenarios), root)
 }
 
+fn ticket_steps(ms: u32, member: &Value, guest: &Value) -> Vec<Value> {
+    let input = json!({"ids": {"ticket": "t1"}, "input": {"subject": "hello"}});
+    vec![
+        json!({"op": "advance_clock", "ms": ms}),
+        json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k1", "actor": member, "input": input, "expect": {"assertReceipt": true}}),
+        json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k1", "actor": member, "input": input, "expect": {"replayed": true}}),
+        json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k2", "actor": guest, "input": {"ids": {"ticket": "t2"}, "input": {"subject": "denied"}}, "expect": {"refusalCode": "action.permission_denied"}}),
+        json!({"op": "get_object", "type": "ops.Ticket", "id": "t1", "actor": member, "expect": {"fields": {"subject": "hello"}}}),
+        json!({"op": "get_object", "type": "ops.Ticket", "id": "t1", "actor": guest, "expect": {"refusalCode": "authz.denied"}}),
+    ]
+}
+
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
     crate::test_support::assert_hegel(4, |tc| {
@@ -226,9 +320,11 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
         let org = tc.draw(gs::from_regex("org_[a-z]{3,6}").fullmatch(true));
         let parent = TempWorkspace::new("confined")?;
         let ws = parent.path().join("ws");
-        parent.write("ws/src/model.ts", TICKET_TS)?;
-        parent.write("outside.ts", TICKET_TS)?;
-        let ok_doc = json!({"name":"boots","org":org,"env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":ms}]});
+        parent.write("ws/src/model.ts", V2_TICKET_TS)?;
+        parent.write("outside.ts", V2_TICKET_TS)?;
+        let member = json!({"userId": "m1", "roles": ["member"]});
+        let guest = json!({"userId": "g1", "roles": ["guest"]});
+        let ok_doc = json!({"name": "boots", "org": org, "env": "dev", "pack": {"source": "../src/model.ts"}, "steps": ticket_steps(ms, &member, &guest)});
         parent.write("ws/scenarios/ok.json", &ok_doc.to_string())?;
         let run = |path: &str| confined(&ws, vec![PathBuf::from(path)]);
         let ok = run("scenarios");
@@ -271,35 +367,80 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
         let ms = tc.draw(gs::integers::<u32>().min_value(1).max_value(5000));
         let scratch = TempWorkspace::new("pack-json-lazy-q")?;
         scratch.write("norn.json", &json!({"format":"norn-project/1","name":"demo-app","sources":["src"],"scope":{"orgId":org,"environmentId":env}}).to_string())?;
-        scratch.write("src/ticket.ts", TICKET_TS)?;
-        let bundle_path = scratch.path().join("bundle.json");
-        let mut args = crate::authoring::CompileArgs {
+        scratch.write("src/ticket.ts", V2_TICKET_TS)?;
+        let compiled_path = scratch.path().join("compiled.json");
+        let mut retired_args = crate::authoring::CompileArgs {
             path: scratch.path().to_path_buf(),
-            out: Some(bundle_path.clone()),
+            out: Some(compiled_path.clone()),
             ..Default::default()
         };
-        (args.scope.tool_root, args.metadata.pack_json) =
-            (Some(crate::test_support::tools_norn_ts_root()), true);
-        assert_eq!(crate::authoring::execute_compile(&args).exit_code, 0);
-        let mut bundle: Value = serde_json::from_str(&std::fs::read_to_string(&bundle_path)?)?;
-        assert_eq!(
-            bundle
-                .pointer("/artifacts/0/scope/orgId")
-                .and_then(Value::as_str),
-            Some(org.as_str())
+        retired_args.metadata.pack_json = true;
+        let retired = crate::authoring::execute_compile(&retired_args);
+        assert!(
+            retired.exit_code == 2 && retired.stderr.contains("--pack-json"),
+            "{retired:?}"
         );
-        bundle["questions"] = json!([{"file":"src/ticket.ts","payload":{"name":"ops.broken_standalone","objectSet":{"kind":"object_type","objectType":"ops.Ticket"},"aggregate":{"kind":"metric","metric":"ops.nonexistent_metric"},"window":{"basis":"effective","from":"2026-01-01T00:00:00Z","to":"2027-01-01T00:00:00Z","freshness":{"kind":"live","maxAgeMs":86_400_000}}}}]);
+        let args = crate::authoring::CompileArgs {
+            path: scratch.path().to_path_buf(),
+            out: Some(compiled_path.clone()),
+            ..Default::default()
+        };
+        let compiled = crate::authoring::execute_compile(&args);
+        assert_eq!(compiled.exit_code, 0, "{compiled:?}");
+        let artifacts: Value = serde_json::from_str(&std::fs::read_to_string(&compiled_path)?)?;
+        let items = artifacts.as_array().ok_or("compiled artifacts array")?;
+        assert!(items.iter().any(
+            |item| item.get("artifactId").and_then(Value::as_str) == Some("ops.Ticket.entity")
+        ));
+        for item in items {
+            assert_eq!(
+                (
+                    item.pointer("/scope/orgId").and_then(Value::as_str),
+                    item.pointer("/scope/environmentId").and_then(Value::as_str),
+                ),
+                (Some(org.as_str()), Some(env.as_str()))
+            );
+        }
+        let foreign_org = format!("{org}_other");
+        let wrong_scope = scratch.write(
+            "wrong-scope.json",
+            &json!({"name": "wrong-scope", "org": foreign_org, "env": env, "pack": {"artifacts": compiled_path.to_string_lossy()}, "steps": [{"op": "advance_clock", "ms": ms}]}).to_string(),
+        )?;
+        let foreign = execute_test(&args_for(vec![wrong_scope]));
+        assert_eq!(foreign.exit_code, 1, "{foreign:?}");
+        assert!(
+            serde_json::from_str::<Value>(&foreign.stdout)?
+                .pointer("/scenarios/0/startupError")
+                .and_then(Value::as_str)
+                .is_some_and(|err| err.contains("defs.refused")),
+            "{foreign:?}"
+        );
+        let bundle_path = scratch.path().join("bundle.json");
+        let bundle = json!({
+            "artifacts": artifacts,
+            "questions": [{"file":"src/ticket.ts","payload":{"name":"ops.broken_standalone","objectSet":{"kind":"object_type","objectType":"ops.Ticket"},"aggregate":{"kind":"metric","metric":"ops.nonexistent_metric"},"window":{"basis":"effective","from":"2026-01-01T00:00:00Z","to":"2027-01-01T00:00:00Z","freshness":{"kind":"live","maxAgeMs":86_400_000}}}}]
+        });
         std::fs::write(&bundle_path, bundle.to_string())?;
         let reader = json!({"userId": reader_id, "roles": ["member"]});
-        for (name, step, exit) in [
-            ("unreferenced", json!({"op": "advance_clock", "ms": ms}), 0),
+        let guest = json!({"userId": "g1", "roles": ["guest"]});
+        for (name, steps, exit) in [
+            ("unreferenced", ticket_steps(ms, &reader, &guest), 0),
             (
                 "referenced",
-                json!({"op": "question", "question": "ops.broken_standalone", "actor": reader, "expect": {"ok": true}}),
+                vec![
+                    json!({"op": "question", "question": "ops.broken_standalone", "actor": reader, "expect": {"ok": true}}),
+                ],
                 1,
             ),
+            (
+                "referenced-refused",
+                vec![
+                    json!({"op": "question", "question": "ops.broken_standalone", "actor": reader, "expect": {"refusalCode": "request.invalid"}}),
+                ],
+                0,
+            ),
         ] {
-            let p = scratch.write(&format!("{name}.json"), &json!({"name": name, "org": org, "env": env, "pack": {"artifacts": bundle_path.to_string_lossy()}, "steps": [step]}).to_string())?;
+            let p = scratch.write(&format!("{name}.json"), &json!({"name": name, "org": org, "env": env, "pack": {"artifacts": bundle_path.to_string_lossy()}, "steps": steps}).to_string())?;
             assert_eq!(execute_test(&args_for(vec![p])).exit_code, exit, "{name}");
         }
         Ok(())
@@ -402,6 +543,56 @@ fn write_only_pin_uses_the_linked_target() -> Result<(), Box<dyn Error>> {
     let path = ws.write("linked.json", &doc.to_string())?;
     let output = execute_test(&args_for(vec![path]));
     assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn snapshot_text_invariant_meters_declared_bytes_and_still_refuses_invalid_values()
+-> Result<(), Box<dyn Error>> {
+    let workspace = TempWorkspace::new("snapshot-text")?;
+    let source = workspace.write(
+        "meter.ts",
+        include_str!("../../tests/fixtures/v2/snapshot_text.ts"),
+    )?;
+    let record = |key: &str, id: &str, code: &str, label: &str, expect: Value| {
+        json!({
+            "op": "action", "actionId": "meter.record",
+            "actor": { "userId": "one", "roles": ["clerk"] },
+            "idempotencyKey": key,
+            "input": { "ids": { "entry": key }, "input": { "id": id, "code": code, "label": label } },
+            "expect": expect,
+        })
+    };
+    let allowed = json!({"assertReceipt": true});
+    let violates_invariant = json!({"refusalCode": "meter.cost.clean"});
+    let too_long = json!({"refusalCode": "action.invalid_input"});
+    let edge = "é".repeat(32);
+    let label = "é".repeat(64);
+    let first = record(
+        "first",
+        "base-cost",
+        "base-cost",
+        "Default cost",
+        allowed.clone(),
+    );
+    let scenario = json!({
+        "name": "typed snapshot limits", "org": "org_demo", "env": "dev",
+        "steps": [
+            first,
+            record("second", &edge, "other", &label, violates_invariant.clone()),
+            record("second", &edge, &edge, " trailing ", violates_invariant),
+            record("second", &format!("{edge}x"), &edge, &label, too_long.clone()),
+            record("second", &edge, &edge, &format!("{label}x"), too_long),
+            record("second", &edge, &edge, &label, allowed),
+            first
+        ]
+    });
+    let path = workspace.write("text.scenario.json", &scenario.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
     Ok(())
 }
 

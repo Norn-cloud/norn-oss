@@ -91,3 +91,14 @@ Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
 - [Commerce](../../fixtures/authoring_v2/commerce/commerce.ts): objects, ledgers, access.
 - [Late fee](../../tools/norn-ts/templates/agent-v2/accepted.ts): Core rule (`norn-core/1`).
 - [Domain examples](../../fixtures/authoring_v2/domain_examples): inferred inputs, guard revisions, schema upgrades.
+
+### Bounded list comparisons
+
+Use [the list query example](../../crates/norn-cli/tests/fixtures/v2/list_queries.ts) to compare ordered inputs and keep grouped evidence consistent. The runtime budget remains 10,000 units per action rule.
+
+- `E.at(items, index)` uses zero-based positions. A negative or missing position returns none. Convert a one-based ordinal with `ordinal - 1`. Items must be nonoptional.
+- `E.hasKey(items, key)` checks for any matching scalar or tuple of record fields. Use `E.record` for a typed record key.
+- `E.lookup(rows, key, ["owner"])` returns only the named fields of a unique match. A missing or ambiguous match returns none. Enforce uniqueness separately with `E.distinctCount(rows, ["token"]) === E.len(rows)` before using a fallback.
+- `E.agreeBy(rows, ["group"], row => ({ when: row.active, value: row.owner }))` checks active owners by group. Only rows with a true condition contribute a label. All included labels within each group must agree. Empty groups pass, so check required evidence separately.
+
+Use a direct bounded input or pinned property for indexed and grouped operations. Choose nonempty projections of required integer, boolean, text, currency or enum fields. Each query builds its index at most once per rule evaluation. Setup, probes and each selected label are metered. Check the reported bound and exercise the largest accepted input and the first rejected input.

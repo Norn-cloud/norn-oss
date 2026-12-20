@@ -4,8 +4,8 @@ use norn_ir::{
     v2::{label::LabelSet, ty::CoreType, view::ViewIrV2},
 };
 use norn_olap_datafusion::{
-    snapshot_bus::ArrowSnapshotBus,
-    v2_view::{ViewError, view_table_labelled},
+    snapshot_bus::{ArrowSnapshotBus, SnapshotTable},
+    v2_view::{GroupedView, ViewError, ViewRows, view_table_labelled},
 };
 use serde_json::{Value, json};
 
@@ -146,5 +146,130 @@ fn stored_time_extrema_follow_visible_chronology() -> TestResult<()> {
         query(&latest, &restricted)?,
         json!([{"latest":"2040-01-01T00:00:00Z","count":4}])
     );
+    Ok(())
+}
+
+fn page(stream: &str, instant: &str, count: usize, field: &LabelSet) -> TestResult<SnapshotTable> {
+    let clear = LabelSet::default();
+    let optional = |ty| CoreType::Option {
+        inner: Box::new(ty),
+    };
+    let columns = [
+        (
+            "stream".into(),
+            CoreType::Text { max_bytes: 32 },
+            clear.clone(),
+        ),
+        (
+            "event_at".into(),
+            optional(CoreType::Instant),
+            field.clone(),
+        ),
+        ("captured_at".into(), CoreType::Instant, clear.clone()),
+        ("day".into(), optional(CoreType::Date), clear.clone()),
+        ("confirmed".into(), CoreType::Bool, clear.clone()),
+    ];
+    let row: RuntimeObject = serde_json::from_value(json!({
+        "stream": stream, "event_at":instant, "captured_at":instant, "confirmed":true, "day":null
+    }))?;
+    let mut rows = vec![row; count];
+    rows.push(serde_json::from_value(json!({
+        "stream":"excluded", "event_at":instant, "captured_at":instant, "confirmed":false, "day":null
+    }))?);
+    Ok(view_table_labelled(
+        "audit.Event",
+        vec![clear; rows.len()],
+        &columns,
+        &rows,
+    )?)
+}
+
+fn stream(
+    view: &ViewIrV2,
+    max_groups: usize,
+    pages: impl IntoIterator<Item = Result<(u64, SnapshotTable), ViewError>>,
+) -> Result<ViewRows, ViewError> {
+    let query = GroupedView::new(
+        view,
+        LabelSet::default(),
+        std::collections::BTreeMap::new(),
+        Some(1),
+        max_groups,
+    )?;
+    pages
+        .into_iter()
+        .try_fold(query, |state, page| {
+            let (version, table) = page?;
+            let bus = ArrowSnapshotBus::new(0);
+            bus.publish(version, &[table])?;
+            state.consume(&bus)
+        })?
+        .finish()
+}
+
+#[test]
+fn aggregate_over_ten_thousand_rows_sorts_once_and_uses_the_last_batch() -> TestResult<()> {
+    let [history, _, _] = authored_views()?;
+    let clear = LabelSet::default();
+    let past = "2024-01-03T00:00:00Z";
+    let last = "2026-03-01T00:00:00Z";
+    let first = page("early", past, 1, &clear)?;
+    let repeated = page("batch", past, 250, &clear)?;
+    let mut tail = page("batch", last, 2, &clear)?;
+    let hidden = tail.row_labels.last_mut().ok_or("missing label")?;
+    hidden.level = 1;
+    let mut secret = page("hidden", "2029-01-01T00:00:00Z", 5, &clear)?;
+    for label in &mut secret.row_labels {
+        label.level = 1;
+    }
+    let pages = std::iter::once(first)
+        .chain(std::iter::repeat_n(repeated, 40))
+        .chain([secret, tail])
+        .map(|table| Ok((89, table)));
+    let output = stream(&history, 2, pages)?;
+    assert_eq!(output.version, 89);
+    assert_eq!(
+        serde_json::to_value(output.json_rows()?)?,
+        json!([
+            {"stream":"batch","earliest":past,"latest":last,"latest_day":null,"captured":last,"count":10002}
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn aggregate_never_returns_a_partial_prefix() -> TestResult<()> {
+    let [history, _, _] = authored_views()?;
+    let clear = LabelSet::default();
+    let secret = LabelSet {
+        level: 1,
+        ..LabelSet::default()
+    };
+    let time = "2026-03-01T00:00:00Z";
+    let first = page("first", time, 1, &clear)?;
+    let limited = |next| stream(&history, 1, [Ok((89, first.clone())), next]);
+    assert!(matches!(
+        limited(Ok((90, first.clone()))),
+        Err(ViewError::Contract(_))
+    ));
+    assert!(matches!(
+        limited(Ok((89, page("other", time, 1, &clear)?))),
+        Err(ViewError::GroupLimit)
+    ));
+    assert!(matches!(
+        limited(Ok((89, page("first", time, 1, &secret)?))),
+        Err(ViewError::Withheld(_))
+    ));
+    let left = ArrowSnapshotBus::scoped("left", 0);
+    let right = ArrowSnapshotBus::scoped("right", 0);
+    left.publish(89, std::slice::from_ref(&first))?;
+    right.publish(89, std::slice::from_ref(&first))?;
+    let query = GroupedView::new(&history, clear, std::collections::BTreeMap::new(), None, 2)?;
+    assert!(matches!(
+        query.consume(&left)?.consume(&right),
+        Err(ViewError::Contract(_))
+    ));
+    let interrupted = ViewError::Contract("read aborted".to_owned());
+    assert_eq!(limited(Err(interrupted.clone())).err(), Some(interrupted));
     Ok(())
 }

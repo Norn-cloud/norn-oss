@@ -170,9 +170,11 @@ impl<'p> Analyzer<'p> {
             | Op::ResolveLocalTimestamp { .. }
             | Op::ListConcat { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::ScaledBinary { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

@@ -571,7 +571,9 @@ pub(super) fn footprint(
                 footprint(then, program, reads, declassify);
                 footprint(otherwise, program, reads, declassify);
             }
-            Op::Fold { step, .. } => footprint(step, program, reads, declassify),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => {
+                footprint(step, program, reads, declassify);
+            }
             Op::Match { table, .. } => {
                 for arm in program
                     .tables
@@ -607,6 +609,7 @@ pub(super) fn footprint(
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

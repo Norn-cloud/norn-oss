@@ -545,6 +545,24 @@ impl Walk<'_> {
             }
             | Op::ListConcat { lhs: a, rhs: b }
             | Op::ScaledBinary { lhs: a, rhs: b, .. } => self.operands(&[*a, *b]),
+            Op::ListQuery { list, query } => {
+                let mut ids = vec![*list];
+                ids.extend(query.operand());
+                self.operands(&ids)
+            }
+            Op::AgreeBy {
+                list, elem, step, ..
+            } => {
+                let mut labels = self.labels(*list);
+                let mut step_pc = pc.clone();
+                step_pc.join_in(&labels.raw, self.catalog);
+                labels.implicit.join_in(&step_pc, self.catalog);
+                labels.raw.join_in(&step_pc, self.catalog);
+                self.values.insert(*elem, labels);
+                self.deps.insert(*elem, vec![*list]);
+                let label = self.block(step, &step_pc);
+                (self.selected(&step_pc, &[label]), vec![*list, step.result])
+            }
             Op::Tally {
                 list,
                 filter,

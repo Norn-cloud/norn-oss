@@ -232,6 +232,58 @@ fn assert_err_at(files: &[(&str, &str)], expected_code: &str, file: &str, case: 
 }
 
 #[test]
+fn named_settings_resolve_before_actions_in_any_source_order() {
+    let source = include_str!("../../../tests/fixtures/v2/dx/numeric.ts");
+    let (header, rest) = source.split_once("export const feeRate").unwrap();
+    let (rate, body) = rest.split_once("export const floor").unwrap();
+    let late = format!("{header}export const floor{body}\nexport const feeRate{rate}");
+    let target = "/bank/rate.ts";
+    let unrelated = ("/roster/shift.ts", ROSTER_INDEPENDENT);
+    let options = Options::default();
+    let programs = |output: &super::Output| {
+        output
+            .core_programs
+            .get("bank.charge_fee.write.account.balance")
+            .unwrap()
+            .clone()
+    };
+    let expected = programs(&expect_ok(&[(target, source)], &options));
+    assert!(expected.body.lets.iter().any(|binding| {
+        matches!(&binding.op, Op::Const { value: norn_ir::v2::core::Literal::Decimal(rate) } if rate.0 == "0.0150")
+    }));
+    for text in [source, &late] {
+        let invalid = text.replace("0.015", "1.0001");
+        for group in [
+            vec![(target, text)],
+            vec![(target, text), unrelated],
+            vec![unrelated, (target, text)],
+        ] {
+            assert_eq!(programs(&expect_ok(&group, &options)), expected);
+            let bad: Vec<_> = group
+                .into_iter()
+                .map(|(path, original)| {
+                    (
+                        path,
+                        if path == target {
+                            invalid.as_str()
+                        } else {
+                            original
+                        },
+                    )
+                })
+                .collect();
+            let errors = expect_err(&bad, &options);
+            assert!(
+                errors.iter().any(|err| err.code == "NORN-V2-SETTING"
+                    && err.message == "the setting value is outside its declared type"
+                    && err.source_file.as_deref() == Some(target)),
+                "{errors:#?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn qualified_pins_and_invariant_links_stay_fully_typed_across_independent_components() {
     let opts = Options::default();
     for files in [
@@ -297,6 +349,48 @@ fn qualified_pins_and_invariant_links_stay_fully_typed_across_independent_compon
         let remind_roles = remind_rule["allOf"][0]["role"]["anyOf"].as_array().unwrap();
         assert!(remind_roles.iter().any(|role| role == "norn.timer"));
     }
+}
+
+#[test]
+fn snapshot_alias_preserves_local_and_linked_text_limits() {
+    let orders = ORDERS_READ_COMPOSITION
+        .replace("qty: T.int", "tag: T.text({ maxBytes: 64 }), qty: T.int")
+        .replace(
+            "has_start: (row)",
+            "tags: (row) => row.tag === row.shift.reference,\n    has_start: (row)",
+        )
+        .replace("qty: ctx.shift.cap", "tag: \"initial\", qty: ctx.shift.cap");
+    let roster = ROSTER_INDEPENDENT.replace(
+        "active: T.bool()",
+        "active: T.bool(), reference: T.text({ maxBytes: 128 })",
+    );
+    let files = [
+        ("/orders/order.ts", orders.as_str()),
+        ("/roster/shift.ts", roster.as_str()),
+    ];
+    let output = expect_ok(&files, &Options::default());
+    let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+    let entity = find_artifact(&docs, "orders.Order.entity");
+    let rule = entity
+        .pointer("/payload/objectType/invariants")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|inv| inv["id"] == "tags")
+        .unwrap();
+    let reads: Vec<_> = rule
+        .pointer("/rule/program/body/lets")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter(|binding| binding["op"]["kind"] == "read")
+        .map(|binding| {
+            let path = &binding["op"]["path"];
+            assert_eq!(path["alias"], "self");
+            json!([path["property"], binding["ty"]["maxBytes"]])
+        })
+        .collect();
+    assert_eq!(reads, [json!(["tag", 64]), json!(["reference", 128])]);
 }
 
 #[test]

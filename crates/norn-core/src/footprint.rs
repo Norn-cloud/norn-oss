@@ -108,7 +108,7 @@ pub(crate) fn infer(
                 Op::If {
                     then, otherwise, ..
                 } => blocks.extend([then, otherwise]),
-                Op::Fold { step, .. } => blocks.push(step),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => blocks.push(step),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Un { .. }
@@ -126,6 +126,7 @@ pub(crate) fn infer(
                 | Op::ResolveLocalTimestamp { .. }
                 | Op::ListConcat { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::ScaledBinary { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
@@ -234,6 +235,19 @@ impl Deps<'_> {
             | Op::SecondsBetween { .. }
             | Op::AddDays { .. }
             | Op::AddSeconds { .. } => (self.binary_op(op), None),
+            Op::ListQuery { list, query } => {
+                let mut operands = vec![*list];
+                operands.extend(query.operand());
+                (self.all(&operands), None)
+            }
+            Op::AgreeBy {
+                list, elem, step, ..
+            } => {
+                let items = self.get(*list);
+                self.by_value.insert(*elem, items.clone());
+                let (out, traps) = self.block(step);
+                (union(&items, &out), traps.map(|fp| union(&items, &fp)))
+            }
             Op::Tally {
                 list,
                 filter,
@@ -302,11 +316,13 @@ impl Deps<'_> {
             | Op::Record { .. }
             | Op::List { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::IntervalsOverlap { .. }
             | Op::ResolveLocalTimestamp { .. }
             | Op::If { .. }
             | Op::Match { .. }
-            | Op::Fold { .. } => return Footprint::default(),
+            | Op::Fold { .. }
+            | Op::AgreeBy { .. } => return Footprint::default(),
         };
         self.all(&pair)
     }

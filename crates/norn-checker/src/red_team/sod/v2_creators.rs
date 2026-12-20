@@ -797,8 +797,10 @@ fn collect_block_tracked_types<'a>(
             | Op::ListConcat { .. }
             | Op::ScaledBinary { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }

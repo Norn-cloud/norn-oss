@@ -321,7 +321,9 @@ fn lower_core_op_dag(
         | Op::Tokens { .. }
         | Op::ListConcat { .. }
         | Op::Tally { .. }
+        | Op::ListQuery { .. }
         | Op::Fold { .. }
+        | Op::AgreeBy { .. }
         | Op::Record { .. }
         | Op::List { .. }
         | Op::Field { .. }

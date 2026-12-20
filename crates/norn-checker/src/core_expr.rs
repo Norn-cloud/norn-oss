@@ -17,7 +17,7 @@ pub(crate) fn each_let<'a>(
                     walk(then, visit);
                     walk(otherwise, visit);
                 }
-                Op::Fold { step, .. } => walk(step, visit),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => walk(step, visit),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Read { .. }
@@ -37,6 +37,7 @@ pub(crate) fn each_let<'a>(
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::Match { .. }
                 | Op::Unwrap { .. }
                 | Op::Record { .. }

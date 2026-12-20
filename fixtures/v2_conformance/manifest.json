@@ -45,6 +45,8 @@
  ],
  "builtins": [
   {"op":"typedRule","want":[1,1,1,2,2,2,0,1,2,1,2,3]},
+  {"op":"listAgreement","conflict":false,"want":true},
+  {"op":"listAgreement","conflict":true,"want":false},
   {"op":"firstMatch","score":-1,"want":true},
   {"op":"firstMatch","score":0,"want":true},
   {"op":"firstMatch","score":1,"want":false},

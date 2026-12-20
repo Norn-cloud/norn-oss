@@ -64,6 +64,18 @@ pub enum Predicate {
     None,
 }
 
+fn predicate_literal(literal: &Literal) -> Option<Predicate> {
+    Some(match literal {
+        Literal::Bool(value) => Predicate::Bool(*value),
+        Literal::Int(value) => Predicate::Int(*value),
+        Literal::Decimal(value) => Predicate::Decimal(value.0.clone()),
+        Literal::Text(value) => Predicate::Text(value.clone()),
+        Literal::Enum(value) => Predicate::Enum(value.clone()),
+        Literal::None => Predicate::None,
+        Literal::Date(_) => return None,
+    })
+}
+
 #[must_use]
 pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
     const MAX_DEPTH: usize = 64;
@@ -84,15 +96,7 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
     let mut cumulative_nodes = 0usize;
     for binding in &program.body.lets {
         let (fact, nodes, depth) = match &binding.op {
-            Op::Const { value: literal } => match literal {
-                Literal::Bool(value) => (Predicate::Bool(*value), 1, 1),
-                Literal::Int(value) => (Predicate::Int(*value), 1, 1),
-                Literal::Decimal(value) => (Predicate::Decimal(value.0.clone()), 1, 1),
-                Literal::Text(value) => (Predicate::Text(value.clone()), 1, 1),
-                Literal::Enum(value) => (Predicate::Enum(value.clone()), 1, 1),
-                Literal::None => (Predicate::None, 1, 1),
-                Literal::Date(_) => return None,
-            },
+            Op::Const { value: literal } => (predicate_literal(literal)?, 1, 1),
             Op::Read { path } => (Predicate::Read(path.clone()), 1, 1),
             Op::Un {
                 fun: UnOp::Not,
@@ -146,9 +150,11 @@ pub fn predicate(program: &CoreProgram) -> Option<Predicate> {
             | Op::ResolveLocalTimestamp { .. }
             | Op::ListConcat { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Record { .. }
             | Op::List { .. }
