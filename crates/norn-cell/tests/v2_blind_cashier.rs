@@ -108,8 +108,10 @@ fn commit(record: &ActionCallRecord, delta: &ClaimDelta, shift: Option<FactVersi
         expected: FactVersion(0),
         mutation: put(record.to_values()),
     }];
+    let types = norn_kernel::TypeCatalog::default();
+    let model = norn_kernel::CommitModel::new(&types);
     writes.extend(delta.consume.iter().map(|claim| FactWrite {
-        key: norn_kernel::action_commit::v2_exec::claim_key(claim),
+        key: norn_kernel::action_commit::v2_exec::claim_key(&model.canonical_claim(claim)),
         expected: FactVersion::ABSENT,
         mutation: put(record.to_values()),
     }));
@@ -173,9 +175,10 @@ fn reconcile_turn(turn: &str) -> Result<(), Box<dyn std::error::Error>> {
     let (total, fallible) = (reconcile(&catalog, &sinks, 1_000_000), reconcile(&catalog, &sinks, 9));
     let links = BTreeMap::new();
     let check = |cell: &Cell, summary: &IfcSummary, recorded: Option<&ActionCallRecord>, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
+        let types = cell.owner().model().action_catalog();
         check_v2_commit(&V2CommitPlan {
             host: cell, idempotency_key: &record.turn, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
-            rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10,
+            rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10, types: norn_kernel::KeyScope::Catalog(&types),
         })
     };
     let live = [ClaimRead { claim: claim.clone(), state: St::Live, version: 1 }];
@@ -318,6 +321,7 @@ fn capture_counter(
         hops: Vec::new(),
         property: PropertyId("status".into()),
     };
+    let types = cell.owner().model().action_catalog();
     check_v2_commit(&V2CommitPlan {
         host: cell,
         idempotency_key: &call.turn,
@@ -341,6 +345,7 @@ fn capture_counter(
         claim_reads: &[],
         laws: &[],
         now_ms: 10,
+        types: norn_kernel::KeyScope::Catalog(&types),
     })
     .map_err(|stop| format!("{stop:?}").into())
 }
@@ -1397,8 +1402,9 @@ fn assert_legacy_leaf_claim_refuses_all_aliases(
     policy: &norn_kernel::action_commit::v2_exec::V2Policy,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use norn_kernel::ActionRefusal;
-    use norn_kernel::action_commit::v2_exec::claim_key;
+    use norn_kernel::action_commit::v2_exec::{claim_key, legacy_family_claim_keys};
 
+    let model = norn_kernel::CommitModel::new(types);
     let legacy_record = record("legacy-leaf-consume", &ClaimDelta::default());
     for (row_id, row_type, binding_name, action_id, key) in [
         (
@@ -1416,19 +1422,18 @@ fn assert_legacy_leaf_claim_refuses_all_aliases(
             "legacy-root",
         ),
     ] {
-        let legacy_leaf_claim = ClaimRef {
-            object_type: ObjectTypeName(DESK.into()),
-            object_id: row_id.to_owned(),
-        };
-        let canonical_claim = ClaimRef {
-            object_type: ObjectTypeName(SHIFT.into()),
-            object_id: row_id.to_owned(),
-        };
+        let canonical = model.canonical_key(&FactKey::new(DESK, row_id));
+        let canonical_claim = canonical.to_claim_ref();
+        let canonical_key = claim_key(&canonical);
+        let legacy_leaf_key = legacy_family_claim_keys(types, &canonical)
+            .into_iter()
+            .find(|candidate| candidate.key.contains(DESK))
+            .ok_or("legacy leaf claim key")?;
         cell.commit(CellCommit {
             writes: vec![
                 put_field(row_type, row_id, 0, "status", "open"),
                 FactWrite {
-                    key: claim_key(&legacy_leaf_claim),
+                    key: legacy_leaf_key.clone(),
                     expected: FactVersion::ABSENT,
                     mutation: FactMutation::Put {
                         values: legacy_record.to_values(),
@@ -1437,8 +1442,8 @@ fn assert_legacy_leaf_claim_refuses_all_aliases(
             ],
             ..CellCommit::empty()
         })?;
-        assert!(cell.load(&claim_key(&legacy_leaf_claim))?.exists());
-        assert!(!cell.load(&claim_key(&canonical_claim))?.exists());
+        assert!(cell.load(&legacy_leaf_key)?.exists());
+        assert!(!cell.load(&canonical_key)?.exists());
         assert_eq!(
             cell.consumed_claims(&[FactKey::new(DESK, row_id), FactKey::new(SHIFT, row_id)])?,
             BTreeSet::from([canonical_claim])
@@ -1477,7 +1482,7 @@ fn assert_pin_write_and_consume_desk(
     types: &norn_kernel::TypeCatalog<'_>,
     policy: &norn_kernel::action_commit::v2_exec::V2Policy,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use norn_kernel::action_commit::v2_exec::claim_key;
+    use norn_kernel::action_commit::v2_exec::{claim_key, legacy_family_claim_keys};
 
     let pin_write_desk = affine_v2_action(
         "till.pin_write_desk",
@@ -1516,16 +1521,16 @@ fn assert_pin_write_and_consume_desk(
         from_value(json!({"desk": "s1"}))?,
         "consume-1",
     )?;
-    let root_claim = ClaimRef {
-        object_type: ObjectTypeName(SHIFT.into()),
-        object_id: "s1".to_owned(),
-    };
-    let desk_claim = ClaimRef {
-        object_type: ObjectTypeName(DESK.into()),
-        object_id: "s1".to_owned(),
-    };
-    assert!(cell.load(&claim_key(&root_claim))?.exists());
-    assert!(!cell.load(&claim_key(&desk_claim))?.exists());
+    let model = norn_kernel::CommitModel::new(types);
+    let canonical_s1 = model.canonical_key(&FactKey::new(DESK, "s1"));
+    let root_claim = canonical_s1.to_claim_ref();
+    let root_claim_key = claim_key(&canonical_s1);
+    let legacy_desk_key = legacy_family_claim_keys(types, &canonical_s1)
+        .into_iter()
+        .find(|candidate| candidate.key.contains(DESK))
+        .ok_or("legacy desk claim key")?;
+    assert!(cell.load(&root_claim_key)?.exists());
+    assert!(!cell.load(&legacy_desk_key)?.exists());
     assert_eq!(
         cell.consumed_claims(&[FactKey::new(DESK, "s1"), FactKey::new(SHIFT, "s1")])?,
         BTreeSet::from([root_claim])
