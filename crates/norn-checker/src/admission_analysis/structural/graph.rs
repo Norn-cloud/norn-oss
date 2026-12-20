@@ -1,6 +1,6 @@
+mod correspondence;
 mod partition;
 
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -147,6 +147,31 @@ fn overlap(left: usize, right: usize, common: usize) -> usize {
 }
 
 impl Shape {
+    pub(super) fn remove_untyped(&mut self, field: usize) -> Result<(), String> {
+        let label = self
+            .graph
+            .labels
+            .get(field)
+            .ok_or("structural member missing")?;
+        let count = self
+            .fields
+            .get_mut(label)
+            .ok_or("structural field count missing")?;
+        *count = count.checked_sub(1).ok_or("missing field counted twice")?;
+        Ok(())
+    }
+
+    pub(super) fn field_overlap(&self, other: &Self, unknown: usize) -> usize {
+        let known = self.fields.iter().fold(0_usize, |sum, (key, count)| {
+            sum.saturating_add((*count).min(other.fields.get(key).copied().unwrap_or_default()))
+        });
+        let common = known
+            .saturating_add(unknown)
+            .min(self.graph.fields)
+            .min(other.graph.fields);
+        overlap(self.graph.fields, other.graph.fields, common)
+    }
+
     pub(super) fn similarity(&self, other: &Self) -> usize {
         let common = self
             .classes
@@ -155,83 +180,47 @@ impl Shape {
                 let matches = other.classes.get(pattern).map_or(0, Vec::len);
                 count.saturating_add(items.len().min(matches))
             });
-        let matching_fields = self.fields.iter().fold(0_usize, |sum, (key, count)| {
-            sum.saturating_add((*count).min(other.fields.get(key).copied().unwrap_or_default()))
-        });
-        overlap(self.graph.labels.len(), other.graph.labels.len(), common).min(overlap(
-            self.graph.fields,
-            other.graph.fields,
-            matching_fields,
-        ))
+        overlap(self.graph.labels.len(), other.graph.labels.len(), common)
+            .min(self.field_overlap(other, 0))
     }
 
-    pub(super) fn equivalent(&self, other: &Self) -> Result<bool, String> {
+    pub(super) fn comparison(&self, other: &Self) -> Result<(usize, bool), String> {
+        let local = self.similarity(other);
+        if local < super::NEAR_BPS {
+            return Ok((local, false));
+        }
         if self.graph == other.graph {
-            return Ok(true);
+            return Ok((super::EXACT_BPS, true));
         }
-        if self.graph.labels.len() != other.graph.labels.len()
-            || self.graph.fields != other.graph.fields
-            || self.classes.len() != other.classes.len()
-            || self.classes.iter().any(|(class, group)| {
-                other
-                    .classes
-                    .get(class)
-                    .is_none_or(|peers| peers.len() != group.len())
-            })
+        let classes = partition::refine(self, other)?;
+        let mut common = 0_usize;
+        let mut certain = 0_usize;
+        for (a, b) in &classes {
+            let count = a.len().min(b.len());
+            common = common.saturating_add(count);
+            if (a.len() == 1 && b.len() == 1)
+                || a.iter().all(|node| !self.graph.edges.contains_key(node))
+            {
+                certain = certain.saturating_add(count);
+            }
+        }
+        let score = |count| {
+            local.min(overlap(
+                self.graph.labels.len(),
+                other.graph.labels.len(),
+                count,
+            ))
+        };
+        if local != super::EXACT_BPS
+            || common != self.graph.labels.len()
+            || common != other.graph.labels.len()
         {
-            return Ok(false);
+            return Ok((score(common), false));
         }
-        let left = partition::refine(self)?;
-        let right = partition::refine(other)?;
-        if left.len() != right.len() {
-            return Ok(false);
+        if correspondence::matches(&self.graph, &other.graph, &classes)? {
+            Ok((super::EXACT_BPS, true))
+        } else {
+            Ok((score(certain), false))
         }
-        let mut choices = Vec::new();
-        for (color, group) in left {
-            let Some(destinations) = right.get(&color).filter(|peers| peers.len() == group.len())
-            else {
-                return Ok(false);
-            };
-            for src in group {
-                if let Some(edges) = self.graph.edges.get(&src) {
-                    choices.push((src, destinations, edges.len()));
-                }
-            }
-        }
-        choices.sort_by_key(|(_, alternatives, degree)| (alternatives.len(), Reverse(*degree)));
-        let mut mapped = BTreeMap::new();
-        let mut inverse = BTreeMap::new();
-        let mut trail = Vec::new();
-        let mut start = 0;
-        let mut retries = 4_096_usize;
-        while let Some(&(src, options, _)) = choices.get(mapped.len()) {
-            let target = options
-                .iter()
-                .copied()
-                .enumerate()
-                .skip(start)
-                .find(|&(_, dest)| {
-                    !inverse.contains_key(&dest)
-                        && self.graph.labels.get(src) == other.graph.labels.get(dest)
-                        && self.graph.consistent(&other.graph, &mapped, src, dest)
-                        && other.graph.consistent(&self.graph, &inverse, dest, src)
-                });
-            if let Some((index, dest)) = target {
-                mapped.insert(src, dest);
-                inverse.insert(dest, src);
-                trail.push((src, dest, index));
-                start = 0;
-            } else if let Some((previous, dest, index)) = trail.pop() {
-                retries = retries
-                    .checked_sub(1)
-                    .ok_or("structural correspondence unresolved")?;
-                mapped.remove(&previous);
-                inverse.remove(&dest);
-                start = index.saturating_add(1);
-            } else {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 }

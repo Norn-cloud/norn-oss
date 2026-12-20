@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Graph, Shape};
+use super::Shape;
+
+pub(super) type Class = (BTreeSet<usize>, BTreeSet<usize>);
 
 type Blocks = BTreeMap<usize, BTreeSet<usize>>;
 type Signature<'a> = Vec<&'a str>;
@@ -25,15 +27,21 @@ impl Partition {
 
     fn adjacent<'a>(
         &self,
-        graph: &'a Graph,
+        pair: (&'a Shape, &'a Shape),
         color: usize,
     ) -> Result<BTreeMap<usize, Groups<'a>>, String> {
         let mut labels = BTreeMap::<usize, Signature<'a>>::new();
         for node in self.blocks.get(&color).ok_or("missing structural class")? {
-            if let Some(edges) = graph.edges.get(node) {
+            let width = pair.0.graph.labels.len();
+            let (graph, offset) = if *node < width {
+                (&pair.0.graph, 0)
+            } else {
+                (&pair.1.graph, width)
+            };
+            if let Some(edges) = graph.edges.get(&node.saturating_sub(offset)) {
                 for (&neighbor, roles) in edges {
                     labels
-                        .entry(neighbor)
+                        .entry(neighbor.saturating_add(offset))
                         .or_default()
                         .extend(roles.iter().map(String::as_str));
                 }
@@ -88,15 +96,64 @@ impl Partition {
     }
 }
 
-pub(super) fn refine(shape: &Shape) -> Result<Blocks, String> {
+fn component_sizes(shape: &Shape) -> BTreeMap<usize, usize> {
+    let mut unvisited: BTreeSet<_> = shape
+        .classes
+        .values()
+        .filter(|class| class.len() > 1)
+        .flatten()
+        .filter(|node| shape.graph.edges.contains_key(*node))
+        .copied()
+        .collect();
+    let mut sizes = BTreeMap::new();
+    while let Some(seed) = unvisited.pop_first() {
+        let mut stack = vec![seed];
+        let mut component = Vec::new();
+        while let Some(node) = stack.pop() {
+            component.push(node);
+            if let Some(edges) = shape.graph.edges.get(&node) {
+                stack.extend(edges.keys().filter(|next| unvisited.remove(*next)).copied());
+            }
+        }
+        let size = component.len();
+        sizes.extend(component.into_iter().map(|node| (node, size)));
+    }
+    sizes
+}
+
+pub(super) fn refine(left: &Shape, right: &Shape) -> Result<Vec<Class>, String> {
+    let width = left.graph.labels.len();
+    let mut seeds = BTreeMap::new();
+    for (shape, offset) in [(left, 0), (right, width)] {
+        let sizes = component_sizes(shape);
+        for (label, nodes) in &shape.classes {
+            for node in nodes {
+                seeds
+                    .entry((label, sizes.get(node).copied().unwrap_or_default()))
+                    .or_insert_with(BTreeSet::new)
+                    .insert(node.saturating_add(offset));
+            }
+        }
+    }
     let mut partition = Partition::default();
-    for nodes in shape.classes.values() {
-        partition.insert(nodes.iter().copied().collect());
+    for nodes in seeds.into_values() {
+        partition.insert(nodes);
     }
     while let Some(color) = partition.pending.pop_first() {
-        for (block, groups) in partition.adjacent(&shape.graph, color)? {
+        for (block, groups) in partition.adjacent((left, right), color)? {
             partition.split(block, groups)?;
         }
     }
-    Ok(partition.blocks)
+    Ok(partition
+        .blocks
+        .into_values()
+        .map(|mut first| {
+            let second = first
+                .split_off(&width)
+                .into_iter()
+                .map(|id| id.saturating_sub(width))
+                .collect();
+            (first, second)
+        })
+        .collect())
 }

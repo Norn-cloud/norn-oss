@@ -78,6 +78,25 @@ fn raw_entity_and_v2_compare_the_shared_shape_only_when_one_lacks_typed_details(
 }
 
 #[test]
+fn unknown_member_details_cannot_erase_two_incompatible_typed_fields() -> Test {
+    let partial = |name: &str, width: u32| {
+        let mut item = fields(name, "key", 3);
+        let spec = json!({"type":{"kind":"text","maxBytes":width}});
+        item["extensions"] = json!({"norn.v2/1.0.0":{"object":{
+            "properties":{"key0":spec,"key1":spec}
+        }}});
+        item
+    };
+    let a = partial("sales.Item", 32);
+    let b = partial("procurement.Item", 32);
+    let c = partial("inventory.Item", 64);
+    assert_eq!(report(&a, &b, false)?[0]["comparisonBasis"], "entity_ir");
+    assert_eq!(report(&a, &c, false)?, json!([]));
+    assert_eq!(report(&c, &a, true)?, json!([]));
+    Ok(())
+}
+
+#[test]
 fn waivers_are_peer_symmetric_but_an_installed_type_cannot_waive_a_copy() -> Test {
     let a = fields("alpha.First", "value", 4);
     let mut b = fields("beta.Second", "other", 4);
@@ -175,7 +194,19 @@ fn exact_matching_requires_edge_correspondence_even_when_neighborhoods_match() -
     let renamed = cycle(&[3, 4, 5, 2, 0, 1])?;
     let triangles = cycle(&[1, 2, 0, 4, 5, 3])?;
     assert_eq!(ring.similarity(&triangles), 10_000);
-    assert!(ring.equivalent(&renamed)?);
-    assert!(!ring.equivalent(&triangles)?);
+    assert_eq!(ring.comparison(&renamed)?, (10_000, true));
+    let (score, exact) = ring.comparison(&triangles)?;
+    assert!(!exact);
+    assert!(score < 9_000);
+    let long = cycle(&(1..192).chain([0]).collect::<Vec<_>>())?;
+    let split = cycle(
+        &(1..96)
+            .chain([0])
+            .chain(97..192)
+            .chain([96])
+            .collect::<Vec<_>>(),
+    )?;
+    assert_eq!(long.comparison(&split)?, (0, false));
+    assert_eq!(split.comparison(&long)?, (0, false));
     Ok(())
 }

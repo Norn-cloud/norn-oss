@@ -65,24 +65,28 @@ fn reference(
     } else {
         "links"
     };
-    if let Some(first) = path
-        .get_mut(links)
-        .and_then(Value::as_array_mut)
-        .and_then(|names| names.first_mut())
-    {
-        if let Some(index) = object
-            .links
-            .iter()
-            .position(|link| Some(link.id.as_str()) == first.as_str())
-        {
+    if let Some(hops) = path.get_mut(links).and_then(Value::as_array_mut) {
+        for (position, hop) in hops.iter_mut().enumerate() {
+            let Some((index, link)) = object
+                .links
+                .iter()
+                .enumerate()
+                .find(|(_, link)| Some(link.id.as_str()) == hop.as_str())
+            else {
+                return Ok(());
+            };
             graph.edge(
                 source,
                 object.properties.len().saturating_add(index),
-                format!("link:{slot}"),
+                format!("link:{slot}:{position}"),
             )?;
-            *first = Value::Null;
+            *hop = Value::Null;
+            if link.target != object.name {
+                return Ok(());
+            }
         }
-    } else if let Some(field) = path.get_mut("property") {
+    }
+    if let Some(field) = path.get_mut("property") {
         field_ref(graph, object, source, field, slot)?;
     }
     Ok(())
@@ -281,7 +285,12 @@ fn add_links(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Result
     Ok(())
 }
 
-pub(super) fn shapes(root: &EntityRootV2) -> Result<(Shape, Option<Shape>), String> {
+pub(super) struct Refinement {
+    pub(super) shape: Shape,
+    pub(super) missing: usize,
+}
+
+pub(super) fn shapes(root: &EntityRootV2) -> Result<(Shape, Option<Refinement>), String> {
     let typed = root
         .extensions
         .as_ref()
@@ -291,8 +300,28 @@ pub(super) fn shapes(root: &EntityRootV2) -> Result<(Shape, Option<Shape>), Stri
         .map(norn_ir::JsonValue::decode::<Value>)
         .transpose()?;
     let entity = build(root, &Value::Null)?;
-    let refined = typed.as_ref().map(|data| build(root, data)).transpose()?;
-    Ok((entity, refined))
+    let Some(data) = typed.as_ref().filter(|data| data.is_object()) else {
+        return Ok((entity, None));
+    };
+    let obj = &root.object_type;
+    let mut shape = build(root, data)?;
+    let fields = obj
+        .properties
+        .iter()
+        .map(|field| ("properties", field.id.as_str()));
+    let links = obj.links.iter().map(|link| ("links", link.id.as_str()));
+    let mut missing = 0_usize;
+    for (node, (section, id)) in fields.chain(links).enumerate() {
+        if !data
+            .get(section)
+            .and_then(|values| values.get(id))
+            .is_some_and(Value::is_object)
+        {
+            shape.remove_untyped(node)?;
+            missing = missing.saturating_add(1);
+        }
+    }
+    Ok((entity, Some(Refinement { shape, missing })))
 }
 
 fn build(root: &EntityRootV2, typed: &Value) -> Result<Shape, String> {

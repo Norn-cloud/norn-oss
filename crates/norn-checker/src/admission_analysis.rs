@@ -199,12 +199,16 @@ pub fn scope_reports(
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Vec<Value> {
-    if artifacts.is_empty() {
+    let roots = if artifacts.is_empty() {
+        base
+    } else {
+        artifacts
+    };
+    if roots.is_empty() {
         return vec![json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze(&[],&[],&[])})];
     }
     let views = ScopedViews::new(artifacts, base, registry);
-    let representatives: BTreeMap<_, _> =
-        artifacts.iter().map(|a| (scope_key(&a.scope), a)).collect();
+    let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).collect();
     representatives
         .into_values()
         .map(|artifact| {
@@ -309,6 +313,57 @@ mod tests {
     }
 
     #[test]
+    fn extending_a_typed_object_compares_shared_fields_and_preserves_known_widths() {
+        let make = |name: &str, fields: &[&str], width: u32| {
+            let properties: Vec<_> = fields
+                .iter()
+                .map(|id| json!({"id":id,"type":{"kind":"text"}}))
+                .collect();
+            let typed: serde_json::Map<String, Value> = fields
+                .iter()
+                .map(|id| {
+                    (
+                        String::from(*id),
+                        json!({"type":{"kind":"text","maxBytes":width}}),
+                    )
+                })
+                .collect();
+            artifact(
+                &format!("{name}.entity"),
+                name,
+                &json!({
+                    "entityVersion":"2.0","objectType":{"name":name,"properties":properties},
+                    "extensions":{"norn.v2/1.0.0":{"object":{"properties":typed}}}
+                }),
+            )
+        };
+        let extension = artifact(
+            "custom.Item.extension",
+            "custom.Item",
+            &json!({
+                "entityVersion":"2.0","objectTypeExtension":{"namespace":"custom","target":"sales.Item",
+                    "properties":[{"id":"custom__serial","type":{"kind":"text"}}]}
+            }),
+        );
+        let original = make("sales.Item", &["sku", "product"], 32);
+        for width in [32, 64] {
+            let copy = make("stock.Copy", &["a", "b", "c"], width);
+            let mut rows = [extension.clone(), original.clone(), copy];
+            let report = entity_reports(&rows, &[], &rows).1;
+            rows.reverse();
+            assert_eq!(entity_reports(&rows, &[], &rows).1, report);
+            assert_eq!(report["status"], "complete");
+            let pairs = &report["nonTrivialDuplicates"];
+            if width == 32 {
+                assert_eq!(pairs[0]["kind"], "candidate_exact");
+                assert_eq!(pairs[0]["comparisonBasis"], "entity_ir");
+            } else {
+                assert_eq!(pairs, json!([]));
+            }
+        }
+    }
+
+    #[test]
     fn empty_project_has_a_completed_object_check_but_disjoint_scopes_do_not_compare() {
         let reports = super::scope_reports(&[], &[], &std::collections::BTreeSet::new());
         assert_eq!(reports[0]["checks"]["structural"]["status"], "complete");
@@ -329,6 +384,19 @@ mod tests {
         let left = entity("sales.Item");
         let mut right = entity("stock.Copy");
         right.scope.environment_id = Some("test".to_owned());
+        let base_only = super::scope_reports(
+            &[],
+            &[left.clone(), right.clone()],
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(base_only.len(), 2);
+        for entity in [&left, &right] {
+            assert!(
+                base_only
+                    .iter()
+                    .any(|entry| entry["scope"] == json!(entity.scope))
+            );
+        }
         let reports = super::scope_reports(&[left, right], &[], &std::collections::BTreeSet::new());
         assert_eq!(reports.len(), 2);
         for report in reports {

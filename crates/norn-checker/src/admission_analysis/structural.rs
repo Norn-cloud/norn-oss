@@ -39,14 +39,14 @@ impl Sources {
             .push(extension);
     }
 
-    pub(super) fn report(mut self) -> Value {
+    pub(super) fn report(self) -> Value {
         let mut index = Index::default();
         for (mut root, base) in self.objects {
             let object = &mut root.object_type;
-            if let Some(extensions) = self.extensions.remove(object.name.as_str()) {
+            if let Some(extensions) = self.extensions.get(object.name.as_str()) {
                 for extension in extensions {
-                    object.properties.extend(extension.properties);
-                    object.links.extend(extension.links);
+                    object.properties.extend_from_slice(&extension.properties);
+                    object.links.extend_from_slice(&extension.links);
                 }
             }
             index.include(&root, base);
@@ -57,7 +57,7 @@ impl Sources {
 
 struct Object {
     entity: Shape,
-    refined: Option<Shape>,
+    refined: Option<shape::Refinement>,
     members: usize,
     extends: Option<String>,
     interfaces: BTreeSet<InterfaceName>,
@@ -77,15 +77,28 @@ impl Object {
         if name == target || (base && self.extends.as_deref() == Some(target)) {
             return Ok(None);
         }
-        let (left, right) = match (&self.refined, &other.refined) {
-            (Some(left), Some(right)) => (left, right),
-            _ => (&self.entity, &other.entity),
+        let ((similarity, corresponds), entity_basis, limit) = match (&self.refined, &other.refined)
+        {
+            (Some(a), Some(b)) if a.missing == 0 && b.missing == 0 => {
+                (a.shape.comparison(&b.shape)?, false, EXACT_BPS)
+            }
+            (Some(a), Some(b)) => (
+                self.entity.comparison(&other.entity)?,
+                true,
+                a.shape
+                    .field_overlap(&b.shape, a.missing.saturating_add(b.missing)),
+            ),
+            _ => (
+                self.entity.comparison(&other.entity)?,
+                self.refined.is_some() || other.refined.is_some(),
+                EXACT_BPS,
+            ),
         };
-        let score = left.similarity(right);
+        let score = similarity.min(limit);
+        let exact = corresponds && score == EXACT_BPS;
         if score < NEAR_BPS {
             return Ok(None);
         }
-        let exact = score == EXACT_BPS && left.equivalent(right)?;
         if !exact
             && (self.members.min(other.members) < 4
                 || (base
@@ -108,7 +121,7 @@ impl Object {
             .or_else(|| if base { None } else { other.waivers.get(name) });
         let mut row = json!({"kind":kind,"leftId":name,"rightId":target,"similarityBps":score,"waived":reason.is_some()});
         if let Some(map) = row.as_object_mut() {
-            if self.refined.is_some() != other.refined.is_some() {
+            if entity_basis {
                 map.insert("comparisonBasis".to_owned(), json!("entity_ir"));
             }
             if let Some(reason) = reason {

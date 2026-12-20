@@ -92,8 +92,32 @@ fn read_and_exists_follow_self_hops_without_substituting_a_remote_property() -> 
         let mut reference = Graph::with_fields(3);
         reference.node(&json!("rule"));
         reference.edge(source, 0, "read:0")?;
-        reference.edge(source, 1, "link:read:1")?;
+        reference.edge(source, 1, "link:read:1:0")?;
         assert!(reference == graph);
+    }
+    Ok(())
+}
+
+#[test]
+fn self_hops_track_each_local_link_and_the_final_property_in_order() -> Test {
+    let mut definition = parent("sales.Invoice", "lines");
+    definition["objectType"]["links"][0]["target"] = json!("sales.Invoice");
+    let root: EntityRootV2 = serde_json::from_value(definition)?;
+    for key in ["links", "hops"] {
+        let mut graph = Graph::with_fields(3);
+        let mut expected = Graph::with_fields(3);
+        let source = graph.node(&json!("rule"));
+        expected.node(&json!("rule"));
+        let mut read = json!({"kind":"read","path":{"alias":"self",(key):["lines","lines"],"property":"key0"}});
+        shape::program(&mut graph, &root.object_type, &mut read, source)?;
+        assert_eq!(
+            read["path"],
+            json!({"alias":"self",(key):[null,null],"property":null})
+        );
+        expected.edge(source, 1, "link:read:0:0")?;
+        expected.edge(source, 1, "link:read:0:1")?;
+        expected.edge(source, 0, "read:0")?;
+        assert!(expected == graph);
     }
     Ok(())
 }
