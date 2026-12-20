@@ -63,7 +63,7 @@ pub(super) fn run(args: &DriveArgs) -> Result<(), String> {
         )?;
     }
     host.serve(addr, |bound| {
-        super::log(&format!("norn serve drive listening on http://{bound}"))
+        super::log(&format!("norn serve drive listening on http://{bound}"));
     })
 }
 

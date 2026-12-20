@@ -208,10 +208,11 @@ impl Fixture {
 }
 
 #[test]
-fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
+fn invalid_claims_and_headers_stop_before_provider_lookup() -> Test {
     let fixture = Fixture::new()?;
-    let host = fixture.open("auth.db", &config())?;
+    let host = fixture.open("claims.db", &config())?;
     for (field, wrong) in [
+        ("ver", json!("1.0")),
         ("tid", json!(CLIENT)),
         ("aud", json!(CLIENT)),
         ("azp", json!(AUDIENCE)),
@@ -233,6 +234,29 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         let signed = fixture.state()?.sign(&payload);
         refused(&host.handle(&request(ITEM, &signed)));
     }
+    let mut incomplete = claims(MAKER);
+    let _absent = incomplete
+        .as_object_mut()
+        .ok_or("claim object")?
+        .remove("nbf");
+    let signed = fixture.state()?.sign(&incomplete);
+    refused(&host.handle(&request(ITEM, &signed)));
+    for header in [
+        json!({"alg":"RS256","typ":"other","kid":"sample"}),
+        json!({"alg":"RS256","typ":"JWT"}),
+        json!({"alg":"RS384","typ":"JWT","kid":"sample"}),
+    ] {
+        let token = fixture.state()?.sign_header(&header, &claims(MAKER));
+        refused(&host.handle(&request(ITEM, &token)));
+    }
+    assert_eq!(fixture.state()?.discoveries, 0);
+    Ok(())
+}
+
+#[test]
+fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
+    let fixture = Fixture::new()?;
+    let host = fixture.open("auth.db", &config())?;
     let (reviewer_claims, _) = fixture
         .reviewer
         .rsplit_once('.')
@@ -251,11 +275,13 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
     }
     assert_eq!(fixture.state()?.exchanges, 0);
     for fault in [
-        Fault::MissingScope,
-        Fault::PersonalScopes,
-        Fault::DuplicateScope,
-        Fault::ForeignScope,
-        Fault::UnrequestedScope,
+        Fault::Scopes("User.Read"),
+        Fault::Scopes("User.Read Files.ReadWrite"),
+        Fault::Scopes(
+            "User.Read Files.SelectedOperations.Selected https://graph.microsoft.com/user.read",
+        ),
+        Fault::Scopes("https://other.invalid/User.Read Files.SelectedOperations.Selected"),
+        Fault::Scopes("Files.SelectedOperations.Selected User.Read Files.ReadWrite.All"),
         Fault::NoSelectedAccess,
         Fault::Password,
         Fault::ExpiringDelegation,
@@ -263,6 +289,10 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         Fault::Guest,
         Fault::WrongAccount,
         Fault::UnknownAccountStatus,
+        Fault::DuplicateAge,
+        Fault::Stale,
+        Fault::Warning,
+        Fault::PartialRange,
         Fault::NoClearance,
         Fault::GroupRemoved,
         Fault::PartialGroups,
@@ -277,7 +307,7 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         fixture.state()?.fault = fault;
         refused(&host.handle(&request(ITEM, &fixture.maker)));
     }
-    fixture.state()?.fault = Fault::BareScopes;
+    fixture.state()?.fault = Fault::Scopes("Files.SelectedOperations.Selected User.Read");
     approved(&host.handle(&request(ITEM, &fixture.maker)))?;
     let unbound = fixture
         .state()?
@@ -527,6 +557,29 @@ fn identical_directory_and_file_ids_stay_separate_between_issuers() -> Test {
     Ok(())
 }
 
+fn require_provisioned_marker(fixture: &Fixture, bound: &str) -> Test {
+    let mut artifacts = super::decode_base_artifacts(&fixture.app).map_err(|e| e.explanation)?;
+    artifacts.push(serde_json::from_str(super::PROCESS)?);
+    let (model, input) =
+        super::prepare_base(None, &demo_scope(), &artifacts, NOW).map_err(|e| e.explanation)?;
+    let path = fixture.path("unbound.db");
+    let engine = super::NativeEngine::open(&path, super::StoreOptions::default())?;
+    let mut ordinary =
+        super::HostStore::provision_definitions(engine, model, &input, &demo_scope().key())?;
+    ordinary.bind("enterpriseSource", bound)?;
+    drop(ordinary);
+    let engine = super::NativeEngine::open(&path, super::StoreOptions::default())?;
+    let active =
+        super::HostStore::read_active_definitions(&engine)?.ok_or("missing installation")?;
+    assert!(matches!(
+        super::HostStore::read_pack_seal(&engine, &active),
+        Err(norn_cell::CellError::LedgerCorrupt { seq: 1, reason }) if reason.contains("enterprise source")
+    ));
+    drop(engine);
+    assert!(fixture.open("unbound.db", &config()).is_err());
+    Ok(())
+}
+
 #[test]
 fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
     let fixture = Fixture::new()?;
@@ -551,6 +604,7 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         .get("enterpriseSource")
         .ok_or("missing source binding")?;
     assert_eq!(bound.len(), 64);
+    require_provisioned_marker(&fixture, bound)?;
     let initial = first
         .definition_install
         .ok_or("missing initial definitions")?;
@@ -578,6 +632,15 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         let mut req = request(ITEM, &fixture.maker);
         req.query = query.into();
         refused(&host.handle(&req));
+    }
+    {
+        let _guard = host
+            .serial
+            .try_lock()
+            .map_err(|_error| "unexpected contention")?;
+        let busy = host.handle(&request(ITEM, &fixture.maker));
+        assert_eq!(busy.status, 503);
+        assert!(busy.body.contains("drive.busy"));
     }
     let mut repeated = request(ITEM, &fixture.maker);
     repeated.headers.insert(

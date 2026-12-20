@@ -51,10 +51,12 @@ pub(crate) struct Delegation<'a> {
 
 fn read(response: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
     let mut res = response.map_err(|_err| denied())?;
+    let mut ages = res.headers().get_all("age").iter();
     if res.status() != http::StatusCode::OK
         || res.headers().contains_key("content-range")
         || res.headers().contains_key("warning")
-        || res.headers().get("age").is_some_and(|value| value != "0")
+        || ages.next().is_some_and(|value| value != "0")
+        || ages.next().is_some()
     {
         return Err(denied());
     }

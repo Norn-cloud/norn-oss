@@ -51,12 +51,11 @@ pub(super) enum Fault {
     AmbiguousKey,
     ForeignKeyIssuer,
     UnknownAccountStatus,
-    MissingScope,
-    PersonalScopes,
-    DuplicateScope,
-    BareScopes,
-    ForeignScope,
-    UnrequestedScope,
+    DuplicateAge,
+    Stale,
+    Warning,
+    PartialRange,
+    Scopes(&'static str),
     NoSelectedAccess,
     Password,
     WrongReplyTenant,
@@ -88,6 +87,7 @@ pub(super) enum Fault {
 pub(super) struct Provider {
     signing: SigningKey<rsa::sha2::Sha256>,
     pub(super) fault: Fault,
+    pub(super) discoveries: usize,
     pub(super) exchanges: usize,
     pub(super) patches: usize,
     pub(super) effects: usize,
@@ -108,6 +108,7 @@ impl Provider {
         let shared = Arc::new(Mutex::new(Self {
             signing: SigningKey::new(private),
             fault: Fault::None,
+            discoveries: 0,
             exchanges: 0,
             patches: 0,
             effects: 0,
@@ -122,7 +123,11 @@ impl Provider {
     }
 
     pub(super) fn sign(&self, claims: &Value) -> String {
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT","kid":"sample"}"#);
+        self.sign_header(&json!({"alg":"RS256","typ":"JWT","kid":"sample"}), claims)
+    }
+
+    pub(super) fn sign_header(&self, header: &Value, claims: &Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(header.to_string());
         let body = URL_SAFE_NO_PAD.encode(claims.to_string());
         let signed = format!("{header}.{body}");
         format!(
@@ -167,22 +172,10 @@ impl Provider {
             return None;
         }
         let id = claims.get("oid")?.as_str()?;
-        let scope = match self.fault {
-            Fault::MissingScope => "User.Read",
-            Fault::PersonalScopes => "User.Read Files.ReadWrite",
-            Fault::DuplicateScope => {
-                "User.Read Files.SelectedOperations.Selected https://graph.microsoft.com/user.read"
-            }
-            Fault::BareScopes => "Files.SelectedOperations.Selected User.Read",
-            Fault::ForeignScope => {
-                "https://other.invalid/User.Read Files.SelectedOperations.Selected"
-            }
-            Fault::UnrequestedScope => {
-                "Files.SelectedOperations.Selected User.Read Files.ReadWrite.All"
-            }
-            _ => {
-                "https://graph.microsoft.com/user.read https://graph.microsoft.com/Files.SelectedOperations.Selected"
-            }
+        let scope = if let Fault::Scopes(scope) = self.fault {
+            scope
+        } else {
+            "https://graph.microsoft.com/user.read https://graph.microsoft.com/Files.SelectedOperations.Selected"
         };
         let lifetime = if self.fault == Fault::ExpiringDelegation {
             1_u64
@@ -268,6 +261,7 @@ impl Provider {
         if method == Method::GET
             && path == format!("/{tenant}/v2.0/.well-known/openid-configuration")
         {
+            self.discoveries = self.discoveries.saturating_add(1);
             let issuer = if self.fault == Fault::InvalidIssuer {
                 CLIENT
             } else {
@@ -392,7 +386,24 @@ async fn handle(
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(answer) = provider.respond(&method, &uri, &headers, &body) {
-        return Json(answer).into_response();
+        let mut response = Json(answer).into_response();
+        if uri.path().ends_with("/permissions") {
+            let headers = response.headers_mut();
+            if provider.fault == Fault::DuplicateAge {
+                headers.append("age", http::HeaderValue::from_static("0"));
+            }
+            if matches!(provider.fault, Fault::DuplicateAge | Fault::Stale) {
+                headers.append("age", http::HeaderValue::from_static("30"));
+            } else if provider.fault == Fault::Warning {
+                headers.append("warning", http::HeaderValue::from_static("110 cached"));
+            } else if provider.fault == Fault::PartialRange {
+                headers.append(
+                    "content-range",
+                    http::HeaderValue::from_static("bytes 0-19/42"),
+                );
+            }
+        }
+        return response;
     }
     StatusCode::PRECONDITION_FAILED.into_response()
 }

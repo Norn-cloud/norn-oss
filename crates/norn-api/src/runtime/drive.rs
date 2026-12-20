@@ -242,13 +242,14 @@ impl DriveHost {
             .header("authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(denied)?;
-        let _serial = self.serial.try_lock().map_err(|_busy| {
-            Refusal::new(
+        let _serial = self.serial.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "drive.busy",
                 "the cell is busy",
                 "retry the same operation later",
-            )
+            ),
+            std::sync::TryLockError::Poisoned(_) => unknown(),
         })?;
         let session = self.session(token)?;
         if let Some(action) = action {

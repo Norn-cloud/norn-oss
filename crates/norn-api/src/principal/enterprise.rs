@@ -160,44 +160,12 @@ impl Directory {
         parse_jwk(jwk).map(|(_, key)| key)
     }
 
-    fn verify(&self, client: &Client, assertion: &str, now: u64) -> Option<(String, u64)> {
-        if assertion.len() > 32_768 {
-            return None;
-        }
-        let mut parts = assertion.split('.');
-        let header = strict_json(&URL_SAFE_NO_PAD.decode(parts.next()?).ok()?)?;
-        let payload = strict_json(&URL_SAFE_NO_PAD.decode(parts.next()?).ok()?)?;
-        let token = UntrustedToken::new(assertion).ok()?;
-        if token.algorithm() != "RS256"
-            || header.get("typ")?.as_str()? != "JWT"
-            || header.get("crit").is_some()
-            || header.get("b64").is_some()
-            || payload.get("norn").is_some()
-        {
-            return None;
-        }
-        let kid = token.header().key_id.as_deref()?;
-        let VerifyingKeyKind::Rs256(key) = self.signing_key(client, kid)? else {
-            return None;
-        };
-        let verified = Rs256Alg.validator::<Value>(&key).validate(&token).ok()?;
-        let claims = verified.claims();
-        let exp = u64::try_from(claims.expiration?.timestamp()).ok()?;
-        let iat = u64::try_from(claims.issued_at?.timestamp()).ok()?;
-        let nbf = u64::try_from(claims.not_before?.timestamp()).ok()?;
-        let c = &claims.custom;
+    fn bound_user<'a>(&self, c: &'a Value) -> Option<&'a str> {
         let oid = c.get("oid")?.as_str()?;
         let issuer = self.issuer();
         let account = c.get("acct")?;
         let scope = format!("Norn.{}.{}", self.scope.org_id, self.scope.environment_id);
-        if exp <= now
-            || nbf > now
-            || iat > now
-            || exp.checked_sub(iat)? > MAX_TOKEN_SECONDS
-            || payload.get("exp")?.as_u64()? != exp
-            || payload.get("iat")?.as_u64()? != iat
-            || payload.get("nbf")?.as_u64()? != nbf
-            || !guid(oid)
+        if !guid(oid)
             || c.get("iss")?.as_str()? != issuer
             || c.get("tid")?.as_str()? != self.tenant
             || c.get("aud")?.as_str()? != self.audience
@@ -208,6 +176,47 @@ impl Directory {
             || c.get("idp").is_some_and(|v| v.as_str() != Some(&issuer))
             || c.get("idtyp").is_some_and(|v| v.as_str() != Some("user"))
             || (account.as_str() != Some("0") && account.as_u64() != Some(0))
+        {
+            return None;
+        }
+        Some(oid)
+    }
+
+    fn verify(&self, client: &Client, assertion: &str, now: u64) -> Option<(String, u64)> {
+        if assertion.len() > 32_768 {
+            return None;
+        }
+        let mut parts = assertion.split('.');
+        let header = strict_json(&URL_SAFE_NO_PAD.decode(parts.next()?).ok()?)?;
+        let payload = strict_json(&URL_SAFE_NO_PAD.decode(parts.next()?).ok()?)?;
+        let token = UntrustedToken::new(assertion).ok()?;
+        let exp = payload.get("exp")?.as_u64()?;
+        let iat = payload.get("iat")?.as_u64()?;
+        let nbf = payload.get("nbf")?.as_u64()?;
+        if token.algorithm() != "RS256"
+            || header.get("typ")?.as_str()? != "JWT"
+            || header.get("crit").is_some()
+            || header.get("b64").is_some()
+            || payload.get("norn").is_some()
+            || exp <= now
+            || nbf > now
+            || iat > now
+            || exp.checked_sub(iat)? > MAX_TOKEN_SECONDS
+        {
+            return None;
+        }
+        let candidate = self.bound_user(&payload)?;
+        let kid = token.header().key_id.as_deref()?;
+        let VerifyingKeyKind::Rs256(key) = self.signing_key(client, kid)? else {
+            return None;
+        };
+        let verified = Rs256Alg.validator::<Value>(&key).validate(&token).ok()?;
+        let claims = verified.claims();
+        let oid = self.bound_user(&claims.custom)?;
+        if oid != candidate
+            || u64::try_from(claims.expiration?.timestamp()).ok()? != exp
+            || u64::try_from(claims.issued_at?.timestamp()).ok()? != iat
+            || u64::try_from(claims.not_before?.timestamp()).ok()? != nbf
         {
             return None;
         }

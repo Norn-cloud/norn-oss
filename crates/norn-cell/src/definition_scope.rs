@@ -225,22 +225,21 @@ impl<E: SqlEngine> HostStore<E> {
         let rec =
             crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
         let inst = rec.definition_install.as_ref().ok_or_else(corrupt)?;
-        let source = rec.bindings.get(Self::SOURCE_BINDING);
-        if source.is_some() || inst.diff.get(Self::SOURCE_BINDING).is_some() {
-            let marker = Self::read_binding(engine, Self::SOURCE_BINDING)?;
-            if marker.as_ref() != source
-                || source.is_none_or(|value| !valid_binding_digest(value))
-                || inst
-                    .diff
-                    .get(Self::SOURCE_BINDING)
-                    .and_then(serde_json::Value::as_str)
-                    != marker.as_deref()
-            {
-                return Err(CellError::LedgerCorrupt {
-                    seq: active.commit_seq,
-                    reason: "enterprise source binding disagrees with active install".into(),
-                });
-            }
+        let source_corrupt = || CellError::LedgerCorrupt {
+            seq: active.commit_seq,
+            reason: "enterprise source binding disagrees with active install".into(),
+        };
+        let marker = Self::read_binding(engine, Self::SOURCE_BINDING)?;
+        let source = inst
+            .diff
+            .get(Self::SOURCE_BINDING)
+            .map(|v| v.as_str().ok_or_else(source_corrupt))
+            .transpose()?;
+        if marker.as_ref() != rec.bindings.get(Self::SOURCE_BINDING)
+            || source != marker.as_deref()
+            || source.is_some_and(|value| !valid_binding_digest(value))
+        {
+            return Err(source_corrupt());
         }
         let recorded = inst
             .diff
