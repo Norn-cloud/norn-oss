@@ -1005,6 +1005,108 @@
       },
       "x-norn-commits": []
     },
+    "/v1/objects/{type}/{id}/lineage": {
+      "get": {
+        "tags": [
+          "crate::object_routes::lineage"
+        ],
+        "operationId": "get_object_lineage",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectLineage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Object or its evidence unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/objects/{type}/{id}/reveal": {
       "post": {
         "tags": [
@@ -1544,6 +1646,54 @@
           "unchanged": {
             "type": "boolean",
             "description": "Whether the submission is already the active set (apply writes nothing)."
+          }
+        }
+      },
+      "FieldChanges": {
+        "type": "object",
+        "required": [
+          "version",
+          "commit",
+          "logicalTime",
+          "definitionsVersion",
+          "changedProperties"
+        ],
+        "properties": {
+          "changedProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "commit": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "definitionsVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "logicalTime": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reportedSource": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -2192,6 +2342,26 @@
           }
         }
       },
+      "NornIrSourceRecordRef": {
+        "type": "object",
+        "title": "SourceRecordRef",
+        "description": "The identity of one record in an external source system.",
+        "required": [
+          "system",
+          "record"
+        ],
+        "properties": {
+          "record": {
+            "type": "string",
+            "description": "The record's identity in that system (`Sales Order/SO-1001`)."
+          },
+          "system": {
+            "type": "string",
+            "description": "The source system (`ERPNext`); the key of its `Source` technical-view\nobject. Contains no `/`."
+          }
+        },
+        "additionalProperties": false
+      },
       "NornLabelReview": {
         "type": "string",
         "description": "Review state of one resolved localized label.",
@@ -2699,6 +2869,32 @@
           }
         }
       },
+      "ObjectLineage": {
+        "type": "object",
+        "required": [
+          "objectType",
+          "id",
+          "versions",
+          "truncated"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldChanges"
+            }
+          }
+        }
+      },
       "PlannedArtifact": {
         "type": "object",
         "description": "One artifact the change adds or replaces.",
@@ -2963,6 +3159,56 @@
             "description": "RFC 6901 JSON pointer into the submitted document."
           }
         }
+      },
+      "ReportedRule": {
+        "type": "object",
+        "required": [
+          "sourceFields",
+          "transform"
+        ],
+        "properties": {
+          "sourceFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "transform": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportedSource": {
+        "type": "object",
+        "required": [
+          "sourceRecordRef",
+          "sourceVersion",
+          "mappingVersion",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReportedRule"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "mappingVersion": {
+            "type": "string"
+          },
+          "sourceRecordRef": {
+            "$ref": "#/components/schemas/NornIrSourceRecordRef",
+            "description": "A source system and the record's identity in it."
+          },
+          "sourceVersion": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

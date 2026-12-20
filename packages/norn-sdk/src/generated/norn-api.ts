@@ -19,6 +19,10 @@ const $NornIrArtifactProvenance = Schema.Struct({ actorId: Schema.optionalKey(Sc
 const $NornIrScopeRef = Schema.Struct({ businessUnitId: Schema.optionalKey(Schema.NullOr(Schema.String)), environmentId: Schema.optionalKey(Schema.NullOr(Schema.String)), orgId: Schema.optionalKey(Schema.NullOr(Schema.String)), tenantId: Schema.optionalKey(Schema.NullOr(Schema.String)), workspaceId: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornArtifactEnvelope = Schema.Struct({ artifactId: Schema.String, dependencies: Schema.mutable(Schema.Array($NornIrArtifactDependency)), irVersion: Schema.String, kind: $NornIrArtifactKind, lifecycle: $NornIrArtifactLifecycle, name: Schema.String, namespace: Schema.String, payload: $NornArtifactEnvelopePropertyPayload, provenance: $NornIrArtifactProvenance, scope: $NornIrScopeRef, version: Schema.String })
 const $DefinitionsChangeRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), expectedVersion: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))) })
+const $ReportedRule = Schema.Struct({ sourceFields: Schema.mutable(Schema.Array(Schema.String)), transform: Schema.String })
+const $NornIrSourceRecordRef = Schema.Struct({ record: Schema.String, system: Schema.String })
+const $ReportedSource = Schema.Struct({ fields: Schema.Record(Schema.String, $ReportedRule), mappingVersion: Schema.String, sourceRecordRef: $NornIrSourceRecordRef, sourceVersion: Schema.String })
+const $FieldChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), logicalTime: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), reportedSource: Schema.optionalKey(Schema.NullOr($ReportedSource)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $LayoutSidecar = Schema.Record(Schema.String, Schema.Unknown)
 const $RefusalCategory = Schema.Literals(["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"])
 const $RefusalFormat = Schema.Literals(["norn/refusal@2"])
@@ -49,6 +53,7 @@ const $NornRevealReceipt = Schema.Struct({ actor: Schema.String, commitSeq: Sche
 const $NornRevealRequest = Schema.Struct({ expectedVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))), idempotencyKey: Schema.String, property: Schema.String, purpose: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornRevealed = Schema.Struct({ receipt: $NornRevealReceipt, value: Schema.Unknown })
 const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), revealPurposes: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), rows: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })
+const $ObjectLineage = Schema.Struct({ id: Schema.String, objectType: Schema.String, truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
@@ -62,6 +67,8 @@ const $query_objects$query = Schema.Struct({ orgId: Schema.String, environmentId
 const $query_objects$path = Schema.Struct({ type: Schema.String })
 const $get_object$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_object$path = Schema.Struct({ type: Schema.String, id: Schema.String })
+const $get_object_lineage$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $get_object_lineage$path = Schema.Struct({ type: Schema.String, id: Schema.String })
 const $reveal_object_property$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $reveal_object_property$header = Schema.Struct({ "If-Match": Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $reveal_object_property$path = Schema.Struct({ type: Schema.String, id: Schema.String })
@@ -77,6 +84,7 @@ export const schemas = {
   DefinitionsApplied: $DefinitionsApplied,
   DefinitionsChangeRequest: $DefinitionsChangeRequest,
   DefinitionsPlan: $DefinitionsPlan,
+  FieldChanges: $FieldChanges,
   LayoutSidecar: $LayoutSidecar,
   McpError: $McpError,
   McpMessage: $McpMessage,
@@ -100,6 +108,7 @@ export const schemas = {
   NornIrProvenanceSource: $NornIrProvenanceSource,
   NornIrRefusalReason: $NornIrRefusalReason,
   NornIrScopeRef: $NornIrScopeRef,
+  NornIrSourceRecordRef: $NornIrSourceRecordRef,
   NornLabelReview: $NornLabelReview,
   NornLabelsCatalog: $NornLabelsCatalog,
   NornMaskMode: $NornMaskMode,
@@ -114,6 +123,7 @@ export const schemas = {
   NornSortDirection: $NornSortDirection,
   NornSortKey: $NornSortKey,
   NornViewRows: $NornViewRows,
+  ObjectLineage: $ObjectLineage,
   PlannedArtifact: $PlannedArtifact,
   ProvisionOutcome: $ProvisionOutcome,
   ProvisionReceipt: $ProvisionReceipt,
@@ -123,6 +133,8 @@ export const schemas = {
   RefusalDiagnostic: $RefusalDiagnostic,
   RefusalFormat: $RefusalFormat,
   RefusalSpan: $RefusalSpan,
+  ReportedRule: $ReportedRule,
+  ReportedSource: $ReportedSource,
 }
 
 export interface paths {
@@ -214,6 +226,17 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  "/v1/objects/{type}/{id}/lineage": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["get_object_lineage"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   "/v1/objects/{type}/{id}/reveal": {
     parameters: { query?: never; header?: never; path?: never; cookie?: never }
     get?: never
@@ -255,6 +278,7 @@ export interface components {
     DefinitionsApplied: typeof $DefinitionsApplied.Type
     DefinitionsChangeRequest: typeof $DefinitionsChangeRequest.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
+    FieldChanges: typeof $FieldChanges.Type
     LayoutSidecar: typeof $LayoutSidecar.Type
     McpError: typeof $McpError.Type
     McpMessage: typeof $McpMessage.Type
@@ -278,6 +302,7 @@ export interface components {
     NornIrProvenanceSource: typeof $NornIrProvenanceSource.Type
     NornIrRefusalReason: typeof $NornIrRefusalReason.Type
     NornIrScopeRef: typeof $NornIrScopeRef.Type
+    NornIrSourceRecordRef: typeof $NornIrSourceRecordRef.Type
     NornLabelReview: typeof $NornLabelReview.Type
     NornLabelsCatalog: typeof $NornLabelsCatalog.Type
     NornMaskMode: typeof $NornMaskMode.Type
@@ -292,6 +317,7 @@ export interface components {
     NornSortDirection: typeof $NornSortDirection.Type
     NornSortKey: typeof $NornSortKey.Type
     NornViewRows: typeof $NornViewRows.Type
+    ObjectLineage: typeof $ObjectLineage.Type
     PlannedArtifact: typeof $PlannedArtifact.Type
     ProvisionOutcome: typeof $ProvisionOutcome.Type
     ProvisionReceipt: typeof $ProvisionReceipt.Type
@@ -301,6 +327,8 @@ export interface components {
     RefusalDiagnostic: typeof $RefusalDiagnostic.Type
     RefusalFormat: typeof $RefusalFormat.Type
     RefusalSpan: typeof $RefusalSpan.Type
+    ReportedRule: typeof $ReportedRule.Type
+    ReportedSource: typeof $ReportedSource.Type
   }
   responses: never
   parameters: never
@@ -452,6 +480,22 @@ export interface operations {
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       503: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  get_object_lineage: {
+    parameters: {
+      query: typeof $get_object_lineage$query.Type
+      header?: never
+      path: typeof $get_object_lineage$path.Type
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $ObjectLineage.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   reveal_object_property: {
