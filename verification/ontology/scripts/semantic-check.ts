@@ -1,411 +1,250 @@
 #!/usr/bin/env bun
 import { join, relative } from "node:path"
 import {
-  type AppError,
-  Effect,
-  Result,
-  ScriptError,
-  readFileText,
-  repoRootFromScript,
-  runCapture,
-  runMain,
-  sha256File,
-  statSync,
-  writeFileText,
+  type AppError, Effect, ScriptError, existsSync, readFileText,
+  repoRootFromScript, runMain, sha256File, statSync, writeLine,
 } from "../../../scripts/ci/lib/runtime.ts"
 
 const ROOT = repoRootFromScript(import.meta.dir, 3)
-const ONTOLOGY_ROOT = join(ROOT, "verification/ontology")
-const PACK_DIR = join(ONTOLOGY_ROOT, "packs/company-commerce-v0")
-const PACK = join(PACK_DIR, "pack.json")
-const CONTRACT = join(PACK_DIR, "projection-contract.json")
-const REPORT = join(PACK_DIR, "semantic-check-report.json")
-const TAXONOMY_VERSION = "toy-1"
+const MAX_DERIVED_BYTES = 5 * 1024 * 1024
+const SHA256_RE = /^[0-9a-f]{64}$/
+const FULL_CLAIMS = new Set(["implemented_executable", "verified_mapping_arithmetic_and_runtime"])
+const RESIDUAL_REQUIRED = new Set([
+  "partial_executable", "open_gap", "sampled_external_semantics", "open_foundational_proof", "open_no_exact_mapping_claims_v0",
+])
+const ALLOWED_STATUSES = new Set([...FULL_CLAIMS, ...RESIDUAL_REQUIRED])
+const ALLOWED_CLASSES = new Set([
+  "checked_mapping_arithmetic", "runtime_enforcement", "bounded_static_check", "sampled_semantics", "open_gap",
+])
+const OPEN_OR_SAMPLED = new Set(["sampled_external_semantics", "open_gap"])
+const REQUIRED_ARTIFACTS = ["canonical", "owl", "shacl", "projectionContract", "proofObligations"] as const
+const BASE_FORBIDDEN = ["capability_grant", "authorization_decision", "transition_guard", "authoritative_state_mutation"] as const
+const QUANTITY_FORBIDDEN = ["unit_conversion_execution", "quantity_conservation_decision"] as const
+const QUANTITY_BOUNDARY = ["conversionRulesDefined", "conversionExecutionAllowed", "ucumContentVendored", "ucumMappingsDefined"] as const
+const REQUIRED_COMMERCE: readonly (readonly [string, string])[] = [
+  ["norn.commerce.product", "https://schema.org/Product"],
+  ["norn.commerce.offer", "https://schema.org/Offer"],
+  ["norn.commerce.order", "https://schema.org/Order"],
+  ["norn.commerce.order-item", "https://schema.org/OrderItem"],
+  ["norn.company.organization", "https://schema.org/Organization"],
+  ["norn.company.person", "https://schema.org/Person"],
+  ["norn.company.postal-address", "https://schema.org/PostalAddress"],
+]
+const SUFFIX_RULES: readonly (readonly [string, ReadonlySet<string>])[] = [
+  [".projection-static-reproducibility", new Set(["open_gap"])],
+  [".owl-semantic-equivalence", OPEN_OR_SAMPLED],
+  [".shacl-differential-equivalence", OPEN_OR_SAMPLED],
+  [".mapping-correctness-proof", new Set(["open_no_exact_mapping_claims_v0", "open_gap"])],
+  [".registry-checker-proof", new Set(["open_foundational_proof", "open_gap"])],
+]
 
 type JsonRecord = Record<string, unknown>
-
-interface CheckResult {
-  readonly name: string
-  readonly status: "passed" | "failed" | "skipped"
-  readonly details?: JsonRecord
+interface BundleReport {
+  readonly packId: string
+  readonly lifecycle: string
+  readonly obligationCount: number
+  readonly unreviewedMappings: number
+  readonly unauthenticatedRemoteSources: readonly string[]
+  readonly statusCounts: Readonly<Record<string, number>>
+  readonly evidenceClassCounts: Readonly<Record<string, number>>
 }
 
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
+const isRec = (v: unknown): v is JsonRecord => typeof v === "object" && v !== null && !Array.isArray(v)
+const rec = (v: unknown): JsonRecord => (isRec(v) ? v : {})
+const str = (v: unknown): string => (typeof v === "string" ? v : "")
+const recs = (v: unknown): readonly JsonRecord[] => (Array.isArray(v) ? v.filter(isRec) : [])
+const isRemote = (p: string): boolean => p.startsWith("http://") || p.startsWith("https://")
+const isReviewer = (v: string): boolean => v.startsWith("principal.") || v.startsWith("user:")
 
-function makeCheck(name: string, status: "passed" | "failed" | "skipped", details?: JsonRecord): CheckResult {
-  return details ? { name, status, details } : { name, status }
-}
-
-function loadJson(path: string): Effect.Effect<JsonRecord, AppError> {
+function loadJson(root: string, path: string): Effect.Effect<JsonRecord, AppError> {
   return Effect.gen(function* () {
     const text = yield* readFileText(path)
-    const value = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: cause => new ScriptError({ message: `${relative(ROOT, path)}: invalid JSON: ${String(cause)}` }),
-    })
-    if (!isRecord(value)) {
-      return yield* Effect.fail(new ScriptError({ message: `${relative(ROOT, path)}: expected an object` }))
-    }
-    return value
-  })
-}
-
-function fileSize(path: string): Effect.Effect<number, ScriptError> {
-  return Effect.try({
-    try: () => {
-      const st = statSync(path)
-      return st.size
-    },
-    catch: cause => new ScriptError({ message: `${path}: ${String(cause)}` }),
-  })
-}
-
-function runClosedValidator(): Effect.Effect<CheckResult, ScriptError> {
-  return Effect.gen(function* () {
-    const res = yield* runCapture(["norn-gate", "check", "--no-cargo", "--only", "json-kinds"], { cwd: ROOT })
-    if (res.exitCode !== 0) {
-      return yield* Effect.fail(new ScriptError({ message: "norn-gate json-kinds returned a non-zero status" }))
-    }
-    return makeCheck("closed_registry_validator", "passed")
-  })
-}
-
-function sourceVersions(pack: JsonRecord): Effect.Effect<JsonRecord, AppError> {
-  return Effect.gen(function* () {
-    const payload = isRecord(pack.payload) ? pack.payload : {}
-    const sourcesArr = Array.isArray(payload.sources) ? payload.sources : []
-    const sources = new Map<string, JsonRecord>()
-    for (const s of sourcesArr) {
-      if (isRecord(s) && typeof s.sourceId === "string") {
-        sources.set(s.sourceId, s)
-      }
-    }
-    const schema = sources.get("source.schema-org")
-    const shopify = sources.get("source.norn-synthetic-taxonomy")
-    if (!schema || !shopify) {
-      return yield* Effect.fail(new ScriptError({ message: "missing expected sources in pack payload" }))
-    }
-    const shopifyRelease = String(shopify.releaseId ?? "").split("@", 1)[0] ?? ""
-    const catPath = join(PACK_DIR, `shopify-categories.${TAXONOMY_VERSION}.json`)
-    const attrPath = join(PACK_DIR, `shopify-attributes.${TAXONOMY_VERSION}.json`)
-    const derived = {
-      categories: { bytes: yield* fileSize(catPath), sha256: yield* sha256File(catPath) },
-      attributes: { bytes: yield* fileSize(attrPath), sha256: yield* sha256File(attrPath) },
-    }
-    const schemaFiles = Array.isArray(schema.files) ? schema.files.filter(isRecord) : []
-    const shopifyFiles = Array.isArray(shopify.files) ? shopify.files.filter(isRecord) : []
-    const schemaFile = schemaFiles.find(f => String(f.path ?? "").endsWith("schemaorg-current-https.jsonld"))
-    const rawCategories = shopifyFiles.find(f =>
-      String(f.path ?? "").endsWith("verification/ontology/fixtures/toy-taxonomy/categories.json"),
-    )
-    if (!schemaFile || !rawCategories) {
-      return yield* Effect.fail(new ScriptError({ message: "missing expected source files in pack payload" }))
-    }
-    return {
-      "schema.org": {
-        release: schema.releaseId,
-        retrievedAt: schema.retrievedAt,
-        sha256: schemaFile.sha256,
-      },
-      shopifyProductTaxonomy: {
-        release: shopifyRelease,
-        retrievedAt: shopify.retrievedAt,
-        contentSha256: rawCategories.sha256,
-      },
-      derived,
-    }
-  })
-}
-
-function structuralChecks(pack: JsonRecord, contract: JsonRecord): Effect.Effect<CheckResult, ScriptError> {
-  return Effect.gen(function* () {
-    const payload = isRecord(pack.payload) ? pack.payload : {}
-    const termsArr = Array.isArray(payload.terms) ? payload.terms.filter(isRecord) : []
-    const shapesArr = Array.isArray(payload.shapes) ? payload.shapes.filter(isRecord) : []
-    const mappingsArr = Array.isArray(payload.mappings) ? payload.mappings.filter(isRecord) : []
-    const idArr = Array.isArray(contract.identityMappings) ? contract.identityMappings.filter(isRecord) : []
-
-    const terms = new Map(termsArr.map(t => [String(t.termId ?? ""), t]))
-    const shapes = new Map(shapesArr.map(s => [String(s.termId ?? ""), s]))
-    const identity = new Map(idArr.map(i => [String(i.termId ?? ""), i]))
-
-    const required: Readonly<Record<string, string>> = {
-      "norn.commerce.product": "https://schema.org/Product",
-      "norn.commerce.offer": "https://schema.org/Offer",
-      "norn.commerce.order": "https://schema.org/Order",
-      "norn.commerce.order-item": "https://schema.org/OrderItem",
-      "norn.company.organization": "https://schema.org/Organization",
-      "norn.company.person": "https://schema.org/Person",
-      "norn.company.postal-address": "https://schema.org/PostalAddress",
-    }
-    const missingClasses = Object.entries(required)
-      .filter(
-        ([termId, externalIri]) =>
-          !terms.has(termId) ||
-          !shapes.has(termId) ||
-          !mappingsArr.some(m => m.termId === termId && m.externalIri === externalIri),
-      )
-      .map(([termId]) => termId)
-    if (missingClasses.length > 0) {
-      return yield* Effect.fail(
-        new ScriptError({ message: `missing required class mappings: ${missingClasses.join(", ")}` }),
-      )
-    }
-    const keysMatch =
-      identity.size === terms.size &&
-      identity.size === shapes.size &&
-      [...identity.keys()].every(k => terms.has(k) && shapes.has(k))
-    if (!keysMatch) {
-      return yield* Effect.fail(new ScriptError({ message: "identity mappings do not cover the active pack terms" }))
-    }
-    for (const [termId, shape] of shapes) {
-      if (shape.closed !== true) {
-        return yield* Effect.fail(new ScriptError({ message: `${termId}: shape is not closed` }))
-      }
-    }
-    const orderShape = shapes.get("norn.commerce.order")
-    const orderFields = Array.isArray(orderShape?.fields) ? orderShape.fields.filter(isRecord) : []
-    const lineItems = orderFields.find(f => f.fieldId === "lineItems")
-    if (
-      !lineItems ||
-      lineItems.fieldId !== "lineItems" ||
-      lineItems.valueType !== "term_ref" ||
-      lineItems.minCount !== 1 ||
-      lineItems.maxCount !== 100 ||
-      lineItems.targetTermId !== "norn.commerce.order-item" ||
-      Object.keys(lineItems).length !== 5
-    ) {
-      return yield* Effect.fail(
-        new ScriptError({ message: "Order.lineItems must require one through one hundred OrderItem references" }),
-      )
-    }
-    const catPath = join(PACK_DIR, `shopify-categories.${TAXONOMY_VERSION}.json`)
-    const attrPath = join(PACK_DIR, `shopify-attributes.${TAXONOMY_VERSION}.json`)
-    const catSize = yield* fileSize(catPath)
-    const attrSize = yield* fileSize(attrPath)
-    const maxBytes = 5 * 1024 * 1024
-    if (catSize > maxBytes || attrSize > maxBytes) {
-      return yield* Effect.fail(new ScriptError({ message: "derived Shopify projection exceeds the 5 MiB limit" }))
-    }
-    const activeIris = mappingsArr
-      .filter(m => m.supersededByMappingId === undefined || m.supersededByMappingId === null)
-      .map(m => String(m.externalIri ?? ""))
-    if (activeIris.length !== new Set(activeIris).size) {
-      return yield* Effect.fail(new ScriptError({ message: "active mapping external IRIs are not unique" }))
-    }
-    const forbidden = new Set(Array.isArray(contract.forbiddenUses) ? contract.forbiddenUses : [])
-    for (const req of [
-      "capability_grant",
-      "authorization_decision",
-      "transition_guard",
-      "authoritative_state_mutation",
-    ]) {
-      if (!forbidden.has(req)) {
-        return yield* Effect.fail(
-          new ScriptError({ message: "projection contract authority boundary is incomplete" }),
-        )
-      }
-    }
-    return makeCheck("closed_pack_structure", "passed", {
-      terms: terms.size,
-      mappings: mappingsArr.length,
-      shapes: shapes.size,
-      requiredClasses: Object.keys(required).sort(),
-      orderItemCardinality: { minCount: 1, maxCount: 100 },
-      derivedBytes: { categories: catSize, attributes: attrSize },
-    })
-  })
-}
-
-const OWL_SHACL_BRIDGE = `
-import json, sys
-from pathlib import Path
-req = json.loads(sys.stdin.read())
-try:
-    from owlrl import DeductiveClosure, OWLRL_Semantics
-    from pyshacl import validate
-    from rdflib import BNode, Graph, Literal, RDF, URIRef
-    from rdflib.namespace import OWL, SH, XSD
-except ImportError as error:
-    print(json.dumps({"checks": [{"name": "owl_shacl_semantics", "status": "skipped", "details": {"reason": f"optional semantic tools unavailable: {error.name}"}}]}))
-    raise SystemExit(0)
-
-pack_dir = Path(req["packDir"])
-pack = req["pack"]
-contract = req["contract"]
-ontology = Graph()
-shapes_graph = Graph()
-ontology.parse(pack_dir / "ontology.owl.ttl", format="turtle")
-shapes_graph.parse(pack_dir / "shapes.shacl.ttl", format="turtle")
-payload = pack["payload"]
-identity = {item["termId"]: item for item in contract["identityMappings"]}
-terms = {term["termId"]: term for term in payload["terms"]}
-shapes_by_term = {shape["termId"]: shape for shape in payload["shapes"]}
-term_class = {term_id: URIRef(item["owlIri"]) for term_id, item in identity.items()}
-shape_iri = {term_id: URIRef(item["shapeIri"]) for term_id, item in identity.items()}
-
-def local_name(iri):
-    text = str(iri)
-    return text.rsplit("/", 1)[-1].rsplit("#", 1)[-1]
-
-def property_iri(term_id, field_id):
-    paths = [
-        path
-        for node in shapes_graph.objects(shape_iri[term_id], SH.property)
-        for path in [shapes_graph.value(node, SH.path)]
-        if isinstance(path, URIRef) and local_name(path) == field_id
-    ]
-    if len(paths) != 1:
-        raise ValueError(f"{term_id}.{field_id}: expected exactly one SHACL path")
-    return paths[0]
-
-def literal(value_type, field_id):
-    if value_type == "decimal": return Literal("1.00", datatype=XSD.decimal)
-    if value_type == "date_time": return Literal("2026-08-25T00:00:00Z", datatype=XSD.dateTime)
-    if value_type == "boolean": return Literal(True, datatype=XSD.boolean)
-    if value_type == "integer": return Literal(1, datatype=XSD.integer)
-    return Literal(f"semantic-check-{field_id}", datatype=XSD.string)
-
-def add_witness(term_id, node, graph, active):
-    key = (term_id, str(node))
-    if key in active: return
-    active.add(key)
-    graph.add((node, RDF.type, term_class[term_id]))
-    for field in shapes_by_term[term_id]["fields"]:
-        if field["minCount"] == 0: continue
-        predicate = property_iri(term_id, field["fieldId"])
-        target_type = field["valueType"]
-        for index in range(field["minCount"]):
-            if target_type == "term_ref":
-                target_term = field["targetTermId"]
-                if target_term not in term_class: continue
-                target = URIRef(f"urn:norn:semantic-check:{term_id}:{field['fieldId']}:{index}")
-                graph.add((node, predicate, target))
-                add_witness(target_term, target, graph, active)
-            elif target_type in {"external_identifier", "category_ref"}:
-                target_term = "norn.identity.external-identifier" if target_type == "external_identifier" else "norn.taxonomy.category"
-                target = BNode(f"{term_id}-{field['fieldId']}-{index}")
-                graph.add((node, predicate, target))
-                add_witness(target_term, target, graph, active)
-            elif target_type == "iri":
-                graph.add((node, predicate, URIRef("urn:norn:semantic-check:evidence")))
-            else:
-                graph.add((node, predicate, literal(target_type, field["fieldId"])))
-    active.remove(key)
-
-data = Graph()
-roots = {}
-for term_id in terms:
-    root = URIRef(f"urn:norn:semantic-check:root:{term_id}")
-    roots[term_id] = root
-    add_witness(term_id, root, data, set())
-
-conforms, _, report_text = validate(
-    data_graph=data, shacl_graph=shapes_graph, ont_graph=ontology,
-    inference="none", abort_on_first=False, allow_infos=False,
-    allow_warnings=False, meta_shacl=True, advanced=False, do_owl_imports=False,
-)
-if not conforms:
-    raise ValueError(f"positive SHACL corpus did not conform: {report_text[:500]}")
-
-negative = Graph()
-for triple in data: negative.add(triple)
-line_items = property_iri("norn.commerce.order", "lineItems")
-order_root = roots["norn.commerce.order"]
-for triple in list(negative.triples((order_root, line_items, None))):
-    negative.remove(triple)
-neg_conforms, _, _ = validate(
-    data_graph=negative, shacl_graph=shapes_graph, ont_graph=ontology,
-    inference="none", abort_on_first=False, allow_infos=False,
-    allow_warnings=False, meta_shacl=True, advanced=False, do_owl_imports=False,
-)
-if neg_conforms:
-    raise ValueError("negative Order corpus was accepted without lineItems")
-
-combined = Graph()
-for triple in ontology: combined.add(triple)
-for triple in data: combined.add(triple)
-DeductiveClosure(OWLRL_Semantics, axiomatic_triples=False, datatype_axioms=True).expand(combined)
-nothing_members = list(combined.triples((None, RDF.type, OWL.Nothing)))
-disjoint_pairs = {(str(s), str(t)) for s, _, t in ontology.triples((None, OWL.disjointWith, None))}
-if any(s == t for s, t in disjoint_pairs) or nothing_members:
-    raise ValueError("OWL closure contains a disjointness inconsistency")
-
-print(json.dumps({"checks": [
-    {"name": "shacl_conformance", "status": "passed", "details": {"positiveInstances": len(terms), "negativeOrderLineItems": "rejected"}},
-    {"name": "owl_consistency_disjointness", "status": "passed", "details": {"disjointPairs": len(disjoint_pairs), "owlNothingInstances": 0}},
-]}))
-`
-
-function semanticChecks(pack: JsonRecord, contract: JsonRecord): Effect.Effect<readonly CheckResult[], ScriptError> {
-  return Effect.gen(function* () {
-    const res = yield* runCapture(["python3", "-c", OWL_SHACL_BRIDGE], {
-      cwd: ROOT,
-      stdin: JSON.stringify({ packDir: PACK_DIR, pack, contract }),
-    })
-    if (res.exitCode !== 0) {
-      const detail = res.stderr.trim() || res.stdout.trim() || `python3 exited ${res.exitCode}`
-      return yield* Effect.fail(new ScriptError({ message: detail }))
-    }
     const parsed = yield* Effect.try({
-      try: () => JSON.parse(res.stdout) as { readonly checks: readonly CheckResult[] },
-      catch: cause => new ScriptError({ message: `invalid semantic bridge output: ${String(cause)}` }),
+      try: () => JSON.parse(text) as unknown,
+      catch: cause => new ScriptError({ message: `${relative(root, path)}: invalid JSON: ${String(cause)}` }),
     })
-    return parsed.checks
+    return isRec(parsed) ? parsed : yield* Effect.fail(new ScriptError({ message: `${relative(root, path)}: expected object` }))
   })
 }
 
-const main = Effect.gen(function* () {
-  const checks: CheckResult[] = []
-  let versions: JsonRecord = {}
-  const inputOutcome = yield* Effect.result(
-    Effect.gen(function* () {
-      const pack = yield* loadJson(PACK)
-      const contract = yield* loadJson(CONTRACT)
-      versions = yield* sourceVersions(pack)
-      return { pack, contract }
-    }),
-  )
-  if (Result.isFailure(inputOutcome)) {
-    checks.push(makeCheck("semantic_check_input", "failed", { reason: String(inputOutcome.failure.message) }))
-  } else {
-    const { pack, contract } = inputOutcome.success
-    const closedRes = yield* Effect.result(runClosedValidator())
-    if (Result.isSuccess(closedRes)) {
-      checks.push(closedRes.success)
-    } else {
-      checks.push(makeCheck("closed_registry_validator", "failed", { reason: closedRes.failure.message }))
-    }
-    const structRes = yield* Effect.result(structuralChecks(pack, contract))
-    if (Result.isSuccess(structRes)) {
-      checks.push(structRes.success)
-    } else {
-      checks.push(makeCheck("closed_pack_structure", "failed", { reason: structRes.failure.message }))
-    }
-    if (!checks.some(item => item.name === "closed_registry_validator" && item.status === "failed")) {
-      const semRes = yield* Effect.result(semanticChecks(pack, contract))
-      if (Result.isSuccess(semRes)) {
-        checks.push(...semRes.success)
-      } else {
-        checks.push(makeCheck("owl_shacl_semantics", "failed", { reason: semRes.failure.message }))
-      }
+function parseExportedSymbols(libText: string): ReadonlySet<string> {
+  const symbols = new Set<string>()
+  for (const m of libText.matchAll(/pub\s+use\s+[A-Za-z0-9_:]+\s*::\s*\{([^}]+)\}/g)) {
+    for (const item of (m[1] ?? "").split(",")) {
+      const name = (item.trim().split(/\s+as\s+/).at(-1) ?? "").trim()
+      if (name) symbols.add(name)
     }
   }
+  for (const m of libText.matchAll(/pub\s+(?:use\s+[A-Za-z0-9_:]+::|(?:async\s+)?fn\s+)([A-Za-z0-9_]+)/g)) if (m[1]) symbols.add(m[1])
+  return symbols
+}
 
-  const status = checks.some(c => c.status === "failed")
-    ? "failed"
-    : checks.some(c => c.status === "skipped")
-      ? "incomplete"
-      : "semantic-checked"
-  yield* writeFileText(
-    REPORT,
-    `${JSON.stringify({ status, checks, sourceVersions: versions }, null, 2)}\n`,
-  )
-  return status === "semantic-checked" ? 0 : 1
+export function checkOntologyVerification(
+  root: string = ROOT,
+): Effect.Effect<{ readonly bundles: readonly BundleReport[]; readonly totalObligations: number }, AppError> {
+  return Effect.gen(function* () {
+    const errors: string[] = []
+    const fail = (cond: boolean, msg: string): void => { if (cond) errors.push(msg) }
+    const strings = (value: unknown, label: string): readonly string[] =>
+      Array.isArray(value)
+        ? value.flatMap(item => typeof item === "string" && item.trim() ? [item] : (errors.push(`${label}: invalid entry`), []))
+        : (errors.push(`${label}: expected string array`), [])
+    const pin = (absPath: string, sha: string, label: string): Effect.Effect<void, AppError> =>
+      Effect.gen(function* () {
+        if (!SHA256_RE.test(sha)) return void errors.push(`${label}: invalid sha256 pin`)
+        if (!existsSync(absPath)) return void errors.push(`${label}: missing file ${relative(root, absPath)}`)
+        const actual = yield* sha256File(absPath)
+        fail(actual !== sha, `${label}: sha256 mismatch (expected ${sha}, got ${actual})`)
+      })
+
+    const ontologyRoot = join(root, "verification/ontology")
+    const retiredReport = join(ontologyRoot, "packs/company-commerce-v0/semantic-check-report.json")
+    fail(existsSync(retiredReport), `${relative(root, retiredReport)}: retired report must not exist`)
+
+    const exportedSymbols = parseExportedSymbols(yield* readFileText(join(root, "crates/norn-checker/src/lib.rs")))
+    const registry = yield* loadJson(root, join(ontologyRoot, "registry-v0.json"))
+    const sharedFixtures = recs(registry.sharedFixtures)
+    const fixturePaths = new Set(sharedFixtures.map(f => str(f.path)))
+    fail(sharedFixtures.length === 0, "registry-v0.json: missing sharedFixtures")
+    for (const f of sharedFixtures) yield* pin(join(root, str(f.path)), str(f.sha256), `registry.sharedFixtures[${str(f.path)}]`)
+    const toolLock = rec(registry.toolLock)
+    const toolLockRel = str(toolLock.path)
+    yield* pin(join(root, toolLockRel), str(toolLock.sha256), "registry.toolLock")
+
+    const bundlesRaw = recs(registry.bundles)
+    fail(bundlesRaw.length === 0, "registry-v0.json: no bundles declared")
+    const reports: BundleReport[] = []
+    let totalObligations = 0
+
+    for (const bundle of bundlesRaw) {
+      const [packId, packVersion, dir, artifacts] = [str(bundle.packId), str(bundle.packVersion), join(root, str(bundle.directory)), rec(bundle.artifacts)]
+      fail(artifacts.semanticReport !== undefined, `${packId}: registry must not pin retired semanticReport`)
+      const [paths, shas] = [new Map<string, string>(), new Map<string, string>()]
+      for (const [key, entry] of Object.entries(artifacts)) {
+        if (key === "semanticReport") continue
+        if (!isRec(entry)) { errors.push(`${packId}: invalid registry artifact entry ${key}`); continue }
+        const [abs, sha] = [join(dir, str(entry.path)), str(entry.sha256)]
+        paths.set(key, abs)
+        shas.set(key, sha)
+        yield* pin(abs, sha, `${packId}.registry.${key}`)
+      }
+      for (const key of REQUIRED_ARTIFACTS) fail(!paths.has(key), `${packId}: missing registry artifact ${key}`)
+      const [canonicalPath, contractPath, obligationsPath] = [paths.get("canonical"), paths.get("projectionContract"), paths.get("proofObligations")]
+      if (!canonicalPath || !contractPath || !obligationsPath || !paths.has("owl") || !paths.has("shacl")) continue
+
+      const [pack, contract, obligationsDoc] = [yield* loadJson(root, canonicalPath), yield* loadJson(root, contractPath), yield* loadJson(root, obligationsPath)]
+      const [payload, owlProj, shaclProj, diff] = [rec(pack.payload), rec(contract.owlProjection), rec(contract.shaclProjection), rec(contract.semanticDifferential)]
+      for (const [name, doc] of [["pack.json", payload], ["projection-contract.json", contract], ["proof-obligations.json", obligationsDoc]] as const) {
+        fail(str(doc.packId) !== packId || str(doc.packVersion) !== packVersion, `${packId}: ${name} packId/packVersion mismatch`)
+      }
+      for (const [label, rel, sha, regKey] of [
+        ["canonicalArtifact", str(contract.canonicalArtifact), str(contract.canonicalArtifactSha256), "canonical"],
+        ["owlProjection", str(owlProj.path), str(owlProj.sha256), "owl"],
+        ["shaclProjection", str(shaclProj.path), str(shaclProj.sha256), "shacl"],
+      ] as const) {
+        yield* pin(join(dir, rel), sha, `${packId}.projectionContract.${label}`)
+        fail(sha !== shas.get(regKey), `${packId}: projectionContract.${label} sha256 drifts from registry`)
+      }
+      fail(!str(contract.reproductionChecker) || !existsSync(join(root, str(contract.reproductionChecker))), `${packId}: stale reproductionChecker`)
+      for (const f of ["checker", "fixture", "toolLock"] as const) fail(!str(diff[f]) || !existsSync(join(root, str(diff[f]))), `${packId}: stale semanticDifferential.${f}`)
+      fail(!fixturePaths.has(str(diff.fixture)), `${packId}: semanticDifferential.fixture not pinned in sharedFixtures`)
+      fail(str(diff.toolLock) !== toolLockRel, `${packId}: semanticDifferential.toolLock drifts from registry.toolLock`)
+
+      const lifecycle = str(pack.lifecycle)
+      fail(!lifecycle || str(bundle.lifecycle) !== lifecycle, `${packId}: registry lifecycle disagrees with pack.json`)
+      const sourcesArr = recs(payload.sources)
+      const sourcesById = new Map(sourcesArr.map(s => [str(s.sourceId), s]))
+      const unauthenticatedRemoteSources: string[] = []
+      for (const s of sourcesArr) {
+        let hasLocal = false
+        for (const f of recs(s.files)) {
+          const p = str(f.path)
+          if (!isRemote(p)) { hasLocal = true; yield* pin(join(root, p), str(f.sha256), `${packId}.source[${str(s.sourceId)}].${p}`) }
+        }
+        if (str(s.importMode) === "map_only" && !hasLocal) unauthenticatedRemoteSources.push(str(s.sourceId))
+      }
+
+      const [termsArr, shapesArr, idArr, mappingsArr] = [recs(payload.terms), recs(payload.shapes), recs(contract.identityMappings), recs(payload.mappings)]
+      const [terms, shapes, identity] = [new Map(termsArr.map(t => [str(t.termId), t])), new Map(shapesArr.map(s => [str(s.termId), s])), new Map(idArr.map(i => [str(i.termId), i]))]
+      fail(
+        termsArr.length !== terms.size || shapesArr.length !== shapes.size || idArr.length !== identity.size || identity.size !== terms.size || identity.size !== shapes.size ||
+        ![...identity.entries()].every(([k, v]) => terms.has(k) && shapes.has(k) && str(v.owlIri) && str(v.shapeIri)),
+        `${packId}: identityMappings do not match pack terms and shapes 1-to-1`,
+      )
+      for (const [id, t] of terms) fail(str(t.semanticAuthority) !== "semantic_only", `${packId}: term ${id} is not semantic_only`)
+      for (const [id, s] of shapes) fail(s.closed !== true, `${packId}: shape ${id} is not closed`)
+
+      let unreviewedMappings = 0
+      const activeIris: string[] = []
+      for (const m of mappingsArr) {
+        const [mId, by, srcId] = [str(m.mappingId), str(m.reviewedBy), str(m.sourceId)]
+        fail(by === "principal.synthetic-reviewer", `${packId}: mapping ${mId} must not use principal.synthetic-reviewer`)
+        if (by === "unreviewed" || !isReviewer(by)) unreviewedMappings++
+        const src = sourcesById.get(srcId)
+        fail(!src || str(src.importMode) === "study_only", `${packId}: mapping ${mId} cites unknown or study_only source ${srcId}`)
+        if (m.supersededByMappingId === undefined || m.supersededByMappingId === null) activeIris.push(str(m.externalIri))
+      }
+      fail(activeIris.length !== new Set(activeIris).size, `${packId}: duplicate active mapping externalIri`)
+      fail(unreviewedMappings > 0 && lifecycle !== "proposed", `${packId}: unreviewed pack must stay lifecycle=proposed`)
+      fail((lifecycle === "proposed" || unreviewedMappings > 0) && str(bundle.admission).startsWith("admitted"), `${packId}: proposed/unreviewed pack cannot claim admission`)
+
+      const forbidden = new Set(strings(contract.forbiddenUses, `${packId}.forbiddenUses`))
+      for (const req of BASE_FORBIDDEN) fail(!forbidden.has(req), `${packId}: forbiddenUses missing ${req}`)
+      if (packId === "norn.ontology-pack.quantity-units") {
+        for (const req of QUANTITY_FORBIDDEN) fail(!forbidden.has(req), `${packId}: forbiddenUses missing ${req}`)
+        for (const flag of QUANTITY_BOUNDARY) fail(rec(contract.quantityBoundary)[flag] !== false, `${packId}: quantityBoundary.${flag} must be false`)
+      }
+      if (packId === "norn.ontology-pack.company-commerce") {
+        for (const [termId, iri] of REQUIRED_COMMERCE) fail(!terms.has(termId) || !shapes.has(termId) || !mappingsArr.some(m => m.termId === termId && m.externalIri === iri), `${packId}: missing required mapping ${termId} -> ${iri}`)
+        const li = recs(shapes.get("norn.commerce.order")?.fields).find(f => f.fieldId === "lineItems")
+        fail(!li || li.valueType !== "term_ref" || li.minCount !== 1 || li.maxCount !== 100 || li.targetTermId !== "norn.commerce.order-item", `${packId}: Order.lineItems must require 1..=100 OrderItem term_ref values`)
+        for (const name of ["shopify-categories.toy-1.json", "shopify-attributes.toy-1.json"]) {
+          const abs = join(dir, name)
+          const size = yield* Effect.try({ try: () => statSync(abs).size, catch: cause => new ScriptError({ message: `${relative(root, abs)}: ${String(cause)}` }) })
+          fail(size > MAX_DERIVED_BYTES, `${packId}: ${name} exceeds 5 MiB (${size} bytes)`)
+        }
+      }
+
+      const vocabList = strings(obligationsDoc.statusVocabulary, `${packId}.statusVocabulary`)
+      fail(vocabList.length === 0, `${packId}: empty statusVocabulary`)
+      for (const s of vocabList) fail(!ALLOWED_STATUSES.has(s), `${packId}: unsupported statusVocabulary entry ${s}`)
+      const [vocab, obligations] = [new Set(vocabList), recs(obligationsDoc.obligations)]
+      fail(obligations.length === 0, `${packId}: proof-obligations.json has no obligations`)
+      totalObligations += obligations.length
+
+      const [seenIds, statusCounts, evidenceClassCounts] = [new Set<string>(), {} as Record<string, number>, {} as Record<string, number>]
+      for (const ob of obligations) {
+        const [obId, status, claim, residual] = [str(ob.obligationId), str(ob.status), str(ob.claim), str(ob.residual)]
+        const [implementedBy, evidence, classes] = [strings(ob.implementedBy, `${packId}/${obId}.implementedBy`), strings(ob.evidence, `${packId}/${obId}.evidence`), strings(ob.evidenceClasses, `${packId}/${obId}.evidenceClasses`)]
+        const openGap = classes.includes("open_gap")
+        fail(!obId || seenIds.has(obId), `${packId}: missing or duplicate obligationId ${obId}`)
+        seenIds.add(obId)
+        fail(!claim.trim(), `${packId}/${obId}: empty claim`)
+        fail(!vocab.has(status) || !ALLOWED_STATUSES.has(status), `${packId}/${obId}: invalid status ${status}`)
+        statusCounts[status] = (statusCounts[status] ?? 0) + 1
+        fail(classes.length === 0, `${packId}/${obId}: missing evidenceClasses`)
+        for (const c of classes) { fail(!ALLOWED_CLASSES.has(c), `${packId}/${obId}: unknown evidenceClass ${c}`); evidenceClassCounts[c] = (evidenceClassCounts[c] ?? 0) + 1 }
+        fail(RESIDUAL_REQUIRED.has(status) && !residual.trim(), `${packId}/${obId}: status ${status} requires residual`)
+        for (const ref of [...implementedBy, ...evidence]) {
+          if (ref.startsWith("norn_checker::")) fail(!exportedSymbols.has(ref.slice("norn_checker::".length)), `${packId}/${obId}: stale norn_checker symbol ${ref}`)
+          else fail(!existsSync(join(root, ref)), `${packId}/${obId}: stale or non-path evidence ref ${ref}`)
+        }
+        fail(classes.includes("checked_mapping_arithmetic") && !implementedBy.includes("crates/norn-checker/src/ontology/mapping_core.rs"), `${packId}/${obId}: checked_mapping_arithmetic must cite mapping_core.rs`)
+        fail(unreviewedMappings > 0 && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unreviewed proposal cannot claim ${status} without open_gap`)
+        fail(unauthenticatedRemoteSources.length > 0 && (obId.endsWith(".pinned-sources") || obId.endsWith(".qudt-pin")) && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unauthenticated remote source pin cannot claim ${status} without open_gap`)
+        for (const [suffix, allowed] of SUFFIX_RULES) fail(obId.endsWith(suffix) && (!allowed.has(status) || !openGap), `${packId}/${obId}: ${suffix} must be ${[...allowed].join("|")} with open_gap`)
+        fail(implementedBy.includes("verification/ontology/scripts/validate-semantics.ts") && (!OPEN_OR_SAMPLED.has(status) || !classes.includes("sampled_semantics") || !openGap), `${packId}/${obId}: validate-semantics.ts only backs sampled_external_semantics or open_gap`)
+      }
+      reports.push({ packId, lifecycle, obligationCount: obligations.length, unreviewedMappings, unauthenticatedRemoteSources, statusCounts, evidenceClassCounts })
+    }
+
+    if (errors.length > 0) return yield* Effect.fail(new ScriptError({ message: `ontology verification failed:\n- ${errors.join("\n- ")}` }))
+    return { bundles: reports, totalObligations }
+  })
+}
+
+const main: Effect.Effect<void, AppError> = Effect.gen(function* () {
+  yield* writeLine(JSON.stringify({ status: "ok", ...(yield* checkOntologyVerification()) }, null, 2))
 })
 
-if (import.meta.main) {
-  await Effect.runPromise(runMain(main))
-}
+if (import.meta.main) await Effect.runPromise(runMain(main))

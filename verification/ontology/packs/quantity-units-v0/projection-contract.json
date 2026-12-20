@@ -6,7 +6,7 @@
   "canonicalArtifactSha256": "612fce414c7f0c44dfbe6f45649d0503d414694893b980cba0190e0b5380688a",
   "canonicalAuthority": "norn_ir_closed_world_checker",
   "projectionMethod": "reviewed_static_v0",
-  "reproductionChecker": "crates/norn-skeleton-guard/src/json_kinds/ontology.rs",
+  "reproductionChecker": "verification/ontology/scripts/semantic-check.ts",
   "semanticDifferential": {
     "checker": "verification/ontology/scripts/validate-semantics.ts",
     "fixture": "verification/ontology/fixtures/registry-conformance-v0.json",

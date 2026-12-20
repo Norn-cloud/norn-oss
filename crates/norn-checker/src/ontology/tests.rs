@@ -247,6 +247,105 @@ fn mapping_and_promotion_rules_are_not_advisory() -> TestResult {
 }
 
 #[test]
+fn pins_require_valid_authorities_and_relative_vendored_paths() -> TestResult {
+    for value in [
+        "https://[",
+        "https:///x",
+        "https://[xyz]/",
+        "https://example.test:70000",
+        "https://a.test:x",
+        "https://999.1.1.1",
+        "https://example.test/a%zz",
+        "https://a.test/a#b#c",
+    ] {
+        assert!(!super::iri(value), "{value}");
+    }
+    for value in [
+        "http://localhost:9000/x",
+        "https://[::1]:443/a%20b",
+        "https://example.test/測定?a=1#x",
+    ] {
+        assert!(super::iri(value), "{value}");
+    }
+    let [commerce, _] = fixtures()?;
+    for (path, bad) in [
+        ("/sources/0/canonicalUrl", "https://["),
+        ("/mappings/0/externalIri", "https://["),
+        ("/sources/0/files/0/path", "http://example.test/unsigned"),
+        ("/sources/0/files/0/path", "https://["),
+        ("/sources/0/files/0/path", "vendor/units.json"),
+        ("/sources/1/files/0/path", "../units.json"),
+        ("/sources/1/files/0/path", "/tmp/units.json"),
+        ("/sources/1/files/0/path", "https://example.test/units.json"),
+    ] {
+        let mut payload = commerce.get("payload").ok_or("missing pack")?.clone();
+        *payload.pointer_mut(path).ok_or("pin fixture")? = json!(bad);
+        assert!(
+            validate_ontology_pack(&serde_json::from_value(payload)?).is_err(),
+            "{path} {bad}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn omissible_members_do_not_accept_explicit_null() -> TestResult {
+    let [commerce, _] = fixtures()?;
+    let payload = commerce.get("payload").ok_or("missing pack")?;
+    for (path, key) in [
+        ("/terms/0", "parentTermId"),
+        ("/terms/0", "domainTermId"),
+        ("/terms/0", "supersededBy"),
+        ("/mappings/0", "ratifiedBy"),
+        ("/mappings/0", "ratifiedAt"),
+        ("/mappings/0", "supersededByMappingId"),
+        ("/sources/0", "importer"),
+        ("/shapes/0/fields/0", "targetTermId"),
+    ] {
+        let mut raw = payload.clone();
+        let node = raw.pointer_mut(path).ok_or("missing member parent")?;
+        node[key] = Value::Null;
+        assert!(
+            super::decode(&serde_json::from_value(raw)?).is_err(),
+            "{path}/{key}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shapes_are_required_and_their_ids_are_local_to_each_pack() -> TestResult {
+    let [commerce, units] = fixtures()?;
+    let mut catalog = commerce.get("payload").ok_or("commerce payload")?.clone();
+    let mut measures = units.get("payload").ok_or("quantity payload")?.clone();
+    let shared = catalog.pointer("/shapes/0/shapeId").ok_or("shape")?.clone();
+    measures["shapes"][0]["shapeId"] = shared.clone();
+    validate_ontology_registry(&[
+        serde_json::from_value(catalog.clone())?,
+        serde_json::from_value(measures)?,
+    ])
+    .map_err(|why| format!("{why:?}"))?;
+    catalog["shapes"][1]["shapeId"] = shared;
+    assert!(validate_ontology_pack(&serde_json::from_value(catalog.clone())?).is_err());
+    let term = catalog.pointer("/terms/0/termId").ok_or("term")?.clone();
+    let predicate = json!({"termId":term,"termKind":"predicate","label":"accepts","definition":"accepts","status":"active","semanticAuthority":"semantic_only"});
+    let mut mapping = catalog.pointer("/mappings/0").ok_or("mapping")?.clone();
+    mapping["termId"] = term;
+    catalog["terms"] = json!([predicate]);
+    catalog["shapes"] = json!([]);
+    catalog["mappings"] = json!([mapping]);
+    let diagnostics = validate_ontology_pack(&serde_json::from_value(catalog)?)
+        .err()
+        .ok_or("missing shapes accepted")?;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.path.as_deref() == Some("payload.shapes"))
+    );
+    Ok(())
+}
+
+#[test]
 fn predicate_domains_replacements_and_shape_counts_match_the_shared_ir() -> TestResult {
     let [commerce, _] = fixtures()?;
     let mut payload = commerce.get("payload").ok_or("missing pack")?.clone();

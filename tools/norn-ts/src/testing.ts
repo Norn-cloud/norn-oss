@@ -65,6 +65,59 @@ function testIssuer() {
   }
 }
 
+const GRACEFUL_SHUTDOWN_MS = 1_500
+const KILL_REAP_MS = 1_000
+
+type CellProcess = ReturnType<typeof Bun.spawn>
+
+interface ActiveHost {
+  readonly child: CellProcess
+  readonly cancelStreams: () => void
+}
+
+function hasExited(child: CellProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+function signalChild(child: CellProcess, signal: "SIGTERM" | "SIGKILL"): void {
+  if (hasExited(child)) return
+  try {
+    child.kill(signal)
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined
+    if (code !== "ESRCH" && !hasExited(child)) throw error
+  }
+}
+
+async function waitForExit(child: CellProcess, timeoutMs: number): Promise<boolean> {
+  if (hasExited(child)) return true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      child.exited.then(() => true, () => true),
+      new Promise<boolean>(done => {
+        timer = setTimeout(() => done(false), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+async function terminate(active: ActiveHost): Promise<void> {
+  const { child, cancelStreams } = active
+  try {
+    if (hasExited(child)) return
+    signalChild(child, "SIGTERM")
+    if (await waitForExit(child, GRACEFUL_SHUTDOWN_MS)) return
+    signalChild(child, "SIGKILL")
+    if (await waitForExit(child, KILL_REAP_MS)) return
+    child.unref()
+  } finally {
+    cancelStreams()
+  }
+}
+
 function disposableHost(options: SignedCellOptions, root: string, signer: ReturnType<typeof testIssuer>) {
   const { PATH, NORN_REGISTRY } = environment("PATH", "NORN_REGISTRY")
   const { orgId, environmentId } = options
@@ -73,7 +126,9 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
     throw new RangeError("startupTimeoutMs must be a positive 32-bit timer interval")
   }
-  let host: ReturnType<typeof Bun.spawn> | undefined
+  let host: ActiveHost | undefined
+  let stopping: Promise<void> | undefined
+  let cancelStart: (() => void) | undefined
   let base = ""
   let generation = 0
   let closed = false
@@ -81,15 +136,27 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
 
   const stop = async () => {
     base = ""
-    if (host) {
-      host.kill()
-      await host.exited
+    cancelStart?.()
+    while (stopping || host) {
+      if (stopping) {
+        await stopping
+        continue
+      }
+      const current = host
+      if (!current) break
       host = undefined
+      const pending = terminate(current).finally(() => {
+        if (stopping === pending) stopping = undefined
+      })
+      stopping = pending
+      await pending
     }
   }
   const start = async (install: boolean) => {
     if (closed || restarting) throw Error("The test cell is closed or restarting")
     restarting = true
+    let current: ActiveHost | undefined
+    let stopStart: (() => void) | undefined
     try {
       await stop()
       if (closed) throw Error("The test cell is closed")
@@ -104,15 +171,34 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
         stderr: "pipe",
         env: { HOME: root, PATH: PATH ?? "", XDG_CACHE_HOME: join(root, "cache"), ...(NORN_REGISTRY ? { NORN_REGISTRY } : {}) },
       })
-      host = child
+      const readers = new Set<{ cancel(): Promise<void> }>()
+      const cancelStreams = () => {
+        for (const reader of readers) {
+          readers.delete(reader)
+          void reader.cancel().catch(() => undefined)
+        }
+      }
+      current = { child, cancelStreams }
+      host = current
       const ready = Promise.withResolvers<string>()
+      stopStart = () => ready.reject(Error("The test cell is closed"))
+      cancelStart = stopStart
       const read = async (stream: ReadableStream<Uint8Array>) => {
+        const reader = stream.getReader()
+        readers.add(reader)
         let log = ""
         const decoder = new TextDecoder()
-        for await (const chunk of stream) {
-          log = (log + decoder.decode(chunk, { stream: true })).slice(-4096)
-          const line = log.match(/norn serve listening on (http:\/\/127\.0\.0\.1:\d+)\s/)
-          if (line?.[1]) ready.resolve(line[1])
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            log = (log + decoder.decode(value, { stream: true })).slice(-4096)
+            const line = log.match(/norn serve listening on (http:\/\/127\.0\.0\.1:\d+)\s/)
+            if (line?.[1]) ready.resolve(line[1])
+          }
+        } finally {
+          readers.delete(reader)
+          reader.releaseLock()
         }
         return log
       }
@@ -121,14 +207,20 @@ function disposableHost(options: SignedCellOptions, root: string, signer: Return
         ready.reject,
       )
       const timer = setTimeout(() => ready.reject(Error(`Test cell startup timed out after ${timeout} ms`)), timeout)
-      base = await ready.promise.finally(() => clearTimeout(timer))
+      const listening = await ready.promise.finally(() => clearTimeout(timer))
+      if (closed || host !== current) throw Error("The test cell is closed")
+      base = listening
       generation++
+    } catch (error) {
+      if (current && (host === current || stopping)) await stop()
+      throw error
     } finally {
+      if (cancelStart === stopStart) cancelStart = undefined
       restarting = false
     }
   }
   const address = () => {
-    if (closed || !base || !host || host.exitCode !== null) throw Error("Test cell is unavailable")
+    if (closed || !base || !host || hasExited(host.child)) throw Error("Test cell is unavailable")
     return base
   }
   const authorization = (actor: TestPrincipal) => {

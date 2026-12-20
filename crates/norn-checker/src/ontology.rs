@@ -39,16 +39,58 @@ fn instant(value: &str) -> bool {
     value.ends_with('Z') && norn_core::persisted::parse_instant_nanos(value).is_some()
 }
 
+fn host_name(host: &str) -> bool {
+    if let Some(address) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return address.parse::<core::net::Ipv6Addr>().is_ok();
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.contains('.') && name.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return name.parse::<core::net::Ipv4Addr>().is_ok();
+    }
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    })
+}
+
 fn iri(value: &str) -> bool {
-    value
+    let Some(rest) = value
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("http://"))
-        .is_some_and(|rest| {
-            rest.split(['/', '?', '#'])
-                .next()
-                .is_some_and(|host| !host.is_empty())
+    else {
+        return false;
+    };
+    let (authority, tail) = rest
+        .find(['/', '?', '#'])
+        .map_or((rest, ""), |offset| rest.split_at(offset));
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if !authority.ends_with(']') => {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+                return false;
+            }
+            host
+        }
+        _ => authority,
+    };
+    host_name(host)
+        && tail.matches('#').count() <= 1
+        && !tail.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`' | '[' | ']'
+                )
         })
-        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+        && tail.split('%').skip(1).all(|s| {
+            s.as_bytes()
+                .first_chunk::<2>()
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
 }
 
 fn evidence(values: &[String]) -> bool {
@@ -195,6 +237,13 @@ fn local(pack: &OntologyPack) -> Checked<()> {
             "at least one reviewed mapping is required",
         ));
     }
+    if pack.shapes.is_empty() {
+        return Err(invalid(
+            PACK,
+            "payload.shapes",
+            "at least one closed shape is required",
+        ));
+    }
     let terms = term_table(pack)?;
     let mut expected = terms
         .iter()
@@ -280,7 +329,6 @@ impl<'a> Registry<'a> {
         let mut terms = BTreeMap::new();
         let mut shapes = BTreeMap::new();
         let mut ids = BTreeSet::new();
-        let mut shape_ids = BTreeSet::new();
         for pack in packs {
             if !ids.insert(&pack.pack_id) {
                 return Err(invalid(
@@ -299,9 +347,7 @@ impl<'a> Registry<'a> {
                 }
             }
             for shape in &pack.shapes {
-                if !shape_ids.insert(&shape.shape_id)
-                    || shapes.insert(shape.term_id.as_str(), shape).is_some()
-                {
+                if shapes.insert(shape.term_id.as_str(), shape).is_some() {
                     return Err(invalid(
                         REGISTRY,
                         "payload.shapes",

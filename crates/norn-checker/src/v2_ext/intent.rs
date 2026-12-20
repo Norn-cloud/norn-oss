@@ -37,6 +37,7 @@ struct Writer<'a> {
     artifact: &'a str,
     action: &'a Value,
     creates: bool,
+    updates: bool,
 }
 
 struct Subject<'a> {

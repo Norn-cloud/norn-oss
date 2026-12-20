@@ -3,101 +3,189 @@
   "packVersion": "0.1",
   "statusVocabulary": [
     "implemented_executable",
-    "implemented_bounded_static_checker",
-    "implemented_bounded_external_reasoner",
-    "implemented_bounded_shacl_differential",
+    "verified_mapping_arithmetic_and_runtime",
+    "sampled_external_semantics",
     "partial_executable",
+    "open_gap",
     "open_foundational_proof"
   ],
   "obligations": [
     {
       "obligationId": "ontology.closed-promotion",
       "claim": "Only fields declared by the term's active closed shape can be promoted as a semantic instance.",
-      "status": "implemented_executable",
-      "implementedBy": ["norn_checker::validate_ontology_instance"],
-      "evidence": ["crates/norn-checker/tests/ontology_pack.rs"]
+      "status": "partial_executable",
+      "evidenceClasses": [
+        "runtime_enforcement",
+        "open_gap"
+      ],
+      "implementedBy": [
+        "norn_checker::validate_ontology_instance",
+        "norn_checker::validate_ontology_instance_in_registry",
+        "crates/norn-checker/src/ontology/instance.rs",
+        "crates/norn-ir/src/ontology.rs"
+      ],
+      "evidence": [
+        "crates/norn-checker/src/ontology/instance.rs",
+        "crates/norn-checker/src/ontology/tests.rs",
+        "verification/ontology/fixtures/registry-conformance-v0.json"
+      ],
+      "residual": "Runtime instance validation enforces closed shapes and rejects unknown fields, but canonical company-commerce-v0/pack.json remains a proposed pack with 11 unreviewed mappings and is rejected by checked_packs prior to instance promotion; crates/norn-checker/src/ontology/tests.rs exercises positive promotion only by substituting principal.synthetic-reviewer in memory."
     },
     {
       "obligationId": "ontology.registry-membership",
       "claim": "Every term_ref target resolves in an explicitly supplied registry, and instance references are active members of the declared target hierarchy.",
-      "status": "implemented_executable",
-      "implementedBy": ["norn_checker::validate_ontology_registry", "norn_checker::ontology_term_is_a"],
-      "evidence": ["verification/ontology/fixtures/registry-conformance-v0.json", "crates/norn-checker/tests/ontology_registry.rs"]
+      "status": "partial_executable",
+      "evidenceClasses": [
+        "runtime_enforcement",
+        "open_gap"
+      ],
+      "implementedBy": [
+        "norn_checker::validate_ontology_registry",
+        "norn_checker::ontology_term_is_a",
+        "crates/norn-checker/src/ontology.rs",
+        "crates/norn-checker/src/ontology/instance.rs"
+      ],
+      "evidence": [
+        "crates/norn-checker/src/ontology.rs",
+        "crates/norn-checker/src/ontology/tests.rs",
+        "verification/ontology/fixtures/registry-conformance-v0.json"
+      ],
+      "residual": "Registry admission and cross-pack term_ref membership are enforced in Rust, but canonical company-commerce-v0/pack.json is rejected by check_artifact_set while its 11 mappings remain unreviewed; registry conformance tests substitute principal.synthetic-reviewer in memory."
     },
     {
       "obligationId": "ontology.semantic-only",
       "claim": "Ontology terms and mappings carry no transition, effect, role, or capability grant.",
       "status": "partial_executable",
-      "implementedBy": ["closed ontology pack validator", "semanticAuthority=semantic_only"],
-      "evidence": [
-        "crates/norn-checker/tests/ontology_refusals.rs",
-        "verification/ontology/packs/company-commerce-v0/projection-contract.json"
+      "evidenceClasses": [
+        "runtime_enforcement",
+        "bounded_static_check",
+        "open_gap"
       ],
-      "residual": "The closed pack schema rejects authority-shaped fields, but no engine/API integration test yet establishes that an inferred triple cannot invoke a privileged transition."
+      "implementedBy": [
+        "norn_checker::validate_ontology_pack",
+        "crates/norn-ir/src/ontology.rs",
+        "crates/norn-checker/src/ontology.rs",
+        "verification/ontology/scripts/semantic-check.ts"
+      ],
+      "evidence": [
+        "crates/norn-checker/src/ontology.rs",
+        "crates/norn-checker/src/ontology/tests.rs",
+        "verification/ontology/packs/company-commerce-v0/projection-contract.json",
+        "verification/ontology/scripts/semantic-check.ts"
+      ],
+      "residual": "Closed IR structs and term_table reject authority-shaped fields and non-semantic_only terms, and semantic-check.ts checks projection-contract.json forbiddenUses, but no engine/API integration test proves an ontology artifact or inferred triple cannot invoke a privileged transition."
     },
     {
       "obligationId": "ontology.pinned-sources",
       "claim": "Every external mapping resolves through an immutable, licensed, provenance-bearing source pin.",
-      "status": "implemented_executable",
-      "implementedBy": ["closed ontology pack validator"],
+      "status": "partial_executable",
+      "evidenceClasses": [
+        "runtime_enforcement",
+        "bounded_static_check",
+        "open_gap"
+      ],
+      "implementedBy": [
+        "norn_checker::validate_ontology_pack",
+        "crates/norn-checker/src/ontology/mapping.rs",
+        "verification/ontology/scripts/semantic-check.ts"
+      ],
       "evidence": [
-        "crates/norn-checker/tests/ontology_pack.rs",
-        "crates/norn-checker/tests/ontology_refusals.rs"
-      ]
+        "crates/norn-checker/src/ontology/mapping.rs",
+        "crates/norn-checker/src/ontology/tests.rs",
+        "verification/ontology/packs/company-commerce-v0/pack.json",
+        "verification/ontology/scripts/semantic-check.ts"
+      ],
+      "residual": "mapping.rs validates source pin syntax and semantic-check.ts verifies sha256 digests for vendored toy-taxonomy files, but source.schema-org remote release provenance is not cryptographically authenticated against a local mirror or signed attestation, and canonical company-commerce-v0/pack.json remains an unreviewed proposal."
     },
     {
       "obligationId": "ontology.mapping-provenance",
       "claim": "Every external mapping records bounded integer confidence and reviewer identity/time, and any supersession points directly to an active mapping for the same Norn term and pinned source.",
-      "status": "implemented_executable",
+      "status": "partial_executable",
+      "evidenceClasses": [
+        "checked_mapping_arithmetic",
+        "runtime_enforcement",
+        "open_gap"
+      ],
       "implementedBy": [
-        "norn_checker::validate_ontology_pack",
-        "crates/norn-skeleton-guard/src/json_kinds/ontology/obligations.rs"
+        "crates/norn-checker/src/ontology/mapping_core.rs",
+        "crates/norn-checker/src/ontology/mapping.rs",
+        "norn_checker::validate_ontology_pack"
       ],
       "evidence": [
-        "verification/ontology/packs/company-commerce-v0/pack.json",
-        "crates/norn-checker/tests/ontology_pack.rs",
-        "crates/norn-checker/tests/ontology_refusals.rs",
-        "crates/norn-skeleton-guard/src/json_kinds/ontology/obligations.rs"
-      ]
+        "crates/norn-checker/src/ontology/mapping_core.rs",
+        "crates/norn-checker/src/ontology/mapping.rs",
+        "crates/norn-checker/src/ontology/tests.rs",
+        "verification/ontology/packs/company-commerce-v0/pack.json"
+      ],
+      "residual": "Verus proves the MappingFacts confidence-bound and direct-replacement predicates in mapping_core.rs and validate_ontology_pack enforces named reviewer principals in mapping.rs, but canonical company-commerce-v0/pack.json remains a proposed pack with 11 unreviewed mappings (reviewedBy=unreviewed); positive unit tests substitute principal.synthetic-reviewer in memory only."
     },
     {
       "obligationId": "ontology.projection-static-reproducibility",
-      "claim": "Pinned OWL and SHACL files have complete identity mappings and contain the declared class, parent, shape, and term-reference range statements checked by the bounded static profile.",
-      "status": "implemented_bounded_static_checker",
-      "implementedBy": ["crates/norn-skeleton-guard/src/json_kinds/ontology/projection.rs", "projection-contract.json"],
+      "claim": "Pinned OWL and SHACL files have complete identity mappings and faithfully project canonical classes, parents, closed shapes, and mapping relations.",
+      "status": "open_gap",
+      "evidenceClasses": [
+        "open_gap"
+      ],
+      "implementedBy": [
+        "verification/ontology/scripts/semantic-check.ts",
+        "verification/ontology/packs/company-commerce-v0/projection-contract.json"
+      ],
       "evidence": [
+        "verification/ontology/scripts/semantic-check.ts",
         "verification/ontology/packs/company-commerce-v0/projection-contract.json",
-        "crates/norn-skeleton-guard/src/json_kinds/ontology/projection.rs"
-      ]
+        "verification/ontology/packs/company-commerce-v0/ontology.owl.ttl",
+        "verification/ontology/packs/company-commerce-v0/shapes.shacl.ttl"
+      ],
+      "residual": "No automated projector or static OWL/SHACL equivalence checker exists; semantic-check.ts verifies pinned sha256 digests and JSON identity-mapping keys only, while the manually authored TTL files remain unverified offline projections with known divergences (close_match/related_match encoded as owl:equivalentClass and widened PartyShape/ProductShape)."
     },
     {
       "obligationId": "ontology.owl-semantic-equivalence",
-      "claim": "OWL 2 RL closure over the company-commerce witness corpus produces no disjointness inconsistency or owl:Nothing instance.",
-      "status": "implemented_bounded_external_reasoner",
-      "implementedBy": ["owlrl 7.6.2", "verification/ontology/scripts/semantic-check.ts"],
+      "claim": "OWL 2 RL projection semantics agree with canonical company-commerce-v0 hierarchy and mapping relations without strengthening close_match or related_match into owl:equivalentClass.",
+      "status": "open_gap",
+      "evidenceClasses": [
+        "sampled_semantics",
+        "open_gap"
+      ],
+      "implementedBy": [
+        "verification/ontology/scripts/validate-semantics.ts"
+      ],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/ontology.owl.ttl",
-        "verification/ontology/packs/company-commerce-v0/semantic-check-report.json",
-        "verification/ontology/scripts/semantic-check.ts"
-      ]
+        "verification/ontology/fixtures/registry-conformance-v0.json",
+        "verification/ontology/scripts/validate-semantics.ts",
+        "verification/ontology/tools/requirements.lock"
+      ],
+      "residual": "Known gap: ontology.owl.ttl encodes 7 close_match and 1 related_match mappings as owl:equivalentClass (and maps both lineItems and orderedProduct via owl:equivalentProperty schema:orderedItem). The stale semantic-check-report.json was retired after json-kinds deletion. validate-semantics.ts only samples 2 company-commerce membership cases and requires optional Python packages (owlrl 7.6.2, rdflib 7.6.0) not installed by default."
     },
     {
       "obligationId": "ontology.shacl-differential-equivalence",
-      "claim": "A pinned SHACL engine accepts the generated positive witness corpus and rejects an Order witness with no lineItems.",
-      "status": "implemented_bounded_shacl_differential",
-      "implementedBy": ["pyshacl 0.40.1", "verification/ontology/scripts/semantic-check.ts"],
+      "claim": "SHACL closed shapes agree with norn_checker::validate_ontology_instance_in_registry across company-commerce-v0 terms without widening parent shapes.",
+      "status": "open_gap",
+      "evidenceClasses": [
+        "sampled_semantics",
+        "open_gap"
+      ],
+      "implementedBy": [
+        "verification/ontology/scripts/validate-semantics.ts"
+      ],
       "evidence": [
         "verification/ontology/packs/company-commerce-v0/shapes.shacl.ttl",
-        "verification/ontology/packs/company-commerce-v0/semantic-check-report.json",
-        "verification/ontology/scripts/semantic-check.ts"
-      ]
+        "verification/ontology/fixtures/registry-conformance-v0.json",
+        "verification/ontology/scripts/validate-semantics.ts",
+        "verification/ontology/tools/requirements.lock"
+      ],
+      "residual": "Known gap: shapes.shacl.ttl widens PartyShape (+7 subclass fields) and ProductShape (+parentProduct) beyond canonical closed shapes in pack.json, so SHACL accepts instances that norn_checker::validate_ontology_instance rejects. The stale semantic-check-report.json was retired. validate-semantics.ts only samples 2 company-commerce instance cases and requires optional Python packages (pyshacl 0.40.1, rdflib 7.6.0) not installed by default."
     },
     {
       "obligationId": "ontology.registry-checker-proof",
       "claim": "The executable registry and membership checker has a pending foundational soundness and completeness argument for its declared closed-world hierarchy semantics.",
       "status": "open_foundational_proof",
+      "evidenceClasses": [
+        "open_gap"
+      ],
       "implementedBy": [],
-      "evidence": []
+      "evidence": [],
+      "residual": "Verus verification currently covers only MappingFacts predicates in crates/norn-checker/src/ontology/mapping_core.rs; Registry::build and Registry::member in crates/norn-checker/src/ontology.rs have no foundational soundness or completeness proof."
     }
   ]
 }

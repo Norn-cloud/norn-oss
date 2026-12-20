@@ -278,7 +278,7 @@ pub fn compile_program_graph(
         for file in files {
             exports.insert(
                 crate::vfs::normalize_virtual_path(file)?,
-                graph::top_consts(program.source_file(file)?),
+                graph::module_exports(program.source_file(file)?),
             );
         }
         let diagnostics = graph::duplicates(&exports);
@@ -329,7 +329,7 @@ fn compile_groups(
         };
         let exports: Exports = sources
             .iter()
-            .map(|(path, source)| (path.clone(), graph::top_consts(*source)))
+            .map(|(path, source)| (path.clone(), graph::module_exports(*source)))
             .collect();
         diagnostics.extend(graph::duplicates(&exports));
         components.push(Component {

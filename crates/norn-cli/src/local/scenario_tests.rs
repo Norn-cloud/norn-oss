@@ -44,6 +44,34 @@ fn installed_time_laws_check_wall_clock_and_elapsed_seconds() {
 }
 
 #[test]
+fn literal_intervals_normalize_offsets_and_keep_half_open_endpoints() -> Result<(), Box<dyn Error>>
+{
+    let ws = TempWorkspace::new("interval-literals")?;
+    let template = include_str!("../../../../tools/norn-ts/examples/materialized-window.ts");
+    let checks = r#"Norn.refuseIf(starts >= ends, improper),
+        Norn.refuseIf(!E.intervalsOverlap("2026-03-08T01:30:00-05:00", "2026-03-08T09:30:00+02:00", "2026-03-08T07:29:59.999999999Z", "2026-03-08T07:35:00Z"), improper),
+        Norn.refuseIf(E.intervalsOverlap("2026-03-08T01:30:00-05:00", "2026-03-08T09:30:00+02:00", "2026-03-08T07:30:00Z", "2026-03-08T07:35:00Z"), improper),"#;
+    let tested = template.replace("Norn.refuseIf(starts >= ends, improper),", checks);
+    assert_ne!(tested, template);
+    let source = ws.write("check.ts", &tested)?;
+    let cases = ws.write(
+        "check.scenario.json",
+        include_str!("../../../../tools/norn-ts/examples/materialized-window.scenario.json"),
+    )?;
+    let mut args = args_for(vec![cases]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    let invalid = tested.replace("09:30:00+02:00", "09:30:00+24:00");
+    args.pack.source = Some(ws.write("invalid.ts", &invalid)?);
+    let run = execute_test(&args);
+    assert_ne!(run.exit_code, 0);
+    assert!(format!("{run:?}").contains("NORN-V2-LITERAL"), "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
     crate::test_support::assert_hegel(1, |_| {
         let ws = TempWorkspace::new("unique-write")?;

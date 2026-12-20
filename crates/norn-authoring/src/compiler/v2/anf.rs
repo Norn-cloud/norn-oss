@@ -22,6 +22,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 mod ext;
 #[path = "anf_lit.rs"]
 mod lit;
+#[path = "anf_time.rs"]
+mod time;
 
 const MAX_DEPTH: usize = 64;
 
@@ -508,8 +510,8 @@ impl<'a> Core<'a> {
                 self.bind(core_ty::WIDE_INT, Op::DaysBetween { from, to }, call)
             }
             ("secondsBetween", [from, to]) => {
-                let (from, _) = self.lower(*from, depth)?;
-                let (to, _) = self.lower(*to, depth)?;
+                let from = self.instant_operand(*from, depth)?;
+                let to = self.instant_operand(*to, depth)?;
                 let ty = norn_ir::v2::ty::widest_decimal(norn_ir::v2::core::SECONDS_BETWEEN_SCALE);
                 self.bind(
                     CoreType::Decimal(Box::new(ty)),
@@ -518,10 +520,10 @@ impl<'a> Core<'a> {
                 )
             }
             ("intervalsOverlap", [a_start, a_end, b_start, b_end]) => {
-                let (a_start, _) = self.lower(*a_start, depth)?;
-                let (a_end, _) = self.lower(*a_end, depth)?;
-                let (b_start, _) = self.lower(*b_start, depth)?;
-                let (b_end, _) = self.lower(*b_end, depth)?;
+                let a_start = self.instant_operand(*a_start, depth)?;
+                let a_end = self.instant_operand(*a_end, depth)?;
+                let b_start = self.instant_operand(*b_start, depth)?;
+                let b_end = self.instant_operand(*b_end, depth)?;
                 self.bind(
                     CoreType::Bool,
                     Op::IntervalsOverlap {
@@ -543,7 +545,7 @@ impl<'a> Core<'a> {
                 self.bind(CoreType::Date, Op::AddDays { date, days }, call)
             }
             ("addSeconds", [instant, seconds]) => {
-                let (instant, _) = self.lower(*instant, depth)?;
+                let instant = self.instant_operand(*instant, depth)?;
                 let (seconds, _) = self.lower(*seconds, depth)?;
                 self.bind(CoreType::Instant, Op::AddSeconds { instant, seconds }, call)
             }

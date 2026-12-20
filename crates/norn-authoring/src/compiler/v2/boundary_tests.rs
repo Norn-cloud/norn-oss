@@ -1,4 +1,5 @@
 use norn_ir::v2::core::Op;
+use norn_ir::v2::intent::Intent;
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
@@ -826,5 +827,149 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [useA, useB] }
     assert!(
         diagnostics.iter().all(|diag| diag.code != "NORN-V2-ACCESS"),
         "unexpected secondary NORN-V2-ACCESS cascade: {diagnostics:#?}"
+    );
+}
+
+fn goal_parent<'a>(output: &'a super::Output, id: &str) -> Option<&'a str> {
+    output
+        .definitions
+        .iter()
+        .find_map(|def| {
+            if let Payload::Intent(intent) = &def.payload
+                && let Intent::Goal {
+                    id: goal_id,
+                    parent,
+                    ..
+                } = intent.as_ref()
+                && goal_id == id
+            {
+                Some(parent.as_deref())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("missing goal {id}"))
+}
+
+const INTENT_ORIGIN: &str = r#"import { Norn } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "ops", version: "1.0.0", scope: ["org", "environment"], access: "ops.desk" })
+export const desk = Norn.access(app, { id: "desk", roles: ["lead"] })
+export const OriginGoal = Norn.goal(app, { id: "origin", name: "Origin", priorityTier: "strategic_mission", scopeOwner: "ops" })
+const Step = OriginGoal
+export const Alias = (Step)"#;
+
+const GOAL_CHILD: &str = r#"export const Child = Norn.goal(app, { id: "child", name: "Child", priorityTier: "operational_target", scopeOwner: "ops", parent: Local })"#;
+
+#[test]
+fn goal_references_follow_imports_within_the_defining_scope() {
+    let middle = r#"import { Norn } from "@norn/authoring/v2"
+import { Alias as Target } from "./origin"
+export const MidAlias = Target"#;
+    let imports = r#"import { Norn } from "@norn/authoring/v2"
+import { app, OriginGoal, Alias, Alias as Renamed } from "./origin.ts"
+import { MidAlias as Final } from "./mid.ts"
+export const Target = Norn.goal(app, { id: "other", name: "Other", priorityTier: "operational_target", scopeOwner: "ops" })"#;
+    for parent in ["OriginGoal", "Alias", "Renamed", "Final"] {
+        let child = format!("{imports}\nconst Local = {parent}\n{GOAL_CHILD}");
+        let mut files = [
+            ("/model/origin.ts", INTENT_ORIGIN),
+            ("/model/mid.ts", middle),
+            ("/model/child.ts", child.as_str()),
+        ];
+        for _ in 0..2 {
+            let options = Options::default();
+            let output = expect_ok(&files, &options);
+            assert_eq!(goal_parent(&output, "ops.child"), Some("ops.origin"));
+            let Outcome::Ok(graph) = super::compile_module_graph(&files, &options).unwrap() else {
+                panic!("could not resolve {parent} in a connected graph");
+            };
+            assert_eq!(goal_parent(&graph, "ops.child"), Some("ops.origin"));
+            files.reverse();
+        }
+    }
+}
+
+#[test]
+fn missing_and_cyclic_aliases_cannot_capture_names_from_another_file() {
+    for (middle, local, diagnostic) in [
+        (
+            "export const Value = Unknown",
+            "import { Value as Local } from \"./mid.ts\"\nconst Unknown = OriginGoal",
+            "NORN-V2-INTENT",
+        ),
+        (
+            "export const Value = OriginGoal",
+            "import { Value as Local } from \"./mid.ts\"",
+            "NORN-V2-INTENT",
+        ),
+        (
+            "export const Value = B\nconst B = Value",
+            "import { Value as Local } from \"./mid.ts\"",
+            "NORN-V2-INTENT",
+        ),
+        (
+            "export const Value = Value",
+            "import { Value as Local } from \"./mid.ts\"",
+            "NORN-V2-INTENT",
+        ),
+        (
+            "import { OriginGoal as Value } from \"./origin.ts\"",
+            "import { Value as Local } from \"./mid.ts\"",
+            "NORN-V2-IMPORT",
+        ),
+        ("", "const Local = \"ops.origin\"", "NORN-V2-INTENT"),
+        ("", "const Local = B\nconst B = Local", "NORN-V2-INTENT"),
+        ("", "const Local = Alias", "NORN-V2-INTENT"),
+    ] {
+        let mid = format!(
+            "import {{ Norn }} from \"@norn/authoring/v2\"\nimport {{ app }} from \"./origin.ts\"\n{middle}"
+        );
+        let child = format!(
+            "import {{ Norn }} from \"@norn/authoring/v2\"\nimport {{ app, OriginGoal }} from \"./origin.ts\"\n{local}\n{GOAL_CHILD}"
+        );
+        assert_err_at(
+            &[
+                ("/model/origin.ts", INTENT_ORIGIN),
+                ("/model/mid.ts", &mid),
+                ("/model/child.ts", &child),
+            ],
+            diagnostic,
+            "/model/child.ts",
+            local,
+        );
+    }
+}
+
+#[test]
+fn imported_goal_aliases_preserve_component_isolation() {
+    let beta = INTENT_ORIGIN.replace("ops", "beta");
+    let child = format!(
+        "import {{ Norn }} from \"@norn/authoring/v2\"\nimport {{ app, Alias as Local }} from \"./origin.ts\"\n{GOAL_CHILD}"
+    );
+    let mut files = [
+        ("/alpha/origin.ts", INTENT_ORIGIN),
+        ("/alpha/child.ts", child.as_str()),
+        ("/beta/origin.ts", beta.as_str()),
+        ("/beta/child.ts", child.as_str()),
+    ];
+    for _ in 0..2 {
+        let output = expect_ok(&files, &Options::default());
+        assert_eq!(goal_parent(&output, "ops.child"), Some("ops.origin"));
+        assert_eq!(goal_parent(&output, "beta.child"), Some("beta.origin"));
+        files.reverse();
+    }
+    let missing = beta.replace(
+        "const Step = OriginGoal\nexport const Alias = (Step)",
+        "const Local = Alias",
+    );
+    let isolated = format!("{missing}\n{GOAL_CHILD}");
+    assert_err_at(
+        &[
+            ("/alpha/origin.ts", INTENT_ORIGIN),
+            ("/beta/isolated.ts", &isolated),
+        ],
+        "NORN-V2-INTENT",
+        "/beta/isolated.ts",
+        "unimported alias",
     );
 }

@@ -1,6 +1,6 @@
 {
   "registryVersion": "0.1",
-  "checkerProfile": "bounded_static_plus_semantic_differential_v0",
+  "checkerProfile": "evidence_digest_plus_sampled_differential_v0",
   "authority": "semantic_validation_only",
   "bundles": [
     {
@@ -8,7 +8,7 @@
       "packVersion": "0.1",
       "directory": "verification/ontology/packs/company-commerce-v0",
       "lifecycle": "proposed",
-      "admission": "admitted_for_semantic_validation",
+      "admission": "proposed_unreviewed_not_admitted",
       "artifacts": {
         "canonical": {
           "path": "pack.json",
@@ -24,15 +24,11 @@
         },
         "projectionContract": {
           "path": "projection-contract.json",
-          "sha256": "a931096ee89f3bcacb9e2782a65ba2987847a513864d14bc5db79a9e60aa2f68"
+          "sha256": "76fd172bcab1bcdd947616edd1409def749776f3e55c147bc4d1c291e545806a"
         },
         "proofObligations": {
           "path": "proof-obligations.json",
-          "sha256": "63bbc482e80a4b20fa9ef0d99533a873f77ba2902d4c4e6e34c41d410e8b9b5b"
-        },
-        "semanticReport": {
-          "path": "semantic-check-report.json",
-          "sha256": "94299c5f5b72f15dcb3093a57f92b643f5bab8ace37388c9df0a36c32d569843"
+          "sha256": "65df2fab1db3da33e0c6b46a90982b68b2cdf5526dcbccaa44602060c48e643c"
         }
       }
     },
@@ -40,6 +36,7 @@
       "packId": "norn.ontology-pack.quantity-units",
       "packVersion": "0.1",
       "directory": "verification/ontology/packs/quantity-units-v0",
+      "lifecycle": "proposed",
       "artifacts": {
         "canonical": {
           "path": "pack.json",
@@ -55,11 +52,15 @@
         },
         "projectionContract": {
           "path": "projection-contract.json",
-          "sha256": "63e25969f145463ed4c191da454fb1e75506e4336ac417a0b53eafc6c1773536"
+          "sha256": "8710d51a408d5081734efae90bae83478f29c10f589c787c7508178cfa683c5f"
         },
         "proofObligations": {
           "path": "proof-obligations.json",
-          "sha256": "8384f91edb39e45579e0c7da52cb97b30cd11ad8cf0be3c6c5e9102b0617d9cb"
+          "sha256": "c7e52552cfb40e07682015ac64201ccc2a2eae9ef775786d56eeb7e806537ab3"
+        },
+        "qudtProvenance": {
+          "path": "qudt-provenance.json",
+          "sha256": "a3b75105a28ece2e1d53610883a6b1d6aed5e8bb40fd711bece324182571deeb"
         }
       }
     }
@@ -69,5 +70,9 @@
       "path": "verification/ontology/fixtures/registry-conformance-v0.json",
       "sha256": "bd4a1bddeb62478f628fe36f1a4a38f26a28713a6804efb53bd4146038260bf4"
     }
-  ]
+  ],
+  "toolLock": {
+    "path": "verification/ontology/tools/requirements.lock",
+    "sha256": "c96a981413d524e7798a768024fe5794db7161556ae3c02e8edd6f92dc62f744"
+  }
 }

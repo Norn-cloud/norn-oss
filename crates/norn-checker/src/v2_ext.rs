@@ -563,7 +563,7 @@ impl World {
                 &mut state,
             );
         }
-        if writes.is_empty() && !array(at(action, "/linkWrites")).is_empty() {
+        if state.deciders.is_empty() && !laws.is_empty() {
             confidential_outcome::add_link_deciders(self, &laws, &mut state);
         }
         if let Some(l_out) = &outcome {

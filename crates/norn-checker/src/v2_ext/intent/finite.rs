@@ -73,6 +73,7 @@ fn matches_stored(field: &Value, ty: &CoreType) -> bool {
 
 fn properties(subject: &Subject<'_>) -> Result<Shape> {
     let ext = at(subject.payload, EXT);
+    limited(ext, &["object", "views", "laws", "intents"])?;
     let object = at(ext, "/object");
     limited(
         object,

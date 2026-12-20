@@ -6,9 +6,9 @@
   "canonicalArtifactSha256": "b399ccc8899c99bd196f7a5da2d04c8d05dcdbf7d5660bc5bc988381fa8cee34",
   "canonicalAuthority": "norn_ir_closed_world_checker",
   "projectionMethod": "reviewed_static_v0",
-  "reproductionChecker": "crates/norn-skeleton-guard/src/json_kinds/ontology.rs",
+  "reproductionChecker": "verification/ontology/scripts/semantic-check.ts",
   "semanticDifferential": {
-    "checker": "verification/ontology/scripts/semantic-check.ts",
+    "checker": "verification/ontology/scripts/validate-semantics.ts",
     "fixture": "verification/ontology/fixtures/registry-conformance-v0.json",
     "toolLock": "verification/ontology/tools/requirements.lock",
     "owlProfile": "OWL 2 RL via owlrl 7.6.2",

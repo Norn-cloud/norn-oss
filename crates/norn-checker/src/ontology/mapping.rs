@@ -51,7 +51,15 @@ fn pinned(source: &Source) -> bool {
         || source.license.trim().is_empty()
         || !fixed_release(&source.release_id)
         || !source.files.iter().all(|file| {
-            !file.path.trim().is_empty()
+            let valid_path = if source.redistribution == "vendored" {
+                !file.path.contains([':', '\\'])
+                    && file.path.split('/').all(|segment| {
+                        !segment.trim().is_empty() && segment != "." && segment != ".."
+                    })
+            } else {
+                secure_iri(&file.path)
+            };
+            valid_path
                 && paths.insert(&file.path)
                 && file.sha256.len() == 64
                 && digest(&file.sha256)

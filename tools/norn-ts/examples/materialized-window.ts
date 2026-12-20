@@ -154,10 +154,10 @@ export const materialize = Norn.action(scheduling, {
   decide: ctx => {
     const days = E.daysBetween(E.date("2024-01-01"), ctx.input.calendar_date)
     const weeks = E.div(days, 7, { scale: 0, rounding: "floor" })
-    const startWall = E.len(ctx.schedule.start_local) === 5 ? ctx.schedule.start_local + E.text(":00") : ctx.schedule.start_local
-    const endWall = E.len(ctx.schedule.end_local) === 5 ? ctx.schedule.end_local + E.text(":00") : ctx.schedule.end_local
-    const referenceStart = E.resolveLocalTimestamp(E.text("2024-01-01T") + startWall, "UTC", "reject")
-    const referenceEnd = E.resolveLocalTimestamp(E.text("2024-01-01T") + endWall, "UTC", "reject")
+    const startWall = E.len(ctx.schedule.start_local) === 5 ? ctx.schedule.start_local + ":00" : ctx.schedule.start_local
+    const endWall = E.len(ctx.schedule.end_local) === 5 ? ctx.schedule.end_local + ":00" : ctx.schedule.end_local
+    const referenceStart = E.resolveLocalTimestamp("2024-01-01T" + startWall, "UTC", "reject")
+    const referenceEnd = E.resolveLocalTimestamp("2024-01-01T" + endWall, "UTC", "reject")
     const localStart = E.resolveLocalTimestamp(ctx.input.start_local_at, "UTC", "reject")
     const localEnd = E.resolveLocalTimestamp(ctx.input.end_local_at, "UTC", "reject")
     const starts = E.resolveLocalTimestamp(ctx.input.start_local_at, ctx.calendar.iana_timezone, ctx.calendar.dst_policy)
@@ -166,10 +166,9 @@ export const materialize = Norn.action(scheduling, {
       refuse: [
         Norn.refuseIf(ctx.schedule.calendar.id !== ctx.calendar.id, mismatch),
         Norn.refuseIf(days - weeks * 7 !== ctx.schedule.iso_weekday - 1, wrongDate),
+        Norn.refuseIf(E.len(ctx.input.start_local_at) !== 19 || E.len(ctx.input.end_local_at) !== 19, mismatch),
         Norn.refuseIf(
-          E.len(ctx.input.start_local_at) !== 19 ||
-            E.len(ctx.input.end_local_at) !== 19 ||
-            E.secondsBetween(referenceStart, localStart) !== days * 86400 ||
+          E.secondsBetween(referenceStart, localStart) !== days * 86400 ||
             E.secondsBetween(referenceEnd, localEnd) !== (days + ctx.schedule.end_day_offset) * 86400,
           mismatch,
         ),

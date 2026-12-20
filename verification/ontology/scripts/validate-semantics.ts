@@ -186,7 +186,7 @@ const main: Effect.Effect<void, AppError> = Effect.gen(function* () {
   yield* writeLine(
     `ontology semantic differential passed: ${summary.membershipCases} OWL-RL entailments, ${summary.instanceCases} SHACL decisions`,
   )
-  yield* writeLine("scope: finite reviewed v0 registry fixtures; semantic oracle only, never transition authority")
+  yield* writeLine("scope: finite sampled v0 registry fixtures; semantic oracle only, never transition authority")
 })
 
 if (import.meta.main) {

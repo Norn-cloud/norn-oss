@@ -83,17 +83,13 @@ impl Graph<'_> {
                 priority_tier,
                 parent,
             } => {
-                let bound = self.declarations.values().any(|entry| {
-                    !matches!(&entry.intent, Intent::Goal { .. })
-                        && entry.intent.goal() == Some(id.as_str())
-                });
                 json!({
                     "objectType":item.object_type(), "values":{
                         "id":id, "name":name, "priority_tier":priority_tier,
                         "scope_owner":scope_owner, "status":"proposed"
                     },
                     "links":{"parent":parent},
-                    "status": if bound { "linked" } else { "missing_constraint_or_objective" }
+                    "status":"missing_constraint_or_objective"
                 })
             }
             Intent::Constraint {
@@ -194,18 +190,20 @@ impl Statements {
         for (action, writer) in &subject.writers {
             self.writers.push(json!({
                 "identity":{"kind":"artifact","artifactId":writer.artifact}, "action":action,
-                "objectType":subject.name, "creates":writer.creates
+                "objectType":subject.name, "creates":writer.creates, "updates":writer.updates
             }));
         }
         let first = self.boundaries.len();
         self.boundaries.extend(subject.boundaries.iter().cloned());
         let status = assessment.map_or("no_row_law", |a| a.status);
         for law in subject.laws.keys() {
-            let count = subject
-                .writers
-                .len()
-                .saturating_add(subject.boundaries.len())
-                .saturating_add(1);
+            let count = subject.writers.values().fold(
+                subject.boundaries.len().saturating_add(1),
+                |n, writer| {
+                    n.saturating_add(usize::from(writer.creates))
+                        .saturating_add(usize::from(writer.updates))
+                },
+            );
             if self.goals.len().saturating_add(count) > LIMIT {
                 return Err(ChallengeError::Limit);
             }
@@ -233,12 +231,14 @@ impl Statements {
                         "unknown"
                     }
                 });
-                let kind = if decl.creates {
-                    "initialization"
-                } else {
-                    "preservation"
-                };
-                self.goals.push(json!({"law":index,"goal":{"kind":kind,"writer":start.saturating_add(writer)},"assessment":outcome}));
+                for (applies, kind) in [
+                    (decl.creates, "initialization"),
+                    (decl.updates, "preservation"),
+                ] {
+                    if applies {
+                        self.goals.push(json!({"law":index,"goal":{"kind":kind,"writer":start.saturating_add(writer)},"assessment":outcome}));
+                    }
+                }
             }
             for boundary in first..self.boundaries.len() {
                 self.goals.push(json!({"law":index,"goal":{"kind":"open_boundary","boundary":boundary},"assessment":"unknown"}));
@@ -271,32 +271,46 @@ pub(crate) fn challenge(
     let graph = Graph::build(&pool, base.len());
     let required = graph.required();
     let assessments = graph.assess(&required, true);
-    let linked: BTreeSet<_> = graph
+    let mut linked = BTreeSet::new();
+    let mut goals = BTreeSet::new();
+    let mut records: Vec<_> = graph
         .declarations
         .values()
-        .filter_map(|decl| {
-            if let Intent::Constraint { law, .. } = &decl.intent {
-                Some(law.as_str())
-            } else {
-                None
+        .map(|decl| {
+            let item = &decl.intent;
+            match graph.record(item, &assessments) {
+                Ok(record) => {
+                    match item {
+                        Intent::Constraint { law, goal, .. } => {
+                            linked.insert(law.as_str());
+                            goals.insert(goal.as_str());
+                        }
+                        Intent::Objective { goal, .. } => {
+                            goals.insert(goal.as_str());
+                        }
+                        Intent::Goal { .. } => {}
+                    }
+                    record
+                }
+                Err(reason) => json!({"declaration":item,"status":"unresolved","reason":reason}),
             }
         })
         .collect();
+    for (record, decl) in records.iter_mut().zip(graph.declarations.values()) {
+        if let Intent::Goal { id, .. } = &decl.intent
+            && goals.contains(id.as_str())
+            && let Some(status) = record.get_mut("status")
+            && status == "missing_constraint_or_objective"
+        {
+            *status = json!("linked");
+        }
+    }
     let mut statements = Statements::default();
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {
             statements.add(subject, assessments.get(subject.name), &linked)?;
         }
     }
-    let records = graph
-        .declarations
-        .values()
-        .map(|decl| {
-            graph.record(&decl.intent, &assessments).unwrap_or_else(
-                |reason| json!({"declaration":decl.intent,"status":"unresolved","reason":reason}),
-            )
-        })
-        .collect::<Vec<_>>();
     let issues: Vec<_> = graph
         .invalid
         .iter()

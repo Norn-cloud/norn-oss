@@ -191,6 +191,14 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
         r#"T.decimal({scale:2,lo:"0.00",hi:"0.03"})"#,
     );
     let initial = check(&source, true)?;
+    for lo in ["0", "0.0"] {
+        let unpadded = source.replace("0.00\"", &format!("{lo}\""));
+        let normalized = check(&unpadded, true)?;
+        assert_eq!(
+            normalized["obligations"]["intent"]["objects"][0]["analysis"]["states"],
+            32
+        );
+    }
     let first = &initial["obligations"];
     assert_eq!(first["intent"]["objects"][0]["analysis"]["states"], 32);
     let next = check(&source.replace("id: \"post\"", "id: \"publish\""), true)?;
@@ -208,11 +216,76 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
 }
 
 #[test]
+fn goal_links_require_a_resolved_direct_metric_or_constraint() -> Result<()> {
+    for keep_constraint in [true, false] {
+        let mut definitions: Vec<Value> =
+            serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+        let declarations = definitions
+            .iter_mut()
+            .find_map(|artifact| artifact.pointer_mut("/payload/extensions/norn.v2~11.0.0/intents"))
+            .and_then(Value::as_array_mut)
+            .ok_or("intent declarations")?;
+        if !keep_constraint {
+            declarations.retain(|d| d["kind"] != "goals.Constraint");
+        }
+        let metric = declarations
+            .iter_mut()
+            .find(|d| d["kind"] == "goals.Objective")
+            .ok_or("objective")?;
+        metric["column"] = json!("posted");
+        let raw = serde_json::to_string(&definitions)?;
+        let summary: Value = serde_json::from_str(&norn_checker_wasm::analyze_obligations_json(
+            &raw,
+            &context(),
+        )?)?;
+        let records = summary["intent"]["records"]
+            .as_array()
+            .ok_or("missing records")?;
+        let goal = records
+            .iter()
+            .find(|r| r["objectType"] == "goals.Goal")
+            .ok_or("missing goal")?;
+        assert_eq!(
+            goal["status"],
+            if keep_constraint {
+                "linked"
+            } else {
+                "missing_constraint_or_objective"
+            }
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| r["status"] == "unresolved"
+                    && r["declaration"]["kind"] == "goals.Objective")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_action_can_both_initialize_and_preserve_the_same_row_type() -> Result<()> {
+    let source = SOURCE
+        .replace("  pins: { voucher: Voucher },", "  pins: { voucher: Voucher }, produces: { next: Voucher },")
+        .replace("write: { voucher: { posted: true } }", "write: { voucher: { posted: true }, next: { debit: ctx.voucher.debit, credit: ctx.voucher.credit, posted: false } }");
+    let value = check(&source, false)?;
+    let summary = &value["obligations"];
+    assert_eq!(summary["totalGoals"], 8);
+    assert_eq!(summary["byKind"]["initialization"], 4);
+    assert_eq!(summary["byKind"]["preservation"], 2);
+    assert_eq!(summary["intent"]["objects"][0]["status"], "unknown");
+    Ok(())
+}
+
+#[test]
 fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
     for case in [
         "receipt",
         "other_target",
         "missing_target",
+        "alternate_effect",
+        "synchronous_rule",
+        "overlap",
         "duplicate_law",
         "derived",
     ] {
@@ -222,7 +295,10 @@ fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
             .iter_mut()
             .find(|a| a["payload"]["objectType"]["name"] == "book.Voucher")
             .ok_or("missing voucher")?;
-        if case == "duplicate_law" {
+        if case == "overlap" {
+            entity["payload"]["extensions"]["norn.v2/1.0.0"]["noOverlap"] =
+                json!([{"id":"window","start":"debit","end":"credit"}]);
+        } else if case == "duplicate_law" {
             let laws = entity["payload"]["extensions"]["norn.v2/1.0.0"]["laws"]
                 .as_array_mut()
                 .ok_or("missing laws")?;
@@ -244,7 +320,15 @@ fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
                 .find(|a| a["payload"]["actionId"] == "book.post")
                 .ok_or("missing update")?;
             let action = &mut post["payload"]["extensions"]["norn.v2/1.0.0"]["action"];
-            if case == "receipt" {
+            if case == "alternate_effect" {
+                post["payload"]["effectProgram"] = json!({
+                    "kind":"upsert_input_object", "objectIdField":"id", "objectKind":"book.Voucher",
+                    "entityArtifactId":"book.Voucher.entity","entityArtifactVersion":"1.0.0"
+                });
+            } else if case == "synchronous_rule" {
+                post["payload"]["synchronousRule"] =
+                    json!({"artifactId":"book.other.rule","version":"1.0.0"});
+            } else if case == "receipt" {
                 action["writes"] = json!([]);
                 action["acceptReceipt"] = json!({
                     "binding":"voucher","manifestDigest":"0".repeat(64),"referenceField":"request",
@@ -411,7 +495,21 @@ export const postingBalance =")
 
 #[test]
 fn intent_references_stay_local_across_independent_components() -> Result<()> {
-    use norn_authoring::{EnvelopeOptions, v2};
+    use norn_authoring::{AuthoringProgram, BoundedVfs, EnvelopeOptions, Profile, v2};
+    let project = |files: &[(&str, &str)]| -> Result<v2::Outcome> {
+        let mut vfs = BoundedVfs::default();
+        let mut paths = Vec::new();
+        for (file, source) in files {
+            paths.push(vfs.add_file(file, *source)?);
+        }
+        let roots: Vec<_> = paths.iter().map(String::as_str).collect();
+        let program = AuthoringProgram::new(vfs, &roots, Profile::load()?)?;
+        Ok(v2::compile_project(
+            &program,
+            &roots,
+            &v2::Options::default(),
+        )?)
+    };
     let local = format!(
         "{SOURCE}\nconst parent = reliableBooks\nconst hard = postingBalance\nconst target = backlog\n"
     );
@@ -432,8 +530,15 @@ fn intent_references_stay_local_across_independent_components() -> Result<()> {
     let left = ("journal.ts", local.as_str());
     let right = ("inventory.ts", other.as_str());
     for roots in [[left, right], [right, left]] {
-        let v2::Outcome::Ok(output) = v2::compile_module_graph(&roots, &options)? else {
-            return Err("unrelated declarations must not capture local references".into());
+        let v2::Outcome::Err { diagnostics } = v2::compile_module_graph(&roots, &options)? else {
+            return Err("flat graphs must reject duplicate binding names".into());
+        };
+        assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-NAME"));
+        let output = match project(&roots)? {
+            v2::Outcome::Ok(output) => output,
+            v2::Outcome::Err { diagnostics } => {
+                return Err(format!("project diagnostics: {diagnostics:?}").into());
+            }
         };
         let envelopes = v2::envelopes(
             &output,
@@ -481,9 +586,9 @@ fn intent_references_stay_local_across_independent_components() -> Result<()> {
         .split_once("export const postingBalance")
         .ok_or("missing constraint")?;
     let missing = format!("{begin}export const postingBalance{end}");
-    assert!(matches!(
-        v2::compile_module_graph(&[left, ("inventory.ts", &missing)], &options)?,
-        v2::Outcome::Err { .. }
-    ));
+    let v2::Outcome::Err { diagnostics } = project(&[left, ("inventory.ts", &missing)])? else {
+        return Err("an unrelated component supplied the missing goal".into());
+    };
+    assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-INTENT"));
     Ok(())
 }

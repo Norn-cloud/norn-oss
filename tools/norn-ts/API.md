@@ -356,7 +356,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`SignedCell`](src/testing.ts#L28) | Interface | Required fields: `baseUrl`, `authorization`, `transport`, `restart`. |
 | [`SignedCellOptions`](src/testing.ts#L11) | Interface | Required fields: `project`, `orgId`, `environmentId`. Optional fields: `source`, `executable`, `startupTimeoutMs`. |
 | [`TestPrincipal`](src/testing.ts#L21) | Interface | Required fields: `subject`, `role`. Optional fields: `domainRoles`. |
-| [`withSignedCell`](src/testing.ts#L156) | Function | `` Promise<A> `` |
+| [`withSignedCell`](src/testing.ts#L248) | Function | `` Promise<A> `` |
 
 ## `@norn/authoring/client/effect`
 

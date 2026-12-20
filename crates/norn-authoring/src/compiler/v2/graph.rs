@@ -3,34 +3,61 @@ use std::collections::{BTreeMap, BTreeSet};
 use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_core::P;
 
-use super::syntax::{Exports, is_relative, resolve};
+use super::syntax::{Exports, ModuleExports, is_relative, resolve};
 use crate::ProfileDiagnostic;
 use crate::compiler::types::CompileError;
 
-pub(super) fn top_consts(source: P<SourceFile>) -> BTreeMap<&'static str, P<Node>> {
-    let mut out = BTreeMap::new();
+pub(super) fn module_exports(source: P<SourceFile>) -> ModuleExports {
+    let mut consts = BTreeMap::new();
+    let mut imports = BTreeMap::new();
     for &stmt in source.as_node().statements() {
-        if stmt.kind() != Kind::VariableStatement {
-            continue;
-        }
-        let list = stmt.as_variable_statement().declaration_list;
-        for &decl in list.as_variable_declaration_list().declarations.nodes() {
-            let declaration = decl.as_variable_declaration();
-            if let Some(init) = declaration.initializer()
-                && declaration.name().kind() == Kind::Identifier
+        if stmt.kind() == Kind::ImportDeclaration {
+            let decl = stmt.as_import_declaration();
+            let module_specifier = decl.module_specifier.text();
+            if is_relative(module_specifier)
+                && let Some(target) = resolve(source.file_name(), module_specifier)
+                && let Some(named) = decl
+                    .import_clause
+                    .filter(|clause| {
+                        clause.as_import_clause().name().is_none() && !clause.is_type_only()
+                    })
+                    .and_then(|clause| clause.as_import_clause().named_bindings())
+                    .filter(|bindings| bindings.kind() == Kind::NamedImports)
             {
-                out.entry(declaration.name().text()).or_insert(init);
+                for &spec in named.as_named_imports().elements.nodes() {
+                    let import_spec = spec.as_import_specifier();
+                    if import_spec.is_type_only() {
+                        continue;
+                    }
+                    let local = import_spec.name().text();
+                    let imported = import_spec
+                        .property_name()
+                        .map_or(local, |name| name.text());
+                    imports
+                        .entry(local)
+                        .or_insert_with(|| (target.clone(), imported));
+                }
+            }
+        } else if stmt.kind() == Kind::VariableStatement {
+            let list = stmt.as_variable_statement().declaration_list;
+            for &decl in list.as_variable_declaration_list().declarations.nodes() {
+                let declaration = decl.as_variable_declaration();
+                if let Some(init) = declaration.initializer()
+                    && declaration.name().kind() == Kind::Identifier
+                {
+                    consts.entry(declaration.name().text()).or_insert(init);
+                }
             }
         }
     }
-    out
+    ModuleExports { consts, imports }
 }
 
 pub(super) fn duplicates(exports: &Exports) -> Vec<ProfileDiagnostic> {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut out = Vec::new();
-    for (file, consts) in exports {
-        for (&name, &init) in consts {
+    for (file, module) in exports {
+        for (&name, &init) in &module.consts {
             if let Some(first) = seen.insert(name, file) {
                 out.push(error(
                     "NORN-V2-NAME",

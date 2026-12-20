@@ -73,14 +73,27 @@ impl Record {
 
 pub(super) type Entry = (&'static str, P<Node>, P<Node>);
 
-pub(super) type Exports = BTreeMap<String, BTreeMap<&'static str, P<Node>>>;
+pub(super) struct ModuleExports {
+    pub(super) consts: BTreeMap<&'static str, P<Node>>,
+    pub(super) imports: BTreeMap<&'static str, (String, &'static str)>,
+}
+
+pub(super) type Exports = BTreeMap<String, ModuleExports>;
+
+#[derive(Clone, Copy)]
+enum Binding {
+    Local(P<Node>),
+    Imported {
+        symbol: Option<&'static str>,
+        value: Option<P<Node>>,
+    },
+}
 
 pub(super) struct Scope {
     file: String,
     tool_root: String,
     imports: BTreeMap<&'static str, Import>,
-    consts: BTreeMap<&'static str, P<Node>>,
-    linked: BTreeMap<&'static str, &'static str>,
+    bindings: BTreeMap<&'static str, Binding>,
 }
 
 impl Scope {
@@ -93,8 +106,7 @@ impl Scope {
             file: relative_virtual_path(tool_root, source.file_name()),
             tool_root: tool_root.to_owned(),
             imports: BTreeMap::new(),
-            consts: BTreeMap::new(),
-            linked: BTreeMap::new(),
+            bindings: BTreeMap::new(),
         };
         for &stmt in source.as_node().statements() {
             if stmt.kind() == Kind::ImportDeclaration {
@@ -112,7 +124,7 @@ impl Scope {
                         && declaration.name().kind() == Kind::Identifier
                     {
                         let name = declaration.name().text();
-                        if scope.consts.insert(name, init).is_some() {
+                        if scope.bindings.insert(name, Binding::Local(init)).is_some() {
                             return Err(CompileError::new(
                                 "NORN-V2-NAME",
                                 format!("{name:?} is already imported or declared"),
@@ -155,7 +167,8 @@ impl Scope {
                 ),
             ));
         };
-        let Some(target) = resolve(from, specifier.text()).and_then(|path| exports.get(&path))
+        let Some((target_path, target)) =
+            resolve(from, specifier.text()).and_then(|path| exports.get_key_value(&path))
         else {
             return Err(import_error(
                 specifier,
@@ -178,36 +191,40 @@ impl Scope {
             let specifier = spec.as_import_specifier();
             let local = specifier.name().text();
             let imported = specifier.property_name().map_or(local, |name| name.text());
-            let Some((&name, &init)) = target
-                .get_key_value(imported)
-                .filter(|_| !specifier.is_type_only())
-            else {
+            if specifier.is_type_only() || !target.consts.contains_key(imported) {
                 return Err(import_error(
                     spec,
                     format!(
                         "{imported:?} is not a const binding of the imported file; share types through the SDK"
                     ),
                 ));
-            };
-            if self.consts.insert(local, init).is_some() {
+            }
+            let (symbol, value) = resolve_exported(exports, target_path, imported).unzip();
+            let binding = Binding::Imported { symbol, value };
+            if self.bindings.insert(local, binding).is_some() {
                 return Err(import_error(spec, format!("{local:?} is imported twice")));
             }
-            self.linked.insert(local, name);
         }
         Ok(())
     }
 
     pub(super) fn symbol(&self, name: &'static str) -> Option<&'static str> {
         let mut key = name;
+        let mut visited = BTreeSet::new();
         for _ in 0..MAX_CONST_HOPS {
-            if let Some(imported) = self.linked.get(key) {
-                return Some(*imported);
+            if !visited.insert(key) {
+                return None;
             }
-            let node = Self::unwrap(*self.consts.get(key)?);
-            if node.kind() != Kind::Identifier {
-                return Some(key);
+            match *self.bindings.get(key)? {
+                Binding::Imported { symbol, .. } => return symbol,
+                Binding::Local(init) => {
+                    let node = Self::unwrap(init);
+                    if node.kind() != Kind::Identifier {
+                        return Some(key);
+                    }
+                    key = node.text();
+                }
             }
-            key = node.text();
         }
         None
     }
@@ -278,14 +295,22 @@ impl Scope {
 
     pub(super) fn deref(&self, input: P<Node>) -> P<Node> {
         let mut node = Self::unwrap(input);
+        let mut visited = BTreeSet::new();
         for _ in 0..MAX_CONST_HOPS {
             if node.kind() != Kind::Identifier {
                 return node;
             }
-            let Some(&init) = self.consts.get(node.text()) else {
+            let name = node.text();
+            if !visited.insert(name) {
+                return node;
+            }
+            let Some(&binding) = self.bindings.get(name) else {
                 return node;
             };
-            node = Self::unwrap(init);
+            match binding {
+                Binding::Imported { value, .. } => return value.unwrap_or(node),
+                Binding::Local(init) => node = Self::unwrap(init),
+            }
         }
         node
     }
@@ -576,6 +601,37 @@ impl Scope {
         }
         None
     }
+}
+
+fn resolve_exported<'a>(
+    exports: &'a Exports,
+    start_file: &'a str,
+    start_name: &'static str,
+) -> Option<(&'static str, P<Node>)> {
+    let mut file = start_file;
+    let mut name = start_name;
+    let mut from_import = true;
+    let mut visited: BTreeSet<(&'a str, &'static str)> = BTreeSet::new();
+    for _ in 0..MAX_CONST_HOPS {
+        if !visited.insert((file, name)) {
+            return None;
+        }
+        let module = exports.get(file)?;
+        if !from_import && let Some((target_file, imported)) = module.imports.get(name) {
+            file = target_file.as_str();
+            name = *imported;
+            from_import = true;
+            continue;
+        }
+        let init = *module.consts.get(name)?;
+        let unwrapped = Scope::unwrap(init);
+        if unwrapped.kind() != Kind::Identifier {
+            return Some((name, unwrapped));
+        }
+        name = unwrapped.text();
+        from_import = false;
+    }
+    None
 }
 
 pub(super) fn is_relative(specifier: &str) -> bool {

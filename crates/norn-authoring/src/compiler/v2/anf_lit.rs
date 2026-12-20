@@ -70,6 +70,15 @@ impl<'a> Core<'a> {
                 Ok((lhs, rhs))
             }
             BinOp::Add
+                if matches!(lhs.1, CoreType::Text { .. })
+                    || matches!(rhs.1, CoreType::Text { .. }) =>
+            {
+                let text = CoreType::Text {
+                    max_bytes: u32::MAX,
+                };
+                Ok((self.retype(lhs, &text), self.retype(rhs, &text)))
+            }
+            BinOp::Add
             | BinOp::Sub
             | BinOp::Mul
             | BinOp::TryMul

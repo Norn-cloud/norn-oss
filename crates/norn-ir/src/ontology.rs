@@ -26,6 +26,7 @@ pub struct Source {
     pub license: String,
     pub redistribution: String,
     pub import_mode: ImportMode,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub importer: Option<Importer>,
     #[serde(default)]
     pub files: Vec<SourceFile>,
@@ -62,8 +63,11 @@ pub struct Term {
     pub term_kind: TermKind,
     pub status: Status,
     pub semantic_authority: String,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub parent_term_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub domain_term_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub superseded_by: Option<String>,
 }
 
@@ -99,8 +103,11 @@ pub struct Mapping {
     pub confidence_basis_points: u32,
     pub reviewed_by: String,
     pub reviewed_at: String,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub ratified_at: Option<String>,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub ratified_by: Option<String>,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub superseded_by_mapping_id: Option<String>,
 }
 
@@ -130,6 +137,7 @@ pub struct Field {
     pub value_type: FieldType,
     pub min_count: crate::WholeNumber,
     pub max_count: crate::WholeNumber,
+    #[serde(default, deserialize_with = "crate::members::present_non_null")]
     pub target_term_id: Option<String>,
 }
 

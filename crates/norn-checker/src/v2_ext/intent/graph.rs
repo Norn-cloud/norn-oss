@@ -223,16 +223,27 @@ impl<'a> Graph<'a> {
         for target in targets {
             if let Some(subject) = self.subjects.get_mut(target) {
                 subject.candidate |= candidate;
-                let creates = array(at(action, "/contract/bindings"))
+                let mut creates = array(at(action, "/ownedRows"))
                     .iter()
-                    .any(|binding| {
-                        string(binding, "/mode") == Some("produce")
-                            && string(binding, "/objectType") == Some(target)
-                    });
+                    .any(|row| string(row, "/childType") == Some(target));
+                let mut updates = false;
+                for binding in array(at(action, "/contract/bindings")) {
+                    if let Some(alias) = string(binding, "/name")
+                        && written.contains(&(alias, target))
+                        && string(binding, "/objectType") == Some(target)
+                    {
+                        if string(binding, "/mode") == Some("produce") {
+                            creates = true;
+                        } else {
+                            updates = true;
+                        }
+                    }
+                }
                 let writer = Writer {
                     action,
                     artifact: &artifact.artifact_id,
                     creates,
+                    updates: updates || !creates,
                 };
                 if subject.writers.insert(id, writer).is_some() {
                     subject.boundaries.insert(format!("ambiguous writer {id}"));
@@ -242,7 +253,10 @@ impl<'a> Graph<'a> {
                         .boundaries
                         .insert(format!("inconsistent write targets on {id}"));
                 }
-                if string(payload, "/actionId") != Some(id) {
+                if string(payload, "/actionId") != Some(id)
+                    || !at(payload, "/effectProgram").is_null()
+                    || !at(payload, "/synchronousRule").is_null()
+                {
                     subject.boundaries.insert(format!("external writer {id}"));
                 }
             }
