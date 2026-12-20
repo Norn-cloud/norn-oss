@@ -52,6 +52,7 @@ gap = "Admission and certificate completeness beyond checked fragments"
 
 [layers.checker.callers]
 "crates/norn-cert/src/cert_core.rs#binding_matches" = ["crates/norn-cert/src/lib.rs::verify"]
+"crates/norn-cert/src/cert_core.rs#verify_farkas_matrix" = ["crates/norn-cert/src/farkas.rs::check"]
 "crates/norn-checker/src/feature_reachability/rank_core.rs#validate_rank_targets" = ["crates/norn-checker/src/feature_reachability.rs::validate_positive_ranks"]
 
 [layers.execution]
