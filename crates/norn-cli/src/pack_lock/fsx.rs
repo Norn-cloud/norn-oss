@@ -364,8 +364,11 @@ mod imp {
             );
             mkdirat(&root.fd, name.as_str(), Mode::RWXU)
                 .map_err(|e| format!("{}: {e}", root.shown(&name)))?;
-            let fd = open_dir_at(root.fd.as_fd(), &name, &root.shown(&name)).inspect_err(|_| {
-                let _ = unlinkat(&root.fd, name.as_str(), AtFlags::REMOVEDIR);
+            let fd = open_dir_at(root.fd.as_fd(), &name, &root.shown(&name)).map_err(|error| {
+                match unlinkat(&root.fd, name.as_str(), AtFlags::REMOVEDIR) {
+                    Ok(()) => error,
+                    Err(cleanup) => format!("{error}, staging cleanup failed: {cleanup}"),
+                }
             })?;
             let staged = Self {
                 display: root.display.join(&name),
