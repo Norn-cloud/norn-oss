@@ -202,7 +202,7 @@ fn failed_install_commit_leaves_law_checked_and_in_memory_state_unchanged()
 
     switch.arm(EngineFault {
         kind: EngineFaultKind::Commit,
-        transaction: 1,
+        transaction: 0,
         at_statement: 0,
     });
     let faulted = store.install_definitions(model.clone(), set(&laws, 6)?, Some(1), "example/dev");
