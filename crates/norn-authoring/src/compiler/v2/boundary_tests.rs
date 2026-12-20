@@ -404,11 +404,12 @@ export const substitute = 2"#,
             );
         }
     }
-    let aliased = label.1.replace(
-        "const threshold = 1;",
-        r#"import { substitute as threshold } from "./other.ts""#,
+    let sibling = (
+        "/lab/label.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+import { substitute as threshold } from "./other.ts"
+export const label = { when:true, value:threshold }"#,
     );
-    let sibling = (label.0, aliased.as_str());
     let source = consumer
         .replace("threshold => label", "item => label")
         .replace(
