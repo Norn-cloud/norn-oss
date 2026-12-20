@@ -16,14 +16,17 @@ async function reader(revision:string) {
     const {set,product,path} = match
     if (!directory) directory = set.dir
     if (set.dir !== directory || set.manifest.commit !== revision || set.manifest.triple !== triple ||
-        path !== join(directory,name) || product.target !== triple || fromSets(name,process.env,false)?.path !== path)
+        path !== join(directory,name) || product.target !== triple ||
+        !Array.isArray(product.inputs) || !product.inputs.length || fromSets(name,process.env,false)?.path !== path)
       throw Error("Mismatched Exact tool set for "+name)
     const info = await lstat(path)
     if (!info.isFile() || !info.size || info.size !== product.size) throw Error("Incomplete "+name)
     const hash = createHash("sha256")
     for await (const chunk of createReadStream(path)) hash.update(chunk)
     if (hash.digest("hex") !== product.sha256) throw Error("Invalid digest for "+name)
-    if (name === "exact-web-js" && !setMetadata(set)) throw Error("Missing or stale web metadata")
+    if (name === "exact-web-js" &&
+        (!Array.isArray(set.manifest.metadata?.inputs) || !set.manifest.metadata.inputs.length || !setMetadata(set)?.packages?.length))
+      throw Error("Missing or stale web metadata")
   }
   if (!prebuiltWebTools({download:false}) || builtContract()?.cmd !== join(directory,"contract"))
     throw Error("Exact would select a different compiler")

@@ -132,9 +132,13 @@ else
   trap 'rm -rf -- "$work"' EXIT
 fi
 select_prebuilt_environment() {
+  local var
   export RUSTUP_HOME=/dev/null RUSTC=/dev/null EXACT_TOOLS_ORIGIN=none
   export CARGO_TARGET_DIR="$tool_home/target" CARGO_HOME=/dev/null
-  unset EXACT_WEB_COMPILER EXACT_FILESYSTEM_HELPER
+  unset EXACT_WEB_COMPILER EXACT_FILESYSTEM_HELPER EXACT_WEB_DIST RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+  for var in $(compgen -v CARGO_PROFILE_DEV_ || true); do
+    unset "$var"
+  done
 }
 reader=""
 if [[ $prebuilt == 1 || $mode == pack ]]; then
