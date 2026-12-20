@@ -15,7 +15,7 @@ mod cell_host_proofs;
 mod commit;
 mod commit_versions;
 pub mod connector_function;
-mod counter_identity;
+pub mod counter_identity;
 mod decider;
 pub mod decision_commit;
 mod effect;
@@ -66,6 +66,7 @@ pub use commit::{
     Authorized, Checked, CommitModel, CommitSeal, CommitView, Committed, Proposed,
     check_commit_identifiers, check_fact_key_identity,
 };
+pub use counter_identity::{ParentCompatibility, TypeParent, check_parent_compatibility};
 pub use decider::{
     Decider, Decision, DecisionOf, EnvelopeKind, Step, StepError, StepOf, StepResult, fold, replay,
     step,

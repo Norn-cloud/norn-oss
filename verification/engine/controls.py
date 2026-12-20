@@ -152,6 +152,63 @@ CONTROLS = [
      "    if let Some(item) = prev { names.push(item); }\n    Some(names)"),
     ("reject-all-rooted-chains", "feature-completeness", COUNTER, "rooted_chain",
      "\n    Some(names)", "\n    None"),
+    ("invert-byte-order", "execution-refinement", COUNTER, "compare_names",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Less;",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Greater;"),
+    ("treat-prefix-as-equal", "execution-refinement", COUNTER, "compare_names",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Less;",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Equal;"),
+    ("accept-unordered-pair", "admission-soundness", COUNTER, "is_strictly_ordered",
+     "            return false;\n        }\n",
+     "            return true;\n        }\n"),
+    ("reject-ordered-definitions", "feature-completeness", COUNTER, "is_strictly_ordered",
+     "\n    true", "\n    false"),
+    ("miss-present-name", "feature-completeness", COUNTER, "contains_name",
+     "return true;", "return false;"),
+    ("accept-absent-name", "admission-soundness", COUNTER, "contains_name",
+     "\n    false", "\n    true"),
+    ("accept-unordered-migration-definitions", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "return ParentCompatibility::UnorderedDefinitions;", "return ParentCompatibility::Preserved;"),
+    ("accept-reparented-type", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "if let Some((object_type, previous_parent, candidate_parent)) =\n"
+     "        check_shared_parents(previous, candidate)\n"
+     "    {\n"
+     "        return ParentCompatibility::ParentChanged {\n"
+     "            object_type,\n"
+     "            previous_parent,\n"
+     "            candidate_parent,\n"
+     "        };\n"
+     "    }",
+     "if check_shared_parents(previous, candidate).is_some() {\n"
+     "        return ParentCompatibility::Preserved;\n"
+     "    }"),
+    ("accept-missing-migration-parent", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "if let Some((object_type, parent)) = find_missing_parent(candidate) {\n"
+     "        return ParentCompatibility::MissingParent {\n"
+     "            object_type,\n"
+     "            parent,\n"
+     "        };\n"
+     "    }",
+     "if find_missing_parent(candidate).is_some() {\n"
+     "        return ParentCompatibility::Preserved;\n"
+     "    }"),
+    ("swap-migration-parent-change", "execution-refinement", COUNTER, "check_parent_compatibility",
+     "previous_parent,\n            candidate_parent,",
+     "previous_parent: candidate_parent,\n            candidate_parent: previous_parent,"),
+    ("reject-compatible-migration", "feature-completeness", COUNTER, "check_parent_compatibility",
+     "\n    ParentCompatibility::Preserved", "\n    ParentCompatibility::UnorderedDefinitions"),
+    ("accept-missing-catalog-link", "admission-soundness", COUNTER, "walk_ancestry",
+     "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return None;",
+     "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return Some(chain);"),
+    ("accept-mismatched-catalog-entry", "admission-soundness", COUNTER, "walk_ancestry",
+     "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return None;",
+     "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return Some(chain);"),
+    ("accept-cyclic-catalog-walk", "admission-soundness", COUNTER, "walk_ancestry",
+     "\n    None", "\n    Some(chain)"),
+    ("truncate-catalog-walk", "execution-refinement", COUNTER, "walk_ancestry",
+     "return Some(chain);", "return Some(Vec::new());"),
+    ("reject-all-catalog-walks", "feature-completeness", COUNTER, "walk_ancestry",
+     "return Some(chain);", "return None;"),
     ("read-leaf-counter", "execution-refinement", HISTORY, "storage_root",
      "chain.first()?.as_str()", "chain.last()?.as_str()"),
     ("ignore-requested-type", "execution-refinement", HISTORY, "storage_root",
@@ -575,7 +632,7 @@ class Bridge(NamedTuple):
 BRIDGES = {
     "versions": Bridge(
         VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, COUNTER, VERSION_HANDOFF),
-        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
         {"resolve_version_key": ("exec", {
             "substitute-counter-world": ("Some((row.world, root, id))", "Some((row.key.0, root, id))"),
             "swap-world-and-id": ("Some((row.world, root, id))", "Some((id, root, row.world))"),
@@ -586,6 +643,31 @@ BRIDGES = {
         }),
          "counter_alias_exactly_when_paths_meet": ("proof", {}),
          "canonical_lookup_preserves_address": ("proof", {}),
+         "compatible_migration_preserves_storage_counter": ("proof", {}),
+         "admitted_migration_preserves_resolved_counter": ("exec", {
+            "admit-incompatible-migration": (
+                "ParentCompatibility::ParentChanged { .. }\n"
+                "            | ParentCompatibility::MissingParent { .. }\n"
+                "            | ParentCompatibility::UnorderedDefinitions => return None,",
+                "ParentCompatibility::ParentChanged { .. }\n"
+                "            | ParentCompatibility::MissingParent { .. }\n"
+                "            | ParentCompatibility::UnorderedDefinitions => {\n"
+                "                return Some((before.world, before.key.0, before.key.1));\n"
+                "            },",
+            ),
+            "admit-unresolved-migrated-path": (
+                "let after_key = match resolve_version_key(after) {\n"
+                "            Some(key) => key,\n"
+                "            None => return None,\n"
+                "        };",
+                "let after_key = match resolve_version_key(after) {\n"
+                "            Some(key) => key,\n"
+                "            None => return Some(before_key),\n"
+                "        };",
+            ),
+            "return-migrated-leaf-type": ("Some(after_key)", "Some((after_key.0, after.key.0, after_key.2))"),
+            "reject-admitted-migration": ("Some(after_key)", "None"),
+         }),
          "read_for_publication": ("exec", {
             "reuse-unresolved-source": ("if resolve_version_key(row).is_none()", "if false"),
             "assume-captured-source-live": ("decode_high_water(raw, limit)", "Some(row.expected)"),
@@ -609,7 +691,7 @@ BRIDGES = {
         ("one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
          "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world"),
         ("prove catalog extraction, complete staging, canonical duplicate rejection and the SQL snapshot implementation",
-         "check staged keys outside the supplied sources and preserve counter identity across definition changes",
+         "check staged keys outside the supplied sources and prove historical-root checks for reintroduced types and model-to-catalog extraction across definition changes",
          "bind the policy revision and all submitted effects to authorization",
          "prove publication, crash recovery and response correspondence")),
     "grid": Bridge(

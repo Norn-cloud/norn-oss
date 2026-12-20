@@ -210,24 +210,23 @@ impl<'a> TypeCatalog<'a> {
         &self,
         object_type: &ObjectTypeName,
         project: impl Fn(&'a ObjectTypeDef) -> T,
-    ) -> Vec<T> {
-        let mut chain = Vec::new();
-        let mut next = self.types.get(object_type.as_str());
-        while let Some(current) = next {
-            if chain.len() >= self.types.len() {
-                break;
-            }
-            chain.push(project(current));
-            next = current
-                .extends
-                .as_ref()
-                .and_then(|parent| self.types.get(parent.as_str()));
-        }
-        chain
+    ) -> Option<Vec<T>> {
+        crate::counter_identity::walk_ancestry(object_type.as_str(), self.types.len(), |name| {
+            self.types.get(name).map(|def| {
+                (
+                    project(def),
+                    (
+                        def.name.as_str(),
+                        def.extends.as_ref().map(ObjectTypeName::as_str),
+                    ),
+                )
+            })
+        })
     }
 
     pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
         self.project_ancestry(object_type, |def| def)
+            .unwrap_or_default()
     }
 
     pub(crate) fn counter_path(
@@ -240,6 +239,7 @@ impl<'a> TypeCatalog<'a> {
                 def.extends.as_ref().map(ObjectTypeName::as_str),
             )
         })
+        .unwrap_or_default()
     }
 
     #[must_use]

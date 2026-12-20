@@ -18,7 +18,7 @@ use norn_api::label_routes::{
     LABELS_PATH, NornLabelReview, NornLabelsCatalog, NornResolvedLabel, labels_etag,
 };
 use norn_api::scope::CellScope;
-use norn_cell_rivet::{labels, router};
+use norn_cell_rivet::{labels, router, services::StorageServices};
 use rivetkit::client::{Client, ClientConfig};
 use rivetkit::{ActorHttpResponse, Response as RivetResponse};
 use serde_json::{Value, json};
@@ -218,7 +218,7 @@ struct Harness {
 }
 
 impl Harness {
-    async fn start() -> Result<Self> {
+    async fn start(services: StorageServices) -> Result<Self> {
         let engine_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let router_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let engine_addr = engine_listener.local_addr()?;
@@ -287,7 +287,8 @@ impl Harness {
         });
 
         let client = Client::new(ClientConfig::new(format!("http://default:t@{engine_addr}")));
-        let make_router = || router::Router::new(client.clone(), vec![ORIGIN.to_owned()]);
+        let make_router =
+            || router::Router::new_with_storage(client.clone(), vec![ORIGIN.to_owned()], services);
         for invalid in ["", "dev,", "dev, ,prod", "dev/*", "*"] {
             assert!(make_router().with_tenant_environments(invalid).is_err());
         }
@@ -398,7 +399,7 @@ async fn assert_denied_callers_refused_with_known_etag(
 
 #[tokio::test]
 async fn reveal_forwards_one_strong_version_and_refuses_duplicate_headers() -> Result<()> {
-    let harness = Harness::start().await?;
+    let harness = Harness::start(StorageServices::default()).await?;
     let addr = harness.router_addr;
     tokio::task::spawn_blocking(move || -> Result<()> {
         let auth = format!("Bearer {DEV_SECRET}");
@@ -420,7 +421,12 @@ async fn reveal_forwards_one_strong_version_and_refuses_duplicate_headers() -> R
 
 #[tokio::test]
 async fn rivet_labels_etag_304_refresh_and_denied_caller_qualification() -> Result<()> {
-    let harness = Harness::start().await?;
+    let harness = Harness::start(StorageServices {
+        analytics: true,
+        search: true,
+        git: false,
+    })
+    .await?;
     let valid_auth = format!("Bearer {DEV_SECRET}");
 
     let first = harness.get(LABELS_AR_EG, Some(&valid_auth), &[]).await?;
