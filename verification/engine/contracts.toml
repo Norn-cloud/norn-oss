@@ -36,11 +36,13 @@ assumptions = ["explicit conformance feature", "trusted WASM harness"]
 [layers.source]
 requires = []
 laws = ["deterministic-extraction", "canonical-roundtrip", "scope-and-identity", "pack-composition"]
-sources = ["crates/norn-api/foundation.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs", "crates/norn-checker/src/ifc/v2/lattice.rs"]
-units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/v2/integrity.rs"]
+sources = ["crates/norn-api/foundation.rs", "crates/norn-cell-rivet/build.rs", "crates/norn-cli/build.rs", "crates/norn-authoring/src/program.rs", "crates/norn-authoring/src/imports.rs", "crates/norn-canonical/src/lib.rs", "crates/norn-ir/src/i18n.rs", "crates/norn-ir/src/v2/integrity.rs", "crates/norn-cli/src/authoring/base_packs.rs", "crates/norn-checker/src/ifc/v2/lattice.rs"]
+units = ["crates/norn-ir/src/artifact_governance.rs", "crates/norn-ir/src/i18n_core.rs", "crates/norn-ir/src/v2/integrity.rs"]
 gap = "Correspondence from typed source, imported packs and ordered foundation artifacts to admitted IR and the deployed bundle"
 
 [layers.source.callers]
+"crates/norn-ir/src/i18n_core.rs#format_message_id_bytes" = ["crates/norn-ir/src/i18n.rs::message_id"]
+"crates/norn-ir/src/i18n_core.rs#message_id_hash" = ["crates/norn-ir/src/i18n.rs::message_id"]
 "crates/norn-ir/src/v2/integrity.rs#integrity_flows_to" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::flows_to"]
 
 [layers.checker]
@@ -57,8 +59,8 @@ gap = "Admission and certificate completeness beyond checked fragments"
 [layers.execution]
 requires = ["checker"]
 laws = ["tree-vm-equivalence", "columnar-equivalence", "fuel-and-traps", "exact-arithmetic", "temporal-semantics", "ordered-footprints"]
-sources = ["crates/norn-core/src/eval.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs", "crates/norn-core/src/fuel.rs", "crates/norn-core/src/scaled.rs", "crates/norn-ir/src/decimal_sum.rs"]
-units = ["crates/norn-core/src/fuel_core.rs", "crates/norn-core/src/scaled_alignment.rs", "crates/norn-core/src/scaled_policy.rs", "crates/norn-core/src/scaled_quotient.rs", "crates/norn-expr/src/fuel_core.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-ir/src/exact_sum.rs"]
+sources = ["crates/norn-core/src/eval.rs", "crates/norn-core/src/vm.rs", "crates/norn-core/src/batch.rs", "crates/norn-core/src/compiled/dispatch.rs", "crates/norn-core/src/ops.rs", "crates/norn-core/src/temporal.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-checker-wasm/src/wasm.rs", "crates/norn-core/src/fuel.rs", "crates/norn-core/src/scaled.rs", "crates/norn-ir/src/decimal_sum.rs"]
+units = ["crates/norn-core/src/fuel_core.rs", "crates/norn-core/src/scaled_alignment.rs", "crates/norn-core/src/scaled_policy.rs", "crates/norn-core/src/scaled_quotient.rs", "crates/norn-expr/src/fuel_core.rs", "crates/norn-expr/src/temporal/allen_core.rs", "crates/norn-ir/src/calendar.rs", "crates/norn-ir/src/exact_sum.rs"]
 gap = "Refinement of every lowering, fast path, native and WASM binary"
 
 [layers.execution.callers]
@@ -66,6 +68,8 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 "crates/norn-core/src/scaled_alignment.rs#to_decimal" = ["crates/norn-core/src/scaled.rs::to_decimal"]
 "crates/norn-core/src/scaled_policy.rs#rounding_site" = ["crates/norn-core/src/scaled.rs::rounding_site"]
 "crates/norn-core/src/scaled_quotient.rs#rounded_quotient" = ["crates/norn-core/src/scaled.rs::rounded_quotient"]
+"crates/norn-ir/src/calendar.rs#civil_from_days" = ["crates/norn-core/src/ops.rs::add_days_date"]
+"crates/norn-ir/src/calendar.rs#days_from_civil" = ["crates/norn-core/src/ops.rs::date_to_days", "crates/norn-core/src/temporal.rs::resolve_parsed", "crates/norn-core/src/temporal.rs::utc_second_at_midnight"]
 "crates/norn-ir/src/exact_sum.rs#ExactSum::add" = ["crates/norn-ir/src/decimal_sum.rs::DecimalSum::push"]
 
 [layers.authority]
