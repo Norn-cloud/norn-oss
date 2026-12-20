@@ -71,7 +71,7 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 [layers.authority]
 requires = ["execution"]
 laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
-sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-api/src/guest/journal.rs", "crates/norn-api/src/guest/evidence.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs"]
+sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-api/src/guest/journal.rs", "crates/norn-api/src/guest/proposals.rs", "crates/norn-api/src/guest/evidence.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs"]
 units = ["crates/norn-api/src/privacy/projection_core.rs", "crates/norn-api/src/privacy/read_binding.rs", "crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-checker/src/ifc/flow_core.rs", "crates/norn-checker/src/ifc/v2/coverage_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval"]
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
@@ -374,7 +374,7 @@ entries = [
 [features.guest]
 role = "Named interactive guest or accountable customer administrator"
 when = "A trusted issuer and subject, current direct grant, scoped policy, data version, cell and time agree"
-success = "Return only the authorized evidence fields and confirm each audited grant change in the addressed cell"
+success = "Return the approved evidence fields or record a staging proposal and publish its reviewed change under independent customer authority"
 forbid = "Reusing stale authority, merging employee permissions, implicit delegation, or asserting revocation in another cell"
 profiles = ["cell"]
 layers = ["delivery", "authority", "durable", "derived"]
@@ -383,6 +383,10 @@ entries = [
   "GET /v1/guest/audit CellAuthz Reads",
   "POST /v1/guest/grants CellAuthz Commits",
   "POST /v1/guest/evidence CellAuthz Commits",
+  "POST /v1/guest/proposals:preflight CellAuthz Reads",
+  "POST /v1/guest/proposals CellAuthz Commits",
+  "POST /v1/guest/proposals:review CellAuthz Reads",
+  "POST /v1/guest/proposals:publish CellAuthz Commits",
 ]
 
 [features.observation]

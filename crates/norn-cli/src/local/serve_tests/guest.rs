@@ -1,3 +1,5 @@
+mod proposals;
+
 use super::{
     HOST_AUDIENCE, HostTokens, ISSUER, JwksServer, LocalCell, PackInput, ServeAuth, ServeState,
     TempWorkspace, TestHostIssuer, boot_durable_cell, boot_err, dispatch_serve, jwt_claims,
@@ -177,6 +179,12 @@ fn signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member() -> Test {
         f.call(&owner, GRANTS, Some(&invalid), 403)?;
         invalid = approve(&scope, until);
     }
+    let mut member = owner.clone();
+    member["norn"]["role"] = json!("member");
+    f.call(&member, GRANTS, Some(&approve(&scope, until)), 403)?;
+    let mut unnamed = owner.clone();
+    unnamed["norn"]["accountablePerson"] = Value::Null;
+    f.call(&unnamed, GRANTS, Some(&approve(&scope, until)), 403)?;
     let guest = f.grant(&scope, until)?;
     let access = f.call(&guest, ACCESS, None, 200)?;
     assert_eq!(
@@ -204,7 +212,7 @@ fn signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member() -> Test {
     f.call(&guest, "/v1/guest/access?orgId=other", None, 400)?;
     for (path, body) in [
         ("/v1/objects/archive.Record/entry-1", None),
-        ("/v1/objects/archive.Record/entry-1/history", None),
+        ("/v1/objects/archive.Record/entry-1/lineage", None),
         ("/v1/objects/archive.Record/entry-1:reveal", Some(json!({}))),
         (
             "/v2/actions/archive.insert",

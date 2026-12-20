@@ -31,6 +31,34 @@ pub struct RouteMeta {
 
 pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
+        method: "POST",
+        template: "/v1/guest/proposals:preflight",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/guest/proposals",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/guest/proposals:review",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/guest/proposals:publish",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Commits,
+    },
+    RouteMeta {
         method: "GET",
         template: "/v1/guest/access",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,

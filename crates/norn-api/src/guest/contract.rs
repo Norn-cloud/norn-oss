@@ -4,7 +4,7 @@ use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuestBinding {
     pub grant_id: String,
@@ -26,6 +26,7 @@ pub enum GuestScope {
     Proposal {
         artifact_id: String,
         view_id: String,
+        version: u64,
     },
 }
 
@@ -89,13 +90,20 @@ pub struct GuestConfirmation {
     pub grants: Vec<GuestBinding>,
 }
 
+fn evidence_values() -> utoipa::openapi::schema::Object {
+    crate::objects::free_form(
+        "Approved scalar fields after disclosure policy and masking.",
+        false,
+    )
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestEvidence {
     pub object_type: String,
     pub object_id: String,
     pub version: u64,
-    #[schema(schema_with = crate::objects::values_schema)]
+    #[schema(schema_with = evidence_values)]
     pub values: BTreeMap<String, RuntimeValue>,
     pub masked: Vec<String>,
 }
@@ -107,6 +115,8 @@ pub struct GuestActivity {
     pub at_ms: u64,
     pub person_id: String,
     pub operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<GuestSelection>,
     pub grant: GuestBinding,
 }
 
@@ -122,4 +132,73 @@ pub struct GuestAudit {
     pub revoked: bool,
     pub activities: Vec<GuestActivity>,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestDraft {
+    pub proposal_id: String,
+    pub artifact_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestSelection {
+    pub grant: GuestBinding,
+    pub proposal_id: String,
+    pub digest: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestPreflight {
+    pub selection: GuestSelection,
+    pub preflight: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestSubmission {
+    pub draft: GuestDraft,
+    pub preflight: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestReceipt {
+    pub selection: GuestSelection,
+    pub commit_seq: u64,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestViewOrder {
+    pub column: String,
+    pub descending: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestViewSettings {
+    pub default_limit: u32,
+    pub order_by: Vec<GuestViewOrder>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestReview {
+    pub selection: GuestSelection,
+    pub draft: GuestDraft,
+    pub scope: GuestScope,
+    pub before: GuestViewSettings,
+    pub after: GuestViewSettings,
+    pub plan: crate::cell_definitions::DefinitionsPlan,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestPublish {
+    pub selection: GuestSelection,
+    pub expected_snapshot: String,
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Authority, Credential, GuestActivity, GuestApproval, GuestBinding, GuestChange, GuestScope,
-    denied, seconds, stale, valid_id, valid_subject,
+    GuestSelection, GuestSubmission, denied, seconds, stale, valid_id, valid_subject,
 };
 use crate::{CellRuntime, refusal::Refusal};
 
@@ -31,11 +31,11 @@ pub(super) struct Grant {
 }
 
 impl Grant {
-    pub fn live(&self, now: u64) -> bool {
+    pub(super) fn live(&self, now: u64) -> bool {
         !self.revoked && now >= self.issued_at && now < self.approval.expires_at
     }
 
-    pub fn independent(&self, customer: &Customer) -> bool {
+    pub(super) fn independent(&self, customer: &Customer) -> bool {
         self.approval.person_id != customer.person_id
             && (self.sponsor.issuer != customer.issuer || self.approval.subject != customer.subject)
     }
@@ -52,6 +52,21 @@ pub(super) enum Event {
         grant: GuestBinding,
         allowed: bool,
     },
+    Proposed {
+        selection: GuestSelection,
+        submission: Box<GuestSubmission>,
+    },
+    Published {
+        customer: Customer,
+        selection: GuestSelection,
+        snapshot: String,
+    },
+}
+
+pub(super) struct StoredProposal {
+    pub selection: GuestSelection,
+    pub commit_seq: u64,
+    pub published: bool,
 }
 
 #[derive(Default)]
@@ -60,6 +75,7 @@ pub(crate) struct Journal {
     head: Option<LedgerHead>,
     people: BTreeMap<(String, String), String>,
     grants: BTreeMap<String, Grant>,
+    proposals: BTreeMap<(GuestBinding, String), StoredProposal>,
     activities: BTreeMap<String, VecDeque<GuestActivity>>,
 }
 
@@ -82,7 +98,13 @@ impl GuestScope {
             Self::Proposal {
                 artifact_id,
                 view_id,
-            } => environment == "staging" && valid_id(artifact_id) && valid_id(view_id),
+                version,
+            } => {
+                environment == "staging"
+                    && *version > 0
+                    && valid_id(artifact_id)
+                    && valid_id(view_id)
+            }
         }
     }
 }
@@ -118,7 +140,15 @@ impl Journal {
         Ok(snapshot)
     }
 
-    fn activity(&mut self, seq: u64, at: u64, actor: &str, operation: &str, grant: GuestBinding) {
+    fn activity(
+        &mut self,
+        seq: u64,
+        at: u64,
+        actor: &str,
+        operation: &str,
+        grant: GuestBinding,
+        proposal: Option<GuestSelection>,
+    ) {
         let history = self.activities.entry(grant.grant_id.clone()).or_default();
         if history.len() > AUDIT_WINDOW {
             history.pop_front();
@@ -128,6 +158,7 @@ impl Journal {
             at_ms: at,
             person_id: actor.to_owned(),
             operation: operation.to_owned(),
+            proposal,
             grant,
         });
     }
@@ -140,6 +171,20 @@ impl Journal {
             history.iter().rev().take(AUDIT_WINDOW).cloned().collect(),
             history.len() > AUDIT_WINDOW,
         ))
+    }
+
+    pub(super) fn proposal(&self, selection: &GuestSelection) -> Option<&StoredProposal> {
+        self.proposals
+            .get(&(selection.grant.clone(), selection.proposal_id.clone()))
+    }
+
+    fn proposal_grant(&self, selection: &GuestSelection, at: u64) -> Result<Grant, Refusal> {
+        let grant = self.selected(&selection.grant)?;
+        if !matches!(grant.approval.scope, GuestScope::Proposal { .. }) || !grant.live(seconds(at))
+        {
+            return Err(denied());
+        }
+        Ok(grant)
     }
 
     fn apply(&mut self, event: Event, seq: u64, at: u64, env: &str) -> Result<(), Refusal> {
@@ -161,9 +206,71 @@ impl Journal {
                         &customer.person_id,
                         operation,
                         grant.binding.clone(),
+                        None,
                     );
                     self.grants.insert(grant.binding.grant_id.clone(), grant);
                 }
+            }
+            Event::Proposed {
+                selection,
+                submission,
+            } => {
+                let grant = self.proposal_grant(&selection, at)?;
+                if self.proposal(&selection).is_some()
+                    || !valid_id(&selection.proposal_id)
+                    || selection.proposal_id != submission.draft.proposal_id
+                    || submission.preflight.is_empty()
+                {
+                    return Err(denied());
+                }
+                self.proposals.insert(
+                    (selection.grant.clone(), selection.proposal_id.clone()),
+                    StoredProposal {
+                        selection: selection.clone(),
+                        commit_seq: seq,
+                        published: false,
+                    },
+                );
+                self.activity(
+                    seq,
+                    at,
+                    &grant.approval.person_id,
+                    "proposed",
+                    grant.binding,
+                    Some(selection),
+                );
+            }
+            Event::Published {
+                customer,
+                selection,
+                snapshot,
+            } => {
+                let grant = self.proposal_grant(&selection, at)?;
+                if !self.customer_matches(&customer)
+                    || !grant.independent(&customer)
+                    || customer.issuer != grant.sponsor.issuer
+                    || snapshot.is_empty()
+                {
+                    return Err(denied());
+                }
+                let proposal = self
+                    .proposals
+                    .get_mut(&(selection.grant.clone(), selection.proposal_id.clone()))
+                    .filter(|p| p.selection == selection && !p.published)
+                    .ok_or_else(denied)?;
+                proposal.published = true;
+                self.people.insert(
+                    (customer.issuer, customer.subject),
+                    customer.person_id.clone(),
+                );
+                self.activity(
+                    seq,
+                    at,
+                    &customer.person_id,
+                    "published",
+                    grant.binding,
+                    Some(selection),
+                );
             }
             Event::Evidence { grant, allowed } => {
                 let current = self.grants.get(&grant.grant_id).ok_or_else(denied)?;
@@ -177,6 +284,7 @@ impl Journal {
                     &actor,
                     if allowed { "evidenceRead" } else { "refused" },
                     grant,
+                    None,
                 );
             }
         }
@@ -228,6 +336,10 @@ impl Journal {
             .ok_or_else(stale)
     }
 
+    fn valid_expiry(now: u64, expires_at: u64) -> bool {
+        expires_at > now && expires_at.checked_mul(1000).is_some()
+    }
+
     pub(super) fn transition(
         &self,
         customer: &Customer,
@@ -247,7 +359,7 @@ impl Journal {
                     || !valid_id(&approval.engagement_id)
                     || norn_kernel::validate_accountable_person(Some(&approval.purpose)).is_none()
                     || !approval.scope.valid(env)
-                    || approval.expires_at <= now
+                    || !Self::valid_expiry(now, approval.expires_at)
                 {
                     return Err(denied());
                 }
@@ -270,7 +382,7 @@ impl Journal {
                 let reissue = matches!(change, GuestChange::Reissue { .. });
                 if current.sponsor.issuer != customer.issuer
                     || current.live(now) == reissue
-                    || *expires_at <= now
+                    || !Self::valid_expiry(now, *expires_at)
                     || (!reissue && *expires_at <= current.approval.expires_at)
                 {
                     return Err(denied());

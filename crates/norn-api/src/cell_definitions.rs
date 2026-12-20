@@ -586,7 +586,7 @@ pub fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, body, now_ms, true)
+    apply_definitions_internal(host, scope, actor, body, now_ms, None)
 }
 
 pub(crate) fn apply_definitions_internal<E: SqlEngine>(
@@ -595,29 +595,44 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
-    include_advisory: bool,
+    publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, guard) = candidate(
         host,
         actor,
         body,
-        review::Mode::Apply { include_advisory },
+        review::Mode::Apply {
+            include_advisory: true,
+        },
         now_ms,
     )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
         active,
         mut plan,
-        input,
+        mut input,
         model,
         disclosure_catalog,
     } = candidate;
+    let mut snapshot = guard
+        .snapshot
+        .as_ref()
+        .map(norn_cell::store::guest::DefinitionReview::from);
+    if let Some(publication) = publication {
+        if plan.unchanged {
+            return Err(stale_snapshot());
+        }
+        snapshot.as_mut().ok_or_else(stale_snapshot)?.guest = Some(publication.fence);
+        input.diff = serde_json::json!({"guestPublication":{
+            "scope": host.scope().key(), "data":publication.event
+        }});
+    }
     let change = DefinitionInstall {
         model: &model,
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
-        snapshot: guard.snapshot.as_ref(),
+        snapshot,
     };
     let installed = change
         .install_if_changed(host, &active, guard.expected_version, &plan, now_ms)
@@ -649,7 +664,7 @@ struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
-    snapshot: Option<&'a norn_cell::store::DefinitionSnapshot>,
+    snapshot: Option<norn_cell::store::guest::DefinitionReview<'a>>,
 }
 
 impl DefinitionInstall<'_> {

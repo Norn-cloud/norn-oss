@@ -339,7 +339,7 @@ pub struct NornInstanceSourceProvenance {
     pub field_provenance: BTreeMap<String, serde_json::Value>,
 }
 
-pub(crate) fn values_schema() -> Object {
+fn values_schema() -> Object {
     free_form(
         "Every stored property by property id; decimals are exact JSON number tokens.",
         false,

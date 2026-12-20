@@ -1,6 +1,7 @@
 mod contract;
 mod evidence;
 mod journal;
+pub(crate) mod proposals;
 pub(crate) mod routes;
 
 pub use contract::*;
@@ -8,6 +9,11 @@ pub(crate) use journal::Journal;
 pub use routes::dispatch;
 
 use crate::principal::Principal;
+
+pub(crate) struct Publication<'a> {
+    pub(crate) fence: norn_cell::store::guest::GuestFence<'a>,
+    pub(crate) event: serde_json::Value,
+}
 
 pub(crate) struct Credential {
     pub(crate) issuer: String,
@@ -20,6 +26,14 @@ pub(crate) struct Credential {
 pub(crate) enum Authority {
     Customer(Box<Principal>),
     Guest(GuestBinding),
+}
+
+pub(crate) fn commit_refusal(error: &norn_cell::CellError) -> Option<crate::refusal::Refusal> {
+    match error {
+        norn_cell::CellError::ComputeRefused("guest.expired") => Some(denied()),
+        norn_cell::CellError::ComputeRefused("guest.stale") => Some(stale()),
+        _ => None,
+    }
 }
 
 fn denied() -> crate::refusal::Refusal {

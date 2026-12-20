@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
 use http::StatusCode;
-use norn_cell::{CellError, engine::SqlEngine, store::guest::GuestSnapshot};
+use norn_cell::{engine::SqlEngine, store::guest::GuestSnapshot};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     Authority, Credential, GuestAccess, GuestAudit, GuestChange, GuestConfirmation, GuestEvidence,
     GuestScope, Journal, denied, evidence,
     journal::{Customer, Event, Grant},
-    seconds, stale,
+    proposals, seconds,
 };
 use crate::{
     CellRuntime, HttpRequest, HttpResponse, LocalActor,
@@ -74,7 +74,7 @@ fn parameters(req: &HttpRequest) -> Result<(ScopeQuery, Option<String>), Refusal
     Ok((query, grant))
 }
 
-fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Refusal> {
+pub(super) fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Refusal> {
     serde_json::from_str(body).map_err(|_error| invalid())
 }
 
@@ -94,7 +94,7 @@ pub(super) struct Request<'a, E: SqlEngine> {
 }
 
 impl<E: SqlEngine> Request<'_, E> {
-    pub fn live(&self, before: u64) -> bool {
+    pub(super) fn live(&self, before: u64) -> bool {
         (self.clock)().is_some_and(|ms| {
             ms >= self.now_ms
                 && ms >= self.runtime.clock_ms()
@@ -102,10 +102,17 @@ impl<E: SqlEngine> Request<'_, E> {
         })
     }
 
-    pub fn customer(&self) -> Result<(Customer, LocalActor), Refusal> {
+    pub(super) fn customer(&self) -> Result<(Customer, LocalActor), Refusal> {
         let Authority::Customer(principal) = &self.identity.authority else {
             return Err(denied());
         };
+        if !principal
+            .roles
+            .iter()
+            .any(|role| matches!(role.as_str(), "admin" | "owner"))
+        {
+            return Err(denied());
+        }
         let customer = Customer {
             issuer: self.identity.issuer.clone(),
             subject: self.identity.subject.clone(),
@@ -126,11 +133,11 @@ impl<E: SqlEngine> Request<'_, E> {
         Ok((customer, actor))
     }
 
-    pub fn guest(&self) -> Result<&Grant, Refusal> {
+    pub(super) fn guest(&self) -> Result<&Grant, Refusal> {
         self.journal.resolve(&self.identity, seconds(self.now_ms))
     }
 
-    pub fn check_snapshot(&self, expires_at: u64) -> Result<(), Refusal> {
+    pub(super) fn check_snapshot(&self, expires_at: u64) -> Result<(), Refusal> {
         let current = self
             .runtime
             .host()
@@ -143,18 +150,10 @@ impl<E: SqlEngine> Request<'_, E> {
         Ok(())
     }
 
-    pub fn commit(&self, event: &Event, expires_at: u64) -> Result<u64, Refusal> {
+    pub(super) fn commit(&self, event: &Event, expires_at: u64) -> Result<u64, Refusal> {
         let mut cell = self.runtime.host().cell()?;
         cell.record_guest_event(&self.snapshot, self.now_ms, event, || self.live(expires_at))
-            .map_err(|error| {
-                if matches!(error, CellError::ComputeRefused("guest.stale")) {
-                    stale()
-                } else if matches!(error, CellError::ComputeRefused("guest.expired")) {
-                    denied()
-                } else {
-                    Refusal::host(error)
-                }
-            })
+            .map_err(|error| super::commit_refusal(&error).unwrap_or_else(|| Refusal::host(error)))
     }
 }
 
@@ -169,7 +168,7 @@ fn access<E: SqlEngine>(request: &Request<'_, E>) -> Result<GuestAccess, Refusal
         GuestScope::Evidence { .. } => {
             evidence::project(request.runtime, &request.query, grant)?;
         }
-        GuestScope::Proposal { .. } => return Err(denied()),
+        GuestScope::Proposal { .. } => proposals::check_scope(request, grant)?,
     }
     request.check_snapshot(grant.approval.expires_at)?;
     Ok(GuestAccess {
@@ -264,7 +263,7 @@ fn change<E: SqlEngine>(
                 }
                 evidence::project(request.runtime, &request.query, grant)?;
             }
-            GuestScope::Proposal { .. } => return Err(denied()),
+            GuestScope::Proposal { .. } => proposals::check_scope(request, grant)?,
         }
     }
     let commit_seq = request.commit(
@@ -311,6 +310,9 @@ fn serve<E: SqlEngine>(
     verifier: Option<&TokenVerifier>,
     clock: &dyn Fn() -> Option<u64>,
 ) -> Result<HttpResponse, Refusal> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(denied());
+    }
     let now_ms = clock().ok_or_else(denied)?;
     let token = bearer(req)?;
     let identity = verifier
@@ -344,6 +346,14 @@ fn serve<E: SqlEngine>(
         }
         ("POST", "/v1/guest/grants") => encode(&change(&request, &req.body)?),
         ("POST", "/v1/guest/evidence") => encode(&read(&request, &req.body)?),
+        ("POST", "/v1/guest/proposals:preflight") => {
+            encode(&proposals::preflight(&request, &req.body)?)
+        }
+        ("POST", "/v1/guest/proposals") => encode(&proposals::submit(&request, &req.body)?),
+        ("POST", "/v1/guest/proposals:review") => encode(&proposals::review(&request, &req.body)?),
+        ("POST", "/v1/guest/proposals:publish") => {
+            encode(&proposals::publish(&request, &req.body)?)
+        }
         _ => Err(denied()),
     }
 }

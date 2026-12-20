@@ -1553,7 +1553,7 @@ impl<E: SqlEngine> HostStore<E> {
         input: &InstalledDefinitionInput,
         expected_version: Option<u64>,
         scope: &str,
-        snapshot: Option<&DefinitionSnapshot>,
+        snapshot: Option<guest::DefinitionReview<'_>>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         self.install_definitions_inner(
             candidate_model,
@@ -1587,7 +1587,7 @@ impl<E: SqlEngine> HostStore<E> {
         &mut self,
         candidate_model: Model,
         input: &InstalledDefinitionInput,
-        (expected_version, snapshot): (Option<u64>, Option<&DefinitionSnapshot>),
+        (expected_version, review): (Option<u64>, Option<guest::DefinitionReview<'_>>),
         scope: &str,
         (retained, riding): (
             Option<&crate::retained::RetainedDefinitionChange>,
@@ -1601,6 +1601,13 @@ impl<E: SqlEngine> HostStore<E> {
             logical_time: input.installed_at,
             ..CommitBatch::default()
         };
+        let snapshot = review.map(|review| review.snapshot);
+        let fence = review.and_then(|review| review.guest);
+        if !matches!(origin, CommitOrigin::Retained(_))
+            && input.diff.get("guestPublication").is_some() != fence.is_some()
+        {
+            return Err(CellError::ComputeRefused("guest.reserved"));
+        }
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1617,8 +1624,8 @@ impl<E: SqlEngine> HostStore<E> {
             Some(install),
             None,
             origin,
-            |_| Ok::<_, CellError>(()),
-            &mut |_| Ok(()),
+            |reader| fence.map_or(Ok(()), |guard| guard.snapshot.check(reader)),
+            &mut |point| fence.map_or(Ok(()), |guard| guard.probe(point, input.installed_at)),
         ) {
             Ok(((), CommitOutcome::Committed(receipt))) => {
                 self.model = candidate_model;

@@ -6,8 +6,66 @@ use crate::{CellError, LedgerHead, SqliteCell, engine::SqlEngine};
 
 pub(crate) const EVENT: &str = "norn.guest/1";
 
+fn envelope(event: &RuntimeValue) -> Option<&RuntimeValue> {
+    match event.get("type").and_then(RuntimeValue::as_str)? {
+        EVENT => Some(event),
+        "definitions.installed" => event.get("diff")?.get("guestPublication"),
+        _ => None,
+    }
+}
+
 pub(super) fn reserved(event: &RuntimeValue) -> bool {
-    event.get("type").and_then(RuntimeValue::as_str) == Some(EVENT)
+    envelope(event).is_some()
+}
+
+#[derive(Clone, Copy)]
+pub struct GuestFence<'a> {
+    pub snapshot: &'a GuestSnapshot,
+    pub live: &'a dyn Fn(u64) -> bool,
+}
+
+impl GuestSnapshot {
+    pub(super) fn check(
+        &self,
+        reader: &crate::HostReader<'_, impl SqlEngine>,
+    ) -> Result<(), CellError> {
+        let snapshot = self;
+        let (seq, hash) = reader.ledger_tail()?;
+        if reader.head_commit_seq()? != snapshot.head.commits
+            || seq != snapshot.head.seq
+            || hash != snapshot.head.hash
+            || reader.active_definitions_identity()? != snapshot.definitions
+            || reader.clock_floor()? != snapshot.floor_ms
+        {
+            return Err(CellError::ComputeRefused("guest.stale"));
+        }
+        Ok(())
+    }
+}
+
+impl GuestFence<'_> {
+    pub(super) fn probe(&self, point: CommitPoint, at_ms: u64) -> Result<(), CellError> {
+        if matches!(point, CommitPoint::Begun | CommitPoint::ReceiptWritten) && !(self.live)(at_ms)
+        {
+            return Err(CellError::ComputeRefused("guest.expired"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DefinitionReview<'a> {
+    pub snapshot: &'a super::DefinitionSnapshot,
+    pub guest: Option<GuestFence<'a>>,
+}
+
+impl<'a> From<&'a super::DefinitionSnapshot> for DefinitionReview<'a> {
+    fn from(snapshot: &'a super::DefinitionSnapshot) -> Self {
+        Self {
+            snapshot,
+            guest: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +93,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                 let page = reader.ledger_page(cursor, 128)?;
                 let invalid = || CellError::ComputeRefused("guest.history_unavailable");
                 cursor = page.last().ok_or_else(invalid)?.seq;
-                for entry in page.into_iter().filter(|e| reserved(&e.event)) {
+                for entry in page {
+                    let Some(record) = envelope(&entry.event) else {
+                        continue;
+                    };
                     let receipt = reader
                         .receipt_at(entry.commit_seq)?
                         .ok_or_else(invalid)?
@@ -46,15 +107,15 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                         || receipt.event_count != 1
                         || receipt.ledger_head != entry.hash
                         || receipt.idempotency_key.is_some()
-                        || entry.event.get("scope").and_then(RuntimeValue::as_str)
-                            != Some(&self.scope)
+                        || record.get("scope").and_then(RuntimeValue::as_str)
+                            != Some(self.scope.as_str())
                     {
                         return Err(invalid());
                     }
                     visit(
                         entry.commit_seq,
                         receipt.logical_time,
-                        entry.event.get("data").ok_or_else(invalid)?,
+                        record.get("data").ok_or_else(invalid)?,
                     )?;
                 }
             }
@@ -63,6 +124,37 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                 floor_ms: reader.clock_floor()?,
                 definitions: reader.active_definitions_identity()?,
             })
+        })
+    }
+
+    pub fn retained_guest_event(
+        &self,
+        snapshot: &GuestSnapshot,
+        commit: u64,
+    ) -> Result<RuntimeValue, CellError> {
+        self.store.check_writable()?;
+        if self.store.fork.is_some() {
+            return Err(CellError::ForkEvidenceForbidden);
+        }
+        self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            snapshot.check(&reader)?;
+            let invalid = || CellError::ComputeRefused("guest.history_unavailable");
+            let receipt = reader.receipt_at(commit)?.ok_or_else(invalid)?.body;
+            let after = receipt.first_event_seq.checked_sub(1).ok_or_else(invalid)?;
+            let entry = reader.ledger_page(after, 1)?.pop().ok_or_else(invalid)?;
+            if entry.commit_seq != commit
+                || entry.world != MAIN_WORLD
+                || receipt.world != MAIN_WORLD
+                || receipt.event_count != 1
+                || receipt.ledger_head != entry.hash
+                || entry.event.get("type").and_then(RuntimeValue::as_str) != Some(EVENT)
+                || entry.event.get("scope").and_then(RuntimeValue::as_str)
+                    != Some(self.scope.as_str())
+            {
+                return Err(invalid());
+            }
+            entry.event.get("data").cloned().ok_or_else(invalid)
         })
     }
 
@@ -87,29 +179,17 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             events: vec![event],
             ..CommitBatch::default()
         };
+        let fence = GuestFence {
+            snapshot,
+            live: &|_at_ms| live(),
+        };
         let result = self.store.commit_guarded_inner(
             &batch,
             None,
             None,
             CommitOrigin::Guest,
-            |reader| {
-                let (seq, hash) = reader.ledger_tail()?;
-                if reader.head_commit_seq()? != snapshot.head.commits
-                    || seq != snapshot.head.seq
-                    || hash != snapshot.head.hash
-                    || reader.active_definitions_identity()? != snapshot.definitions
-                    || reader.clock_floor()? != snapshot.floor_ms
-                {
-                    return Err(CellError::ComputeRefused("guest.stale"));
-                }
-                Ok(())
-            },
-            &mut |point| {
-                if matches!(point, CommitPoint::Begun | CommitPoint::ReceiptWritten) && !live() {
-                    return Err(CellError::ComputeRefused("guest.expired"));
-                }
-                Ok(())
-            },
+            |reader| snapshot.check(reader),
+            &mut |point| fence.probe(point, now_ms),
         );
         match result {
             Ok(((), CommitOutcome::Committed(receipt))) => {
