@@ -137,11 +137,17 @@ fn checked_registry_resolves_only_active_members_and_closed_instances() -> TestR
             .and_then(Value::as_bool)
             .ok_or("case")?;
         let instance: JsonValue = serde_json::from_value(sample.clone())?;
-        assert_eq!(
-            validate_ontology_instance_in_registry(&registry, &instance).is_ok(),
-            expected,
-            "{item}"
-        );
+        let result = validate_ontology_instance_in_registry(&registry, &instance);
+        assert_eq!(result.is_ok(), expected, "{item}");
+        if let Err(diagnostics) = result {
+            let path = item["expectedPath"]
+                .as_str()
+                .ok_or("missing failure path")?;
+            assert_eq!(diagnostics.len(), 1);
+            let failure = diagnostics.first().ok_or("missing diagnosis")?;
+            assert_eq!(failure.path.as_deref(), Some(path));
+            assert_eq!(failure.code, super::INSTANCE);
+        }
         assert!(
             sample
                 .get_mut("values")

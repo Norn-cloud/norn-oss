@@ -68,12 +68,21 @@ fn validate(registry: &Registry<'_>, instance: &Instance) -> Checked<()> {
         let values = values.map_or(&[][..], Vec::as_slice);
         if !u64::try_from(values.len())
             .is_ok_and(|n| (field.min_count.0..=field.max_count.0).contains(&n))
-            || !values.iter().all(|value| conforms(registry, field, value))
         {
             return Err(invalid(
                 INSTANCE,
                 &format!("instance.values.{}", field.field_id),
-                "invalid cardinality, value or referenced term",
+                "invalid cardinality for semantic field",
+            ));
+        }
+        if let Some(index) = values
+            .iter()
+            .position(|value| !conforms(registry, field, value))
+        {
+            return Err(invalid(
+                INSTANCE,
+                &format!("instance.values.{}[{index}]", field.field_id),
+                "invalid value or referenced term",
             ));
         }
     }
