@@ -42,6 +42,25 @@ use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, 
 
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
+pub const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
+
+#[must_use]
+pub fn is_exact_host_actor_let(
+    program: &CoreProgram,
+    sys_ty: &norn_ir::v2::ty::CoreType,
+    entry: &norn_ir::v2::core::Let,
+) -> bool {
+    let Op::Param { param } = &entry.op else {
+        return false;
+    };
+    let Some(param_def) = program.params.get(*param) else {
+        return false;
+    };
+    param_def.name == HOST_ACTOR_PARAM
+        && param_def.ty == *sys_ty
+        && matches!(entry.ty, norn_ir::v2::ty::CoreType::Text { .. })
+}
+
 pub mod codes {
     pub const CORE_ADMIT: &str = "v2.core.admit";
     pub const MATCH_NON_EXHAUSTIVE: &str = "v2.match.non_exhaustive";

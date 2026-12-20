@@ -461,6 +461,82 @@ impl<E: SqlEngine> HostReader<'_, E> {
         found.ok_or_else(unproven_snapshot)
     }
 
+    pub(crate) fn action_write_proof(
+        &self,
+        scope: &str,
+        source: &norn_kernel::FactExpectation,
+        projection: &norn_kernel::cell_host::JsonObject,
+    ) -> Result<Option<norn_kernel::cell_host::ActionWriteProof>, CellError> {
+        use crate::store::MAIN_WORLD;
+        use norn_kernel::{
+            ACTION_CALL_TYPE, ActionCallRecord, FactKey, cell_host::ActionWriteProof,
+        };
+        let key = &source.key;
+        let (row, Some(receipt)) = self.proven_snapshot(
+            MAIN_WORLD,
+            key.object_type.as_str(),
+            &key.key,
+            source.expected.0,
+        )?
+        else {
+            return Ok(None);
+        };
+        if row.scope != scope
+            || row.object_type != key.object_type.as_str()
+            || row.values.as_ref().is_none_or(|values| {
+                projection
+                    .iter()
+                    .any(|(name, value)| values.get(name) != Some(value))
+            })
+        {
+            return Ok(None);
+        }
+        let mut calls = receipt.body.written.iter().filter(|write| {
+            write.object_type == ACTION_CALL_TYPE
+                && !norn_kernel::action_commit::v2_exec::is_claim_slot(&write.key)
+        });
+        let Some(write) = calls.next() else {
+            return Ok(None);
+        };
+        if calls.next().is_some() || write.version != 1 {
+            return Ok(None);
+        }
+        let (action, Some(origin)) =
+            self.proven_snapshot(MAIN_WORLD, ACTION_CALL_TYPE, &write.key, 1)?
+        else {
+            return Ok(None);
+        };
+        if action.scope != scope
+            || action.object_type != ACTION_CALL_TYPE
+            || origin.hash != receipt.hash
+        {
+            return Ok(None);
+        }
+        let Some(record) = action
+            .values
+            .as_ref()
+            .and_then(ActionCallRecord::from_values)
+        else {
+            return Ok(None);
+        };
+        if record.effect_kind() != Some("v2") {
+            return Ok(None);
+        }
+        Ok(record
+            .attribution
+            .rule_binding
+            .map(|rule_binding| ActionWriteProof {
+                actor: record.actor,
+                rule_binding,
+                written: receipt
+                    .body
+                    .written
+                    .iter()
+                    .map(|w| FactKey::new(w.object_type.as_str(), w.key.as_str()))
+                    .collect(),
+            }))
+    }
+
     pub fn receipt_for_fact_version(
         &self,
         world: &str,

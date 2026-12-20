@@ -522,17 +522,14 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
     }
-    let law_checked = match law_check_at {
-        Some(at) => v2_laws::validate_candidate_v2_laws(
-            engine,
-            previous,
-            candidate,
-            (previous_canonical_set, candidate_canonical_set),
-            &candidate_catalog,
-            (at, false),
-        )?,
-        None => 0,
-    };
+    let law_checked = v2_laws::validate_candidate_v2_laws(
+        engine,
+        previous,
+        candidate,
+        (previous_canonical_set, candidate_canonical_set),
+        &candidate_catalog,
+        (law_check_at, false),
+    )?;
     Ok(MigrationPlan {
         candidate_catalog,
         law_checked,

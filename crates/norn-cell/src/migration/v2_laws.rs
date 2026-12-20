@@ -1,6 +1,7 @@
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_kernel::FactKey;
+use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
 };
@@ -88,23 +89,49 @@ fn push_law_findings(
     }
 }
 
+fn check_count_owners<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    prior: &V2Policy,
+    next: &V2Policy,
+) -> Result<(), CellError> {
+    for (name, spec) in next.count_owners() {
+        if prior.count_owners().get(name) == Some(spec) {
+            continue;
+        }
+        if let Some(table) = previous.schema().object_table(name.as_str())
+            && super::table_has_rows(engine, &table.table)?
+        {
+            return Err(refused(format!(
+                "cannot add or change countEligibility on populated authority type {}",
+                name.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
     (previous_set, candidate_set): (Option<&str>, &str),
     candidate_catalog: &EffectiveCatalog,
-    (installed_at, post_backfill): (u64, bool),
+    (installed_at, post_backfill): (Option<u64>, bool),
 ) -> Result<u64, CellError> {
     let policy = Model::v2_write_laws(candidate_set)?;
     let after = &policy.laws;
-    if after.is_empty() {
+    if policy.count_owners().is_empty() && (after.is_empty() || installed_at.is_none()) {
         return Ok(0);
     }
     let previous_policy = previous_set
         .map(Model::v2_write_laws)
         .transpose()?
         .unwrap_or_default();
+    check_count_owners(engine, previous, &previous_policy, &policy)?;
+    let Some(installed_at) = installed_at else {
+        return Ok(0);
+    };
     let before = &previous_policy.laws;
     let settings_changed = previous_policy.settings != policy.settings;
     let declared = |model: &Model, name: &str| {

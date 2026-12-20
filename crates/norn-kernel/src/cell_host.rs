@@ -525,6 +525,13 @@ pub enum LinkMarkingsLookup {
     Unavailable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionWriteProof {
+    pub actor: String,
+    pub rule_binding: String,
+    pub written: Vec<FactKey>,
+}
+
 pub trait CellHost {
     type Event;
     type Command;
@@ -532,6 +539,14 @@ pub trait CellHost {
     type Error: std::error::Error;
 
     fn load(&self, key: &FactKey) -> Result<FactState, Self::Error>;
+
+    fn action_write_proof(
+        &self,
+        _source: &FactExpectation,
+        _projection: &JsonObject,
+    ) -> Result<Option<ActionWriteProof>, Self::Error> {
+        Ok(None)
+    }
 
     fn supports_reference_reads(&self) -> bool {
         false

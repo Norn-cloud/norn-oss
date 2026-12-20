@@ -853,6 +853,11 @@ pub(super) fn read_target<H: CellHost + ?Sized>(
 }
 
 #[must_use]
+pub fn is_claim_slot(key: &str) -> bool {
+    key.starts_with(CLAIM_PREFIX)
+}
+
+#[must_use]
 pub fn claim_key(claim: &ClaimRef) -> FactKey {
     let object_type = claim.object_type.as_str();
     FactKey::new(

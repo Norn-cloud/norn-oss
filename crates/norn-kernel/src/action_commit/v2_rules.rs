@@ -253,6 +253,11 @@ struct PolicyWire {
 }
 
 impl V2Policy {
+    #[must_use]
+    pub const fn count_owners(&self) -> &BTreeMap<ObjectTypeName, CountEligibility> {
+        &self.count_owners
+    }
+
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         crate::normative::bind_norms(artifacts)?;
         let mut policy = Self {

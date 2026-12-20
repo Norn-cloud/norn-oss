@@ -29,6 +29,8 @@ mod confidential;
 pub(crate) mod effects;
 #[path = "v2_eligibility.rs"]
 mod eligibility;
+#[path = "v2_issuance.rs"]
+mod issuance;
 #[path = "v2_mandate.rs"]
 mod mandate;
 #[path = "review.rs"]
@@ -54,8 +56,8 @@ mod transitions;
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
-pub use bind::claim_key;
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
+pub use bind::{claim_key, is_claim_slot};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -470,7 +472,29 @@ where
     let grant = eligibility.as_ref().map(|owner| &owner.source);
     let (delta, claim_reads) = claims(&*host, catalog, &bound, grant)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
-    record.attribution.rule_binding = eligibility.as_ref().map(|owner| owner.rule.clone());
+    let writers: BTreeMap<&str, usize> = decl
+        .writes
+        .iter()
+        .enumerate()
+        .map(|(at, write)| (write.binding.as_str(), at))
+        .collect();
+    let receipt_binding = admitted_clauses.receipt_binding();
+    let writes_fact = |row: &Bound| {
+        row.mode != BindingMode::Pin
+            || writers.contains_key(row.name.as_str())
+            || receipt_binding == Some(row.name.as_str())
+    };
+    let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
+    record.attribution.rule_binding = if let Some(grant) = &eligibility {
+        Some(grant.rule.clone())
+    } else {
+        issuance::binding(
+            policy,
+            &call.scope,
+            &call.actor,
+            written.iter().map(|row| &row.key),
+        )?
+    };
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
     }
@@ -559,19 +583,6 @@ where
         return Err(denied(String::new()));
     }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
-    let writers: BTreeMap<&str, usize> = decl
-        .writes
-        .iter()
-        .enumerate()
-        .map(|(at, write)| (write.binding.as_str(), at))
-        .collect();
-    let receipt_binding = admitted_clauses.receipt_binding();
-    let writes_fact = |row: &Bound| {
-        row.mode != BindingMode::Pin
-            || writers.contains_key(row.name.as_str())
-            || receipt_binding == Some(row.name.as_str())
-    };
-    let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
     let view = View {
         host: &*host,
@@ -859,6 +870,7 @@ where
             let Some(after) = pending.get_mut(&key) else {
                 continue;
             };
+            issuance::check_write(&*host, ctx, call, first, after)?;
             review::check_correction(catalog, &policy.evidence_fields, first, after)?;
             let moved = transitions(policy, call, first, after)?;
             for row in rows {
