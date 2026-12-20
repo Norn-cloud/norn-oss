@@ -29,7 +29,7 @@ verus! {
         }
     }
 
-    pub(crate) closed spec fn next_known_spec(
+    pub closed spec fn next_known_spec(
         old_frontier: u64,
         old_clock: u64,
         new_frontier: u64,
@@ -40,7 +40,7 @@ verus! {
             && new_clock >= old_clock
     }
 
-    pub(crate) closed spec fn next_visible_spec(
+    pub closed spec fn next_visible_spec(
         old_frontier: u64,
         old_clock: u64,
         next_frontier: Option<u64>,
@@ -134,10 +134,11 @@ pub(crate) const fn receipt_last_sequence(first: u64, count: u64) -> Option<u64>
     }
 }
 
+#[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),
 ))]
-pub(crate) const fn next_known_slice(
+pub const fn next_known_slice(
     old_frontier: u64,
     old_clock: u64,
     new_frontier: u64,
@@ -149,10 +150,11 @@ pub(crate) const fn next_known_slice(
     }
 }
 
+#[must_use]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),
 ))]
-pub(crate) const fn next_visible_slice(
+pub const fn next_visible_slice(
     old_frontier: u64,
     old_clock: u64,
     next_frontier: Option<u64>,

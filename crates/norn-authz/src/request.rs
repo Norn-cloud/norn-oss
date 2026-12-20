@@ -84,8 +84,8 @@ impl EntitlementCatalog {
 
 #[cfg(feature = "cedar")]
 impl ScopeKey {
-    pub(crate) fn dimensions(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        collect_dimensions(ScopeDimensions {
+    fn scope_dimensions(&self) -> ScopeDimensions<&str> {
+        ScopeDimensions {
             org: self.org.as_str(),
             namespace: ScopeNamespace {
                 tenant: self.tenant.as_deref(),
@@ -93,11 +93,20 @@ impl ScopeKey {
             },
             environment: self.environment.as_deref(),
             business_unit: self.business_unit.as_deref(),
-        })
-        .into_iter()
-        .map(|(dimension, value)| (dimension.label(), value))
+        }
     }
 
+    pub(crate) fn core_dimensions(&self) -> Vec<(ScopeDimension, &str)> {
+        collect_dimensions(self.scope_dimensions())
+    }
+
+    pub(crate) fn dimensions(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        collect_dimensions(self.scope_dimensions())
+            .into_iter()
+            .map(|(dimension, value)| (ScopeDimension::label(dimension), value))
+    }
+
+    #[cfg(test)]
     pub(crate) fn optional_dimensions(&self) -> [(&'static str, Option<&str>); 4] {
         [
             (ScopeDimension::Tenant.label(), self.tenant.as_deref()),
@@ -114,11 +123,7 @@ impl ScopeKey {
     }
 
     pub(crate) fn is_exact(&self) -> bool {
-        is_exact_value(&self.org)
-            && self
-                .optional_dimensions()
-                .iter()
-                .all(|(_, value)| value.is_none_or(is_exact_value))
+        self.dimensions().all(|(_, value)| is_exact_value(value))
     }
 }
 

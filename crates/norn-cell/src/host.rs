@@ -115,7 +115,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.now
     }
     pub fn advance_to(&mut self, now: LogicalTime) {
-        self.now = self.now.max(now);
+        self.now = LogicalTime::from_millis(norn_kernel::timer_schedule::effective_now(
+            now.as_millis(),
+            self.now.as_millis(),
+        ));
     }
     #[must_use]
     pub fn published(&self) -> &[CommitReceipt] {
