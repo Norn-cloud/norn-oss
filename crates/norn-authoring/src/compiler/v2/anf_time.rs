@@ -61,13 +61,7 @@ impl Core<'_> {
         if ty == CoreType::Instant {
             return Ok(id);
         }
-        let Some(binding) = self.lets.last_mut().filter(|binding| binding.id == id) else {
-            return Err(ill_typed(node, "a timestamp operation"));
-        };
-        let Op::Const {
-            value: Literal::Enum(text) | Literal::Text(text),
-        } = &binding.op
-        else {
+        let Some(Literal::Enum(text) | Literal::Text(text)) = self.literal_value(id) else {
             return Err(ill_typed(node, "a timestamp operation"));
         };
         let (wall, adjustment) = instant_parts(text).ok_or_else(|| {
@@ -79,8 +73,15 @@ impl Core<'_> {
         })?;
         let max_bytes =
             u32::try_from(wall.len()).map_err(|error| unbounded(node, &error.to_string()))?;
-        binding.ty = CoreType::Text { max_bytes };
-        binding.op = constant(Literal::Text(wall));
+        let ty = CoreType::Text { max_bytes };
+        let op = constant(Literal::Text(wall));
+        let local = if let Some(binding) = self.lets.last_mut().filter(|binding| binding.id == id) {
+            binding.ty = ty;
+            binding.op = op;
+            id
+        } else {
+            self.bind(ty, op, node)?.0
+        };
         let (zone, _) = self.bind(
             CoreType::Text { max_bytes: 3 },
             constant(Literal::Text("UTC".to_owned())),
@@ -94,7 +95,7 @@ impl Core<'_> {
         let (instant, _) = self.bind(
             CoreType::Instant,
             Op::ResolveLocalTimestamp {
-                local: id,
+                local,
                 zone,
                 policy,
             },

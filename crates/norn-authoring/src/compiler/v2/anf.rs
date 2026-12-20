@@ -52,6 +52,7 @@ struct ListBinding {
     name: &'static str,
     owner: P<Node>,
     value: Lowered,
+    initializer: Vec<Let>,
 }
 
 pub(super) struct Core<'a> {
@@ -146,7 +147,7 @@ impl<'a> Core<'a> {
         if unwrapped.kind() == Kind::Identifier
             && let Some(setting) = self
                 .scope
-                .symbol(unwrapped.text())
+                .symbol(unwrapped)
                 .and_then(|key| env.settings.get(key))
         {
             let value = setting.value.clone().ok_or_else(|| {
@@ -502,9 +503,9 @@ impl<'a> Core<'a> {
                     max_bytes: u32::MAX,
                 };
                 let raw = self.lower(*local, depth)?;
-                let (local, _) = self.retype(raw, &text);
+                let (local, _) = self.retype(raw, &text, *local)?;
                 let raw = self.lower(*zone, depth)?;
-                let (zone, _) = self.retype(raw, &text);
+                let (zone, _) = self.retype(raw, &text, *zone)?;
                 let (policy, _) = self.lower(*policy, depth)?;
                 self.bind(
                     CoreType::Instant,
@@ -847,11 +848,7 @@ impl<'a> Core<'a> {
             ));
         }
         let (value, ty) = self.lower(*value, depth)?;
-        if self
-            .lets
-            .last()
-            .is_some_and(|last| last.id == value && matches!(last.op, Op::Const { .. }))
-        {
+        if self.literal_value(value).is_some() {
             return Err(CompileError::new(
                 "NORN-V2-DECLASSIFY",
                 "declassifying a constant releases nothing; declassify an input or a read",

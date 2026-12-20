@@ -482,7 +482,7 @@ pub(super) fn is_failed_action(scope: &Scope, registry: &Registry, input: P<Node
     let node = Scope::unwrap(input);
     node.kind() == Kind::Identifier
         && scope
-            .symbol(node.text())
+            .symbol(node)
             .is_some_and(|key| registry.locals.failed_actions.contains(key))
 }
 
@@ -494,7 +494,7 @@ pub(super) fn action_ref(
     let node = Scope::unwrap(input);
     if node.kind() == Kind::Identifier
         && let Some(id) = scope
-            .symbol(node.text())
+            .symbol(node)
             .and_then(|key| registry.locals.actions.get(key))
     {
         return Ok(id.clone());

@@ -70,7 +70,7 @@ fn reference<'a, T>(
 ) -> Result<&'a T, CompileError> {
     let node = Scope::unwrap(node);
     if node.kind() == Kind::Identifier
-        && let Some(value) = scope.symbol(node.text()).and_then(|key| refs.get(key))
+        && let Some(value) = scope.symbol(node).and_then(|key| refs.get(key))
     {
         return Ok(value);
     }

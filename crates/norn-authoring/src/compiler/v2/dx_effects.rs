@@ -144,7 +144,7 @@ fn ledger<'r>(
     let node = Scope::unwrap(input);
     let found = if node.kind() == Kind::Identifier {
         scope
-            .symbol(node.text())
+            .symbol(node)
             .and_then(|key| registry.locals.ledgers.get(key))
     } else {
         let id = scope.string(node)?;

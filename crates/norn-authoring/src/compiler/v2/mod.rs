@@ -34,6 +34,7 @@ mod types;
 mod boundary_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use norn_ir::ObjectTypeName;
 use norn_ir::v2::claims::ActionContractV2;
@@ -302,7 +303,7 @@ pub fn compile_project(
 
 struct Component {
     sources: Vec<P<SourceFile>>,
-    exports: Option<Exports>,
+    exports: Option<Rc<Exports>>,
 }
 
 fn compile_groups(
@@ -337,7 +338,7 @@ fn compile_groups(
                 .iter()
                 .filter_map(|path| sources.get(path).copied())
                 .collect(),
-            exports: Some(exports),
+            exports: Some(Rc::new(exports)),
         });
     }
     if !diagnostics.is_empty() {
@@ -395,7 +396,11 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
         let before_component = diagnostics.len();
         let mut files = Vec::new();
         for &source in &component.sources {
-            let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
+            let scope = match Scope::new(
+                source,
+                &options.tool_root,
+                component.exports.as_ref().map(Rc::clone),
+            ) {
                 Ok(scope) => scope,
                 Err(err) => {
                     diagnostics.push(err.into_diagnostic());

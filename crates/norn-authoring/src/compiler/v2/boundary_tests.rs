@@ -1,3 +1,5 @@
+mod alias_tests;
+
 use norn_ir::v2::core::Op;
 use norn_ir::v2::intent::Intent;
 use norn_ir::v2::ty::CoreType;

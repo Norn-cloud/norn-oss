@@ -3,13 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_core::P;
 
-use super::syntax::{Exports, ModuleExports, is_relative, resolve};
+use super::SDK_MODULE;
+use super::syntax::{Exports, ModuleExports, collect_sdk_imports, is_relative, resolve};
 use crate::ProfileDiagnostic;
 use crate::compiler::types::CompileError;
 
 pub(super) fn module_exports(source: P<SourceFile>) -> ModuleExports {
     let mut consts = BTreeMap::new();
     let mut imports = BTreeMap::new();
+    let mut sdk = BTreeMap::new();
     for &stmt in source.as_node().statements() {
         if stmt.kind() == Kind::ImportDeclaration {
             let decl = stmt.as_import_declaration();
@@ -37,6 +39,8 @@ pub(super) fn module_exports(source: P<SourceFile>) -> ModuleExports {
                         .entry(local)
                         .or_insert_with(|| (target.clone(), imported));
                 }
+            } else if module_specifier == SDK_MODULE {
+                collect_sdk_imports(stmt, &mut sdk);
             }
         } else if stmt.kind() == Kind::VariableStatement {
             let list = stmt.as_variable_statement().declaration_list;
@@ -50,7 +54,11 @@ pub(super) fn module_exports(source: P<SourceFile>) -> ModuleExports {
             }
         }
     }
-    ModuleExports { consts, imports }
+    ModuleExports {
+        consts,
+        imports,
+        sdk,
+    }
 }
 
 pub(super) fn duplicates(exports: &Exports) -> Vec<ProfileDiagnostic> {

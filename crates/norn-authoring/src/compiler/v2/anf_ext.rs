@@ -72,7 +72,7 @@ impl<'a> Core<'a> {
         depth: usize,
     ) -> Result<ValueId, CompileError> {
         let value = self.lower(node, depth)?;
-        let (id, ty) = self.retype(value, hint);
+        let (id, ty) = self.retype(value, hint, node)?;
         crate::compiler::v2::dx_action::fit(&ty, Some(hint.clone()), node)?;
         Ok(id)
     }
@@ -157,10 +157,10 @@ impl<'a> Core<'a> {
                     name,
                     owner: step.node,
                     value,
+                    initializer: Vec::new(),
                 }),
         );
         let outer = std::mem::take(&mut self.lets);
-        let mut lets = Vec::new();
         let lowered = step
             .locals
             .iter()
@@ -172,17 +172,21 @@ impl<'a> Core<'a> {
                     ));
                 }
                 let (local, ty) = self.block(init, depth)?;
-                lets.extend(local.lets);
                 self.folds.push(ListBinding {
                     name,
                     owner: step.node,
                     value: (local.result, ty),
+                    initializer: local.lets,
                 });
                 Ok(())
             })
             .and_then(|()| lower(self, step.result, depth));
+        let mut lets: Vec<_> = self
+            .folds
+            .drain(count..)
+            .flat_map(|binding| binding.initializer)
+            .collect();
         lets.extend(std::mem::replace(&mut self.lets, outer));
-        self.folds.truncate(count);
         let (result, ty) = lowered?;
         Ok((Block { lets, result }, ty))
     }
@@ -250,8 +254,8 @@ impl<'a> Core<'a> {
     ) -> Result<Lowered, CompileError> {
         let lhs = self.lower(lhs, depth)?;
         let rhs = self.lower(rhs, depth)?;
-        let (lhs_id, lhs_ty) = self.retype(lhs, &rhs.1);
-        let (rhs_id, rhs_ty) = self.retype(rhs, &lhs_ty);
+        let (lhs_id, lhs_ty) = self.retype(lhs, &rhs.1, at)?;
+        let (rhs_id, rhs_ty) = self.retype(rhs, &lhs_ty, at)?;
         let (
             CoreType::List {
                 elem: lhs_elem,

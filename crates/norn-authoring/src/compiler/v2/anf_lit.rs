@@ -4,7 +4,7 @@ use norn_ir::v2::ty::CoreType;
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::{Core, Env, Lowered, ill_typed};
+use super::{Core, Env, Lowered, constant, ill_typed};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::syntax::Scope;
@@ -24,15 +24,47 @@ impl<'a> Core<'a> {
     ) -> Result<(CoreProgram, CoreType), CompileError> {
         Self::program_with(scope, env, node, |core| {
             let lowered = core.lower(node, 0)?;
-            Ok(match expected {
-                Some(hint) => core.retype(lowered, hint),
-                None => lowered,
-            })
+            match expected {
+                Some(hint) => core.retype(lowered, hint, node),
+                None => Ok(lowered),
+            }
         })
     }
 
-    pub(super) fn retype(&mut self, (id, ty): Lowered, hint: &CoreType) -> Lowered {
-        (id, retype_in(&mut self.lets, id, hint).unwrap_or(ty))
+    fn captured_literal(&self, id: ValueId) -> Option<&Literal> {
+        let local = self.folds.iter().find(|binding| binding.value.0 == id)?;
+        let binding = local
+            .initializer
+            .iter()
+            .rev()
+            .find(|binding| binding.id == id)?;
+        let Op::Const { value } = &binding.op else {
+            return None;
+        };
+        Some(value)
+    }
+
+    pub(super) fn literal_value(&self, id: ValueId) -> Option<&Literal> {
+        if let Some(binding) = self.lets.iter().rev().find(|binding| binding.id == id)
+            && let Op::Const { value } = &binding.op
+        {
+            return Some(value);
+        }
+        self.captured_literal(id)
+    }
+
+    pub(super) fn retype(
+        &mut self,
+        (id, ty): Lowered,
+        hint: &CoreType,
+        at: P<Node>,
+    ) -> Result<Lowered, CompileError> {
+        if let Some(mut value) = self.captured_literal(id).cloned()
+            && let Some(specific) = literal_as(&mut value, hint)
+        {
+            return self.bind(specific, constant(value), at);
+        }
+        Ok((id, retype_in(&mut self.lets, id, hint).unwrap_or(ty)))
     }
 
     pub(super) fn operands(
@@ -45,8 +77,8 @@ impl<'a> Core<'a> {
         let ordered = matches!(fun, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
         match fun {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let lhs = self.retype(lhs, &rhs.1);
-                let rhs = self.retype(rhs, &lhs.1);
+                let lhs = self.retype(lhs, &rhs.1, at)?;
+                let rhs = self.retype(rhs, &lhs.1, at)?;
                 if !comparable(&self.lets, &lhs, &rhs, ordered) {
                     return Err(ill_typed(at, "a comparison"));
                 }
@@ -76,7 +108,7 @@ impl<'a> Core<'a> {
                 let text = CoreType::Text {
                     max_bytes: u32::MAX,
                 };
-                Ok((self.retype(lhs, &text), self.retype(rhs, &text)))
+                Ok((self.retype(lhs, &text, at)?, self.retype(rhs, &text, at)?))
             }
             BinOp::Add
             | BinOp::Sub

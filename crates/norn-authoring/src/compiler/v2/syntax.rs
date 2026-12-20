@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use norn_ir::DecimalLiteral;
 use norn_ir::v2::proof::SourceSpan;
-use tsrs_ast::{Kind, Node, SourceFile, is_const_type_reference};
+use tsrs_ast::{Kind, Node, SourceFile, get_source_file_of_node, is_const_type_reference};
 use tsrs_core::P;
 
 use super::SDK_MODULE;
@@ -23,7 +24,7 @@ pub(super) enum Namespace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Import {
+pub(super) enum Import {
     Namespace(Namespace),
     Marking,
     Collaborative,
@@ -76,55 +77,42 @@ pub(super) type Entry = (&'static str, P<Node>, P<Node>);
 pub(super) struct ModuleExports {
     pub(super) consts: BTreeMap<&'static str, P<Node>>,
     pub(super) imports: BTreeMap<&'static str, (String, &'static str)>,
+    pub(super) sdk: BTreeMap<&'static str, Import>,
 }
 
 pub(super) type Exports = BTreeMap<String, ModuleExports>;
 
-#[derive(Clone, Copy)]
-enum Binding {
-    Local(P<Node>),
-    Imported {
-        symbol: Option<&'static str>,
-        value: Option<P<Node>>,
-    },
-}
-
 pub(super) struct Scope {
     file: String,
     tool_root: String,
-    imports: BTreeMap<&'static str, Import>,
-    bindings: BTreeMap<&'static str, Binding>,
+    source: P<SourceFile>,
+    modules: Rc<Exports>,
 }
 
 impl Scope {
     pub(super) fn new(
         source: P<SourceFile>,
         tool_root: &str,
-        exports: Option<&Exports>,
+        exports: Option<Rc<Exports>>,
     ) -> Result<Self, CompileError> {
-        let mut scope = Self {
-            file: relative_virtual_path(tool_root, source.file_name()),
-            tool_root: tool_root.to_owned(),
-            imports: BTreeMap::new(),
-            bindings: BTreeMap::new(),
-        };
+        let mut bindings = BTreeSet::new();
         for &stmt in source.as_node().statements() {
             if stmt.kind() == Kind::ImportDeclaration {
                 let specifier = stmt.as_import_declaration().module_specifier.text();
                 if is_relative(specifier) {
-                    scope.link(stmt, source.file_name(), exports)?;
+                    Self::link(stmt, source.file_name(), exports.as_deref(), &mut bindings)?;
                 } else {
-                    scope.import(stmt)?;
+                    Self::check_import(stmt)?;
                 }
             } else if stmt.kind() == Kind::VariableStatement {
                 let list = stmt.as_variable_statement().declaration_list;
                 for &decl in list.as_variable_declaration_list().declarations.nodes() {
                     let declaration = decl.as_variable_declaration();
-                    if let Some(init) = declaration.initializer()
+                    if declaration.initializer().is_some()
                         && declaration.name().kind() == Kind::Identifier
                     {
                         let name = declaration.name().text();
-                        if scope.bindings.insert(name, Binding::Local(init)).is_some() {
+                        if !bindings.insert(name) {
                             return Err(CompileError::new(
                                 "NORN-V2-NAME",
                                 format!("{name:?} is already imported or declared"),
@@ -135,25 +123,37 @@ impl Scope {
                 }
             }
         }
-        if !scope
-            .imports
-            .values()
-            .any(|import| *import == Import::Namespace(Namespace::Norn))
-        {
+        let modules = exports.unwrap_or_else(|| {
+            Rc::new(Exports::from([(
+                source.file_name().to_owned(),
+                super::graph::module_exports(source),
+            )]))
+        });
+        if !modules.get(source.file_name()).is_some_and(|module| {
+            module
+                .sdk
+                .values()
+                .any(|import| *import == Import::Namespace(Namespace::Norn))
+        }) {
             return Err(CompileError::new(
                 "NORN-V2-IMPORT",
                 format!("a v2 authoring module imports {{ Norn }} from \"{SDK_MODULE}\""),
                 source.as_node(),
             ));
         }
-        Ok(scope)
+        Ok(Self {
+            file: relative_virtual_path(tool_root, source.file_name()),
+            tool_root: tool_root.to_owned(),
+            source,
+            modules,
+        })
     }
 
     fn link(
-        &mut self,
         stmt: P<Node>,
         from: &str,
         exports: Option<&Exports>,
+        bindings: &mut BTreeSet<&'static str>,
     ) -> Result<(), CompileError> {
         let decl = stmt.as_import_declaration();
         let specifier = decl.module_specifier;
@@ -167,8 +167,7 @@ impl Scope {
                 ),
             ));
         };
-        let Some((target_path, target)) =
-            resolve(from, specifier.text()).and_then(|path| exports.get_key_value(&path))
+        let Some(target) = resolve(from, specifier.text()).and_then(|path| exports.get(&path))
         else {
             return Err(import_error(
                 specifier,
@@ -199,45 +198,37 @@ impl Scope {
                     ),
                 ));
             }
-            let (symbol, value) = resolve_exported(exports, target_path, imported).unzip();
-            let binding = Binding::Imported { symbol, value };
-            if self.bindings.insert(local, binding).is_some() {
+            if !bindings.insert(local) {
                 return Err(import_error(spec, format!("{local:?} is imported twice")));
             }
         }
         Ok(())
     }
 
-    pub(super) fn symbol(&self, name: &'static str) -> Option<&'static str> {
-        let mut key = name;
-        let mut visited = BTreeSet::new();
-        for _ in 0..MAX_CONST_HOPS {
-            if !visited.insert(key) {
-                return None;
-            }
-            match *self.bindings.get(key)? {
-                Binding::Imported { symbol, .. } => return symbol,
-                Binding::Local(init) => {
-                    let node = Self::unwrap(init);
-                    if node.kind() != Kind::Identifier {
-                        return Some(key);
-                    }
-                    key = node.text();
-                }
-            }
-        }
-        None
+    fn resolve_binding(&self, node: P<Node>) -> Option<(&'static str, P<Node>)> {
+        let source = get_source_file_of_node(node)?;
+        resolve_in_module(&self.modules, source.file_name(), node.text())
+    }
+
+    pub(super) fn symbol(&self, node: P<Node>) -> Option<&'static str> {
+        self.resolve_binding(node).map(|(symbol, _)| symbol)
     }
 
     pub(super) fn has_binding(&self, name: &str) -> bool {
-        self.bindings.contains_key(name)
+        self.modules
+            .get(self.source.file_name())
+            .is_some_and(|module| {
+                module.consts.contains_key(name) || module.imports.contains_key(name)
+            })
     }
 
     pub(super) fn imports_name(&self, name: &str) -> bool {
-        self.imports.contains_key(name)
+        self.modules
+            .get(self.source.file_name())
+            .is_some_and(|module| module.sdk.contains_key(name))
     }
 
-    fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
+    fn check_import(stmt: P<Node>) -> Result<(), CompileError> {
         let decl = stmt.as_import_declaration();
         let specifier = decl.module_specifier;
         if specifier.text() != SDK_MODULE {
@@ -247,36 +238,17 @@ impl Scope {
                 specifier,
             ));
         }
-        let named = decl
+        if decl
             .import_clause
             .filter(|clause| clause.as_import_clause().name().is_none())
             .and_then(|clause| clause.as_import_clause().named_bindings())
-            .filter(|bindings| bindings.kind() == Kind::NamedImports);
-        let Some(named) = named else {
+            .is_none_or(|bindings| bindings.kind() != Kind::NamedImports)
+        {
             return Err(CompileError::new(
                 "NORN-V2-IMPORT",
                 "import the SDK by name: import { Norn, T, E } from \"@norn/authoring/v2\"",
                 stmt,
             ));
-        };
-        for &spec in named.as_named_imports().elements.nodes() {
-            let specifier = spec.as_import_specifier();
-            if specifier.is_type_only() {
-                continue;
-            }
-            let local = specifier.name().text();
-            let imported = specifier.property_name().map_or(local, |name| name.text());
-            let import = match imported {
-                "Norn" => Import::Namespace(Namespace::Norn),
-                "T" => Import::Namespace(Namespace::Type),
-                "E" => Import::Namespace(Namespace::Expr),
-                "P" => Import::Namespace(Namespace::Pat),
-                "Agg" => Import::Namespace(Namespace::Agg),
-                "marking" => Import::Marking,
-                "collaborative" => Import::Collaborative,
-                _ => continue,
-            };
-            self.imports.insert(local, import);
         }
         Ok(())
     }
@@ -301,26 +273,17 @@ impl Scope {
         }
     }
 
+    fn sdk_import(&self, node: P<Node>, name: &str) -> Option<Import> {
+        let sf = get_source_file_of_node(node)?;
+        self.modules.get(sf.file_name())?.sdk.get(name).copied()
+    }
+
     pub(super) fn deref(&self, input: P<Node>) -> P<Node> {
-        let mut node = Self::unwrap(input);
-        let mut visited = BTreeSet::new();
-        for _ in 0..MAX_CONST_HOPS {
-            if node.kind() != Kind::Identifier {
-                return node;
-            }
-            let name = node.text();
-            if !visited.insert(name) {
-                return node;
-            }
-            let Some(&binding) = self.bindings.get(name) else {
-                return node;
-            };
-            match binding {
-                Binding::Imported { value, .. } => return value.unwrap_or(node),
-                Binding::Local(init) => node = Self::unwrap(init),
-            }
+        let node = Self::unwrap(input);
+        if node.kind() != Kind::Identifier {
+            return node;
         }
-        node
+        self.resolve_binding(node).map_or(node, |(_, value)| value)
     }
 
     pub(super) fn builder_call(
@@ -340,7 +303,7 @@ impl Scope {
         if receiver.kind() != Kind::Identifier {
             return None;
         }
-        let Some(&Import::Namespace(namespace)) = self.imports.get(receiver.text()) else {
+        let Some(Import::Namespace(namespace)) = self.sdk_import(call, receiver.text()) else {
             return None;
         };
         Some((namespace, access.name().text(), call))
@@ -385,7 +348,7 @@ impl Scope {
         }
         let callee = Self::unwrap(call.as_call_expression().expression());
         (callee.kind() == Kind::Identifier
-            && self.imports.get(callee.text()) == Some(&Import::Marking))
+            && self.sdk_import(call, callee.text()) == Some(Import::Marking))
         .then_some(call)
     }
 
@@ -399,7 +362,7 @@ impl Scope {
         }
         let callee = Self::unwrap(call.as_call_expression().expression());
         (callee.kind() == Kind::Identifier
-            && self.imports.get(callee.text()) == Some(&Import::Collaborative))
+            && self.sdk_import(call, callee.text()) == Some(Import::Collaborative))
         .then_some(call)
     }
 
@@ -611,25 +574,59 @@ impl Scope {
     }
 }
 
-fn resolve_exported<'a>(
+fn sdk_import(imported: &str) -> Option<Import> {
+    match imported {
+        "Norn" => Some(Import::Namespace(Namespace::Norn)),
+        "T" => Some(Import::Namespace(Namespace::Type)),
+        "E" => Some(Import::Namespace(Namespace::Expr)),
+        "P" => Some(Import::Namespace(Namespace::Pat)),
+        "Agg" => Some(Import::Namespace(Namespace::Agg)),
+        "marking" => Some(Import::Marking),
+        "collaborative" => Some(Import::Collaborative),
+        _ => None,
+    }
+}
+
+pub(super) fn collect_sdk_imports(stmt: P<Node>, target: &mut BTreeMap<&'static str, Import>) {
+    let decl = stmt.as_import_declaration();
+    let Some(named) = decl
+        .import_clause
+        .filter(|clause| clause.as_import_clause().name().is_none() && !clause.is_type_only())
+        .and_then(|clause| clause.as_import_clause().named_bindings())
+        .filter(|bindings| bindings.kind() == Kind::NamedImports)
+    else {
+        return;
+    };
+    for &spec in named.as_named_imports().elements.nodes() {
+        let specifier = spec.as_import_specifier();
+        if specifier.is_type_only() {
+            continue;
+        }
+        let local = specifier.name().text();
+        let imported = specifier.property_name().map_or(local, |name| name.text());
+        if let Some(import) = sdk_import(imported) {
+            target.insert(local, import);
+        }
+    }
+}
+
+fn resolve_in_module<'a>(
     exports: &'a Exports,
     start_file: &'a str,
     start_name: &'static str,
 ) -> Option<(&'static str, P<Node>)> {
     let mut file = start_file;
     let mut name = start_name;
-    let mut from_import = true;
     let mut visited: BTreeSet<(&'a str, &'static str)> = BTreeSet::new();
     for _ in 0..MAX_CONST_HOPS {
         if !visited.insert((file, name)) {
             return None;
         }
-        let module = exports.get(file)?;
-        if !from_import && let Some((target_file, imported)) = module.imports.get(name) {
+        let mut module = exports.get(file)?;
+        if let Some((target_file, imported)) = module.imports.get(name) {
             file = target_file.as_str();
             name = *imported;
-            from_import = true;
-            continue;
+            module = exports.get(file)?;
         }
         let init = *module.consts.get(name)?;
         let unwrapped = Scope::unwrap(init);
@@ -637,7 +634,6 @@ fn resolve_exported<'a>(
             return Some((name, unwrapped));
         }
         name = unwrapped.text();
-        from_import = false;
     }
     None
 }

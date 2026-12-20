@@ -267,7 +267,7 @@ fn domain_args(
     };
     let name = Scope::unwrap(*domain);
     let decl = (name.kind() == Kind::Identifier)
-        .then(|| scope.symbol(name.text()))
+        .then(|| scope.symbol(name))
         .flatten()
         .and_then(|key| registry.locals.domains.get(key))
         .ok_or_else(|| {
@@ -761,7 +761,7 @@ pub(super) fn object_ref(
     let node = Scope::unwrap(input);
     if node.kind() == Kind::Identifier
         && let Some(name) = scope
-            .symbol(node.text())
+            .symbol(node)
             .and_then(|key| registry.locals.object_bindings.get(key))
     {
         return Ok(name.clone());
@@ -945,7 +945,7 @@ pub(super) fn value_type(
         if let Some((root, segments)) = flatten(node)
             && let ["properties", property] = segments.as_slice()
             && let Some(type_name) = scope
-                .symbol(root.text())
+                .symbol(root)
                 .and_then(|key| registry.locals.object_bindings.get(key))
             && let Some(prop) = registry
                 .local_object(&type_name.0)

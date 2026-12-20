@@ -773,7 +773,7 @@ fn refusal_decl<'r>(
 ) -> Result<&'r RefusalDecl, CompileError> {
     let node = Scope::unwrap(input);
     (node.kind() == Kind::Identifier)
-        .then(|| scope.symbol(node.text()))
+        .then(|| scope.symbol(node))
         .flatten()
         .and_then(|key| registry.locals.refusals.get(key))
         .ok_or_else(|| {

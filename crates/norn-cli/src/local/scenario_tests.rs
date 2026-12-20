@@ -79,7 +79,21 @@ fn literal_intervals_normalize_offsets_and_keep_half_open_endpoints() -> Result<
     let template = include_str!("../../../../tools/norn-ts/examples/materialized-window.ts");
     let checks = r#"Norn.refuseIf(starts >= ends, improper),
         Norn.refuseIf(!E.intervalsOverlap("2026-03-08T01:30:00-05:00", "2026-03-08T09:30:00+02:00", "2026-03-08T07:29:59.999999999Z", "2026-03-08T07:35:00Z"), improper),
-        Norn.refuseIf(E.intervalsOverlap("2026-03-08T01:30:00-05:00", "2026-03-08T09:30:00+02:00", "2026-03-08T07:30:00Z", "2026-03-08T07:35:00Z"), improper),"#;
+        Norn.refuseIf(E.intervalsOverlap("2026-03-08T01:30:00-05:00", "2026-03-08T09:30:00+02:00", "2026-03-08T07:30:00Z", "2026-03-08T07:35:00Z"), improper),
+        Norn.refuseIf(!E.fold(E.list(T.list(T.text({ maxBytes: 16 }), { maxLen: 1 }), ["2026-03-08T06:30"]), true, (accepted, clockEntry) => {
+          const suffix = ":00"
+          const dayZone = "UTC"
+          const localWall = "2026-03-08T06:30:00"
+          const stepOpen = "2026-03-08T07:30:00+01:00"
+          const aliasOpen = stepOpen
+          const slotUtc = E.resolveLocalTimestamp(clockEntry + suffix, dayZone, "reject")
+          const stepFinish = E.addSeconds(aliasOpen, 3600)
+          return accepted &&
+            E.intervalsOverlap(stepOpen, stepFinish, slotUtc, stepFinish) &&
+            E.secondsBetween(aliasOpen, stepFinish) === 3600 &&
+            E.secondsBetween(slotUtc, E.resolveLocalTimestamp(localWall, dayZone, "reject")) === 0 &&
+            stepOpen === "2026-03-08T07:30:00+01:00" && suffix === ":00"
+        }), improper),"#;
     let tested = template.replace("Norn.refuseIf(starts >= ends, improper),", checks);
     assert_ne!(tested, template);
     let source = ws.write("check.ts", &tested)?;
@@ -92,11 +106,17 @@ fn literal_intervals_normalize_offsets_and_keep_half_open_endpoints() -> Result<
     args.pack.foundation.foundation = true;
     let run = execute_test(&args);
     assert_eq!(run.exit_code, 0, "{run:?}");
-    let invalid = tested.replace("09:30:00+02:00", "09:30:00+24:00");
-    args.pack.source = Some(ws.write("invalid.ts", &invalid)?);
-    let run = execute_test(&args);
-    assert_ne!(run.exit_code, 0);
-    assert!(format!("{run:?}").contains("NORN-V2-LITERAL"), "{run:?}");
+    for (name, literal) in [
+        ("invalid.ts", "09:30:00+02:00"),
+        ("invalid-step.ts", "07:30:00+01:00"),
+    ] {
+        let invalid = tested.replace(literal, "09:30:00+24:00");
+        assert_ne!(invalid, tested);
+        args.pack.source = Some(ws.write(name, &invalid)?);
+        let run = execute_test(&args);
+        assert_ne!(run.exit_code, 0);
+        assert!(format!("{run:?}").contains("NORN-V2-LITERAL"), "{run:?}");
+    }
     Ok(())
 }
 
