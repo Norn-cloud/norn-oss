@@ -289,6 +289,10 @@ impl ArrowSnapshotBus {
     #[must_use]
     pub fn with_catalog(mut self, catalog: Arc<LabelCatalog>) -> Self {
         self.catalog = Some(catalog);
+        if let Ok(state) = self.state.get_mut() {
+            state.cache.clear();
+            state.view_cache.clear();
+        }
         self
     }
 
