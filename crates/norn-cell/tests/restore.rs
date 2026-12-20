@@ -114,6 +114,47 @@ fn restored_pending_commands_are_fenced_once_in_both_formats() {
     check_restore(2);
 }
 
+async fn check_legacy_restore(
+    dir: &std::path::Path,
+    store: &HostStore,
+    expected: &BTreeMap<String, Vec<String>>,
+    fenced_commands: usize,
+) {
+    let legacy_export_path = dir.join("legacy-export");
+    let mut legacy_exporter = Exporter::local(&legacy_export_path).expect("legacy exporter");
+    let mut legacy_head = ExportManifest::default();
+    for seq in 1..=store.export_commit_count().expect("count") {
+        let mut record = store.export_record(seq).expect("record").expect("present");
+        record.store_format = "norn.cell.store/8".to_owned();
+        record.previous.clone_from(&legacy_head.head_hash);
+        legacy_head = legacy_exporter
+            .append(&record)
+            .await
+            .expect("legacy append");
+    }
+    assert_eq!(legacy_head.store_format, "norn.cell.store/8");
+    let legacy_dst = dir.join("legacy-restored.sqlite");
+    let legacy_report = super::common::restore_with_source_identity(
+        &mut legacy_exporter,
+        &legacy_dst,
+        model(),
+        "org_demo/dev",
+    )
+    .await
+    .expect("restore legacy format");
+    assert_eq!(
+        legacy_report.ledger_head,
+        store.read().verify_ledger().expect("legacy ledger")
+    );
+    let legacy_restored =
+        HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
+    assert_eq!(legacy_report.fenced_commands, fenced_commands);
+    assert_eq!(
+        &legacy_restored.read().dump().expect("legacy state"),
+        expected
+    );
+}
+
 fn check_restore(count: u64) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -160,39 +201,7 @@ fn check_restore(count: u64) {
             store.read().verify_ledger().expect("sh")
         );
 
-        let legacy_export_path = dir.path().join("legacy-export");
-        let mut legacy_exporter = Exporter::local(&legacy_export_path).expect("legacy exporter");
-        let mut legacy_head = ExportManifest::default();
-        for seq in 1..=store.export_commit_count().expect("count") {
-            let mut record = store.export_record(seq).expect("record").expect("present");
-            record.store_format = "norn.cell.store/8".to_owned();
-            record.previous.clone_from(&legacy_head.head_hash);
-            legacy_head = legacy_exporter
-                .append(&record)
-                .await
-                .expect("legacy append");
-        }
-        assert_eq!(legacy_head.store_format, "norn.cell.store/8");
-        let legacy_dst = dir.path().join("legacy-restored.sqlite");
-        let legacy_report = super::common::restore_with_source_identity(
-            &mut legacy_exporter,
-            &legacy_dst,
-            model(),
-            "org_demo/dev",
-        )
-        .await
-        .expect("restore legacy format");
-        assert_eq!(
-            legacy_report.ledger_head,
-            store.read().verify_ledger().expect("legacy ledger")
-        );
-        let legacy_restored =
-            HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
-        assert_eq!(legacy_report.fenced_commands, report.fenced_commands);
-        assert_eq!(
-            legacy_restored.read().dump().expect("legacy state"),
-            expected
-        );
+        check_legacy_restore(dir.path(), &store, &expected, report.fenced_commands).await;
 
         let err = super::common::restore_with_source_identity(
             &mut exporter,
