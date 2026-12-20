@@ -285,7 +285,7 @@ export function organizationDirectory(pin: string): Promise<OrganizationDirector
 }
 
 export function selectOrganization(pin: string, key: string) {
-  return tab.select(pin, key).then(sessionResult)
+  return tab.select(pin, key)
 }
 
 export function switchAccount(pin: string, destination: string) {

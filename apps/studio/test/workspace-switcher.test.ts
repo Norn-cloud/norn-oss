@@ -268,15 +268,16 @@ function contractShapeKeys(file: string, name: string) {
 test("Exact runtime boundary shapes have exact key sets with zero extra or missing fields", async () => {
   const profileKeys = contractShapeKeys("app.contract", "Profile")
   const sessionResultKeys = contractShapeKeys("app.contract", "SessionResult")
+  const switchResultKeys = contractShapeKeys("registry.contract", "SwitchResult")
   const directoryKeys = contractShapeKeys("registry.contract", "OrganizationDirectory")
   const optionKeys = contractShapeKeys("registry.contract", "OrganizationOption")
   const membershipKeys = contractShapeKeys("work.contract", "Membership")
 
   const appSource = readFileSync(join(import.meta.dir, "..", "exact", "app.ts"), "utf8")
-  expect(appSource).toContain("return tab.select(pin, key).then(sessionResult)")
-  expect(appSource).toContain("return tab.select(pin, destination, true).then(sessionResult)")
+  expect(appSource).toContain("export function selectOrganization(pin: string, key: string) {\n  return tab.select(pin, key)\n}")
+  expect(appSource).toContain("export function switchAccount(pin: string, destination: string) {\n  return tab.select(pin, destination, true).then(sessionResult)\n}")
 
-  const { tab, state } = server()
+  const { tab } = server()
   const signedIn = await studioIdentity(tab.capture(), "", origin)
   expect(Object.keys(signedIn).sort()).toEqual(profileKeys)
   expect(Object.values(signedIn).every(v => v !== undefined)).toBe(true)
@@ -325,10 +326,10 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   const directAccounts = await tab.accounts(signedIn.pin)
   for (const item of directAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
 
-  const directSelect = await tab.select(signedIn.pin, directDir.items[1]!.key).then(sessionResult)
-  expect(Object.keys(directSelect).sort()).toEqual(sessionResultKeys)
-  const legacySelect = await tab.select(signedIn.pin, directDir.items[0]!.key, true).then(sessionResult)
-  expect(Object.keys(legacySelect).sort()).toEqual(sessionResultKeys)
+  const directSelect = await tab.select(signedIn.pin, directDir.items[1]!.key)
+  expect(Object.keys(directSelect).sort()).toEqual(switchResultKeys)
+  const sessionSwitch = await tab.select(signedIn.pin, directDir.items[0]!.key, true).then(sessionResult)
+  expect(Object.keys(sessionSwitch).sort()).toEqual(sessionResultKeys)
 
   const legacy = server()
   legacy.state.legacy = true
@@ -337,4 +338,6 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   for (const item of legacyDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
   const legacyAccounts = await legacy.tab.accounts(pin("one"))
   for (const item of legacyAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
+  const legacySelect = await legacy.tab.select(pin("one"), "two")
+  expect(Object.keys(legacySelect).sort()).toEqual(switchResultKeys)
 })
