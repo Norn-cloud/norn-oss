@@ -8,7 +8,7 @@ use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
 use tsrs_ast::Node;
 use tsrs_core::P;
 
-use super::anf::{Core, Env};
+use super::anf::{Core, Env, LexicalScope};
 use super::dx::Registry;
 use super::syntax::{
     Builder, Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id,
@@ -146,9 +146,7 @@ fn rule(
         .transpose()?;
     let body_node = record.require(if law { "holds" } else { "body" })?;
     let env = Env {
-        ctx: None,
-        members: &BTreeMap::new(),
-        locals: &BTreeMap::new(),
+        lexical: LexicalScope::Rule,
         inputs: &params,
         aliases: &aliases,
         objects: &registry.objects,

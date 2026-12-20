@@ -426,6 +426,110 @@ export const label = { when:true, value:threshold }"#,
     }
 }
 
+const LEXICAL_DECISION: &str = include_str!("../../../tests/fixtures/v2/dx/lexical.ts");
+
+#[test]
+fn module_predicates_and_labels_keep_their_declaration_bindings() {
+    let path = "/lab/decision.ts";
+    let opts = Options::default();
+    let compile = |source| expect_ok(&[(path, source)], &opts).core_programs;
+    let renamed = LEXICAL_DECISION
+        .replace("const threshold = 2", "const limit = 2")
+        .replace("active: threshold === 2", "active: limit === 2");
+    assert_ne!(renamed, LEXICAL_DECISION);
+    let literal = renamed
+        .replace(
+            "const eligible = threshold === 1",
+            "const eligible = 1 === 1",
+        )
+        .replace("value: threshold", "value: 1");
+    assert_ne!(literal, renamed);
+    let expected = compile(&literal);
+    assert_eq!(compile(&renamed), expected);
+    assert_eq!(compile(LEXICAL_DECISION), expected);
+    let destructured = LEXICAL_DECISION
+        .replace("ctx =>", "({ input }) =>")
+        .replace("ctx.input", "input");
+    assert_eq!(compile(&destructured), expected);
+}
+
+#[test]
+fn free_module_references_cannot_borrow_a_decision_or_a_row() {
+    let path = "/lab/decision.ts";
+    let opts = Options::default();
+    let pinned = LEXICAL_DECISION.replace(
+        "produces: { batch: Batch }",
+        "pins: { base: Batch }, produces: { batch: Batch }",
+    );
+    let inline = pinned.replace(
+        "_item => label",
+        "item => ({ when: ctx.input.include && item.pos > threshold, value: ctx.base.active })",
+    );
+    let literal = inline.replace("item.pos > threshold", "item.pos > 2");
+    assert_ne!(inline, literal);
+    assert_eq!(
+        expect_ok(&[(path, &inline)], &opts).core_programs,
+        expect_ok(&[(path, &literal)], &opts).core_programs
+    );
+    for value in [
+        "ctx.input.include",
+        "included",
+        "base.active",
+        "ctx.base.active",
+    ] {
+        let source = pinned.replace("value: threshold", &format!("value: {value}"));
+        let codes = expect_err(&[(path, &source)], &opts);
+        let expected = if value == "included" {
+            "NORN-V2-LAMBDA"
+        } else {
+            "NORN-V2-NAME"
+        };
+        assert!(
+            codes.iter().any(|d| d.code == expected),
+            "{value}: {codes:?}"
+        );
+    }
+    let input = pinned
+        .replace("ctx =>", "({ input }) =>")
+        .replace("ctx.input", "input")
+        .replace("value: threshold", "value: input.include");
+    assert_err_at(
+        &[(path, &input)],
+        "NORN-V2-NAME",
+        path,
+        "destructured input",
+    );
+    let row = pinned
+        .replace(
+            "const eligible",
+            "const enabled = row.active && true; const eligible",
+        )
+        .replace("enabled: row => row.active", "enabled: row => enabled");
+    assert_err_at(&[(path, &row)], "NORN-V2-NAME", path, "outside row");
+}
+
+#[test]
+fn a_sibling_predicate_cannot_resolve_a_free_name_in_the_consumer() {
+    let other = (
+        "/lab/other.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+export const eligible = threshold === 1"#,
+    );
+    let source = LEXICAL_DECISION.replace(
+        "const eligible = threshold === 1",
+        r#"import { eligible } from "./other.ts""#,
+    );
+    assert_ne!(source, LEXICAL_DECISION);
+    let consumer = ("/lab/decision.ts", source.as_str());
+    for files in [[other, consumer], [consumer, other]] {
+        let errors = expect_err(&files, &Options::default());
+        assert!(
+            errors.iter().any(|d| d.code == "NORN-V2-IMPORT"),
+            "{errors:?}"
+        );
+    }
+}
+
 #[test]
 fn named_settings_resolve_before_actions_in_any_source_order() {
     let source = include_str!("../../../tests/fixtures/v2/dx/numeric.ts");
