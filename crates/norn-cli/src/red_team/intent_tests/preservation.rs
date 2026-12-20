@@ -50,7 +50,7 @@ export const access = Norn.access(inv, {{ id: "access", roles: ["editor"], grant
     )
 }
 
-fn check_entry(entry: &Value, writers: &[&str], proved: bool) -> Result<Option<String>> {
+pub(crate) fn check_entry(entry: &Value, writers: &[&str], proved: bool) -> Result<Option<String>> {
     assert_eq!(
         s(entry, "/status"),
         Some(if proved {

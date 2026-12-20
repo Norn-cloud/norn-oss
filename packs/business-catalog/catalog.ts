@@ -18,6 +18,9 @@ export const Classification = Norn.object(catalog, {
     active: T.bool(),
     sort_order: T.option(T.int({ lo: -9007199254740991, hi: 9007199254740991 })),
   },
+  invariants: {
+    identity_present: (category) => E.len(E.trim(category.code)) > 0 && E.len(E.trim(category.scheme)) > 0,
+  },
 })
 
 export const CatalogEntry = Norn.object(catalog, {
@@ -42,6 +45,7 @@ export const CatalogEntry = Norn.object(catalog, {
   links: { category: T.link(Classification, "one") },
   invariants: {
     inventory_matches_kind: (entry) => entry.track_inventory === (entry.entry_kind === "stock"),
+    code_present: (entry) => E.len(E.trim(entry.code)) > 0,
   },
   unique: [["code"]],
   lifecycle: { states: ["draft", "active"], initial: "draft" },

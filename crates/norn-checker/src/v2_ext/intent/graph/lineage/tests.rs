@@ -26,7 +26,18 @@ fn chain() -> [Value; 3] {
 }
 
 fn attach<'a>(name: &'a str, rows: &[&'a Value]) -> Subject<'a> {
+    attach_with_external(name, rows, &[])
+}
+
+fn attach_with_external<'a>(
+    name: &'a str,
+    rows: &[&'a Value],
+    external: &[&'a str],
+) -> Subject<'a> {
     let mut definitions = Definitions::default();
+    for &kind in external {
+        definitions.record_external_writer(kind, "import");
+    }
     for &item in rows {
         definitions.include(item);
     }
@@ -43,6 +54,23 @@ fn attach<'a>(name: &'a str, rows: &[&'a Value]) -> Subject<'a> {
     };
     definitions.attach(&mut subject);
     subject
+}
+
+#[test]
+fn legacy_writer_on_an_untyped_ancestor_keeps_the_descendant_open() {
+    let [mut d, c, g] = chain();
+    if let Some(fields) = d.as_object_mut() {
+        fields.remove("extensions");
+    }
+    let rows = [&d, &c, &g];
+    let child = attach_with_external("Grandchild", &rows, &["Donor"]);
+    assert!(
+        child
+            .boundaries
+            .contains("external writer import on ancestor Donor")
+    );
+    let sibling = attach_with_external("Grandchild", &rows, &["Other"]);
+    assert!(sibling.boundaries.is_empty());
 }
 
 #[test]

@@ -445,7 +445,7 @@ fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
 }
 
 #[cfg(test)]
-mod intent_tests;
+pub(crate) mod intent_tests;
 
 #[cfg(test)]
 mod tests {

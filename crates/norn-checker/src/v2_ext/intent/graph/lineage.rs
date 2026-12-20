@@ -9,6 +9,7 @@ const MAX_PARENTS: usize = 32;
 pub(super) struct Definitions<'a> {
     rows: BTreeMap<&'a str, Option<&'a Value>>,
     extended: BTreeSet<&'a str>,
+    external: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Definitions<'a> {
@@ -22,6 +23,13 @@ impl<'a> Definitions<'a> {
         if let Some(target) = string(payload, "/objectTypeExtension/target") {
             self.extended.insert(target);
         }
+    }
+
+    pub(super) fn record_external_writer(&mut self, kind: &'a str, id: &'a str) {
+        self.external
+            .entry(kind)
+            .and_modify(|prior| *prior = (*prior).min(id))
+            .or_insert(id);
     }
 
     pub(super) fn attach(&self, subject: &mut Subject<'a>) {
@@ -69,6 +77,11 @@ impl<'a> Definitions<'a> {
                 return;
             }
             if current != subject.name {
+                if let Some(writer) = self.external.get(current) {
+                    subject
+                        .boundaries
+                        .insert(format!("external writer {writer} on ancestor {current}"));
+                }
                 subject.ancestors.push(payload);
             }
             let Some(parent) = stored.get("extends") else {

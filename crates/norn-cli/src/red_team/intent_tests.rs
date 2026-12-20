@@ -291,6 +291,8 @@ mod peer_pins;
 mod preservation;
 mod refusal_parts;
 
+pub(crate) use preservation::check_entry;
+
 fn aggregate(artifacts: &mut [Value]) -> Result<&mut Value> {
     artifacts
         .iter_mut()

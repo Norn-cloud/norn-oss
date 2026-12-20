@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 use super::program::{Analysis, Program, Result, Row, Shape, enumerable, rows};
 use super::{Assessment, Subject, repair};
 
+#[cfg(test)]
+mod ancestry_tests;
 mod condition;
 mod induction;
 mod lifecycle;
@@ -277,6 +279,57 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
     Ok(shape)
 }
 
+fn retain_projected(
+    subject: &Subject<'_>,
+    shape: &mut Shape,
+    local: &BTreeSet<&str>,
+) -> Result<()> {
+    let mut inherited = BTreeSet::new();
+    for parent in subject.ancestors.iter().rev() {
+        let object = at(at(parent, EXT), "/object");
+        let fields = at(parent, "/objectType/properties")
+            .as_array()
+            .ok_or("missing parent fields")?;
+        for field in fields {
+            let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;
+            let Some(ty) = shape.get(key) else {
+                continue;
+            };
+            let text_refinement = object.is_null() && matches!(ty, CoreType::Text { .. });
+            if !inherited.insert(key)
+                || (local.contains(key) && !text_refinement)
+                || limited(field, &["id", "type", "constraints", "default"]).is_err()
+                || field
+                    .get("default")
+                    .is_some_and(|v| !matches!(ty, CoreType::Bool) || !v.is_boolean())
+                || !matches_stored(field, ty, true)
+            {
+                shape.remove(key);
+            }
+        }
+        if !object.is_null() {
+            let declared = at(object, "/properties")
+                .as_object()
+                .ok_or("missing typed parent fields")?;
+            for (key, prop) in declared {
+                if shape.get(key).is_some_and(|ty| {
+                    local.contains(key.as_str())
+                        || !inherited.contains(key.as_str())
+                        || limited(prop, &["type"]).is_err()
+                        || serde_json::from_value::<CoreType>(at(prop, "/type").clone())
+                            .as_ref()
+                            .ok()
+                            != Some(ty)
+                }) {
+                    shape.remove(key);
+                }
+            }
+        }
+    }
+    shape.retain(|key, _| local.contains(key.as_str()) || inherited.contains(key.as_str()));
+    Ok(())
+}
+
 fn declared_fields(
     subject: &Subject<'_>,
     object: &Value,
@@ -337,18 +390,7 @@ fn declared_fields(
         }
     }
     if project {
-        shape.retain(|key, _| seen.contains(key.as_str()));
-        for parent in &subject.ancestors {
-            for field in array(at(parent, "/objectType/properties")) {
-                let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;
-                shape.remove(key);
-            }
-            if let Some(fields) = at(at(parent, EXT), "/object/properties").as_object() {
-                for key in fields.keys() {
-                    shape.remove(key);
-                }
-            }
-        }
+        retain_projected(subject, &mut shape, &seen)?;
     }
     Ok(shape)
 }

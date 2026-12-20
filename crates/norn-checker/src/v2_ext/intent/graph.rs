@@ -128,13 +128,10 @@ impl<'a> Graph<'a> {
                 }
             }
         }
-        for subject in graph.subjects.values_mut() {
-            definitions.attach(subject);
-        }
         let mut unresolved = None;
         for (index, (artifact, payload)) in pool.iter().enumerate() {
             if artifact.kind() == ArtifactKind::Action {
-                graph.action(artifact, payload, index >= start);
+                graph.action(artifact, payload, index >= start, &mut definitions);
                 if !at(payload, "/synchronousRule").is_null()
                     || string(payload, "/effectProgram/kind") == Some("mutate_parent_with_rows")
                 {
@@ -151,18 +148,20 @@ impl<'a> Graph<'a> {
             }
             if artifact.kind() == ArtifactKind::Connector {
                 for mapping in array(at(payload, "/mappings")) {
-                    if let Some(kind) = string(mapping, "/targetObjectKind")
-                        && let Some(subject) = graph.subjects.get_mut(kind)
-                    {
-                        subject
-                            .boundaries
-                            .insert(format!("connector {}", artifact.artifact_id));
+                    if let Some(kind) = string(mapping, "/targetObjectKind") {
+                        definitions.record_external_writer(kind, &artifact.artifact_id);
+                        if let Some(subject) = graph.subjects.get_mut(kind) {
+                            subject
+                                .boundaries
+                                .insert(format!("connector {}", artifact.artifact_id));
+                        }
                     }
                 }
             }
         }
-        if let Some(id) = unresolved {
-            for subject in graph.subjects.values_mut() {
+        for subject in graph.subjects.values_mut() {
+            definitions.attach(subject);
+            if let Some(id) = unresolved {
                 subject
                     .boundaries
                     .insert(format!("unresolved write targets for {id}"));
@@ -280,7 +279,13 @@ impl<'a> Graph<'a> {
         self.subjects.insert(name, subject);
     }
 
-    fn action(&mut self, artifact: &'a ArtifactEnvelope, payload: &'a Value, candidate: bool) {
+    fn action(
+        &mut self,
+        artifact: &'a ArtifactEnvelope,
+        payload: &'a Value,
+        candidate: bool,
+        definitions: &mut lineage::Definitions<'a>,
+    ) {
         let extension = at(payload, EXT);
         let action = at(extension, "/action");
         let id = string(action, "/contract/actionId")
@@ -317,7 +322,14 @@ impl<'a> Graph<'a> {
                 .filter_map(|link| string(link, "/source/objectType")),
         );
         targets.extend(string(payload, "/effectProgram/objectKind"));
+        let external = action.is_null()
+            || string(payload, "/actionId") != Some(id)
+            || !at(payload, "/effectProgram").is_null()
+            || !at(payload, "/synchronousRule").is_null();
         for target in targets {
+            if external || !consistent {
+                definitions.record_external_writer(target, id);
+            }
             if let Some(subject) = self.subjects.get_mut(target) {
                 subject.candidate |= candidate;
                 let mut creates = array(at(action, "/ownedRows"))
@@ -350,11 +362,7 @@ impl<'a> Graph<'a> {
                         .boundaries
                         .insert(format!("inconsistent write targets on {id}"));
                 }
-                if action.is_null()
-                    || string(payload, "/actionId") != Some(id)
-                    || !at(payload, "/effectProgram").is_null()
-                    || !at(payload, "/synchronousRule").is_null()
-                {
+                if external {
                     subject.boundaries.insert(format!("external writer {id}"));
                 }
             }
