@@ -6,6 +6,7 @@ import { dutyOf } from "./studio-ontology.ts"
 import { createHash } from "node:crypto"
 import { projectFile, workModule } from "./work-sources.ts"
 import { load } from "./screen-admission.ts"
+import { installedView } from "./view-access.ts"
 
 const grantMap=Schema.Record(Schema.String,Schema.Array(Schema.String))
 const accessSchema=Schema.Struct({
@@ -56,7 +57,15 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
   const grants=translate(policy.grants)
   if (Object.values(grants).some(list=>list.some(action=>!adapter.actions.includes(action))))
     throw Error("The finance policy refers to an unavailable action.")
-  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify)}
+  const policies=new Map<string,ReturnType<typeof installedView>["permits"]>()
+  const canReadView=(source:string,id:string,assigned:readonly string[])=>{
+    if (!source.startsWith(object.source+".") || !id.startsWith(object.source+".")) return false
+    const key=source+"/"+id
+    const permits=policies.get(key) ?? installedView(artifacts,source,id,[...keys.keys()]).permits
+    policies.set(key,permits)
+    return permits([...keys].filter(([,duty])=>assigned.includes(duty)).map(([role])=>role))
+  }
+  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify),canReadView}
 }
 
 export function installedFinance(project:Blueprint,artifacts:Artifact[]):FinancePolicyReader {

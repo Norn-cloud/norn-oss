@@ -19,12 +19,15 @@ function parsePage(code: string, module: WorkModule, adapter: WorkAdapter) {
     throw Error("Expected a bounded work queue")
   const list = workQueue(Number(call.args[0].text))
   const widgets: ViewWidget[] = []
+  let commandsStarted=false
   const actions = steps.flatMap(step => {
     const { name, args } = memberCall(step, "UI")
     if (name !== "interaction") {
+      if (commandsStarted) throw Error("Place view blocks before interactions")
       widgets.push(widgetCall(step,imports))
       return []
     }
+    commandsStarted=true
     if (args.length !== 3) throw Error("Invalid action binding")
     const action = literal(args[0])
     const short = action.split(".")[1]!

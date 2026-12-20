@@ -51,9 +51,13 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
   }
   const views=new Set<string>()
   for (const page of assignedPages) {
+    if (!page.widgets?.length) continue
     const source=page.source.split(".")[0]!
-    if (sources.has(source)) for (const widget of page.widgets ?? []) {
-      if (widget.view.startsWith(source+".")) views.add("/v1/views/"+widget.view)
+    const object=project.objects.find(item=>item.source===source)
+    if (!object || object.kind==="records" || !sources.has(source)) continue
+    const policy=readPolicy(object)
+    for (const {view} of page.widgets) {
+      if (policy.canReadView(page.source,view,roles)) views.add("/v1/views/"+view)
     }
   }
   return (endpoint:string) => {

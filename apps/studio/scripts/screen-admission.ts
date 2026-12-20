@@ -1,5 +1,5 @@
 import { purchasingIssue, purchasingViewIds } from "../exact/view-sources.ts"
-import { domainPath } from "./work-sources.ts"
+import { domainPath, isPreviewSource } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -68,7 +68,7 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
 }
 
 export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
-  const preview = name === "purchasing" || name === "drawer"
+  const preview = isPreviewSource(name)
   const pack = !selector && name !== "pack" && !preview
   const file = preview || pack ? domainPath(dir,name) : "exact"
   const owner = pack ? resolve(dirname(file),"..") : uiPack(dir)

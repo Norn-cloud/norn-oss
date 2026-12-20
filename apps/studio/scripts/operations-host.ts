@@ -61,7 +61,7 @@ export type OperationsHostOptions = {
   users: OperationsHostUser[]
   workspaces: OperationsWorkspace[]
   revision: () => string
-  pages?: (workspaceId: string) => unknown
+  pages?: (workspaceId: string, roles:readonly string[]) => unknown
   identity: { kind: "sample" } | ({ kind: "studio" } & StudioService)
   host?: string
   port?: number
@@ -350,7 +350,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
-          operationPages: managed?.pages ?? (workspace && userRoles.length && options.pages ? options.pages(workspace.id) : []),
+          operationPages: managed?.pages ?? (workspace && userRoles.length && options.pages ? options.pages(workspace.id,userRoles) : []),
         })
       }
 

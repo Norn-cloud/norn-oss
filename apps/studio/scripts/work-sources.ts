@@ -12,6 +12,8 @@ const moduleKeyPattern = /^[a-z][a-z0-9-]{0,47}$/
 const sourceNamePattern = /^[A-Z][A-Za-z0-9_]{0,63}$/
 const actionNamePattern = /^[a-z][a-z0-9_]{0,63}$/
 const standardScope = ["org", "environment"] as const
+const previewSources = new Set(["purchasing","drawer"])
+export const isPreviewSource = (name:string) => previewSources.has(name)
 
 const project = Schema.Struct({
   format:Schema.Literal("norn-project/1"),name:Schema.String,sources:Schema.Array(Schema.String),
@@ -276,7 +278,8 @@ function inspectDomainSource(code:string,fileName:string) {
 }
 
 function inferScreenSource(code:string,screen:string,id:string) {
-  if (Buffer.byteLength(code)>16384) throw Error("Invalid page source")
+  if (Buffer.byteLength(code)>16384 || code.startsWith("#!") || ts.transpileModule(code,{reportDiagnostics:true}).diagnostics?.length)
+    throw Error("Invalid page source")
   const source=ts.createSourceFile(screen+".screen.ts",code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
   const {source:name,fields:[pageId]}=pageFields(source)
   if (!sourceNamePattern.test(name)) throw Error("Invalid source object in "+screen+".screen.ts.")
@@ -325,6 +328,8 @@ function resolvePackModule(dir:string,packId:string):WorkModule|null {
     file=srcStems[0]!
     if (!moduleKeyPattern.test(file)) throw Error("Invalid module source file in "+packId+".")
   }
+  if (srcStems.length!==1) throw Error("The app pack has unbound typed source files.")
+  if (file==="pack" || isPreviewSource(file)) throw Error("The module name is reserved by Studio.")
   const domainFile=resolve(srcFolder,file+".norn.ts")
   if (!inside(srcFolder,domainFile)) throw Error("Invalid module source file in "+packId+".")
   const domainCode=projectFile(domainFile)
@@ -344,7 +349,9 @@ function resolvePackModule(dir:string,packId:string):WorkModule|null {
   const screenFile=resolve(exactFolder,screen+".screen.ts")
   if (!inside(exactFolder,screenFile)) throw Error("Invalid module screen file in "+packId+".")
   const screenCode=projectFile(screenFile)
-  const source=manifest.module ? manifest.module.source : inferScreenSource(screenCode,screen,key)
+  const source=inferScreenSource(screenCode,screen,key)
+  if (manifest.module && manifest.module.source!==source)
+    throw Error("The declared source object does not match the page in "+packId+".")
   const declaredObject=parsed.objects.get(source)
   if (!declaredObject || !declaredObject.exported || declaredObject.name!==source)
     throw Error("Declared module source object "+source+" is missing in "+packId+".")
@@ -396,7 +403,7 @@ export function workModule(dir:string,id:string,adapter?:WorkAdapter):WorkModule
 }
 
 export function domainPath(dir:string,name:string) {
-  if (name==="purchasing" || name==="drawer") {
+  if (isPreviewSource(name)) {
     const file=resolve(dir,name+".norn.ts")
     projectFile(file)
     return file

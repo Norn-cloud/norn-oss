@@ -83,11 +83,16 @@ export type InstalledCatalog = {
   artifacts: ReturnType<typeof load>["artifacts"]
 }
 
-export function installedPages(dir: string, release: LiveVersion, catalog: InstalledCatalog) {
+function scoped(target:Target,artifacts:InstalledCatalog["artifacts"]) {
+  return artifacts.filter(({scope})=>scope?.orgId===target.id && scope.environmentId===target.environmentId)
+}
+
+export function installedPages(dir:string,target:Target,release:LiveVersion,catalog:InstalledCatalog) {
+  const local=scoped(target,catalog.artifacts)
   return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pagesFor(dir,app,catalog.artifacts,page.definition)
+    return pagesFor(dir,app,local,catalog.receiptSha256)
   })
 }
 
@@ -130,14 +135,14 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
       throw Error("The compiled definitions cannot be submitted without changing values.")
     const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
-    if (Buffer.byteLength(artifacts) + Buffer.byteLength(JSON.stringify({artifacts:null,expectedVersion:Number.MAX_SAFE_INTEGER,impactContext:"a".repeat(64),expectedSnapshot:"a".repeat(64)})) > 1_048_576) throw Error("The application definitions exceed the installation limit.")
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
     const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)
-    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,definitions,receipt))
+    const local=scoped(target,definitions)
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }

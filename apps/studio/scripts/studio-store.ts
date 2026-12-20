@@ -223,7 +223,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const installed = await catalog()
     const matches = (value: LiveVersion) => installed.version === value.nativeVersion && installed.receiptSha256 === value.receipt
     const validate = (value: LiveVersion) => {
-      if (!matches(value) || !isDeepStrictEqual(installedPages(dir,value,installed),value.pages))
+      if (!matches(value) || !isDeepStrictEqual(installedPages(dir,target,value,installed),value.pages))
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
       publishedFinance=installedFinance(value.blueprint,installed.artifacts)
     }
@@ -278,6 +278,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages])
     const plan = await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
+    if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
     assertCurrent(editor,stamp)

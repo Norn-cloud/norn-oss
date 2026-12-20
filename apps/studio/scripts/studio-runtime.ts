@@ -1,5 +1,6 @@
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
+import { projectWidgets } from "./view-access.ts"
 import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { resolveApps, dutyOf } from "./studio-ontology.ts"
@@ -244,7 +245,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const receivables=blueprint.objects.find(object=>object.kind==="receivables")
     const timezone=receivables ? policy(receivables).timezone : "UTC"
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
-    return { person,roles,editor,assignees,...assigned,allowed,timezone,revision:release,testing:!!test,origin:test?.origin ?? origin }
+    const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
+    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,allowed,timezone,
+      revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)

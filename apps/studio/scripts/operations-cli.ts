@@ -12,6 +12,7 @@ import { checkPackPages, compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
 import { admitWorkPage } from "./work-admission.ts"
+import { installedView, projectWidgets } from "./view-access.ts"
 import { checkFiles } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
 
@@ -159,13 +160,23 @@ async function main([command, data, ...args]: string[]) {
     if (releases && command === "rollback") return print(releases.rollback(a,b,c,d))
     if (releases && command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
+    const views=new Map<string,ReturnType<typeof installedView>["permits"]>()
     const host = await runOperationsHost({
       home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
-      ...(releases ? {pages: (workspaceId:string) => {
+      ...(releases ? {pages: (workspaceId:string,roles:readonly string[]) => {
         const workspace = workspaces.find(w => w.id === workspaceId)
         const pages = releases.pages()
-        return adapters.filter(a => workspace?.apps.includes(a.id)).map(a => pages.find(p => p.id === a.id)!)
+        return adapters.filter(a => workspace?.apps.includes(a.id)).map(adapter => {
+          const page=pages.find(p=>p.id===adapter.id)!
+          return projectWidgets(page,view=>{
+            const key=page.definition+"/"+page.source+"/"+view
+            const allowed=views.get(key) ?? installedView(load(dir,workModule(dir,adapter.id).file).artifacts,
+              page.source,view,adapter.roles).permits
+            views.set(key,allowed)
+            return allowed(roles)
+          })
+        })
       }} : {}),
     })
     console.log((release.mode === "service" ? "Norn Work API · " + release.origin + "/work/api/" :
