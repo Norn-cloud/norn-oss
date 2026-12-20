@@ -142,9 +142,7 @@ fn find_view(docs: &[Value], name: &str) -> TestResult<ViewIrV2> {
 
 fn foundation() -> TestResult<[ArtifactEnvelope; 2]> {
     Ok([
-        serde_json::from_str(include_str!(
-            "../../../registry/packs/rea/artifacts/core.Process.interface.json"
-        ))?,
+        super::process_interface()?,
         serde_json::from_str(include_str!(
             "../../../registry/core/artifacts/core.units.json"
         ))?,

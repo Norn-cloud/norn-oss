@@ -35,10 +35,12 @@ fn authored() -> TestResult<Vec<Value>> {
 
 fn check(docs: &[Value]) -> TestResult<Vec<String>> {
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!(docs))?;
-    Ok(norn_checker::v2_ext::check(&artifacts, &[])
-        .into_iter()
-        .map(|d| d.message)
-        .collect())
+    Ok(
+        norn_checker::v2_ext::check(&artifacts, &[super::process_interface()?])
+            .into_iter()
+            .map(|d| d.message)
+            .collect(),
+    )
 }
 
 #[test]
@@ -76,6 +78,11 @@ fn presentation_is_bound_to_the_declared_columns() -> TestResult<()> {
             "/object/presentation/fields/severity/values",
             json!({"other":{"label":"Other"}}),
             "enum value",
+        ),
+        (
+            "/views/0/select/0/value/path/property",
+            json!("absent"),
+            "requires a stored property",
         ),
         (
             "/views/0/presentation/titleProperty",
