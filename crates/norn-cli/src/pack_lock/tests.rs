@@ -73,8 +73,20 @@ impl World {
         write(&self.upstream, &format!("packs/hr/{path}"), text);
     }
 
+    fn options(&self) -> super::AddOptions {
+        super::AddOptions {
+            pack: "hr".to_owned(),
+            from: self.from(),
+            reference: "main".to_owned(),
+            to: None,
+            init: None,
+            org: None,
+            env: None,
+        }
+    }
+
     fn add(&self) -> Result<(), String> {
-        super::add(&self.root(), &self.cache, "hr", &self.from(), "main", None).map(drop)
+        super::add(&self.root(), &self.cache, &self.project, &self.options()).map(drop)
     }
 
     fn added(&self) -> Root {
@@ -232,6 +244,131 @@ fn explicit_installed_inputs_obey_the_consuming_scope_and_layout() {
     }
     assert_eq!(compile(&pack).exit_code, 0);
     assert_eq!(compile(&app.project).exit_code, 1);
+}
+
+#[test]
+fn first_add_requires_a_name_and_a_paired_local_scope() {
+    use clap::Parser as _;
+    for path in [vec!["norn", "add", "hr"], vec!["norn", "pack", "add", "hr"]] {
+        for args in [
+            vec!["--init", "demo"],
+            vec!["--init", "demo", "--org", "new"],
+            vec!["--init", "demo", "--env", "dev"],
+            vec!["--org", "new", "--env", "dev"],
+        ] {
+            assert!(crate::Cli::try_parse_from(path.iter().copied().chain(args)).is_err());
+        }
+        assert!(
+            crate::Cli::try_parse_from(
+                path.into_iter()
+                    .chain(["--init", "demo", "--org", "new", "--env", "dev"])
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+#[test]
+fn first_pack_install_checks_the_project_before_publishing_it() {
+    let app = editable_app();
+    let new = app.scratch.path().join("fresh");
+    std::fs::create_dir(&new).unwrap();
+    let mut options = app.options();
+    options.init = Some("new".to_owned());
+    options.org = Some("org_selected".to_owned());
+    options.env = Some("staging".to_owned());
+    options.from = "../upstream".to_owned();
+    let init =
+        |dir: &Path, args: &super::AddOptions| super::initialize(dir, &app.cache, "new", args);
+    refuses(super::store::project_root(&new).map(drop), "no norn.json");
+    let empty = || assert!(std::fs::read_dir(&new).unwrap().next().is_none());
+    options.reference = "missing".to_owned();
+    assert!(init(&new, &options).is_err());
+    empty();
+    options.reference = "main".to_owned();
+    let good = run(&app.upstream, &["rev-parse", "HEAD"]);
+    app.remote(
+        "authoring/catalog.ts",
+        "import { Norn } from \"@norn/authoring/v2\"\nexport const problem = Norn.unknown()",
+    );
+    commit_all(&app.upstream, "invalid source");
+    refuses(init(&new, &options), "failed project admission");
+    empty();
+    options.reference = good.clone();
+    write(&new, ".keep", "preserve");
+    refuses(init(&new, &options), "empty directory");
+    assert_eq!(
+        std::fs::read_to_string(new.join(".keep")).unwrap(),
+        "preserve"
+    );
+    std::fs::remove_file(new.join(".keep")).unwrap();
+    let nested = app.project.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    refuses(init(&nested, &options), "existing Norn project");
+    assert!(std::fs::read_dir(&nested).unwrap().next().is_none());
+    let alias = app.scratch.path().join("alias");
+    std::os::unix::fs::symlink(&new, &alias).unwrap();
+    assert!(init(&alias, &options).is_err());
+    empty();
+    says(&init(&new, &options).unwrap(), "org_selected/staging");
+    let root = super::store::project_root(&new).unwrap();
+    let manifest = root.read("norn.json").unwrap().unwrap();
+    let lock = read_lock(&root).unwrap();
+    assert_eq!(lock["hr"].commit, good);
+    assert_eq!(lock["hr"].target, "packs/hr");
+    assert_eq!(
+        lock["hr"].files,
+        super::digests(&root.read_tree("packs/hr").unwrap())
+    );
+    let file: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(file["scope"]["orgId"], "org_selected");
+    assert_eq!(file["scope"]["environmentId"], "staging");
+    assert_eq!(file["foundation"], true);
+    assert_eq!(file["strictAnchoring"], true);
+    let check = crate::CheckArgs {
+        output: crate::CheckOutputArgs {
+            json: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let result = crate::run_check_args_confined(&check, &new);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(result.stdout.contains("demo.Item.entity"), "{result:?}");
+    refuses(init(&new, &options), "existing Norn project");
+    refuses(
+        super::add(&root, &app.cache, &new, &app.options()),
+        "already in",
+    );
+    assert_eq!(root.read("norn.json").unwrap(), Some(manifest));
+    assert_eq!(read_lock(&root).unwrap(), lock);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+#[test]
+fn first_install_never_publishes_over_new_files_or_an_incomplete_stage() {
+    let app = world();
+    let dest = app.scratch.path().join("fresh");
+    std::fs::create_dir(&dest).unwrap();
+    let result = Root::stage_project(&dest, "packs", |root, path| {
+        root.write("packs/hr/source.ts", b"copy")?;
+        write(path, "preserve", "unrelated");
+        Ok(String::new())
+    });
+    refuses(result, "empty directory");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("preserve")).unwrap(),
+        "unrelated"
+    );
+    std::fs::remove_file(dest.join("preserve")).unwrap();
+    let result = Root::stage_project(&dest, "packs", |root, _| {
+        root.write("packs/hr/source.ts", b"copy")?;
+        root.write(super::store::LOCK_FILE, b"lock")?;
+        Ok(String::new())
+    });
+    assert!(result.is_err());
+    assert!(std::fs::read_dir(&dest).unwrap().next().is_none());
 }
 
 #[test]
