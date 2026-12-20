@@ -134,9 +134,7 @@ fn vault_law(rule_id: &str, body: &Value) -> Value {
 fn balance_non_negative_law(rule_id: &str, hops: &[&str]) -> Value {
     let mut path = json!({"alias": "vault", "property": "balance"});
     if !hops.is_empty() {
-        path.as_object_mut()
-            .expect("path")
-            .insert("hops".to_owned(), json!(hops));
+        path["hops"] = json!(hops);
     }
     vault_law(
         rule_id,
@@ -173,34 +171,34 @@ fn non_property_writer_fixture(
     law: &Value,
     effects: NonPropertyEffects,
     outcome: Option<&[&str]>,
-) -> Vec<norn_ir::ArtifactEnvelope> {
+) -> Result<Vec<norn_ir::ArtifactEnvelope>, Box<dyn std::error::Error>> {
     let mut doc = base.clone();
     doc.pointer_mut("/1/payload/objectType/properties")
         .and_then(Value::as_array_mut)
-        .expect("objectType properties")
+        .ok_or("objectType properties")?
         .push(json!({"id": "receipt_digest", "type": {"kind": "text"}}));
     doc.pointer_mut("/1/payload/extensions/norn.v2~11.0.0/object/properties")
         .and_then(Value::as_object_mut)
-        .expect("v2 properties")
+        .ok_or("v2 properties")?
         .insert(
             "receipt_digest".to_owned(),
             json!({"type": {"kind": "text", "maxBytes": 64}}),
         );
     doc.pointer_mut("/1/payload/extensions/norn.v2~11.0.0/object")
         .and_then(Value::as_object_mut)
-        .expect("v2 object")
+        .ok_or("v2 object")?
         .insert(
             "links".to_owned(),
             json!({"peer": {"target": "treasury.Vault"}}),
         );
     doc.pointer_mut("/1/payload/extensions/norn.v2~11.0.0")
         .and_then(Value::as_object_mut)
-        .expect("v2 ext")
+        .ok_or("v2 ext")?
         .insert("laws".to_owned(), json!([law]));
     let action = doc
         .pointer_mut("/2/payload/extensions/norn.v2~11.0.0/action")
         .and_then(Value::as_object_mut)
-        .expect("v2 action");
+        .ok_or("v2 action")?;
     action.insert("writes".to_owned(), json!([]));
     action.insert("preconditions".to_owned(), json!([]));
     action.insert(
@@ -245,14 +243,14 @@ fn non_property_writer_fixture(
             action.remove("confidentialOutcome");
         }
     }
-    serde_json::from_value(doc).expect("non-property writer fixture")
+    Ok(serde_json::from_value(doc)?)
 }
 
 #[test]
-fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_writes() {
-    let spec: Value =
-        serde_json::from_str(include_str!("fixtures/v2/confidential_vault.json")).expect("spec");
-    let base = spec.get("base").expect("base");
+fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let spec: Value = serde_json::from_str(include_str!("fixtures/v2/confidential_vault.json"))?;
+    let base = spec.get("base").ok_or("missing base")?;
     let action_ptr = "/payload/extensions/norn.v2~11.0.0/action";
     let peer_law = balance_non_negative_law("treasury.Vault.peer_balance_non_negative", &["peer"]);
     let receipt_law = receipt_balance_guard_law();
@@ -293,7 +291,7 @@ fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_w
         ),
     ];
     for (name, law, effects, outcome, law_id, phrase) in expected_flows {
-        let arts = non_property_writer_fixture(base, law, effects, outcome);
+        let arts = non_property_writer_fixture(base, law, effects, outcome)?;
         let diags = norn_checker::v2_ext::check(&arts, &[]);
         assert!(
             !diags
@@ -314,7 +312,7 @@ fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_w
         );
     }
     let framed_arts =
-        non_property_writer_fixture(base, &framed_law, NonPropertyEffects::ReceiptOnly, None);
+        non_property_writer_fixture(base, &framed_law, NonPropertyEffects::ReceiptOnly, None)?;
     let framed_diags = norn_checker::v2_ext::check(&framed_arts, &[]);
     assert!(
         !framed_diags.iter().any(|d| {
@@ -323,4 +321,5 @@ fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_w
         }),
         "framed receipt writer must not emit core admit or IFC flow diagnostics: {framed_diags:?}"
     );
+    Ok(())
 }

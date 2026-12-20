@@ -61,9 +61,16 @@ impl<'a> Graph<'a> {
                 }
             }
         }
+        let mut unresolved = None;
         for (index, (artifact, payload)) in pool.iter().enumerate() {
             if artifact.kind() == ArtifactKind::Action {
                 graph.action(artifact, payload, index >= start);
+                if !at(payload, "/synchronousRule").is_null()
+                    || string(payload, "/effectProgram/kind") == Some("mutate_parent_with_rows")
+                {
+                    let id = artifact.artifact_id.as_str();
+                    unresolved = Some(unresolved.map_or(id, |previous: &str| previous.min(id)));
+                }
             }
             for parent in super::object_parents(payload) {
                 if let Some(subject) = graph.subjects.get_mut(parent) {
@@ -82,6 +89,13 @@ impl<'a> Graph<'a> {
                             .insert(format!("connector {}", artifact.artifact_id));
                     }
                 }
+            }
+        }
+        if let Some(id) = unresolved {
+            for subject in graph.subjects.values_mut() {
+                subject
+                    .boundaries
+                    .insert(format!("unresolved write targets for {id}"));
             }
         }
         graph
@@ -191,7 +205,9 @@ impl<'a> Graph<'a> {
 
     fn action(&mut self, artifact: &'a ArtifactEnvelope, payload: &'a Value, candidate: bool) {
         let action = at(at(payload, EXT), "/action");
-        let id = string(action, "/contract/actionId").unwrap_or(&artifact.artifact_id);
+        let id = string(action, "/contract/actionId")
+            .or_else(|| string(payload, "/actionId"))
+            .unwrap_or(&artifact.artifact_id);
         let written = law_flow::written(action);
         let consistent = law_flow::consistent_write_bindings(action);
         let mut targets = BTreeSet::new();
@@ -213,13 +229,16 @@ impl<'a> Graph<'a> {
                 .filter_map(|row| string(row, "/childType")),
         );
         targets.extend(
-            array(at(payload, "/writes")).iter().filter_map(|write| {
-                string(write, "/entityKind").or_else(|| string(write, "/type"))
-            }),
+            array(at(payload, "/writes"))
+                .iter()
+                .filter_map(|write| string(write, "/entityKind")),
         );
-        if let Some(kind) = string(payload, "/effect/type") {
-            targets.insert(kind);
-        }
+        targets.extend(
+            array(at(payload, "/createLinks"))
+                .iter()
+                .filter_map(|link| string(link, "/source/objectType")),
+        );
+        targets.extend(string(payload, "/effectProgram/objectKind"));
         for target in targets {
             if let Some(subject) = self.subjects.get_mut(target) {
                 subject.candidate |= candidate;
@@ -253,7 +272,8 @@ impl<'a> Graph<'a> {
                         .boundaries
                         .insert(format!("inconsistent write targets on {id}"));
                 }
-                if string(payload, "/actionId") != Some(id)
+                if action.is_null()
+                    || string(payload, "/actionId") != Some(id)
                     || !at(payload, "/effectProgram").is_null()
                     || !at(payload, "/synchronousRule").is_null()
                 {

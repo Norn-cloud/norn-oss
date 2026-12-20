@@ -880,7 +880,7 @@ export const Target = Norn.goal(app, { id: "other", name: "Other", priorityTier:
             let options = Options::default();
             let output = expect_ok(&files, &options);
             assert_eq!(goal_parent(&output, "ops.child"), Some("ops.origin"));
-            let Outcome::Ok(graph) = super::compile_module_graph(&files, &options).unwrap() else {
+            let Ok(Outcome::Ok(graph)) = super::compile_module_graph(&files, &options) else {
                 panic!("could not resolve {parent} in a connected graph");
             };
             assert_eq!(goal_parent(&graph, "ops.child"), Some("ops.origin"));

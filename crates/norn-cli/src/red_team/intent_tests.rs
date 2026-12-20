@@ -278,6 +278,90 @@ fn one_action_can_both_initialize_and_preserve_the_same_row_type() -> Result<()>
 }
 
 #[test]
+fn legacy_effects_cannot_hide_behind_an_omitted_write_set() -> Result<()> {
+    for case in ["object", "transaction", "collection", "unrelated"] {
+        let mut definitions: Vec<Value> =
+            serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+        let mut external = definitions
+            .iter()
+            .find(|a| a["payload"]["actionId"] == "book.post")
+            .ok_or("missing post action")?
+            .clone();
+        external["artifactId"] = json!("book.external.action");
+        external["name"] = json!("external");
+        let root = external["payload"]
+            .as_object_mut()
+            .ok_or("missing action root")?;
+        root.remove("writes");
+        root.remove("extensions");
+        root.insert("actionId".to_owned(), json!("book.external"));
+        root.insert(
+            "inputSchema".to_owned(),
+            json!({
+                "type":"object","properties":{"id":{"type":"string"}},"required":["id"],
+                "additionalProperties":false
+            }),
+        );
+        if case == "transaction" {
+            root.insert(
+                "synchronousRule".to_owned(),
+                json!({"artifactId":"book.adjust.rule","version":"1.0.0"}),
+            );
+        } else {
+            let target = if case == "object" {
+                "book.Voucher"
+            } else {
+                "book.Other"
+            };
+            let mut effect = json!({
+                "kind":"upsert_input_object", "objectIdField":"id", "objectKind":target,
+                "entityArtifactId":format!("{target}.entity"),"entityArtifactVersion":"1.0.0"
+            });
+            if case == "collection" {
+                effect["kind"] = json!("mutate_parent_with_rows");
+                effect["parentValuesField"] = json!("values");
+                effect["rowOpsField"] = json!("changes");
+                effect["parentVersionField"] = json!("version");
+                effect["collections"] = json!([{"id":"vouchers"}]);
+            }
+            root.insert("effectProgram".to_owned(), effect);
+        }
+        let decoded: norn_ir::ActionRoot = serde_json::from_value(external["payload"].clone())?;
+        assert!(decoded.decode_spec().is_ok(), "{case}");
+        definitions.push(external);
+        let raw = serde_json::to_string(&definitions)?;
+        let summary = super::obligation_summary(&raw, &context());
+        let row = &summary["intent"]["objects"][0];
+        assert_eq!(row["objectType"], "book.Voucher", "{case}: {summary}");
+        if case == "unrelated" {
+            assert_eq!(row["status"], "exhaustive-finite");
+            assert_eq!(row["boundaries"], json!([]));
+            continue;
+        }
+        assert_eq!(row["status"], "unknown", "{case}");
+        assert!(
+            row["boundaries"].as_array().is_some_and(|reasons| reasons
+                .iter()
+                .any(|reason| reason.as_str().is_some_and(|s| s.contains("book.external")))),
+            "{case}: {row}"
+        );
+        let (report, admitted) = check_with_red_team(&raw, &context())?;
+        assert!(
+            !admitted && report.contains("law.model.closure_refused"),
+            "{case}: {report}"
+        );
+        let proofs: Vec<Value> = serde_json::from_str(
+            &norn_checker_wasm::law_honesty_with_context_json(&raw, &context())?,
+        )?;
+        assert!(
+            proofs.iter().all(|law| law["proof"] != "exhaustive-finite"),
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
     for case in [
         "receipt",
