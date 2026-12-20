@@ -25,7 +25,19 @@ fn history_is_bound_to_one_identity(tc: TestCase) {
     let first = draw(&tc, "[a-f0-9]{32}");
     let other = draw(&tc, "[a-f0-9]{32}");
     tc.assume(first != other);
-    let (source, foreign) = (id(&first), id(&other));
+    check_identity(&first, &other);
+}
+
+#[test]
+fn restore_requires_the_source_cell_id() {
+    check_identity(
+        "1234567890abcdef1234567890abcdef",
+        "abcdef1234567890abcdef1234567890",
+    );
+}
+
+fn check_identity(first: &str, other: &str) {
+    let (source, foreign) = (id(first), id(other));
     let dir = tempfile::tempdir().expect("dir");
 
     tokio::runtime::Builder::new_current_thread()

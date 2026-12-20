@@ -24,7 +24,15 @@ fn batch(key: &str) -> CommitBatch {
 
 #[hegel::test(cases(5))]
 fn runtime_proofs_reject_tampering_forks_truncation_and_survive_reopen(tc: TestCase) {
-    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
+    check_proofs(&draw(&tc, "turn-[a-z0-9]{1,24}"));
+}
+
+#[test]
+fn canonical_checkpoints_survive_reopen() {
+    check_proofs("turn-one");
+}
+
+fn check_proofs(id: &str) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let open = || {
@@ -40,7 +48,7 @@ fn runtime_proofs_reject_tampering_forks_truncation_and_survive_reopen(tc: TestC
     );
     assert!(store.transparency_inclusion(0).expect("q").is_none());
     assert!(store.transparency_consistency(0).expect("q").is_none());
-    let CommitOutcome::Committed(receipt) = store.commit(&batch(&id)).expect("c1") else {
+    let CommitOutcome::Committed(receipt) = store.commit(&batch(id)).expect("c1") else {
         panic!("new commit")
     };
     let old = store.transparency_checkpoint().expect("cp1");

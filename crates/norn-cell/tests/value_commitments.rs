@@ -47,7 +47,15 @@ fn batch(t: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
 
 #[hegel::test(cases(4))]
 fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
-    let n = draw(&tc, 2u64..6);
+    check_receipts(draw(&tc, 2u64..6));
+}
+
+#[test]
+fn reopen_refuses_a_changed_snapshot_commitment() {
+    check_receipts(2);
+}
+
+fn check_receipts(n: u64) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
