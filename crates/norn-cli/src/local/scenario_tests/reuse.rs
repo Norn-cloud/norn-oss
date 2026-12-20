@@ -290,13 +290,22 @@ fn a_file_cannot_satisfy_another_cases_directory_input() -> TestResult {
     };
     let valid = write("valid.json", "app.ts", "base.ts")?;
     run(std::slice::from_ref(&valid), 1)?;
-    for invalid in [
-        write("bad-app.json", "app.ts/", "base.ts")?,
-        write("bad-base.json", "app.ts", "base.ts/")?,
+    for (invalid, diagnostic) in [
+        (
+            write("bad-app.json", "app.ts/", "base.ts")?,
+            "app.ts/: not a directory",
+        ),
+        (
+            write("bad-base.json", "app.ts", "base.ts/")?,
+            "base.ts/: not a directory",
+        ),
     ] {
         let alone = crate::local::execute_test(&args_for(vec![invalid.clone()]));
         assert_eq!(alone.exit_code, 2, "{alone:?}");
-        assert!(!alone.stderr.is_empty());
+        assert!(
+            alone.stderr.to_ascii_lowercase().contains(diagnostic),
+            "{alone:?}"
+        );
         for pair in [
             vec![valid.clone(), invalid.clone()],
             vec![invalid, valid.clone()],
