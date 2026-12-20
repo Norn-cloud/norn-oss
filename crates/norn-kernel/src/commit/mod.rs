@@ -1,9 +1,10 @@
 mod acyclic;
+mod integrity;
 pub(crate) mod overlay_core;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ConstraintClass, DataQualityOutcome, InvariantOwner, Multiplicity, ObjectTypeName};
+use norn_ir::{Multiplicity, ObjectTypeName};
 use serde::Serialize;
 
 use crate::cell_host::{
@@ -151,7 +152,7 @@ pub struct Authorized<'c, E, C, T> {
 
 #[derive(Debug)]
 pub struct Checked<'c, E, C, T> {
-    commit: &'c CellCommit<E, C, T>,
+    rows: integrity::CheckedRows<'c, E, C, T>,
     versions: CommitVersions,
 }
 
@@ -191,18 +192,14 @@ impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
         model: &CommitModel<'_, '_>,
         view: &V,
     ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
-        let versions = check_commit(self.commit, *model, view)?;
-        Ok(Checked {
-            commit: self.commit,
-            versions,
-        })
+        check_commit(self.commit, *model, view)
     }
 }
 
 impl<'c, E, C, T> Checked<'c, E, C, T> {
     #[must_use]
     pub const fn commit(&self) -> &'c CellCommit<E, C, T> {
-        self.commit
+        self.rows.proposal()
     }
 
     #[must_use]
@@ -259,11 +256,11 @@ fn check_fact_version<X>(
     clippy::too_many_lines,
     reason = "sequential commit admission stages (CAS, links, reads, cardinality, invariants)"
 )]
-fn check_commit<E, C, T, V: CommitView + ?Sized>(
-    commit: &CellCommit<E, C, T>,
+fn check_commit<'c, E, C, T, V: CommitView + ?Sized>(
+    commit: &'c CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
-) -> Result<CommitVersions, CommitError<V::Error>> {
+) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
     check_commit_identifiers(commit)?;
     if let Some(consumed) = &commit.consumes
         && !view.pending(consumed).map_err(CommitError::Host)?
@@ -424,8 +421,10 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
     if !commit.links.is_empty() || has_deletes {
         check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }
-    check_object_invariants(commit, model)?;
-    Ok(CommitVersions { written, linked })
+    Ok(Checked {
+        rows: integrity::check_object_invariants(commit, model)?,
+        versions: CommitVersions { written, linked },
+    })
 }
 
 #[expect(
@@ -600,63 +599,6 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
         }
     }
     acyclic.check(model, view, &post_changes, resolve_type)
-}
-
-fn check_object_invariants<E, C, T, X>(
-    commit: &CellCommit<E, C, T>,
-    model: CommitModel<'_, '_>,
-) -> Result<(), CommitError<X>> {
-    for write in &commit.writes {
-        let FactMutation::Put { values } = &write.mutation else {
-            continue;
-        };
-        let effective = match model
-            .catalog
-            .effective_object_values(&write.key.object_type, values)
-        {
-            Ok(vals) => vals,
-            Err(err) => {
-                return Err(CommitError::EffectiveValues {
-                    key: write.key.clone(),
-                    reason: err.to_string(),
-                });
-            }
-        };
-        for def in model.catalog.ancestry(&write.key.object_type) {
-            for inv in &def.invariants {
-                if inv.classification != ConstraintClass::Integrity {
-                    continue;
-                }
-                let result = crate::action_commit::v2_row_laws::evaluate_invariant_row(
-                    &inv.rule, &effective,
-                );
-                if crate::action_commit::v2_lcwa_core::admits_integrity(
-                    result.as_ref().ok().copied(),
-                ) {
-                    continue;
-                }
-                match result {
-                    Ok(_) => {
-                        return Err(CommitError::InvariantViolation {
-                            key: Box::new(write.key.clone()),
-                            owner: InvariantOwner::Object(def.name.clone()),
-                            version: "3".to_owned(),
-                            id: inv.id.clone(),
-                            message: inv.message.clone(),
-                            outcome: Box::new(DataQualityOutcome::NotSatisfied),
-                        });
-                    }
-                    Err(reason) => {
-                        return Err(CommitError::EffectiveValues {
-                            key: write.key.clone(),
-                            reason,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn check_commit_identifiers<E, C, T, X>(

@@ -40,10 +40,21 @@ pub(crate) enum LawGate {
     NeedsApproval,
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum IntegrityDecision {
+    Complete,
+    Incomplete,
+    Misaligned(usize),
+    Violated(usize),
+    Unavailable(usize),
+}
+
 #[cfg(verus_keep_ghost)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-enum RecordDecision<K, V> {
-    Put(K, V, Option<bool>),
+enum RecordDecision<K, V, E> {
+    Put(K, V, Seq<usize>, Seq<(usize, Result<bool, E>)>),
     Delete(K),
 }
 
@@ -259,42 +270,91 @@ verus! {
             verdict == TriVal::Unknown ==> spec_gate(verdict, policy) != LawGate::Admit,
     {}
 
-    spec fn spec_admits_integrity(result: Option<bool>) -> bool { result == Some(true) }
+    spec fn integrity_prefix<E>(
+        required: Seq<usize>, readings: Seq<(usize, Result<bool, E>)>, end: int,
+    ) -> bool {
+        0 <= end <= required.len() && end <= readings.len()
+            && forall |i: int| 0 <= i < end ==> #[trigger] readings[i] == (required[i], Ok(true))
+    }
+
+    spec fn all_checks_hold<E>(
+        required: Seq<usize>, readings: Seq<(usize, Result<bool, E>)>,
+    ) -> bool {
+        required.len() == readings.len()
+            && integrity_prefix(required, readings, required.len() as int)
+    }
+
+    spec fn integrity_review<E>(
+        required: Seq<usize>, readings: Seq<(usize, Result<bool, E>)>, result: IntegrityDecision,
+    ) -> bool {
+        match result {
+            IntegrityDecision::Complete => all_checks_hold(required, readings),
+            IntegrityDecision::Incomplete => required.len() != readings.len(),
+            IntegrityDecision::Misaligned(i) => (i as int) < required.len() && (i as int) < readings.len()
+                && integrity_prefix(required, readings, i as int)
+                && readings[i as int].0 != required[i as int],
+            IntegrityDecision::Violated(i) => (i as int) < required.len() && (i as int) < readings.len()
+                && integrity_prefix(required, readings, i as int)
+                && readings[i as int] == (required[i as int], Ok(false)),
+            IntegrityDecision::Unavailable(i) => (i as int) < required.len() && (i as int) < readings.len()
+                && integrity_prefix(required, readings, i as int)
+                && readings[i as int].0 == required[i as int] && readings[i as int].1 is Err,
+        }
+    }
+
+    #[verifier::verify]
+    proof fn integrity_requires_complete_ordered_results<E>(
+        required: Seq<usize>, readings: Seq<(usize, Result<bool, E>)>, result: IntegrityDecision,
+    )
+        requires
+            integrity_review(required, readings, result),
+        ensures
+            (result == IntegrityDecision::Complete) <==>
+                (required.len() == readings.len()
+                    && forall |i: int| 0 <= i < required.len() ==> #[trigger] readings[i] == (required[i], Ok(true))),
+    {
+        match result {
+            IntegrityDecision::Complete | IntegrityDecision::Incomplete => {},
+            IntegrityDecision::Misaligned(i) | IntegrityDecision::Violated(i) | IntegrityDecision::Unavailable(i) => {
+                assert(readings[i as int] != (required[i as int], Ok(true)));
+            },
+        }
+    }
 
     spec fn all_records_valid<K, V>(store: Map<K, V>, holds: spec_fn(K, V) -> bool) -> bool {
         forall|k: K| #[trigger] store.dom().contains(k) ==> holds(k, store[k])
     }
 
-    spec fn decision_admitted<K, V>(decision: RecordDecision<K, V>) -> bool {
+    spec fn decision_admitted<K, V, E>(decision: RecordDecision<K, V, E>) -> bool {
         match decision {
-            RecordDecision::Put(_, _, result) => spec_admits_integrity(result),
+            RecordDecision::Put(_, _, required, readings) => all_checks_hold(required, readings),
             RecordDecision::Delete(_) => true,
         }
     }
 
-    spec fn evaluation_sound<K, V>(decision: RecordDecision<K, V>, holds: spec_fn(K, V) -> bool) -> bool {
+    spec fn evaluation_sound<K, V, E>(decision: RecordDecision<K, V, E>, holds: spec_fn(K, V) -> bool) -> bool {
         match decision {
-            RecordDecision::Put(k, v, result) => result == Some(true) ==> holds(k, v),
+            RecordDecision::Put(k, v, required, readings) => all_checks_hold(required, readings) ==> holds(k, v),
             RecordDecision::Delete(_) => true,
         }
     }
 
-    spec fn decisions_sound<K, V>(decisions: Seq<RecordDecision<K, V>>, holds: spec_fn(K, V) -> bool) -> bool {
+    spec fn decisions_sound<K, V, E>(decisions: Seq<RecordDecision<K, V, E>>, holds: spec_fn(K, V) -> bool) -> bool {
         forall|i: int| 0 <= i < decisions.len() ==> evaluation_sound(#[trigger] decisions[i], holds)
     }
 
-    spec fn all_admitted<K, V>(decisions: Seq<RecordDecision<K, V>>) -> bool {
+    spec fn all_admitted<K, V, E>(decisions: Seq<RecordDecision<K, V, E>>) -> bool {
         forall|i: int| 0 <= i < decisions.len() ==> decision_admitted(#[trigger] decisions[i])
     }
 
-    spec fn apply_record_decision<K, V>(store: Map<K, V>, decision: RecordDecision<K, V>) -> Map<K, V> {
+    spec fn apply_record_decision<K, V, E>(store: Map<K, V>, decision: RecordDecision<K, V, E>) -> Map<K, V> {
         match decision {
-            RecordDecision::Put(k, v, _) => store.insert(k, v),
+            RecordDecision::Put(k, v, _, _) => store.insert(k, v),
             RecordDecision::Delete(k) => store.remove(k),
         }
     }
 
-    spec fn apply_record_decisions<K, V>(initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>) -> Map<K, V>
+    spec fn apply_record_decisions<K, V, E>(initial: Map<K, V>, decisions: Seq<RecordDecision<K, V, E>>) -> Map<K, V>
         decreases decisions.len(),
     {
         if decisions.len() == 0 { initial } else {
@@ -302,15 +362,15 @@ verus! {
         }
     }
 
-    spec fn commit_record_decisions<K, V>(
-        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, publish: bool,
+    spec fn commit_record_decisions<K, V, E>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V, E>>, publish: bool,
     ) -> Map<K, V> {
         if publish && all_admitted(decisions) { apply_record_decisions(initial, decisions) } else { initial }
     }
 
     #[verifier::verify]
-    proof fn step_preserves_record_invariants<K, V>(
-        store: Map<K, V>, decision: RecordDecision<K, V>, holds: spec_fn(K, V) -> bool,
+    proof fn step_preserves_record_invariants<K, V, E>(
+        store: Map<K, V>, decision: RecordDecision<K, V, E>, holds: spec_fn(K, V) -> bool,
     )
         requires
             all_records_valid(store, holds),
@@ -321,7 +381,7 @@ verus! {
     {
         let next = apply_record_decision(store, decision);
         match decision {
-            RecordDecision::Put(key, value, _) => {
+            RecordDecision::Put(key, value, _, _) => {
                 assert forall|k: K| #[trigger] next.dom().contains(k) implies holds(k, next[k]) by {
                     if k == key { assert(next[k] == value); }
                     else { assert(store.dom().contains(k) && next[k] == store[k]); }
@@ -336,8 +396,8 @@ verus! {
     }
 
     #[verifier::verify]
-    proof fn decisions_preserve_record_invariants<K, V>(
-        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, publish: bool, holds: spec_fn(K, V) -> bool,
+    proof fn decisions_preserve_record_invariants<K, V, E>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V, E>>, publish: bool, holds: spec_fn(K, V) -> bool,
     )
         requires
             all_records_valid(initial, holds),
@@ -364,8 +424,8 @@ verus! {
     }
 
     #[verifier::verify]
-    proof fn one_rejected_row_refuses_the_batch<K, V>(
-        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V>>, index: int, publish: bool,
+    proof fn one_rejected_row_refuses_the_batch<K, V, E>(
+        initial: Map<K, V>, decisions: Seq<RecordDecision<K, V, E>>, index: int, publish: bool,
     )
         requires
             0 <= index < decisions.len(),
@@ -524,12 +584,51 @@ pub(crate) const fn gate_write_law(verdict: TriVal, policy: UnknownGate) -> LawG
 }
 
 #[must_use]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == spec_admits_integrity(result),
-    r <==> (result == Some(true)),
-    result == None ==> !r,
-    result == Some(false) ==> !r,
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    integrity_review(required@, readings@, result),
 ))]
-pub(crate) const fn admits_integrity(result: Option<bool>) -> bool {
-    matches!(result, Some(true))
+pub(crate) fn check_integrity<E>(
+    required: &[usize],
+    readings: &[(usize, Result<bool, E>)],
+) -> IntegrityDecision {
+    if readings.len() > required.len() {
+        return IntegrityDecision::Incomplete;
+    }
+    let mut i = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            readings@.len() <= required@.len(),
+            integrity_prefix(required@, readings@, i as int),
+        decreases readings.len() - i,
+    ))]
+    while i < readings.len() {
+        let (Some(expected), Some((site, value))) = (required.get(i), readings.get(i)) else {
+            return IntegrityDecision::Incomplete;
+        };
+        if *site != *expected {
+            return IntegrityDecision::Misaligned(i);
+        }
+        match value {
+            Ok(true) => {}
+            Ok(false) => return IntegrityDecision::Violated(i),
+            Err(_) => return IntegrityDecision::Unavailable(i),
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < (i as int) + 1
+                implies #[trigger] readings@[j] == (required@[j], Ok(true)) by {
+                if j == i as int {
+                    assert(readings@[j].0 == *site);
+                    assert(readings@[j].1 == Ok(true));
+                    assert(required@[j] == *expected);
+                }
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    if i == required.len() {
+        IntegrityDecision::Complete
+    } else {
+        IntegrityDecision::Incomplete
+    }
 }
