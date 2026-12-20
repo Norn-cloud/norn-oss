@@ -98,6 +98,7 @@ const projectionFields = {
   titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
   icon:Schema.optional(Text),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
+  outbound:Schema.optional(Schema.Struct({destination:Text,fields:Schema.Array(Schema.Struct({field:Text,property:Text}))})),
   sampleCsv:Schema.optional(Text),scenario:Schema.optional(Schema.Array(ScenarioActionSchema)),
   examples:Schema.optional(Schema.Array(DecisionCaseSchema)),
   surfaces:Schema.optional(Schema.Array(SharedPageSchema)),

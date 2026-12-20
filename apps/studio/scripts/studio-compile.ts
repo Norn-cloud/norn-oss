@@ -21,10 +21,11 @@ import { admitPage, declaredPage, modules } from "./work-admission.ts"
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
   added: { artifactId:string }[]; changed: { artifactId:string }[]
-  newObjectTypes: string[]; checkedObjects: number; receiptSha256: string
+  newObjectTypes: string[]; checkedObjects?: number; receiptSha256: string; impactSnapshot?:string
   diagnostics: { code:string; message:string }[]
 }
-export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number) => Promise<DefinitionsPlan>
+export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
+export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
 export type Target = { id:string; environmentId:string }
 
@@ -123,7 +124,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
       throw Error("The compiled definitions cannot be submitted without changing values.")
     const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
-    if (Buffer.byteLength(artifacts) + Buffer.byteLength('{"artifacts":,"expectedVersion":9007199254740991}') > 1_048_576) throw Error("The application definitions exceed the installation limit.")
+    if (Buffer.byteLength(artifacts) + Buffer.byteLength(JSON.stringify({artifacts:null,expectedVersion:Number.MAX_SAFE_INTEGER,impactContext:"a".repeat(64),expectedSnapshot:"a".repeat(64)})) > 1_048_576) throw Error("The application definitions exceed the installation limit.")
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
     const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
@@ -256,6 +257,11 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company duty "+text(duty.label)+".")
   for (const app of next.values()) {
     const before = old.get(app.id)
+    if (hash(before?.outbound ?? null)!==hash(app.outbound ?? null)) {
+      if (!app.outbound) add("Remove the outbound preview for " + text(app.title) + ".")
+      else add("Preview patches for " + text(app.title) + " at " + app.outbound.destination + " · " +
+        app.outbound.fields.map(({field,property})=>fieldLabel(app,field) + " → " + property).join(", ") + ". No delivery.")
+    }
     if (app.feed && (!before?.feed || hash(before.feed)!==hash(app.feed))) {
       const source=next.get(app.feed.app)!
       const view=source.views?.find(v=>v.key===app.feed?.view)

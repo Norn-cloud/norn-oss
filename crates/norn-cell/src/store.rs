@@ -2,6 +2,7 @@ mod install;
 mod optional_fields;
 mod system_write;
 
+pub use install::DefinitionSnapshot;
 pub(crate) use install::preflight_definition_install;
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
@@ -734,6 +735,7 @@ pub(crate) struct DefinitionInstallContext<'a> {
     pub(crate) candidate_model: &'a Model,
     pub(crate) input: &'a InstalledDefinitionInput,
     pub(crate) expected_version: Option<u64>,
+    pub(crate) snapshot: Option<&'a DefinitionSnapshot>,
     pub(crate) retained: Option<&'a crate::retained::RetainedDefinitionChange>,
     pub(crate) riding: &'a [crate::retained::RetainedDefinitionChange],
     pub(crate) committed: Option<&'a RefCell<Option<InstalledDefinitionSet>>>,
@@ -989,6 +991,7 @@ impl<E: SqlEngine> HostStore<E> {
             candidate_model: &store.model,
             input,
             expected_version: Some(0),
+            snapshot: None,
             retained: None,
             riding: &[],
             committed: None,
@@ -1521,7 +1524,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.install_definitions_inner(
             Model::from_retained_snapshot(&install.model)?,
             &input,
-            Some(install.installed.version.saturating_sub(1)),
+            (Some(install.installed.version.saturating_sub(1)), None),
             &record.batch.scope,
             (install.retained.as_ref(), &install.riding),
             CommitOrigin::Retained(record),
@@ -1539,10 +1542,21 @@ impl<E: SqlEngine> HostStore<E> {
         expected_version: Option<u64>,
         scope: &str,
     ) -> Result<InstalledDefinitionSet, CellError> {
+        self.install_definitions_at(candidate_model, &input, expected_version, scope, None)
+    }
+
+    pub(crate) fn install_definitions_at(
+        &mut self,
+        candidate_model: Model,
+        input: &InstalledDefinitionInput,
+        expected_version: Option<u64>,
+        scope: &str,
+        snapshot: Option<&DefinitionSnapshot>,
+    ) -> Result<InstalledDefinitionSet, CellError> {
         self.install_definitions_inner(
             candidate_model,
-            &input,
-            expected_version,
+            input,
+            (expected_version, snapshot),
             scope,
             (None, &[]),
             CommitOrigin::Current,
@@ -1560,7 +1574,7 @@ impl<E: SqlEngine> HostStore<E> {
         self.install_definitions_inner(
             candidate_model,
             input,
-            expected_version,
+            (expected_version, None),
             scope,
             (None, riding),
             CommitOrigin::Current,
@@ -1571,7 +1585,7 @@ impl<E: SqlEngine> HostStore<E> {
         &mut self,
         candidate_model: Model,
         input: &InstalledDefinitionInput,
-        expected_version: Option<u64>,
+        (expected_version, snapshot): (Option<u64>, Option<&DefinitionSnapshot>),
         scope: &str,
         (retained, riding): (
             Option<&crate::retained::RetainedDefinitionChange>,
@@ -1590,6 +1604,7 @@ impl<E: SqlEngine> HostStore<E> {
             candidate_model: &candidate_model,
             input,
             expected_version,
+            snapshot,
             retained,
             riding,
             committed: Some(&committed),
@@ -1633,6 +1648,7 @@ impl<E: SqlEngine> HostStore<E> {
             candidate_model,
             input,
             expected_version,
+            snapshot: None,
             retained: None,
             riding: &[],
             committed: None,

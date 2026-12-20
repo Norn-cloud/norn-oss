@@ -1,3 +1,4 @@
+import { readRows } from "../exact/work-session.ts"
 import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import { impact } from "./studio-compile.ts"
@@ -78,4 +79,19 @@ assert(rendered.includes("literal hidden") && rendered.includes("configured text
 const bounded=impact(before,{...before,apps:Array.from({length:120},(_,index)=>({...structuredClone(base),id:`new_${index}`,title:`App ${index}`})),assignments:[]})
 assert(bounded.length<=100)
 assert.equal(bounded.at(-1),"Additional release changes omitted.")
+const objectType="company_example.Record", scope="company/dev"
+const visible={objectType,scope,id:"west",version:1,values:{reference:"west",name:"Protected"},withheld:false,withheldProperties:[]}
+const snapshot={objectType,records:[visible],total:{count:1,approximate:false},quarantineCount:0,next:null}
+for (const page of [
+  {...snapshot,records:[{...visible,masked:{name:{revealable:false}}}]},
+  {...snapshot,records:[{...visible,withheldProperties:["name"]}]},
+  {...snapshot,records:[{...visible,withheld:true}]},
+  {...snapshot,records:[{...visible,suppressed:true}]},
+  {...snapshot,total:{count:1,approximate:true}},
+  {...snapshot,quarantineCount:1},
+]) {
+  const result=await readRows(async ()=>JSON.stringify(page),scope,objectType,undefined,true)
+  assert(result.incomplete)
+}
+await assert.rejects(readRows(async ()=>JSON.stringify(snapshot),"other/dev",objectType,undefined,true),/outside collection/)
 process.stdout.write("Studio release impact checks passed for schema, access, rules, routes, history, mappings, privacy, and bounds.\n")

@@ -276,6 +276,16 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ForecastStep`](src/client/forecast-history.ts#L12) | Interface | Required fields: `targetAt`, `horizon`, `p10`, `p50`, `p90`. |
 | [`HorizonScore`](src/client/forecast-history.ts#L93) | Interface | Required fields: `horizon`, `count`, `missing`, `pending`, `meanAbsoluteError`, `intervalCoverage`. |
 | [`HttpTransportOptions`](src/client/http.ts#L67) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
+| [`ImpactCapability`](src/client/impact.ts#L187) | Interface | Required fields: `role`, `capability`. |
+| [`ImpactEvidence`](src/client/impact.ts#L59) | TypeAlias | — |
+| [`ImpactFields`](src/client/impact.ts#L1) | TypeAlias | `` Readonly<Record<string, string \| boolean \| number>> `` |
+| [`ImpactInput`](src/client/impact.ts#L24) | TypeAlias | — |
+| [`ImpactObservation`](src/client/impact.ts#L9) | TypeAlias | — |
+| [`ImpactPatch`](src/client/impact.ts#L35) | Interface | Required fields: `destination`, `updateMask`, `patch`. |
+| [`ImpactProjection`](src/client/impact.ts#L4) | Interface | Required fields: `destination`, `fields`. |
+| [`ImpactRow`](src/client/impact.ts#L42) | Interface | Required fields: `key`, `change`, `fields`. Optional fields: `current`, `candidate`, `proposed`. |
+| [`ImpactRun`](src/client/impact.ts#L19) | Interface | Required fields: `observations`. Optional fields: `projection`. |
+| [`ImpactTotal`](src/client/impact.ts#L52) | Interface | Required fields: `field`, `current`, `candidate`, `difference`. |
 | [`IntentId`](src/client/index.ts#L392) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
 | [`InvalidateScope`](src/client/index.ts#L384) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
 | [`IssuedForecast`](src/client/forecast-history.ts#L21) | Interface | Required fields: `id`, `model`, `modelVersion`, `evidenceDigest`, `issuedAt`, `steps`. |
@@ -323,6 +333,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`appendForecastHistory`](src/client/forecast-history.ts#L164) | Function | `` ReadonlyArray<ForecastHistoryEvent> `` |
 | [`capacitySchedules`](src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
 | [`clientRefusal`](src/client/wire.ts#L79) | Variable | — |
+| [`compareCapabilities`](src/client/impact.ts#L192) | Function | — |
+| [`compareImpact`](src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
 | [`confirmedFacts`](src/client/review.ts#L50) | Function | — |
 | [`createHttpTransport`](src/client/http.ts#L80) | Function | `` NornTransport `` |
 | [`createNornClient`](src/client/index.ts#L494) | Function | `` NornClient `` |
@@ -347,6 +359,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`revealed`](src/v2/hooks.ts#L60) | Variable | — |
 | [`reviewEvidence`](src/client/review.ts#L69) | Function | `` Promise<ReviewAnswer> `` |
 | [`trackCapacity`](src/client/live-forecast.ts#L72) | Function | `` () => void `` |
+| [`validImpactProjection`](src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](src/client/index.ts#L238) | Variable | — |
 | [`wasmLocalCell`](src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
 

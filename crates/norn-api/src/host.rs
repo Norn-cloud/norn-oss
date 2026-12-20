@@ -738,6 +738,7 @@ impl<E: SqlEngine> DevHost<E> {
             expected_version,
             check,
             riding,
+            None,
             |canonical, serving| {
                 if let Some(model) = candidate_model {
                     check_reopens(&model, canonical, serving)?;
@@ -755,11 +756,16 @@ impl<E: SqlEngine> DevHost<E> {
         input: InstalledDefinitionInput,
         expected_version: u64,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
-        riding: &[norn_cell::retained::RetainedDefinitionChange],
+        snapshot: Option<&norn_cell::store::DefinitionSnapshot>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
-        self.install_with_model(input, Some(expected_version), check, riding, |_, _| {
-            Ok(model)
-        })
+        self.install_with_model(
+            input,
+            Some(expected_version),
+            check,
+            &[],
+            snapshot,
+            |_, _| Ok(model),
+        )
     }
 
     fn install_with_model(
@@ -768,6 +774,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&HostStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
+        snapshot: Option<&norn_cell::store::DefinitionSnapshot>,
         model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
@@ -776,7 +783,9 @@ impl<E: SqlEngine> DevHost<E> {
         let mut input = input;
         self.enforce_pack_seal(cell.owner(), &mut input, expected_version)?;
         let candidate_model = model(&input.canonical_set, serves_actions(cell.owner().model()))?;
-        let installed = if riding.is_empty() {
+        let installed = if let Some(snapshot) = snapshot {
+            cell.install_reviewed_definitions(candidate_model, &input, expected_version, snapshot)
+        } else if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)
         } else {
             cell.install_definitions_riding(candidate_model, &input, expected_version, riding)

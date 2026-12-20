@@ -1692,6 +1692,12 @@
             },
             "description": "The pack's artifact envelopes; none in a reserved namespace (core., std.). Each one is added, or replaces the active artifact of its id."
           },
+          "expectedSnapshot": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "expectedVersion": {
             "type": [
               "integer",
@@ -1700,6 +1706,12 @@
             "format": "int64",
             "description": "The active definitions version the change was planned against.\nRequired by apply; a plan reports the version it planned against.",
             "minimum": 0
+          },
+          "impactContext": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -1715,7 +1727,6 @@
           "changed",
           "same",
           "newObjectTypes",
-          "checkedObjects",
           "diagnostics",
           "receiptSha256"
         ],
@@ -1741,7 +1752,10 @@
             "description": "Artifacts the change replaces."
           },
           "checkedObjects": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "description": "Stored objects evaluated under the candidate laws.",
             "minimum": 0
@@ -1752,6 +1766,12 @@
               "$ref": "#/components/schemas/RefusalDiagnostic"
             },
             "description": "The checker's non-blocking findings and live-data warnings."
+          },
+          "impactSnapshot": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "newObjectTypes": {
             "type": "array",

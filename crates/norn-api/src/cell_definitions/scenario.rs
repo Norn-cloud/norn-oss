@@ -20,6 +20,7 @@ impl Candidate {
             model: &self.model,
             input: self.input.clone(),
             disclosure_catalog: self.disclosure_catalog.as_ref(),
+            snapshot: None,
         }
     }
 }
@@ -95,7 +96,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, admitted, &tenant, true)?;
+        let checked = prepare_change(host, active, admitted, &tenant, true, None)?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,
