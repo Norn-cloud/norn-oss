@@ -13,6 +13,7 @@ use super::{
     Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
 };
 
+mod branches;
 mod symbols;
 
 use symbols::Symbols;
@@ -132,6 +133,7 @@ enum BoolExpr {
     BoolEq { lhs: usize, rhs: usize, equal: bool },
 }
 
+#[derive(Clone)]
 enum LinearVal {
     Num(Affine),
     Date(Affine),
@@ -412,31 +414,7 @@ fn lower_core_to_dag(
         domains.push(domain);
     }
     let scale_factor = 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?;
-    let mut env: BTreeMap<ValueId, LinearVal> = BTreeMap::new();
-    for binding in &program.body.lets {
-        let exact = matches!(
-            binding.ty,
-            CoreType::Bool
-                | CoreType::Int(_)
-                | CoreType::Date
-                | CoreType::Text { .. }
-                | CoreType::Enum { .. }
-        ) || binding
-            .ty
-            .decimal_parts()
-            .is_some_and(|(ty, _)| ty.scale == scale && ty.rounding.is_none());
-        if !exact {
-            return Err("unsupported, rounded or rescaled binding in linear expression".to_owned());
-        }
-        let val = lower_core_op_dag(&binding.op, &domains, &env, &mut dag, scale, scale_factor)?;
-        env.insert(binding.id, val);
-    }
-    let root = env
-        .remove(&program.body.result)
-        .ok_or_else(|| "missing CoreProgram result binding".to_owned())?;
-    let LinearVal::Bool(root_id) = root else {
-        return Err("a number where a Boolean was expected".to_owned());
-    };
+    let root_id = branches::lower(&program.body, &domains, &mut dag, scale, scale_factor)?;
     Ok((domains, dag, root_id))
 }
 

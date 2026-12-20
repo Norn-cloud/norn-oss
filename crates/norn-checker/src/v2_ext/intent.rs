@@ -39,6 +39,7 @@ struct Subject<'a> {
     name: &'a str,
     artifact: &'a str,
     payload: &'a Value,
+    ancestors: Vec<&'a Value>,
     candidate: bool,
     laws: BTreeMap<String, Value>,
     writers: BTreeMap<&'a str, Writer<'a>>,

@@ -300,7 +300,7 @@ fn declared_fields(
         .and_then(Value::as_array)
         .ok_or("missing or inconsistent row fields")?;
     if fields.is_empty()
-        || stored.len() != fields.len()
+        || (stored.len() != fields.len() && (!project || subject.ancestors.is_empty()))
         || object.get("name").and_then(Value::as_str) != Some(subject.name)
         || object_type.get("name").and_then(Value::as_str) != Some(subject.name)
     {
@@ -330,6 +330,22 @@ fn declared_fields(
             }
             plain?;
             return Err(format!("{key} needs a matching plain Core and stored type"));
+        }
+    }
+    if project {
+        shape.retain(|key, ty| {
+            seen.contains(key.as_str()) && !matches!(ty, CoreType::Option { .. })
+        });
+        for parent in &subject.ancestors {
+            for field in array(at(parent, "/objectType/properties")) {
+                let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;
+                shape.remove(key);
+            }
+            if let Some(fields) = at(at(parent, EXT), "/object/properties").as_object() {
+                for key in fields.keys() {
+                    shape.remove(key);
+                }
+            }
         }
     }
     Ok(shape)

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
 use norn_ir::v2::core::{BinOp, Op, UnOp};
+use norn_ir::{SliceDeclaration, SliceKey};
 use serde_json::{Value, json};
 
 use super::super::{Writer, program::FUEL_ERROR};
@@ -30,12 +31,6 @@ impl<'a> Context<'a> {
         }
         let object = at(at(subject.payload, EXT), "/object");
         let stored = at(subject.payload, "/objectType");
-        if [object, stored]
-            .iter()
-            .any(|row| row.get("extends").is_some() || row.get("namingSeries").is_some())
-        {
-            return Err("inherited or generated values need a complete row model".into());
-        }
         let fields = declared_fields(subject, object, stored, true)?;
         Ok(Self {
             fields,
@@ -97,7 +92,7 @@ impl<'a> Context<'a> {
         fuel: &mut TurnFuel,
     ) -> Result<Value> {
         let action = at(site.extension, "/action");
-        let binding = direct_binding(self.subject.name, site, action)?;
+        let (binding, slice) = direct_binding(self.subject.name, site, action)?;
         let mut inputs = input_shape(action)?;
         if let Some(raw) = action.get("systemParams") {
             let system: Shape =
@@ -113,8 +108,8 @@ impl<'a> Context<'a> {
         let load = |entry: &Value, expected: &CoreType| {
             Program::for_proposal(
                 at(entry, "/rule"),
-                &binding.name,
-                self.subject.name,
+                &slice,
+                &binding,
                 &inputs,
                 &self.fields,
                 expected,
@@ -189,45 +184,64 @@ impl<'a> Context<'a> {
 }
 
 fn linear_guard(guard: &Program) -> bool {
-    guard.total_program().is_ok_and(|program| {
-        program.body.lets.iter().all(|term| {
-            matches!(
-                &term.op,
-                Op::Read { .. }
-                    | Op::Param { .. }
-                    | Op::Const { .. }
-                    | Op::Bin {
-                        fun: BinOp::Eq
-                            | BinOp::Ne
-                            | BinOp::Ge
-                            | BinOp::Gt
-                            | BinOp::Le
-                            | BinOp::Lt
-                            | BinOp::And
-                            | BinOp::Or
-                            | BinOp::Add
-                            | BinOp::Sub,
-                        ..
-                    }
-                    | Op::Un {
-                        fun: UnOp::Neg | UnOp::Not,
-                        ..
-                    }
-            )
-        })
+    guard
+        .total_program()
+        .is_ok_and(|program| linear_block(&program.body))
+}
+
+fn linear_block(block: &norn_ir::v2::core::Block) -> bool {
+    block.lets.iter().all(|term| {
+        if let Op::If {
+            then, otherwise, ..
+        } = &term.op
+        {
+            return linear_block(then) && linear_block(otherwise);
+        }
+        matches!(
+            &term.op,
+            Op::Read { .. }
+                | Op::Param { .. }
+                | Op::Const { .. }
+                | Op::Bin {
+                    fun: BinOp::Eq
+                        | BinOp::Ne
+                        | BinOp::Ge
+                        | BinOp::Gt
+                        | BinOp::Le
+                        | BinOp::Lt
+                        | BinOp::And
+                        | BinOp::Or
+                        | BinOp::Add
+                        | BinOp::Sub,
+                    ..
+                }
+                | Op::Un {
+                    fun: UnOp::Neg | UnOp::Not,
+                    ..
+                }
+        )
     })
 }
 
-fn direct_binding(name: &str, writer: &Writer<'_>, action: &Value) -> Result<ResourceBinding> {
+fn direct_binding(
+    name: &str,
+    site: &Writer<'_>,
+    action: &Value,
+) -> Result<(ResourceBinding, Vec<SliceDeclaration>)> {
     let bindings: Vec<ResourceBinding> =
         serde_json::from_value(at(action, "/contract/bindings").clone())
             .map_err(|why| why.to_string())?;
-    let mut relevant = bindings.into_iter().filter(|b| b.object_type.0 == name);
-    let binding = relevant.next().ok_or("no direct row binding")?;
+    let mut relevant = bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.object_type.0 == name);
+    let (index, binding) = relevant.next().ok_or("no direct row binding")?;
+    let mut names = BTreeSet::new();
     if relevant.next().is_some()
+        || !bindings.iter().all(|b| names.insert(&b.name))
         || binding.mode == BindingMode::Consume
-        || writer.creates != (binding.mode == BindingMode::Produce)
-        || writer.updates != (binding.mode == BindingMode::Pin)
+        || site.creates != (binding.mode == BindingMode::Produce)
+        || site.updates != (binding.mode == BindingMode::Pin)
         || at(action, "/acceptReceipt/binding").as_str() == Some(binding.name.as_str())
         || array(at(action, "/ownedRows"))
             .iter()
@@ -235,7 +249,50 @@ fn direct_binding(name: &str, writer: &Writer<'_>, action: &Value) -> Result<Res
     {
         return Err("need an unambiguous direct constructor or update".into());
     }
-    Ok(binding)
+    let slice: Vec<SliceDeclaration> = action
+        .get("slice")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|why| why.to_string())?
+        .unwrap_or_default();
+    let mut aliases = BTreeSet::new();
+    if !slice.iter().all(|s| aliases.insert(&s.name)) {
+        return Err("duplicate action slice alias".into());
+    }
+    if let Some((pos, entry)) = slice
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.name == binding.name)
+    {
+        if entry.object_type != binding.object_type
+            || entry.optional
+            || binding.mode != BindingMode::Pin
+        {
+            return Err("expected a non-optional pin on the declared type".into());
+        }
+        if let SliceKey::Link { from, link } = &entry.key {
+            let origin = bindings
+                .iter()
+                .take(index)
+                .find(|b| b.name == *from && b.mode != BindingMode::Produce)
+                .ok_or("link source must be bound before the target")?;
+            if from.is_empty()
+                || link.is_empty()
+                || !slice.iter().take(pos).any(|s| {
+                    s.name == *from
+                        && s.object_type == origin.object_type
+                        && s.key == SliceKey::TriggerObject
+                        && !s.optional
+                })
+            {
+                return Err("expected a direct link from a non-optional trigger".into());
+            }
+        } else if entry.key != SliceKey::TriggerObject {
+            return Err("expected a direct or linked pin".into());
+        }
+    }
+    Ok((binding.clone(), slice))
 }
 
 pub(in super::super) fn assess(

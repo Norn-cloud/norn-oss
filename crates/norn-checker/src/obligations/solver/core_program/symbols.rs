@@ -24,12 +24,21 @@ impl<'a> Symbols<'a> {
                 }
             }
         }
-        for binding in &program.body.lets {
-            if let Op::Const {
-                value: Literal::Enum(s) | Literal::Text(s),
-            } = &binding.op
-            {
-                table.intern(s);
+        let mut blocks = vec![&program.body];
+        while let Some(block) = blocks.pop() {
+            for binding in &block.lets {
+                if let Op::Const {
+                    value: Literal::Enum(s) | Literal::Text(s),
+                } = &binding.op
+                {
+                    table.intern(s);
+                } else if let Op::If {
+                    then, otherwise, ..
+                } = &binding.op
+                {
+                    blocks.push(otherwise);
+                    blocks.push(then);
+                }
             }
         }
         let count = program

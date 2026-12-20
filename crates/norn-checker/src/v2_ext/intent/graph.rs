@@ -1,3 +1,5 @@
+mod lineage;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity_instance::{EffectiveCatalog, EffectiveKind};
@@ -98,9 +100,13 @@ fn string<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
 impl<'a> Graph<'a> {
     pub(super) fn build(pool: &'a [(&'a ArtifactEnvelope, Value)], start: usize) -> Self {
         let mut graph = Self::default();
+        let mut definitions = lineage::Definitions::default();
         for (index, (artifact, payload)) in pool.iter().enumerate() {
             let ext = at(payload, EXT);
             graph.catalog.include(artifact, payload, index < start);
+            if artifact.kind() == ArtifactKind::Entity {
+                definitions.include(payload);
+            }
             if let Some(raw) = ext.get("intents") {
                 graph.declarations(artifact, raw);
             }
@@ -121,6 +127,9 @@ impl<'a> Graph<'a> {
                     graph.entity(name, artifact, payload, index >= start);
                 }
             }
+        }
+        for subject in graph.subjects.values_mut() {
+            definitions.attach(subject);
         }
         let mut unresolved = None;
         for (index, (artifact, payload)) in pool.iter().enumerate() {
@@ -222,6 +231,7 @@ impl<'a> Graph<'a> {
             name,
             artifact: &artifact.artifact_id,
             payload,
+            ancestors: Vec::new(),
             candidate,
             laws: BTreeMap::new(),
             writers: BTreeMap::new(),

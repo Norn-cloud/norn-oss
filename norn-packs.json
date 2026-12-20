@@ -1,6 +1,11 @@
 {
   "format": "norn-packs-index/1",
   "packs": {
+    "business-catalog": {
+      "kind": "source-v2",
+      "path": "packs/business-catalog",
+      "title": "Shared catalog for goods and services"
+    },
     "purchase-requests": {
       "kind": "source-v2",
       "path": "fixtures/examples/purchase-requests",

@@ -1122,6 +1122,51 @@ export const OrgUnit = Norn.object(org, {
 }
 
 #[test]
+fn explicit_inherited_fields_preserve_storage_and_optional_bounds() -> Result<(), String> {
+    let base = json!({"kind":"entity","payload":{"objectType":{"name":"root.Label","properties":[
+        {"id":"enabled","type":{"kind":"boolean"},"default":true},
+        {"id":"rank","type":{"kind":"integer"},"constraints":{"nullable":true,"min":"0","max":"100"}}
+    ]}}});
+    let options = Options {
+        base_objects: base_objects_from_envelopes(&[base]),
+        ..Options::default()
+    };
+    let source = r#"import { Norn, T } from "@norn/authoring/v2"
+export const lab = Norn.domain({ namespace:"lab", version:"1.0.0", scope:["org","environment"], access:"lab.ops" })
+export const Tag = Norn.object(lab, {
+  name: "Tag", extends: "root.Label",
+  properties: { enabled: T.bool(), rank: T.option(T.int({ lo: 1, hi: 50 })) },
+})
+export const access = Norn.access(lab, { id: "ops", roles: ["editor"] })"#;
+    let out = expect_ok(&[("/tag.ts", source)], &options);
+    let docs = envelopes(&out, &EnvelopeOptions::default())?;
+    let tag = find_artifact(&docs, "lab.Tag.entity");
+    let stored = tag
+        .pointer("/payload/objectType/properties")
+        .and_then(Value::as_array)
+        .ok_or("properties")?;
+    assert_eq!(stored.len(), 1);
+    let rank = stored.first().ok_or("rank")?;
+    assert_eq!(rank.get("id"), Some(&json!("rank")));
+    assert_eq!(
+        rank.get("constraints"),
+        Some(&json!({"nullable":true,"min":"1","max":"50"}))
+    );
+    assert!(
+        tag.pointer("/payload/extensions/norn.v2~11.0.0/object/properties/enabled")
+            .is_some()
+    );
+    let wider = source.replace("hi: 50", "hi: 101");
+    let diagnostics = expect_err(&[("/tag.ts", &wider)], &options);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|issue| issue.code == "NORN-V2-EXTENDS")
+    );
+    Ok(())
+}
+
+#[test]
 fn duplicate_object_ids_across_components_diagnose_once_without_overwrite_or_cascades() {
     let first = r#"import { Norn, T } from "@norn/authoring/v2"
 export const app = Norn.domain({

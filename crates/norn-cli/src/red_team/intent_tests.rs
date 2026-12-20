@@ -281,6 +281,7 @@ mod currency_preservation;
 mod induction;
 mod journal;
 mod lifecycle;
+mod linked_pin;
 mod metadata;
 mod preservation;
 

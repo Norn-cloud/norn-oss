@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
+use norn_ir::v2::claims::ResourceBinding;
 use norn_ir::v2::core::{Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
+use norn_ir::{SliceDeclaration, SliceKey};
 use serde_json::{Value, json};
 
 use crate::ifc::v2::admission::within;
@@ -165,10 +167,22 @@ pub(super) struct Program {
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        Self::direct(decode(value)?, alias, object, inputs)
+        Self::direct(
+            decode(value)?,
+            alias,
+            object,
+            inputs,
+            Some(&SliceKey::TriggerObject),
+        )
     }
 
-    fn direct(rule: RulePayloadV3, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
+    fn direct(
+        rule: RulePayloadV3,
+        alias: &str,
+        object: &str,
+        inputs: &Shape,
+        allowed_key: Option<&SliceKey>,
+    ) -> Result<Self> {
         if !rule
             .params
             .iter()
@@ -178,7 +192,7 @@ impl Program {
                 entry.name != alias
                     || entry.object_type.0 != object
                     || entry.optional
-                    || entry.key != norn_ir::SliceKey::TriggerObject
+                    || allowed_key != Some(&entry.key)
             })
         {
             return Err(format!(
@@ -202,7 +216,7 @@ impl Program {
                     | Op::Declassify { .. }
             );
         });
-        if unsupported {
+        if unsupported || (!reads.is_empty() && rule.slice.is_empty()) {
             return Err(format!(
                 "{} reads outside a plain row or uses a trust boundary",
                 rule.rule_id
@@ -235,15 +249,29 @@ impl Program {
 
     pub(super) fn for_proposal(
         value: &Value,
-        alias: &str,
-        object: &str,
+        slice: &[SliceDeclaration],
+        binding: &ResourceBinding,
         inputs: &Shape,
         row: &Shape,
         expected: &CoreType,
     ) -> Result<Self> {
         let mut rule = decode(value)?;
-        rule.slice.retain(|entry| entry.name == alias);
-        Self::direct(rule, alias, object, inputs)?.in_row(row, expected)
+        if rule.slice != slice {
+            return Err(format!("{} needs the action's exact slice", rule.rule_id));
+        }
+        let allowed_key = slice
+            .iter()
+            .find(|item| item.name == binding.name)
+            .map(|item| &item.key);
+        rule.slice.retain(|item| item.name == binding.name);
+        Self::direct(
+            rule,
+            &binding.name,
+            &binding.object_type.0,
+            inputs,
+            allowed_key,
+        )?
+        .in_row(row, expected)
     }
 
     fn in_row(self, row: &Shape, expected: &CoreType) -> Result<Self> {

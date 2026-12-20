@@ -47,7 +47,16 @@ pub(super) fn inherit(
         || decl.links.contains_key(super::lifecycle::STATUS);
     for (id, inherited) in parent.properties {
         match decl.properties.get(&id) {
-            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {}
+            Some(own) if narrows(&own.ty, &inherited.ty) && keeps(own, &inherited) => {
+                if *own == inherited
+                    && !matches!(
+                        own.ty.non_optional(),
+                        CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
+                    )
+                {
+                    decl.inherited.properties.insert(id);
+                }
+            }
             Some(_) => {
                 return Err(extends_error(
                     at,
@@ -330,6 +339,7 @@ pub(super) fn no_overlap(
 
 fn narrows(own: &CoreType, inherited: &CoreType) -> bool {
     match (own, inherited) {
+        (CoreType::Option { inner }, CoreType::Option { inner: wider }) => narrows(inner, wider),
         (CoreType::Enum { values }, CoreType::Enum { values: wider }) => values.is_subset(wider),
         (CoreType::Int(own), CoreType::Int(wider)) => wider.lo <= own.lo && own.hi <= wider.hi,
         (CoreType::Text { max_bytes }, CoreType::Text { max_bytes: wider }) => max_bytes <= wider,

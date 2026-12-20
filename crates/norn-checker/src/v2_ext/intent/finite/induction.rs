@@ -27,6 +27,7 @@ pub(super) fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
         GENERATOR_PROFILE,
         subject.artifact,
         subject.payload,
+        &subject.ancestors,
         writers,
     ))
     .map_err(|why| why.to_string())?;
@@ -120,4 +121,25 @@ pub(super) fn analyze(
             "witnessedWriters":witnessed
         }),
     })
+}
+
+#[test]
+fn writer_evidence_depends_on_parent_definitions() -> Result<()> {
+    let first = json!({"objectType":{"name":"demo.Parent","properties":[]}});
+    let next = json!({"objectType":{"name":"demo.Parent","properties":[{"id":"owner"}]}});
+    let mut row = Subject {
+        name: "demo.Child",
+        artifact: "demo.Child.entity",
+        payload: &Value::Null,
+        ancestors: vec![&first],
+        candidate: true,
+        laws: BTreeMap::new(),
+        writers: BTreeMap::new(),
+        reads: BTreeSet::new(),
+        boundaries: BTreeSet::new(),
+    };
+    let original = binding(&row)?;
+    row.ancestors = vec![&next];
+    assert_ne!(binding(&row)?, original);
+    Ok(())
 }

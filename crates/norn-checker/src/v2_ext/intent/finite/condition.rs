@@ -11,21 +11,49 @@ use super::{Program, Result, Shape, projection::Projection};
 use crate::v2_ext::env;
 
 const MAX_BINDINGS: u32 = 192;
+const MAX_DEPTH: usize = 64;
 type Slots = BTreeMap<String, ValueId>;
+type Scope = BTreeMap<ValueId, ValueId>;
+
+fn exact_type(ty: &CoreType) -> bool {
+    matches!(
+        ty,
+        CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Date
+            | CoreType::Text { .. }
+            | CoreType::Enum { .. }
+    ) || ty
+        .decimal_parts()
+        .is_some_and(|(dec, _)| dec.rounding.is_none())
+}
+
+struct Bindings<'a> {
+    program: &'a CoreProgram,
+    row: &'a Slots,
+    input: &'a Slots,
+}
 
 #[derive(Default)]
 struct Formula {
     params: IdxVec<ParamId, Param>,
+    types: Vec<CoreType>,
     terms: Vec<Let>,
 }
 
 impl Formula {
-    fn bind(&mut self, ty: CoreType, op: Op) -> Result<ValueId> {
-        let slot = u32::try_from(self.terms.len()).map_err(|why| why.to_string())?;
+    fn alloc(&mut self, ty: CoreType) -> Result<ValueId> {
+        let slot = u32::try_from(self.types.len()).map_err(|why| why.to_string())?;
         if slot >= MAX_BINDINGS {
             return Err("writer condition exceeds the binding limit".into());
         }
         let id = ValueId::from_raw(slot);
+        self.types.push(ty);
+        Ok(id)
+    }
+
+    fn bind(&mut self, ty: CoreType, op: Op) -> Result<ValueId> {
+        let id = self.alloc(ty.clone())?;
         self.terms.push(Let { id, ty, op });
         Ok(id)
     }
@@ -48,62 +76,120 @@ impl Formula {
 
     fn substitute(&self, id: ValueId, ty: &CoreType) -> Result<ValueId> {
         let slot = usize::try_from(id.raw()).map_err(|why| why.to_string())?;
-        let source = self.terms.get(slot).ok_or("unknown condition variable")?;
-        let exact = matches!(
-            ty,
-            CoreType::Bool
-                | CoreType::Int(_)
-                | CoreType::Date
-                | CoreType::Text { .. }
-                | CoreType::Enum { .. }
-        ) || ty
-            .decimal_parts()
-            .is_some_and(|(dec, _)| dec.rounding.is_none());
-        if !exact || !crate::ifc::v2::admission::within(&Abs::of(&source.ty)?, &Abs::of(ty)?) {
+        let source = self.types.get(slot).ok_or("unknown condition variable")?;
+        if !exact_type(ty) || !crate::ifc::v2::admission::within(&Abs::of(source)?, &Abs::of(ty)?) {
             return Err("incompatible writer substitution".into());
         }
         Ok(id)
     }
 
-    fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<ValueId> {
-        let program = rule.total_program()?;
-        let mut mapped = BTreeMap::<ValueId, ValueId>::new();
-        for term in &program.body.lets {
-            let resolve = |key: &ValueId| mapped.get(key).copied().ok_or("unbound proof operand");
+    fn lower_block(
+        &mut self,
+        block: &Block,
+        bindings: &Bindings<'_>,
+        outer: &Scope,
+        depth: usize,
+    ) -> Result<Block> {
+        if depth > MAX_DEPTH {
+            return Err("writer condition exceeds the nesting limit".into());
+        }
+        let mut mapped = outer.clone();
+        let mut lets = Vec::new();
+        for term in &block.lets {
             let id = if let Op::Read { path } = &term.op {
-                let slot = row
+                if !path.hops.is_empty() {
+                    return Err("writer condition needs direct field reads".into());
+                }
+                let slot = bindings
+                    .row
                     .get(path.property.as_str())
                     .ok_or("row read before initialization")?;
                 self.substitute(*slot, &term.ty)?
             } else if let Op::Param { param } = &term.op {
-                let key = program.params.get(*param).ok_or("unknown parameter")?;
-                let slot = input.get(&key.name).ok_or("missing proof input")?;
+                let key = bindings
+                    .program
+                    .params
+                    .get(*param)
+                    .ok_or("unknown parameter")?;
+                let slot = bindings.input.get(&key.name).ok_or("missing proof input")?;
                 self.substitute(*slot, &term.ty)?
             } else {
-                let op = if let Op::Bin { fun, lhs, rhs } = &term.op {
-                    Op::Bin {
-                        fun: *fun,
-                        lhs: resolve(lhs)?,
-                        rhs: resolve(rhs)?,
-                    }
-                } else if let Op::Un { fun, arg } = &term.op {
-                    Op::Un {
-                        fun: *fun,
-                        arg: resolve(arg)?,
-                    }
-                } else if matches!(term.op, Op::Const { .. }) {
-                    term.op.clone()
-                } else {
-                    return Err("writer condition needs a straight-line expression".into());
-                };
-                self.bind(term.ty.clone(), op)?
+                if !exact_type(&term.ty) {
+                    return Err("unsupported binding type in writer condition".into());
+                }
+                let op = self.lower_op(&term.op, bindings, &mapped, depth)?;
+                let id = self.alloc(term.ty.clone())?;
+                lets.push(Let {
+                    id,
+                    ty: term.ty.clone(),
+                    op,
+                });
+                id
             };
-            mapped.insert(term.id, id);
+            if mapped.insert(term.id, id).is_some() {
+                return Err("duplicate proof binding".into());
+            }
         }
-        mapped
-            .get(&program.body.result)
+        let result = mapped
+            .get(&block.result)
             .copied()
-            .ok_or_else(|| "missing proof result".into())
+            .ok_or("missing proof result")?;
+        Ok(Block { lets, result })
+    }
+
+    fn lower_op(
+        &mut self,
+        op: &Op,
+        bindings: &Bindings<'_>,
+        mapped: &Scope,
+        depth: usize,
+    ) -> Result<Op> {
+        let resolve = |key: &ValueId| mapped.get(key).copied().ok_or("unbound proof operand");
+        if let Op::Bin { fun, lhs, rhs } = op {
+            Ok(Op::Bin {
+                fun: *fun,
+                lhs: resolve(lhs)?,
+                rhs: resolve(rhs)?,
+            })
+        } else if let Op::Un { fun, arg } = op {
+            Ok(Op::Un {
+                fun: *fun,
+                arg: resolve(arg)?,
+            })
+        } else if matches!(op, Op::Const { .. }) {
+            Ok(op.clone())
+        } else if let Op::If {
+            cond,
+            then,
+            otherwise,
+        } = op
+        {
+            let next = depth
+                .checked_add(1)
+                .ok_or("writer condition exceeds the nesting limit")?;
+            let cond = resolve(cond)?;
+            let then = self.lower_block(then, bindings, mapped, next)?;
+            let otherwise = self.lower_block(otherwise, bindings, mapped, next)?;
+            Ok(Op::If {
+                cond,
+                then,
+                otherwise,
+            })
+        } else {
+            Err("unsupported operation in writer condition".into())
+        }
+    }
+
+    fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<ValueId> {
+        let program = rule.total_program()?;
+        let bindings = Bindings {
+            program,
+            row,
+            input,
+        };
+        let block = self.lower_block(&program.body, &bindings, &Scope::new(), 0)?;
+        self.terms.extend(block.lets);
+        Ok(block.result)
     }
 
     fn not(&mut self, arg: ValueId) -> Result<ValueId> {

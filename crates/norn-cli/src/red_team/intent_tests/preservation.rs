@@ -101,10 +101,7 @@ pub(super) fn check_row(
     proved: bool,
 ) -> Result<Option<String>> {
     let report = check(source, true)?;
-    assert_eq!(
-        arr(&report, "/obligations/intent/records")?,
-        &[] as &[Value]
-    );
+    assert!(arr(&report, "/obligations/intent/records")?.is_empty());
     let row = find(&report, "/obligations/intent/objects", "/objectType", name)?;
     assert_eq!(s(row, "/status"), Some("unknown"));
     assert_eq!(row.get("laws"), Some(&json!(laws)));
