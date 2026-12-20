@@ -718,7 +718,7 @@ jobs:
     needs: [plan, gate, verus, spock]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.gate.result == 'success' && needs.plan.outputs.promoted_run_id == '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     permissions:
       contents: read
     env:

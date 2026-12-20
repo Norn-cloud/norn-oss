@@ -11,7 +11,8 @@ LOCK_SHA256 = "09474e57c80806b7fa33cd86ff5709d05b0d5a0da0b68d3950cf97272adbf055"
 SIMULATION = "Cslib.Foundations.Semantics.LTS.Simulation"
 FINITE = "Mathlib.Order.Preorder.Finite"
 IMPORTS = {"Trace": (SIMULATION,), "Frontier": (FINITE,)}
-PREREQUISITES = (FINITE, "Mathlib.Data.Set.Finite.Basic", "Mathlib.Order.SetNotation",
+PREREQUISITES = ("Mathlib.Order.Hom.Set", "Mathlib.Order.Minimal",
+                 "Mathlib.Data.Set.Finite.Basic", "Mathlib.Order.SetNotation",
                  "Mathlib.Data.Set.CoeSort", "Mathlib.Logic.Relation", "Mathlib.Init",
                  "Mathlib.Tactic.Common", "Batteries.Tactic.Lint.Basic")
 
@@ -56,6 +57,10 @@ def fetch(path, url, revision):
     check_tree(path, revision)
 
 
+def targets(path):
+    return ((SIMULATION, path), (FINITE, path / ".lake/packages/mathlib"))
+
+
 def prepare(path):
     toolchain = (Path(__file__).parent / "../kernel-l1/lean-toolchain").read_text().strip()
     version = toolchain.removeprefix("leanprover/lean4:v")
@@ -74,6 +79,10 @@ def prepare(path):
             raise ValueError(f"{repo.name}: incompatible Lean version")
     subprocess.run([*env, "lake", "exe", "cache", "get", "--repo=leanprover-community/mathlib4",
                     "--cache-from=master", *PREREQUISITES], cwd=path, check=True, stdout=sys.stderr, timeout=420)
+    for module, owner in targets(path):
+        target = owner / ".lake/build/lib/lean" / (module.replace(".", "/") + ".olean")
+        if target.exists():
+            raise ValueError(f"{module}: expected source build, found a prebuilt module")
     subprocess.run([*env, "lake", "build", SIMULATION, FINITE], cwd=path, check=True, stdout=sys.stderr, timeout=300)
 
 
@@ -90,7 +99,7 @@ def search_path(path):
     libraries = {root: root / ".lake/build/lib/lean" for root in roots}
     for directory in libraries.values():
         clean_path(directory)
-    for module, owner in ((SIMULATION, path), (FINITE, path / ".lake/packages/mathlib")):
+    for module, owner in targets(path):
         target = module.replace(".", "/") + ".olean"
         if [root for root, d in libraries.items() if (d / target).is_file()] != [owner]:
             raise ValueError(f"missing or ambiguous library module {module}")
