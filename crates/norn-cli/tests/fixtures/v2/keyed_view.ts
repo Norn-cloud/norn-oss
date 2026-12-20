@@ -56,6 +56,17 @@ export const groups = Norn.view(archive, {
   orderBy: [{ column: "region" }, { column: "reference" }],
   limit: { default: 1, max: 500 },
 })
+export const regional = Norn.view(archive, {
+  id: "regional", from: Record,
+  where: (r) => E.isSome(r.channel),
+  groupBy: ["region"],
+  select: {
+    region: (r) => r.region, count: Agg.count(), total: Agg.sum("position"),
+    first: Agg.min("position"), last: Agg.max("position"),
+  },
+  orderBy: [{ column: "region" }],
+  limit: { default: 1, max: 10 },
+})
 export const desk = Norn.access(archive, {
   id: "desk", roles: ["clerk", "assistant"],
   reveal: { clerk: ["archive.private"] },

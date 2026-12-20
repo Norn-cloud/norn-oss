@@ -25,8 +25,10 @@ use crate::snapshot_bus::{
     ArrowSnapshotBus, BusError, ColumnValues, SnapshotColumn, SnapshotTable,
 };
 
+mod grouped;
 #[path = "v2_view_ifc.rs"]
 mod ifc;
+pub use grouped::GroupedView;
 
 const DECIMAL_PRECISION: u8 = 38;
 const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;
@@ -164,6 +166,7 @@ pub fn view_table_labelled(
 pub enum ViewError {
     Limit { asked: u32, max: u32 },
     NoColumns,
+    GroupLimit,
     Withheld(PropertyId),
     HopUnsupported(ViewPath),
     Admit(String),
@@ -241,10 +244,6 @@ impl ArrowSnapshotBus {
         self.query_view_scoped_with_declassify(scope_key, view, clearance, &BTreeMap::new(), limit)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "orchestrates cache lookup, IFC slice resolution, hoisted TypedArray decode, and view grouping"
-    )]
     pub fn query_view_scoped_with_declassify(
         &self,
         scope_key: &str,
@@ -253,13 +252,7 @@ impl ArrowSnapshotBus {
         declassify_rules: &BTreeMap<String, LabelSet>,
         limit: Option<u32>,
     ) -> Result<ViewRows, ViewError> {
-        let limit = limit.unwrap_or(view.default_limit);
-        if limit == 0 || limit > view.max_limit {
-            return Err(ViewError::Limit {
-                asked: limit,
-                max: view.max_limit,
-            });
-        }
+        let limit = validate_limit(view, limit)?;
         let cache_digests = if self.has_cache() {
             let v_dig = hash_json(view);
             let d_dig = hash_json(declassify_rules);
@@ -270,6 +263,70 @@ impl ArrowSnapshotBus {
         } else {
             None
         };
+        let plan = Prepared::new(view)?;
+        let (version, label, kept) = plan.rows(self, scope_key, clearance, declassify_rules)?;
+        let rows = if view.group_by.is_empty()
+            && !view
+                .select
+                .iter()
+                .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+        {
+            kept.iter()
+                .map(|row| output(view, &plan.computed, row, None))
+                .collect::<Result<_, _>>()?
+        } else {
+            let mut groups = grouped::Groups::new(view, kept.len().max(1))?;
+            groups.extend(view, kept)?;
+            groups.project(&plan)?
+        };
+        let result = finish(view, rows, limit, version, label)?;
+        if let Some((d_dig, v_dig)) = cache_digests {
+            self.put_cached_view(&view.from.0, clearance, d_dig, v_dig, limit, &result);
+        }
+        Ok(result)
+    }
+}
+
+fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
+    norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, value)
+        .unwrap_or([0_u8; 32])
+}
+
+fn validate_limit(view: &ViewIrV2, limit: Option<u32>) -> Result<u32, ViewError> {
+    let limit = limit.unwrap_or(view.default_limit);
+    if limit == 0 || limit > view.max_limit {
+        return Err(ViewError::Limit {
+            asked: limit,
+            max: view.max_limit,
+        });
+    }
+    Ok(limit)
+}
+
+fn finish(
+    view: &ViewIrV2,
+    mut rows: Vec<Vec<Cell>>,
+    limit: u32,
+    version: u64,
+    label: LabelSet,
+) -> Result<ViewRows, ViewError> {
+    order(view, &mut rows);
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok(ViewRows {
+        version,
+        batch: arrow(view, &rows)?,
+        label,
+    })
+}
+
+struct Prepared<'a> {
+    view: &'a ViewIrV2,
+    filter: Option<Arc<Program>>,
+    computed: BTreeMap<usize, Arc<Program>>,
+    properties: BTreeSet<PropertyId>,
+}
+impl<'a> Prepared<'a> {
+    fn new(view: &'a ViewIrV2) -> Result<Self, ViewError> {
         let filter = view.filter.as_ref().map(cached_program).transpose()?;
         let mut computed: BTreeMap<usize, Arc<Program>> = BTreeMap::new();
         for (index, column) in view.select.iter().enumerate() {
@@ -287,10 +344,31 @@ impl ArrowSnapshotBus {
         for prog in filter.iter().chain(computed.values()) {
             properties.extend(prog.paths.iter().map(|path| path.property.clone()));
         }
+
+        Ok(Self {
+            view,
+            filter,
+            computed,
+            properties,
+        })
+    }
+    fn rows(
+        &self,
+        bus: &ArrowSnapshotBus,
+        scope_key: &str,
+        clearance: &LabelSet,
+        declassify_rules: &BTreeMap<String, LabelSet>,
+    ) -> Result<(u64, LabelSet, Vec<Row>), ViewError> {
+        let Self {
+            view,
+            filter,
+            computed,
+            properties,
+        } = self;
         let table = view.from.0.as_str();
-        let (version, label, kept) = if properties.is_empty() {
-            let (version, row_count, label) = self.table_row_count(scope_key, table, clearance)?;
-            let keep = match &filter {
+        Ok(if properties.is_empty() {
+            let (version, row_count, label) = bus.table_row_count(scope_key, table, clearance)?;
+            let keep = match filter {
                 Some(filter) => {
                     if let Value::Bool(flag) = run(filter, &Row::new())? {
                         flag
@@ -318,16 +396,16 @@ impl ArrowSnapshotBus {
                     .collect(),
                 exists: BTreeSet::new(),
             };
-            let slice = self.read_scoped(scope_key, clearance, &footprint)?;
+            let slice = bus.read_scoped(scope_key, clearance, &footprint)?;
             let (version, label, batch) = if slice.withheld_columns.is_empty() {
                 let batch = slice.table(table).ok_or(ViewError::NoColumns)?;
                 (slice.version, slice.label.clone(), batch.clone())
             } else {
                 ifc::resolve_declassified_slice(
-                    self,
+                    bus,
                     (scope_key, table, view, &footprint),
                     (&slice, clearance, declassify_rules),
-                    (filter.as_deref(), &computed),
+                    (filter.as_deref(), computed),
                 )?
             };
             let cols = properties
@@ -361,7 +439,7 @@ impl ArrowSnapshotBus {
                         cell_typed(property.as_str(), typed, index, temporal)?,
                     );
                 }
-                let keep = match &filter {
+                let keep = match filter {
                     Some(filter) => {
                         if let Value::Bool(flag) = run(filter, &row)? {
                             flag
@@ -376,64 +454,9 @@ impl ArrowSnapshotBus {
                 }
             }
             (version, label, kept)
-        };
-        let mut rows = grouped(view, &computed, &kept)?;
-        order(view, &mut rows);
-        rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        let result = ViewRows {
-            version,
-            batch: arrow(view, &rows)?,
-            label,
-        };
-        if let Some((d_dig, v_dig)) = cache_digests {
-            self.put_cached_view(table, clearance, d_dig, v_dig, limit, &result);
-        }
-        Ok(result)
-    }
-}
-
-fn hash_json<T: serde::Serialize>(value: &T) -> [u8; 32] {
-    norn_ir::canonical::digest_of(norn_ir::canonical::HashProfile::Norn1, value)
-        .unwrap_or([0_u8; 32])
-}
-
-fn grouped(
-    view: &ViewIrV2,
-    computed: &BTreeMap<usize, Arc<Program>>,
-    kept: &[Row],
-) -> Result<Vec<Vec<Cell>>, ViewError> {
-    let aggregates = view
-        .select
-        .iter()
-        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }));
-    if view.group_by.is_empty() && !aggregates {
-        return kept
-            .iter()
-            .map(|row| output(view, computed, row, &[]))
-            .collect();
-    }
-    let mut groups: BTreeMap<Vec<Cell>, Vec<&Row>> = BTreeMap::new();
-    if view.group_by.is_empty() {
-        groups.insert(Vec::new(), Vec::new());
-    }
-    for row in kept {
-        let key = view
-            .group_by
-            .iter()
-            .map(|property| row.get(property).cloned().unwrap_or(Cell::Null))
-            .collect();
-        groups.entry(key).or_default().push(row);
-    }
-    let empty = Row::new();
-    groups
-        .values()
-        .map(|members| {
-            let first = members.first().copied().unwrap_or(&empty);
-            output(view, computed, first, members)
         })
-        .collect()
+    }
 }
-
 fn cached_program(rule: &RulePayloadV3) -> Result<Arc<Program>, ViewError> {
     static CACHE: OnceLock<Mutex<HashMap<[u8; 32], Arc<Program>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -573,7 +596,7 @@ fn output(
     view: &ViewIrV2,
     computed: &BTreeMap<usize, Arc<Program>>,
     row: &Row,
-    members: &[&Row],
+    group: Option<&grouped::Group>,
 ) -> Result<Vec<Cell>, ViewError> {
     let mut out = Vec::with_capacity(view.select.len());
     for (index, column) in view.select.iter().enumerate() {
@@ -585,14 +608,9 @@ fn output(
                     .ok_or_else(|| mismatch(&column.name, "an unadmitted program"))?;
                 from_value(run(program, row)?)
             }
-            ViewValue::Aggregate { fun, path } => {
-                let cells = members.iter().filter_map(|member| {
-                    path.as_ref()
-                        .and_then(|path| member.get(&path.property))
-                        .filter(|cell| **cell != Cell::Null)
-                });
-                aggregate(*fun, members.len(), cells, &column.name)?
-            }
+            ViewValue::Aggregate { .. } => group
+                .ok_or_else(|| mismatch(&column.name, "missing group"))?
+                .result(index, &column.name)?,
         };
         let allow_zero_int = matches!(
             column.value,
@@ -617,48 +635,6 @@ fn from_value(value: Value) -> Cell {
         Value::Instant(nanos) => Cell::Instant(nanos),
         Value::None | Value::Duration(_) | Value::List(_) | Value::Record(_) | Value::Json(_) => {
             Cell::Null
-        }
-    }
-}
-
-fn aggregate<'a>(
-    fun: AggFn,
-    rows: usize,
-    cells: impl Iterator<Item = &'a Cell>,
-    column: &str,
-) -> Result<Cell, ViewError> {
-    let overflow = || mismatch(column, "an exact sum past the representable range");
-    match fun {
-        AggFn::Count => i64::try_from(rows)
-            .map(Cell::Int)
-            .map_err(|_big| overflow()),
-        AggFn::Min => Ok(cells.min().cloned().unwrap_or(Cell::Null)),
-        AggFn::Max => Ok(cells.max().cloned().unwrap_or(Cell::Null)),
-        AggFn::Sum => {
-            let mut total: i128 = 0;
-            let mut scale = None;
-            for cell in cells {
-                let (mantissa, cell_scale) = match cell {
-                    Cell::Int(number) => (i128::from(*number), None),
-                    Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
-                    Cell::Null
-                    | Cell::Bool(_)
-                    | Cell::Text(_)
-                    | Cell::Date(_)
-                    | Cell::Instant(_) => {
-                        return Err(mismatch(column, "a sum over a non-numeric column"));
-                    }
-                };
-                if scale.is_some() && scale != cell_scale {
-                    return Err(mismatch(column, "a sum over mixed scales"));
-                }
-                scale = cell_scale;
-                total = total.checked_add(mantissa).ok_or_else(overflow)?;
-            }
-            Ok(match scale {
-                Some(scale) => Cell::Dec(total, scale),
-                None => Cell::Int(i64::try_from(total).map_err(|_big| overflow())?),
-            })
         }
     }
 }
