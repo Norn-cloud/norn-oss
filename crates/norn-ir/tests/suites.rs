@@ -16,6 +16,26 @@ mod osi;
 mod runtime_values;
 mod typed_payload_roots_schema {
     #[test]
+    fn envelope_labels_match_the_typed_catalog() -> Result<(), Box<dyn std::error::Error>> {
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(include_str!("../schema/artifact_envelope.schema.json"))?;
+        let catalog = serde_json::to_value(schemars::schema_for!(norn_ir::LabelEntry))?;
+        let path = "/$defs/LabelTarget";
+        let target = catalog
+            .pointer(path)
+            .ok_or("missing label target in catalog")?;
+        envelope
+            .pointer_mut(path)
+            .ok_or("missing label target in artifact envelope")?
+            .clone_from(target);
+        crate::support::assert_oracle(
+            [("artifact_envelope.schema.json", envelope)],
+            "typed_payload_roots_schema::envelope_labels_match_the_typed_catalog",
+        );
+        Ok(())
+    }
+
+    #[test]
     fn payload_root_schemas_are_checked_in_and_current() {
         crate::support::assert_oracle(
             [

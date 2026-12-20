@@ -13,6 +13,7 @@ mod dx_intent;
 mod dx_lexicon;
 mod dx_object;
 mod dx_policy;
+mod dx_presentation;
 mod dx_review;
 mod dx_rows;
 mod dx_sod;

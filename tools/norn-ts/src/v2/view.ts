@@ -1,8 +1,9 @@
 import type { CalendarDate, Decimal, QualifiedId } from "./brand.ts"
 import type { Operand, TypeSpec } from "./builders.ts"
 import type { DomainDef, Marked, ObjectDef, ObjectView } from "./define.ts"
+import { presentation, type Presentation } from "./presentation.ts"
 
-export type AggFn = "count" | "sum" | "min" | "max"
+export type AggFn = "count" | "sum" | "avg" | "min" | "max"
 
 /** Required fields: `kind`, `fun`, `column`. */
 export interface Aggregate<F extends AggFn = AggFn, C extends string = string> {
@@ -14,6 +15,7 @@ export interface Aggregate<F extends AggFn = AggFn, C extends string = string> {
 export const Agg = {
   count: (): Aggregate<"count", never> => ({ kind: "aggregate", fun: "count", column: null }),
   sum: <const C extends string>(column: C): Aggregate<"sum", C> => ({ kind: "aggregate", fun: "sum", column }),
+  avg: <const C extends string>(column: C): Aggregate<"avg", C> => ({ kind: "aggregate", fun: "avg", column }),
   min: <const C extends string>(column: C): Aggregate<"min", C> => ({ kind: "aggregate", fun: "min", column }),
   max: <const C extends string>(column: C): Aggregate<"max", C> => ({ kind: "aggregate", fun: "max", column }),
 } as const
@@ -47,7 +49,7 @@ export type MetricSelection<D, S> = {
 export type ViewColumn<D> =
   | ((row: ObjectView<D>) => unknown)
   | Aggregate<"count", never>
-  | Aggregate<"sum", KeysOf<D, number | Decimal>>
+  | Aggregate<"sum" | "avg", KeysOf<D, number | Decimal>>
   | Aggregate<"min" | "max", KeysOf<D, Scalar | null>>
 
 /** Required fields: `column`. Optional fields: `direction`. */
@@ -62,10 +64,11 @@ export interface ViewLimit {
   readonly max: number
 }
 
-/** Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. */
+/** Required fields: `kind`, `viewId`, `from`, `where`, `groupBy`, `select`, `orderBy`, `limit`, `access`. Optional fields: `presentation`. */
 export interface ViewDef<Id extends string = string, D = unknown, S = unknown> {
   readonly kind: "view"
   readonly viewId: Id
+  readonly presentation?: Presentation
   readonly from: D
   readonly where: ((row: ObjectView<D>) => Operand<boolean>) | null
   readonly groupBy: ReadonlyArray<string>
@@ -82,7 +85,7 @@ export const view = <
   const S extends Readonly<Record<string, ViewColumn<D>>>,
 >(
   domain: DomainDef<NS>,
-  spec: {
+  spec: Presentation<NoInfer<keyof S & string>> & {
     readonly id: Id
     readonly from: D
     readonly where?: (row: ObjectView<D>) => Operand<boolean>
@@ -94,6 +97,7 @@ export const view = <
   },
 ): ViewDef<`${NS}.${Id}`, D, S> => ({
   kind: "view",
+  ...presentation(spec),
   viewId: `${domain.namespace}.${spec.id}`,
   from: spec.from,
   where: spec.where ?? null,

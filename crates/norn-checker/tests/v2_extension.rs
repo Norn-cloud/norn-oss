@@ -330,3 +330,102 @@ fn governing_marked_law_persists_for_link_and_receipt_writers_without_property_w
     );
     Ok(())
 }
+
+#[test]
+fn v2_checker_admits_valid_refusal_message_and_fails_closed_on_malformed_refusals() {
+    let base: Value =
+        serde_json::from_str(include_str!("fixtures/v2/treasury.json")).expect("treasury");
+    let mut with_valid = base.clone();
+    let ptr = "/4/payload/extensions/norn.v2~11.0.0/refusals/1";
+    with_valid
+        .pointer_mut(ptr)
+        .and_then(Value::as_object_mut)
+        .expect("refusal")
+        .insert(
+            "message".into(),
+            json!("Variance exceeds the allowed threshold for this shift."),
+        );
+    let conflict: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(with_valid.clone()).expect("different copies");
+    assert!(
+        norn_checker::v2_ext::check(&conflict, &[])
+            .iter()
+            .any(|d| d.message.contains("conflicting refusal declarations"))
+    );
+    let definition = with_valid.pointer(ptr).expect("action copy").clone();
+    *with_valid
+        .pointer_mut("/6/payload/extensions/norn.v2~11.0.0/refusals/2")
+        .expect("policy copy") = definition;
+    let arts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(with_valid).expect("valid artifacts");
+    let diags = norn_checker::v2_ext::check(&arts, &[]);
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.code.as_str() != norn_checker::v2_ext::codes::CORE_ADMIT),
+        "{diags:?}"
+    );
+
+    let too_long = "x".repeat(norn_ir::v2::refusal::MAX_REFUSAL_MESSAGE_BYTES.saturating_add(1));
+    let invalid_messages = [
+        json!(null),
+        json!(123),
+        json!(""),
+        json!("   "),
+        json!(" leading"),
+        json!("line1\nline2"),
+        json!("bidi\u{202e}text"),
+        json!("Variance {band} is too high."),
+        json!(too_long),
+    ];
+    for bad in invalid_messages {
+        let mut mutated = base.clone();
+        mutated
+            .pointer_mut(ptr)
+            .and_then(Value::as_object_mut)
+            .expect("refusal")
+            .insert("message".into(), bad.clone());
+        let arts: Vec<norn_ir::ArtifactEnvelope> =
+            serde_json::from_value(mutated).expect("mutated artifacts");
+        let diags = norn_checker::v2_ext::check(&arts, &[]);
+        assert!(
+            diags.iter().any(|d| {
+                d.code.as_str() == norn_checker::v2_ext::codes::CORE_ADMIT
+                    && d.span
+                        .as_ref()
+                        .is_some_and(|s| s.pointer.ends_with("/refusals/1/message"))
+            }),
+            "expected CORE_ADMIT for {bad:?}, got {diags:?}"
+        );
+    }
+
+    let mut bad_policy = base.clone();
+    bad_policy
+        .pointer_mut("/6/payload/extensions/norn.v2~11.0.0/refusals/2")
+        .and_then(Value::as_object_mut)
+        .expect("policy refusal")
+        .insert("message".into(), json!("bad {band}"));
+    let arts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(bad_policy).expect("bad policy");
+    let diags = norn_checker::v2_ext::check(&arts, &[]);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_str() == norn_checker::v2_ext::codes::CORE_ADMIT),
+        "{diags:?}"
+    );
+
+    let mut bad_container = base;
+    *bad_container
+        .pointer_mut("/4/payload/extensions/norn.v2~11.0.0/refusals")
+        .expect("refusals") = json!("bad");
+    let arts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(bad_container).expect("bad container");
+    let diags = norn_checker::v2_ext::check(&arts, &[]);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_str() == norn_checker::v2_ext::codes::CORE_ADMIT),
+        "{diags:?}"
+    );
+}

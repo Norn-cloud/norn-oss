@@ -53,7 +53,20 @@ pub fn envelopes_with_base(
     let module = Module::collect(output);
     let mut out = Vec::new();
     let mut envelope = |kind: &str, id: String, version: &str, payload: Value| {
-        let dependencies = module.dependencies(&id, kind);
+        let mut dependencies = module.dependencies(&id);
+        if payload
+            .pointer("/objectType/properties")
+            .and_then(Value::as_array)
+            .is_some_and(|properties| {
+                properties.iter().any(|property| {
+                    property.pointer("/type/unit/system") == Some(&json!(norn_ir::UnitSystem::Ucum))
+                })
+            })
+        {
+            dependencies.push(json!({
+                "artifactId":CORE_UNIT_CATALOG_ID, "kind":"entity", "version":CORE_UNIT_CATALOG_VERSION, "required":true
+            }));
+        }
         let namespace = namespace_of(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {
@@ -121,7 +134,7 @@ pub fn envelopes_with_base(
             namespace: namespace_of(&lexicon.id).to_owned(),
             name: lexicon.title.clone(),
             version: lexicon.version.clone(),
-            dependencies: module.dependencies(&lexicon.id, "labels"),
+            dependencies: module.dependencies(&lexicon.id),
         };
         build_envelope(meta, payload, options)
             .map(|env| out.push(env))
@@ -533,24 +546,7 @@ impl<'a> Module<'a> {
             .and_then(|domain| domain.timezone.as_deref())
     }
 
-    fn dependencies(&self, id: &str, kind: &str) -> Vec<Value> {
-        let mut pins = self.module_dependencies(id);
-        if kind == "entity" && self.objects_by_name.get(id).is_some_and(|object| {
-            object.properties.iter().any(|(name, property)| {
-                !object.inherited.properties.contains(name)
-                    && property.contract.named.is_none()
-                    && matches!(property.ty.non_optional(), CoreType::Quantity(q) if q.unit.system == norn_ir::UnitSystem::Ucum)
-            })
-        }) {
-            pins.push(json!({
-                "artifactId": CORE_UNIT_CATALOG_ID, "kind": "entity",
-                "version": CORE_UNIT_CATALOG_VERSION, "required": true
-            }));
-        }
-        pins
-    }
-
-    fn module_dependencies(&self, id: &str) -> Vec<Value> {
+    fn dependencies(&self, id: &str) -> Vec<Value> {
         let Some(modules) = self.modules else {
             return Vec::new();
         };

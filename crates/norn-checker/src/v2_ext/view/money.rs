@@ -1,25 +1,70 @@
 use std::collections::BTreeSet;
 
+use norn_ir::metric::DimensionPath;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue, fixed_currencies};
-use norn_ir::{PropertyAdditivity, PropertyId, PropertyType};
+use norn_ir::v2::view::{AggFn, ViewIrV2, ViewPath, ViewValue, average_type, fixed_currencies};
+use norn_ir::{LinkId, Multiplicity, PropertyAdditivity, PropertyId, PropertyType};
 
 use super::{Site, codes};
 use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty};
 use crate::metric_interchange::{codes as metric, currency_source};
 
-fn labelled_or_fixed(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
-    let mut keys: BTreeSet<_> = fixed_currencies(view).into_keys().collect();
-    let groups: BTreeSet<_> = view.group_by.iter().collect();
-    for column in &view.select {
-        if let ViewValue::Field { path } = &column.value
-            && path.hops.is_empty()
-            && groups.contains(&path.property)
-        {
-            keys.insert(&path.property);
+struct Labels<'a> {
+    fixed_currencies: BTreeSet<&'a PropertyId>,
+    grouped: BTreeSet<&'a PropertyId>,
+    aggregate: bool,
+    visible: BTreeSet<&'a ViewPath>,
+    visible_summary: BTreeSet<&'a ViewPath>,
+    summary: BTreeSet<&'a str>,
+    title: Option<&'a str>,
+}
+
+impl<'a> Labels<'a> {
+    fn new(view: &'a ViewIrV2) -> Self {
+        let display = view.presentation.as_ref();
+        let summary: BTreeSet<_> = display
+            .and_then(|p| p.summary_columns.as_ref())
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let mut visible = BTreeSet::new();
+        let mut visible_summary = BTreeSet::new();
+        for column in &view.select {
+            if let ViewValue::Field { path } = &column.value
+                && !display
+                    .and_then(|p| p.fields.get(&column.name))
+                    .is_some_and(|field| field.hidden || field.technical)
+            {
+                visible.insert(path);
+                if summary.contains(column.name.as_str()) {
+                    visible_summary.insert(path);
+                }
+            }
+        }
+        Self {
+            fixed_currencies: fixed_currencies(view).into_keys().collect(),
+            grouped: view.group_by.iter().collect(),
+            aggregate: !view.group_by.is_empty()
+                || view
+                    .select
+                    .iter()
+                    .any(|column| matches!(&column.value, ViewValue::Aggregate { .. })),
+            visible,
+            visible_summary,
+            summary,
+            title: display.and_then(|p| p.title_property.as_deref()),
         }
     }
-    keys
+
+    fn includes(&self, column: Option<&str>, path: &ViewPath) -> bool {
+        (!self.aggregate || (path.hops.is_empty() && self.grouped.contains(&path.property)))
+            && self.visible.contains(path)
+            && column.is_none_or(|name| {
+                self.title != Some(name)
+                    && (!self.summary.contains(name) || self.visible_summary.contains(path))
+            })
+    }
 }
 
 fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
@@ -75,7 +120,7 @@ fn aggregate_type_matches(
             };
             inner.as_ref()
         }
-        AggFn::Count => return false,
+        AggFn::Count | AggFn::Avg => return false,
     };
     match stored {
         PropertyType::Integer { .. } => matches!(inner, CoreType::Int(_)),
@@ -100,60 +145,85 @@ fn aggregate_type_matches(
     }
 }
 
-fn check_currency<'a>(
-    site: &mut Site<'_>,
-    at: &str,
-    view: &'a ViewIrV2,
-    catalog: &EffectiveCatalog,
-    keys: &std::cell::OnceCell<BTreeSet<&'a PropertyId>>,
-    field: &EffectiveProperty,
-) {
-    let EffectiveKind::Base(PropertyType::Decimal {
-        currency_source: Some(path),
-        ..
-    }) = &field.kind
-    else {
-        return;
-    };
-    let root = view.from.as_str();
-    let id = field.id.as_str();
-    let Some(currency) = currency_source(catalog, root, path) else {
-        site.push(
-            metric::INVALID_CURRENCY,
-            at,
-            format!(
-                "{}: {root}.{id} requires one non-null currency source",
-                view.view_id
-            ),
-        );
-        return;
-    };
-    if matches!(&currency.kind, EffectiveKind::Base(PropertyType::Enum { values }) if values.len() == 1)
-    {
-        return;
+fn average_of(field: &EffectiveProperty) -> Option<CoreType> {
+    if field.nullable {
+        return None;
     }
-    if !path.links.is_empty() {
-        site.push(
-            metric::CURRENCY_SOURCE_MISMATCH,
-            at,
-            format!(
-                "{}: {root}.{id} has a variable linked currency. Use a single-code target or an amount with a local currency source",
-                view.view_id
-            ),
-        );
-        return;
+    let EffectiveKind::Base(ty) = &field.kind else {
+        return None;
+    };
+    match ty {
+        PropertyType::Integer { .. } => average_type(0, None),
+        PropertyType::Decimal {
+            scale,
+            unit,
+            per_unit: None,
+            ..
+        } => average_type(u8::try_from(scale.0).ok()?, unit.as_ref()),
+        PropertyType::Decimal {
+            per_unit: Some(_), ..
+        }
+        | PropertyType::Text { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Boolean {}
+        | PropertyType::Timestamp { .. }
+        | PropertyType::Date {}
+        | PropertyType::Duration {}
+        | PropertyType::Enum { .. }
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::Ref { .. } => None,
     }
-    let code = &path.property;
-    if !keys.get_or_init(|| labelled_or_fixed(view)).contains(code) {
-        site.push(
-            metric::CURRENCY_SOURCE_MISMATCH,
-            at,
-            format!(
-                "{}: group by and select {root}.{} or filter it to one currency before aggregating {root}.{id}",
-                view.view_id,
-                code.as_str()
-            ),
-        );
+}
+
+fn aggregate_refusal(fun: AggFn, ty: &PropertyType) -> Option<&'static str> {
+    match fun {
+        AggFn::Sum => sum_refusal(ty),
+        AggFn::Avg if matches!(ty.additivity(), PropertyAdditivity::Ratio { .. }) => {
+            Some(metric::RATIO_AGGREGATION)
+        }
+        AggFn::Count | AggFn::Min | AggFn::Max | AggFn::Avg => None,
+    }
+}
+
+struct Measure<'a> {
+    owner: &'a str,
+    hops: &'a [LinkId],
+    field: &'a EffectiveProperty,
+}
+
+impl<'a> Measure<'a> {
+    fn resolve(
+        catalog: &'a EffectiveCatalog,
+        mut owner: &'a str,
+        hops: &'a [LinkId],
+        id: &PropertyId,
+    ) -> Option<Self> {
+        for hop in hops {
+            let link = catalog
+                .links_for_object_type(owner)?
+                .iter()
+                .find(|link| &link.id == hop)?;
+            if link.cardinality.to == Multiplicity::Many {
+                return None;
+            }
+            owner = link.target.as_str();
+        }
+        let field = catalog
+            .object_type_named(owner)?
+            .ok()?
+            .property(id.as_str())?;
+        Some(Self { owner, hops, field })
+    }
+
+    fn currency(&self) -> Option<&'a DimensionPath> {
+        let EffectiveKind::Base(PropertyType::Decimal {
+            currency_source, ..
+        }) = &self.field.kind
+        else {
+            return None;
+        };
+        currency_source.as_ref()
     }
 }
 
@@ -164,94 +234,215 @@ pub(super) fn check(
     catalog: &EffectiveCatalog,
 ) {
     let keys = std::cell::OnceCell::new();
+    let dimensions = view.uses_measure_sources();
     let root = view.from.as_str();
-    let object = catalog.object_type_named(root).and_then(Result::ok);
+    let mut unprojected: BTreeSet<_> = view.group_by.iter().collect();
     for (index, column) in view.select.iter().enumerate() {
-        let ViewValue::Aggregate {
-            fun: fun @ (AggFn::Sum | AggFn::Min | AggFn::Max),
-            path,
-        } = &column.value
-        else {
-            continue;
-        };
-        let at = format!("{pointer}/select/{index}/value");
-        let Some(field) = path
-            .as_ref()
-            .filter(|path| path.hops.is_empty())
-            .and_then(|path| object?.property(path.property.as_str()))
-            .filter(|field| !field.is_computed())
-        else {
-            site.push(
-                codes::CORE_ADMIT,
-                &at,
-                format!(
-                    "{}: aggregate {} requires a stored property of {root}",
-                    view.view_id, column.name
-                ),
-            );
-            continue;
-        };
-        let EffectiveKind::Base(ty) = &field.kind else {
-            site.push(
-                codes::CORE_ADMIT,
-                &at,
-                format!(
-                    "{}: aggregate {} requires a resolved scalar type",
-                    view.view_id, column.name
-                ),
-            );
-            continue;
-        };
-        let id = field.id.as_str();
-        if matches!(
-            ty,
-            PropertyType::Decimal {
-                per_unit: Some(_),
-                ..
-            }
-        ) {
-            site.push(
-                metric::UNSUPPORTED_SEMANTICS,
-                &at,
-                format!(
-                    "{}: aggregate {} does not support per-unit rate {root}.{id}",
-                    view.view_id, column.name
-                ),
-            );
-            continue;
-        }
-        if !aggregate_unit_matches(ty, &column.ty) {
-            site.push(
-                metric::UNIT_MISMATCH,
-                &at,
-                format!(
-                    "{}: aggregate {} must preserve the unit of {root}.{id}",
-                    view.view_id, column.name
-                ),
-            );
-        }
-        if !aggregate_type_matches(*fun, field.nullable, ty, &column.ty) {
-            site.push(
-                codes::CORE_ADMIT,
-                &at,
-                format!(
-                    "{}: aggregate {} type does not match stored {root}.{id}",
-                    view.view_id, column.name
-                ),
-            );
-        }
-        if *fun == AggFn::Sum
-            && let Some(code) = sum_refusal(ty)
+        let path = column.stored_path();
+        let measure =
+            path.and_then(|source| Measure::resolve(catalog, root, &source.hops, &source.property));
+        let col_at = format!("{pointer}/select/{index}");
+        if (dimensions || column.currency_source.is_some())
+            && measure
+                .as_ref()
+                .and_then(|m| m.currency().map(|p| p.prefixed(m.hops)))
+                != column.currency_source
         {
             site.push(
-                code,
-                &at,
+                metric::CURRENCY_SOURCE_MISMATCH,
+                &format!("{col_at}/currencySource"),
                 format!(
-                    "{}: {root}.{id} does not declare support for summation",
-                    view.view_id
+                    "{}: {} must use the stored measure's currency source",
+                    view.view_id, column.name
                 ),
             );
         }
-        check_currency(site, &at, view, catalog, &keys, field);
+        let at = format!("{col_at}/value");
+        match &column.value {
+            ViewValue::Field { path } => {
+                let grouped = path.hops.is_empty() && unprojected.remove(&path.property);
+                if !dimensions && !grouped {
+                    continue;
+                }
+            }
+            ViewValue::Aggregate {
+                fun: AggFn::Count, ..
+            }
+            | ViewValue::Computed { .. } => continue,
+            ViewValue::Aggregate { fun, .. } => {
+                if let Some(measure) = &measure {
+                    check_aggregate(site, &col_at, &view.view_id, column, *fun, measure);
+                }
+            }
+        }
+        let Some(measure) = measure else {
+            site.push(
+                codes::CORE_ADMIT,
+                &at,
+                format!(
+                    "{}: column {} requires a stored property of {root}",
+                    view.view_id, column.name
+                ),
+            );
+            continue;
+        };
+        check_dimensions(
+            site,
+            &at,
+            view,
+            catalog,
+            Some(&column.name),
+            &measure,
+            &keys,
+        );
+    }
+    for (index, id) in view.group_by.iter().enumerate() {
+        if unprojected.contains(id)
+            && let Some(measure) = Measure::resolve(catalog, root, &[], id)
+        {
+            check_dimensions(
+                site,
+                &format!("{pointer}/groupBy/{index}"),
+                view,
+                catalog,
+                None,
+                &measure,
+                &keys,
+            );
+        }
+    }
+}
+
+fn check_aggregate(
+    site: &mut Site<'_>,
+    at: &str,
+    view: &str,
+    column: &norn_ir::v2::view::ViewColumn,
+    fun: AggFn,
+    measure: &Measure<'_>,
+) {
+    let field = measure.field;
+    let owner = measure.owner;
+    let id = field.id.as_str();
+    let name = &column.name;
+    let place = format!("{at}/value");
+    let EffectiveKind::Base(ty) = &field.kind else {
+        site.push(
+            codes::CORE_ADMIT,
+            &place,
+            format!("{view}: aggregate {name} requires a resolved scalar type"),
+        );
+        return;
+    };
+    if field.is_computed() {
+        site.push(
+            codes::CORE_ADMIT,
+            &place,
+            format!("{view}: aggregate {name} requires a stored property of {owner}"),
+        );
+        return;
+    }
+    if matches!(
+        ty,
+        PropertyType::Decimal {
+            per_unit: Some(_),
+            ..
+        }
+    ) {
+        site.push(
+            metric::UNSUPPORTED_SEMANTICS,
+            &place,
+            format!("{view}: aggregate {name} does not support per-unit rate {owner}.{id}"),
+        );
+        return;
+    }
+    if !aggregate_unit_matches(ty, &column.ty) {
+        site.push(
+            metric::UNIT_MISMATCH,
+            &place,
+            format!("{view}: aggregate {name} must preserve the unit of {owner}.{id}"),
+        );
+    }
+    if fun == AggFn::Avg {
+        if average_of(field).as_ref() != Some(&column.ty) {
+            site.push(codes::CORE_ADMIT,at,format!("{view}: avg {name} needs a required integer or decimal with a compatible result type and unit"));
+        }
+    } else if !aggregate_type_matches(fun, field.nullable, ty, &column.ty) {
+        site.push(
+            codes::CORE_ADMIT,
+            &place,
+            format!("{view}: aggregate {name} type does not match stored {owner}.{id}"),
+        );
+    }
+    if let Some(code) = aggregate_refusal(fun, ty) {
+        site.push(
+            code,
+            &place,
+            format!("{view}: {owner}.{id} does not support {fun:?} under its aggregation contract"),
+        );
+    }
+}
+
+fn check_dimensions<'a>(
+    site: &mut Site<'_>,
+    at: &str,
+    view: &'a ViewIrV2,
+    catalog: &EffectiveCatalog,
+    column: Option<&str>,
+    measure: &Measure<'_>,
+    keys: &std::cell::OnceCell<Labels<'a>>,
+) {
+    let EffectiveKind::Base(PropertyType::Decimal { unit_source, .. }) = &measure.field.kind else {
+        return;
+    };
+    let id = measure.field.id.as_str();
+    let owner = measure.owner;
+    if unit_source.iter().any(|key| {
+        !keys.get_or_init(|| Labels::new(view)).includes(
+            column,
+            &ViewPath {
+                hops: measure.hops.to_vec(),
+                property: key.clone(),
+            },
+        )
+    }) {
+        site.push(
+            metric::INVALID_MEASURE,
+            at,
+            format!(
+                "{}: display each unit dimension of {owner}.{id} and group by it when aggregating",
+                view.view_id
+            ),
+        );
+    }
+    let Some(path) = measure.currency() else {
+        return;
+    };
+    let Some(currency) = currency_source(catalog, owner, path) else {
+        site.push(
+            metric::INVALID_CURRENCY,
+            at,
+            format!(
+                "{}: {owner}.{id} requires one non-null currency source",
+                view.view_id
+            ),
+        );
+        return;
+    };
+    if matches!(&currency.kind, EffectiveKind::Base(PropertyType::Enum { values }) if values.len() == 1)
+    {
+        return;
+    }
+    let labels = keys.get_or_init(|| Labels::new(view));
+    let full = path.prefixed(measure.hops);
+    if full.links.is_empty() && labels.fixed_currencies.contains(&full.property) {
+        return;
+    }
+    let key = ViewPath {
+        hops: full.links,
+        property: full.property,
+    };
+    if !labels.includes(column, &key) {
+        site.push(metric::CURRENCY_SOURCE_MISMATCH, at, format!("{}: display the currency of {owner}.{id} and group by it when aggregating, or use one fixed currency", view.view_id));
     }
 }
