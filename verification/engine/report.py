@@ -487,7 +487,7 @@ def check_binding(engine, revision):
     require(sources == engine["review"]["requirements_sha256"].keys(), "missing or unknown statement input")
     for path, expected in engine["review"]["requirements_sha256"].items():
         require(digest(ROOT / path) == expected, f"requirements changed at {path}")
-    require(engine.get("release_composition") == "per-journey-v1", "unsupported journey proof composition")
+    require(engine.get("release_composition") == "not-implemented", "unsupported journey proof composition")
     require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
 
 
@@ -609,140 +609,7 @@ def check_clients(surfaces):
     }
 
 
-def _check_disjoint_layer_units(layers):
-    seen = set()
-    for layer in layers.values():
-        for unit_id in layer["units"]:
-            require(unit_id not in seen, f"proof unit {unit_id} is declared in multiple layers")
-            seen.add(unit_id)
-
-
-def _unit_has_dispatch_caller(layer, unit_id, dispatch_chain):
-    dispatch_files = {site.partition("::")[0] for site in dispatch_chain if "::" in site}
-    for binding, sites in layer.get("callers", {}).items():
-        bound_unit, sep, _ = binding.partition("#")
-        if sep and bound_unit == unit_id:
-            if any(site.partition("::")[0] in dispatch_files for site in sites if "::" in site):
-                return True
-    return False
-
-
-def _certificate_index(contracts, layers, feature_links, network, required_laws, scopes=None):
-    _check_disjoint_layer_units(layers)
-    certs = {}
-    for cert_id, cert in contracts.get("journey_certificates", {}).items():
-        feature = cert.get("feature")
-        entry = cert.get("entry")
-        profile = cert.get("profile")
-        require(feature in contracts["features"], f"{cert_id}: unknown feature")
-        spec = contracts["features"][feature]
-        require(entry in spec["entries"] and profile in spec["profiles"],
-                f"{cert_id}: unbound entry or profile")
-        require(bool(cert.get("scope", "").strip()) and cert.get("observers")
-                and set(cert["observers"]) <= set(contracts["observers"]),
-                f"{cert_id}: invalid observers or scope")
-        closure = impact.feature_domains(spec, layers)
-        active_layers = set(cert.get("active_layers", ()))
-        active_links = set(cert.get("active_links", ()))
-        require(bool(active_layers) and active_layers <= closure,
-                f"{cert_id}: invalid active_layers")
-        healthz_narrow = (
-            feature == "health" and entry == "GET /healthz PublicHealth Reads"
-            and profile == "cell" and active_layers == {"delivery"} and not active_links
-        )
-        require(active_layers == closure or healthz_narrow,
-                f"{cert_id}: narrowed active_layers lack verified short-circuit")
-        expected_links = {
-            edge for edge in network["links"]
-            if set(edge.split("->")) <= active_layers
-        }
-        require(active_links <= set(feature_links[feature]) and active_links == expected_links,
-                f"{cert_id}: active_links must equal all declared handoffs between active_layers")
-        require(set(cert.get("required_laws", ())) == set(required_laws),
-                f"{cert_id}: incomplete required_laws")
-        dispatch_chain = cert.get("dispatch_chain", ())
-        require(bool(dispatch_chain), f"{cert_id}: missing dispatch_chain")
-        for site in dispatch_chain:
-            path, sep, symbol = site.partition("::")
-            require(bool(sep) and bool(symbol), f"{cert_id}: malformed dispatch site {site}")
-            require(any(path in network["domains"][layer]["inputs"] for layer in active_layers),
-                    f"{cert_id}: dispatch path {path} absent from active_layers")
-            functions = network.get("production_functions", {}).get(path)
-            require(isinstance(functions, list) and functions.count(symbol) == 1,
-                    f"{cert_id}: missing or ambiguous dispatch symbol {site}")
-        for unit_id in cert.get("proof_units", ()):
-            require(
-                any(
-                    unit_id in layers[layer]["units"]
-                    and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
-                    for layer in active_layers
-                ),
-                f"{cert_id}: proof unit {unit_id} lacks an active-layer caller in dispatch_chain",
-            )
-            if scopes is not None:
-                require(unit_id in scopes and scopes[unit_id]["kind"] == "implementation-contract",
-                        f"{cert_id}: non-implementation unit {unit_id} cannot certify a journey")
-        for observer in cert["observers"]:
-            key = (feature, entry, profile, observer)
-            require(key not in certs, f"{cert_id}: duplicate journey certificate for {key}")
-            certs[key] = cert
-    return certs
-
-
-def _expected_certified_row(cert, engine, layers, network, units):
-    _check_disjoint_layer_units(layers)
-    active_layers = set(cert["active_layers"])
-    dispatch_chain = cert.get("dispatch_chain", ())
-    expected_links = {
-        edge for edge in network["links"]
-        if set(edge.split("->")) <= active_layers
-    }
-    require(set(cert["active_links"]) == expected_links,
-            "certificate active_links must equal all declared handoffs between active_layers")
-    unproved_links = sorted(
-        edge for edge in expected_links
-        if network["links"][edge]["status"] != "checked-proof"
-    )
-    active_open = sorted(layer for layer in active_layers if layers[layer]["gap"])
-    if units is None:
-        return active_open, unproved_links, None
-    proof_units = cert.get("proof_units", ())
-    for unit_id in proof_units:
-        require(unit_id in units and units[unit_id]["scope"] == "implementation-contract",
-                f"non-implementation certificate proof unit {unit_id}")
-        require(
-            any(
-                unit_id in layers[layer]["units"]
-                and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
-                for layer in active_layers
-            ),
-            f"certificate proof unit {unit_id} lacks an active-layer caller in dispatch_chain",
-        )
-    all_units_fresh = all(units[unit_id]["evidence"] == "checked-proof" for unit_id in proof_units)
-    unclosed_layers = sorted(
-        layer for layer in active_layers
-        if layers[layer]["gap"] or not any(
-            unit_id in layers[layer]["units"]
-            and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
-            and units[unit_id]["evidence"] == "checked-proof"
-            for unit_id in proof_units
-        )
-    )
-    if (engine["structural_ok"] and engine["binding"]["dirty_paths"] == 0
-            and not unproved_links and bool(proof_units) and all_units_fresh
-            and not unclosed_layers):
-        return [], [], "checked-proof"
-    status = (
-        "awaiting-composition"
-        if (not unproved_links and (not proof_units or (
-            all_units_fresh and engine["structural_ok"] and engine["binding"]["dirty_paths"] == 0
-        )))
-        else "unknown"
-    )
-    return unclosed_layers, unproved_links, status
-
-
-def check_journeys(engine, units=None):
+def check_journeys(engine):
     contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
     require(contracts == engine["review"]["contracts"], "review does not match the declared contract")
     layers = contracts["layers"]
@@ -758,46 +625,15 @@ def check_journeys(engine, units=None):
     require(feature_links == network["feature_links"] and set(interfaces["links"]) ==
             set(itertools.chain.from_iterable(feature_links.values())), "unused or omitted handoff")
     require(expected and len(expected) == len(engine["journeys"]), "missing or duplicate journey")
-    certs = _certificate_index(contracts, layers, feature_links, network,
-                               engine["required_for_each_journey"], engine["review"]["units"])
     for row in engine["journeys"]:
         key = tuple(row[name] for name in ("feature", "entry", "profile", "observer"))
         required = expected.pop(key, None)
-        require(required and sorted(required) == row["layers"], f"unbound layer at {key}")
-        cert = certs.get(key)
-        if cert is None:
-            require(row["open_layers"] == row["layers"]
-                    and row["open_links"] == feature_links[key[0]]
-                    and row["status"] == "unknown", f"unbound layer or claim at {key}")
-            continue
-        active_open, unproved_links, expected_status = _expected_certified_row(
-            cert, engine, layers, network, units
-        )
-        if expected_status is not None:
-            require(row["open_layers"] == active_open
-                    and row["open_links"] == unproved_links
-                    and row["status"] == expected_status,
-                    f"certified journey claim mismatch at {key}")
-        else:
-            if row["status"] == "checked-proof":
-                require(bool(cert.get("proof_units")) and not unproved_links and not active_open
-                        and all(any(u in layers[l]["units"] for u in cert.get("proof_units", ()))
-                                for l in cert["active_layers"])
-                        and row["open_layers"] == [] and row["open_links"] == [],
-                        f"unearned certified promotion at {key}")
-            elif row["status"] == "awaiting-composition":
-                require(not unproved_links and row["open_links"] == []
-                        and bool(row["open_layers"])
-                        and set(active_open) <= set(row["open_layers"]) <= set(cert["active_layers"]),
-                        f"misclassified awaiting-composition at {key}")
-            else:
-                require(row["status"] == "unknown"
-                        and set(active_open) <= set(row["open_layers"]) <= set(cert["active_layers"])
-                        and row["open_links"] == unproved_links,
-                        f"malformed certified journey at {key}")
+        require(required and sorted(required) == row["layers"] == row["open_layers"]
+                and row["open_links"] == feature_links[key[0]]
+                and row["status"] == "unknown", f"unbound layer or claim at {key}")
     require(not expected, "missing observer")
     open_edges = {f"unproved handoff {edge}" for edge in interfaces["links"]}
-    open_edges.update(f"{name}: {layer['gap']}" for name, layer in layers.items() if layer["gap"])
+    open_edges.update(f"{name}: {layer['gap']}" for name, layer in layers.items())
     require(open_edges <= set(engine["unresolved"]), "unreported proof gap")
     return layers, interfaces
 
@@ -1428,7 +1264,6 @@ def combine(folder, revision, base, expected):
     replay = {"verus": verus, "spock": spock}
     raw_units = check_units(engine["binding"], scopes, replay)
     units = bind_callers(engine["review"], raw_units)
-    check_journeys(engine, units)
     calls = engine["review"]["production_calls"]
     linked = next(path for path, entries in calls.items() if entries)
     decoy = {linked: {"unrelated": [linked + "::unrelated"]}}
@@ -1491,10 +1326,7 @@ def combine(folder, revision, base, expected):
     mislabeled = {**units, script: {**units[script], "evidence": "checked-proof"}}
     reject(lambda: progress(engine, mislabeled, controls), "trace counted as a proof")
     require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
-    certified_checked = sum(row["status"] == "checked-proof" for row in engine["journeys"])
-    require(totals["journeys"]["checked"] == certified_checked
-            and certified_checked < totals["journeys"]["required"]
-            and not totals["handoffs"]["checked"],
+    require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
             "local results promoted to complete proof")
     spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
     qty_id = "spock:prove:quantity-ledger"
@@ -1528,115 +1360,6 @@ def combine(folder, revision, base, expected):
     reject(lambda: spock_obligation_contracts({**qty_check, "obligation_statements": trimmed_stmts},
                                               qty_id, spock_pins[qty_id], qty_src),
            "omitted Spock obligation statement")
-    uncertified_idx = next(
-        i for i, row in enumerate(engine["journeys"])
-        if not (row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
-                and row["profile"] == "cell")
-    )
-    promoted_uncertified = [
-        {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
-        if i == uncertified_idx else row
-        for i, row in enumerate(engine["journeys"])
-    ]
-    reject(lambda: check_journeys({**engine, "journeys": promoted_uncertified}, units),
-           "uncertified journey promotion")
-    healthz_cert = engine["review"]["contracts"]["journey_certificates"]["healthz_cell"]
-    if not healthz_cert.get("proof_units"):
-        healthz_idx = next(
-            i for i, row in enumerate(engine["journeys"])
-            if row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
-            and row["profile"] == "cell"
-        )
-        promoted_empty = [
-            {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
-            if i == healthz_idx else row
-            for i, row in enumerate(engine["journeys"])
-        ]
-        reject(lambda: check_journeys({**engine, "journeys": promoted_empty}, units),
-               "certified journey promoted with empty proof_units")
-    impl_unit = next(name for name, item in units.items() if item["scope"] == "implementation-contract")
-    model_unit = next(name for name, item in units.items() if item["scope"] == "protocol-model")
-    def without_unit(base_layers, target_unit):
-        return {
-            name: {**spec, "units": [u for u in spec["units"] if u != target_unit]}
-            for name, spec in base_layers.items()
-        }
-    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                           engine, layers, network, units),
-           "unrelated layer unit accepted in journey certificate")
-    layers_with_dup = {**layers, "delivery": {**layers["delivery"], "units": [impl_unit]}}
-    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                           engine, layers_with_dup, network, units),
-           "duplicate layer unit accepted in journey certificate")
-    layers_with_model = {
-        **without_unit(layers, model_unit),
-        "delivery": {**layers["delivery"], "units": [model_unit]},
-    }
-    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [model_unit]},
-                                           engine, layers_with_model, network, units),
-           "bare protocol model unit accepted in journey certificate")
-    layers_with_script = {
-        **without_unit(layers, script),
-        "delivery": {**layers["delivery"], "units": [script]},
-    }
-    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [script]},
-                                           engine, layers_with_script, network, units),
-           "sampled trace unit accepted in journey certificate")
-    reject(lambda: _expected_certified_row(
-        {**healthz_cert, "active_layers": ["authority", "delivery"], "active_links": []},
-        engine, layers, network, units),
-        "omitted handoff between active layers accepted in journey certificate")
-    moved_impl = without_unit(layers, impl_unit)
-    delivery_layers_unbound = {
-        **moved_impl,
-        "delivery": {**moved_impl["delivery"], "units": [impl_unit], "callers": {}, "gap": ""},
-    }
-    fresh_units = {**units, impl_unit: {**units[impl_unit], "evidence": "checked-proof"}}
-    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                           engine, delivery_layers_unbound, network, fresh_units),
-           "delivery unit without dispatch_chain caller accepted in journey certificate")
-    delivery_callers = {
-        f"{impl_unit}#bound": ["crates/norn-api/src/http_server.rs::ServerState::handle"],
-    }
-    delivery_layers_open = {
-        **moved_impl,
-        "delivery": {
-            **moved_impl["delivery"],
-            "units": [impl_unit],
-            "callers": delivery_callers,
-            "gap": "open delivery gap",
-        },
-    }
-    delivery_layers_closed = {
-        **moved_impl,
-        "delivery": {
-            **moved_impl["delivery"],
-            "units": [impl_unit],
-            "callers": delivery_callers,
-            "gap": "",
-        },
-    }
-    cached_units = {**units, impl_unit: {**units[impl_unit], "evidence": "cached-verdict"}}
-    require(_expected_certified_row({**healthz_cert, "proof_units": []},
-                                    engine, delivery_layers_closed, network, fresh_units)
-            == (["delivery"], [], "awaiting-composition"),
-            "empty proof_units promoted certified journey")
-    require(_expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                    engine, delivery_layers_open, network, fresh_units)
-            == (["delivery"], [], "awaiting-composition"),
-            "non-empty delivery gap promoted certified journey")
-    require(_expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                    engine, delivery_layers_closed, network, cached_units)[2] == "unknown",
-            "cached unit promoted certified journey")
-    require(_expected_certified_row(
-        {**healthz_cert, "active_layers": ["authority", "delivery"],
-         "active_links": ["authority->delivery"], "proof_units": [impl_unit]},
-        engine, delivery_layers_closed, network, fresh_units)[2] == "unknown",
-        "unproved active link promoted certified journey")
-    require(_expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
-                                    engine, delivery_layers_closed, network, fresh_units)
-            == ([], [], "checked-proof"),
-            "valid certified journey with closed delivery gap and fresh unit failed to promote")
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
     first_unit = CONTROLS[0][2]
@@ -1717,8 +1440,6 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
            "invented journey proof composition")
-    reject(lambda: check_binding({**engine, "release_composition": "not-implemented"}, revision),
-           "stale release composition mode")
     claims = {law: {
         "domain": definition["domain"],
         "conditional_model": "checked-proof",
@@ -1822,200 +1543,7 @@ def combine(folder, revision, base, expected):
     }
 
 
-class TestAntiInflationAndSpockPins(unittest.TestCase):
-    def _fixture(self):
-        contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
-        interfaces = impact.normalized(tomllib.loads((ROOT / impact.LINKS).read_text()))
-        layers = contracts["layers"]
-        feature_links = {
-            feature: sorted(
-                edge for edge in interfaces["links"]
-                if set(edge.split("->")) <= impact.feature_domains(spec, layers)
-            )
-            for feature, spec in contracts["features"].items()
-        }
-        network = {
-            "links": {edge: {"status": "unknown"} for edge in interfaces["links"]},
-            "domains": {
-                name: {"inputs": {path: "0" * 64 for path in layer["sources"]}
-                       | ({"crates/norn-api/src/runtime.rs": "0" * 64} if name == "delivery" else {})}
-                for name, layer in layers.items()
-            },
-            "production_functions": {
-                "crates/norn-api/src/http_server.rs": ["ServerState::handle"],
-                "crates/norn-api/src/runtime.rs": ["CellRuntime::dispatch"],
-            },
-        }
-        engine = {"structural_ok": True, "binding": {"dirty_paths": 0}}
-        units = {
-            "crates/norn-kernel/src/action_commit/v2_claims_core.rs": {
-                "scope": "implementation-contract", "evidence": "checked-proof",
-            },
-            "crates/norn-api/src/http_server_core.rs": {
-                "scope": "implementation-contract", "evidence": "checked-proof",
-            },
-            "spock:prove:visibility": {
-                "scope": "protocol-model", "evidence": "checked-proof",
-            },
-            "spock:traces": {
-                "scope": "trace-or-script", "evidence": "sampled",
-            },
-        }
-        scopes = {name: {"kind": item["scope"]} for name, item in units.items()}
-        required_laws = contracts["journey_certificates"]["healthz_cell"]["required_laws"]
-        return contracts, layers, feature_links, network, engine, units, scopes, required_laws
-
-    def test_shipped_healthz_certificate_awaits_composition(self):
-        contracts, layers, feature_links, network, engine, units, scopes, required_laws = self._fixture()
-        cert = contracts["journey_certificates"]["healthz_cell"]
-        self.assertEqual(cert["proof_units"], [])
-        certs = _certificate_index(contracts, layers, feature_links, network, required_laws, scopes)
-        self.assertEqual(len(certs), len(contracts["observers"]))
-        self.assertEqual(
-            _expected_certified_row(cert, engine, layers, network, units),
-            (["delivery"], [], "awaiting-composition"),
-        )
-
-    def test_rejects_unrelated_unit_bare_model_and_omitted_link(self):
-        contracts, layers, feature_links, network, engine, units, scopes, required_laws = self._fixture()
-        cert = contracts["journey_certificates"]["healthz_cell"]
-        commit_unit = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
-        with self.assertRaises(ValueError):
-            _expected_certified_row({**cert, "proof_units": [commit_unit]}, engine, layers, network, units)
-        bad_contracts = {
-            **contracts,
-            "journey_certificates": {"healthz_cell": {**cert, "proof_units": [commit_unit]}},
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(bad_contracts, layers, feature_links, network, required_laws, scopes)
-        dup_layers = {
-            **layers,
-            "delivery": {
-                **layers["delivery"],
-                "units": [commit_unit],
-                "callers": {f"{commit_unit}#decide": ["crates/norn-api/src/http_server.rs::ServerState::handle"]},
-            },
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(bad_contracts, dup_layers, feature_links, network, required_laws, scopes)
-        unbound_delivery = {
-            **layers,
-            "delivery": {**layers["delivery"], "units": ["crates/norn-api/src/http_server_core.rs"], "callers": {}},
-        }
-        unbound_contracts = {
-            **contracts,
-            "journey_certificates": {
-                "healthz_cell": {**cert, "proof_units": ["crates/norn-api/src/http_server_core.rs"]},
-            },
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(unbound_contracts, unbound_delivery, feature_links, network, required_laws, scopes)
-        with self.assertRaises(ValueError):
-            _expected_certified_row(
-                {**cert, "proof_units": ["crates/norn-api/src/http_server_core.rs"]},
-                engine, unbound_delivery, network, units,
-            )
-        wrong_caller_delivery = {
-            **layers,
-            "delivery": {
-                **layers["delivery"],
-                "units": ["crates/norn-api/src/http_server_core.rs"],
-                "callers": {
-                    "crates/norn-api/src/http_server_core.rs#ok": [
-                        "crates/norn-api/src/route_table.rs::routes",
-                    ],
-                },
-            },
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(unbound_contracts, wrong_caller_delivery, feature_links, network, required_laws, scopes)
-        layers_without_vis = {
-            name: {**spec, "units": [u for u in spec["units"] if u != "spock:prove:visibility"]}
-            for name, spec in layers.items()
-        }
-        layers_with_model = {
-            **layers_without_vis,
-            "delivery": {**layers_without_vis["delivery"], "units": ["spock:prove:visibility"]},
-        }
-        with self.assertRaises(ValueError):
-            _expected_certified_row({**cert, "proof_units": ["spock:prove:visibility"]},
-                                    engine, layers_with_model, network, units)
-        bad_model_contracts = {
-            **contracts,
-            "journey_certificates": {"healthz_cell": {**cert, "proof_units": ["spock:prove:visibility"]}},
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(bad_model_contracts, layers_with_model, feature_links, network, required_laws, scopes)
-        with self.assertRaises(ValueError):
-            _expected_certified_row(
-                {**cert, "active_layers": ["authority", "delivery"], "active_links": []},
-                engine, layers, network, units,
-            )
-        full_closure = sorted(impact.feature_domains(contracts["features"]["health"], layers))
-        omitted_link_contracts = {
-            **contracts,
-            "journey_certificates": {
-                "healthz_cell": {**cert, "active_layers": full_closure, "active_links": []},
-            },
-        }
-        with self.assertRaises(ValueError):
-            _certificate_index(omitted_link_contracts, layers, feature_links, network, required_laws, scopes)
-
-    def test_requires_closed_gap_and_promotes_valid_delivery_unit(self):
-        contracts, layers, feature_links, network, engine, units, scopes, required_laws = self._fixture()
-        cert = contracts["journey_certificates"]["healthz_cell"]
-        delivery_unit = "crates/norn-api/src/http_server_core.rs"
-        delivery_callers = {
-            f"{delivery_unit}#healthz_ok": ["crates/norn-api/src/http_server.rs::ServerState::handle"],
-        }
-        open_layers = {
-            **layers,
-            "delivery": {
-                **layers["delivery"],
-                "units": [delivery_unit],
-                "callers": delivery_callers,
-                "gap": "open delivery gap",
-            },
-        }
-        bound_contracts = {
-            **contracts,
-            "journey_certificates": {"healthz_cell": {**cert, "proof_units": [delivery_unit]}},
-        }
-        self.assertEqual(
-            len(_certificate_index(bound_contracts, open_layers, feature_links, network, required_laws, scopes)),
-            len(contracts["observers"]),
-        )
-        self.assertEqual(
-            _expected_certified_row({**cert, "proof_units": [delivery_unit]},
-                                    engine, open_layers, network, units),
-            (["delivery"], [], "awaiting-composition"),
-        )
-        closed_layers = {
-            **layers,
-            "delivery": {
-                **layers["delivery"],
-                "units": [delivery_unit],
-                "callers": delivery_callers,
-                "gap": "",
-            },
-        }
-        self.assertEqual(
-            _expected_certified_row({**cert, "proof_units": []},
-                                    engine, closed_layers, network, units),
-            (["delivery"], [], "awaiting-composition"),
-        )
-        cached_units = {**units, delivery_unit: {**units[delivery_unit], "evidence": "cached-verdict"}}
-        self.assertEqual(
-            _expected_certified_row({**cert, "proof_units": [delivery_unit]},
-                                    engine, closed_layers, network, cached_units)[2],
-            "unknown",
-        )
-        self.assertEqual(
-            _expected_certified_row({**cert, "proof_units": [delivery_unit]},
-                                    engine, closed_layers, network, units),
-            ([], [], "checked-proof"),
-        )
-
+class TestSpockPins(unittest.TestCase):
     def test_spock_pins_trivial_rejection_and_noop_next_drift(self):
         pins = impact.parse_spock_obligations((ROOT / SPOCK_OBLIGATIONS).read_text())
         specs = {
@@ -2061,7 +1589,7 @@ class TestAntiInflationAndSpockPins(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 extract_spock_obligations(mutated, "quantity")
-        contracts, layers, *_ = self._fixture()
+        layers = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))["layers"]
         self.assertEqual(impact.changed_spock_obligation_domains(pins, pins, layers), set())
         modified = {
             **pins,

@@ -361,56 +361,6 @@ fn added_sink_including_aliased_and_repeated_calls_needs_mediation() -> Result<(
     Ok(())
 }
 
-fn fixture_review(root: &Path) -> Result<super::Review, String> {
-    let contracts = Contracts::parse(SPEC)?;
-    let units = proofs::scopes(root)?;
-    let network = super::domains::Network::load(root, &contracts, &units, None, &mut Vec::new())?;
-    Ok(super::Review {
-        production_calls: std::collections::BTreeMap::new(),
-        network,
-        policy: super::policy::Policy::load(root)?,
-        requirements_sha256: super::policy::inputs(root)?,
-        contracts,
-        surfaces: Inventory::default(),
-        units,
-        findings: Vec::new(),
-    })
-}
-
-fn feature_closures(
-    contracts: &Contracts,
-) -> Result<std::collections::BTreeMap<&str, std::collections::BTreeSet<String>>, String> {
-    contracts
-        .features
-        .iter()
-        .map(|(id, f)| Ok((id.as_str(), contracts.closure(f)?)))
-        .collect()
-}
-
-fn single_unit_report(id: &str, outcome: proofs::Outcome) -> proofs::Report {
-    proofs::Report {
-        ok: true,
-        key: "fixture".into(),
-        material_schema: 1,
-        tool_fingerprints: std::collections::BTreeMap::new(),
-        unit_order: vec![id.to_owned()],
-        elapsed_ms: 0,
-        units: vec![proofs::UnitReport {
-            id: id.to_owned(),
-            key: "fixture".into(),
-            outcome,
-            elapsed_ms: 0,
-            failure: None,
-        }],
-    }
-}
-
-fn clean_binding(root: &Path) -> Result<super::Binding, String> {
-    let mut binding = super::binding(root)?;
-    binding.dirty_paths = 0;
-    Ok(binding)
-}
-
 #[test]
 fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -420,355 +370,59 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     let removed = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
     let scope = units.remove(removed).ok_or("missing claims proof")?;
     assert!(contracts.validate(&root, &units).is_err());
-    let trace_run = single_unit_report("spock:traces", proofs::Outcome::Proved);
-    assert_eq!(evidence(removed, &scope, Some(&trace_run)).kind, "unknown");
+    let mut run = proofs::Report {
+        ok: true,
+        key: "fixture".into(),
+        material_schema: 1,
+        tool_fingerprints: std::collections::BTreeMap::new(),
+        unit_order: vec!["spock:traces".into()],
+        elapsed_ms: 0,
+        units: vec![proofs::UnitReport {
+            id: "spock:traces".into(),
+            key: "fixture".into(),
+            outcome: proofs::Outcome::Proved,
+            elapsed_ms: 0,
+            failure: None,
+        }],
+    };
+    assert_eq!(evidence(removed, &scope, Some(&run)).kind, "unknown");
     let trace = units.get("spock:traces").ok_or("trace")?;
-    assert_eq!(
-        evidence("spock:traces", trace, Some(&trace_run)).kind,
-        "sampled"
-    );
-    let cached_run = single_unit_report(removed, proofs::Outcome::Cached);
-    assert_eq!(
-        evidence(removed, &scope, Some(&cached_run)).kind,
-        "cached-verdict"
-    );
-    let review = fixture_review(&root)?;
-    let layers = feature_closures(&review.contracts)?;
-    let summaries = std::collections::BTreeMap::new();
-    let graph = ModuleGraph::new(&summaries);
-    let assessment = report(
-        &review,
-        &layers,
-        &graph,
-        super::binding(&root)?,
-        Some(&cached_run),
-    )?;
-    assert!(!assessment.journeys.is_empty());
-    let (healthz, others): (Vec<_>, Vec<_>) = assessment.journeys.iter().partition(|j| {
-        j.feature == "health" && j.entry == "GET /healthz PublicHealth Reads" && j.profile == "cell"
-    });
-    assert_eq!(healthz.len(), 6);
-    assert!(healthz.iter().all(|j| {
-        j.open_layers.len() == 1
-            && j.open_layers.contains("delivery")
-            && j.open_links.is_empty()
-            && j.status == "awaiting-composition"
-    }));
-    assert!(others.len() >= 1128);
-    assert!(others.iter().all(|j| j.open_layers.contains("source")
-        && !j.open_links.is_empty()
-        && j.status == "unknown"));
-    assert_eq!(assessment.release_composition, "per-journey-v1");
-    assert!(!assessment.release_ready);
-    Ok(())
-}
-
-#[test]
-fn journey_certificate_rejects_unrelated_model_and_omitted_link() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let summaries = std::collections::BTreeMap::new();
-    let graph = ModuleGraph::new(&summaries);
-    let commit_unit = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
-    {
-        let mut review = fixture_review(&root)?;
-        review
-            .contracts
-            .journey_certificates
-            .get_mut("healthz_cell")
-            .ok_or("healthz_cell")?
-            .proof_units
-            .insert(commit_unit.to_owned());
-        assert!(review.contracts.validate(&root, &review.units).is_err());
-        let layers = feature_closures(&review.contracts)?;
-        let run = single_unit_report(commit_unit, proofs::Outcome::Proved);
-        let assessment = report(&review, &layers, &graph, clean_binding(&root)?, Some(&run))?;
-        assert!(assessment.journeys.iter().all(|j| j.status == "unknown"));
-    }
-    {
-        let mut review = fixture_review(&root)?;
-        let model_unit = "spock:prove:visibility";
-        assert!(
-            review
-                .contracts
-                .layers
-                .get_mut("authority")
-                .ok_or("authority")?
-                .units
-                .remove(model_unit)
-        );
-        review
-            .contracts
-            .layers
-            .get_mut("delivery")
-            .ok_or("delivery")?
-            .units
-            .insert(model_unit.to_owned());
-        review
-            .contracts
-            .journey_certificates
-            .get_mut("healthz_cell")
-            .ok_or("healthz_cell")?
-            .proof_units
-            .insert(model_unit.to_owned());
-        assert!(review.contracts.validate(&root, &review.units).is_err());
-        let layers = feature_closures(&review.contracts)?;
-        let run = single_unit_report(model_unit, proofs::Outcome::Proved);
-        let assessment = report(&review, &layers, &graph, clean_binding(&root)?, Some(&run))?;
-        assert!(assessment.journeys.iter().all(|j| j.status == "unknown"));
-    }
-    {
-        let mut review = fixture_review(&root)?;
-        let health_feature = review.contracts.features.get("health").ok_or("health")?;
-        let full_closure = review.contracts.closure(health_feature)?;
-        let cert = review
-            .contracts
-            .journey_certificates
-            .get_mut("healthz_cell")
-            .ok_or("healthz_cell")?;
-        cert.active_layers = full_closure;
-        cert.active_links.clear();
-        assert!(review.contracts.validate(&root, &review.units).is_err());
-        let mut findings = Vec::new();
-        super::check_journey_certificates(
-            &root,
-            &review.contracts,
-            &review.network,
-            &mut findings,
-        )?;
-        assert_ne!(findings.len(), 0);
-        let layers = feature_closures(&review.contracts)?;
-        let run = single_unit_report(commit_unit, proofs::Outcome::Proved);
-        let assessment = report(&review, &layers, &graph, clean_binding(&root)?, Some(&run))?;
-        assert!(assessment.journeys.iter().all(|j| j.status == "unknown"));
-    }
-    Ok(())
-}
-
-fn review_with_delivery_unit(root: &Path, unit_id: &str) -> Result<super::Review, String> {
-    let mut review = fixture_review(root)?;
-    assert!(
-        review
-            .contracts
-            .layers
-            .get_mut("commit")
-            .ok_or("commit")?
-            .units
-            .remove(unit_id)
-    );
-    let delivery = review
+    assert_eq!(evidence("spock:traces", trace, Some(&run)).kind, "sampled");
+    let item = run.units.first_mut().ok_or("fixture")?;
+    item.id = removed.to_owned();
+    item.outcome = proofs::Outcome::Cached;
+    assert_eq!(evidence(removed, &scope, Some(&run)).kind, "cached-verdict");
+    units.insert(removed.into(), scope);
+    let network = super::domains::Network::load(&root, &contracts, &units, None, &mut Vec::new())?;
+    let review = super::Review {
+        production_calls: std::collections::BTreeMap::new(),
+        network,
+        policy: super::policy::Policy::load(&root)?,
+        requirements_sha256: super::policy::inputs(&root)?,
+        contracts,
+        surfaces: Inventory::default(),
+        units,
+        findings: Vec::new(),
+    };
+    let layers = review
         .contracts
-        .layers
-        .get_mut("delivery")
-        .ok_or("delivery")?;
-    delivery.units.insert(unit_id.to_owned());
-    delivery.callers.insert(
-        format!("{unit_id}#decide"),
-        std::collections::BTreeSet::from([
-            "crates/norn-api/src/http_server.rs::ServerState::handle".to_owned(),
-        ]),
-    );
-    review
-        .contracts
-        .journey_certificates
-        .get_mut("healthz_cell")
-        .ok_or("healthz_cell")?
-        .proof_units
-        .insert(unit_id.to_owned());
-    Ok(review)
-}
-
-#[test]
-fn journey_certificate_rejects_unbound_delivery_unit_and_duplicate_layer_unit() -> Result<(), String>
-{
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let summaries = std::collections::BTreeMap::new();
-    let graph = ModuleGraph::new(&summaries);
-    let unit_id = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
-    {
-        let mut review = fixture_review(&root)?;
-        assert!(
-            review
-                .contracts
-                .layers
-                .get_mut("commit")
-                .ok_or("commit")?
-                .units
-                .remove(unit_id)
-        );
-        let delivery = review
-            .contracts
-            .layers
-            .get_mut("delivery")
-            .ok_or("delivery")?;
-        delivery.units.insert(unit_id.to_owned());
-        delivery.gap.clear();
-        review
-            .contracts
-            .journey_certificates
-            .get_mut("healthz_cell")
-            .ok_or("healthz_cell")?
-            .proof_units
-            .insert(unit_id.to_owned());
-        assert!(review.contracts.validate(&root, &review.units).is_err());
-        let layers = feature_closures(&review.contracts)?;
-        let fresh = single_unit_report(unit_id, proofs::Outcome::Proved);
-        let assessment = report(
-            &review,
-            &layers,
-            &graph,
-            clean_binding(&root)?,
-            Some(&fresh),
-        )?;
-        assert!(assessment.journeys.iter().all(|j| j.status == "unknown"));
-    }
-    {
-        let mut review = fixture_review(&root)?;
-        review
-            .contracts
-            .layers
-            .get_mut("delivery")
-            .ok_or("delivery")?
-            .units
-            .insert(unit_id.to_owned());
-        assert!(review.contracts.validate(&root, &review.units).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn journey_certificate_keeps_awaiting_composition_when_layer_gap_remains() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let summaries = std::collections::BTreeMap::new();
-    let graph = ModuleGraph::new(&summaries);
-    let unit_id = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
-    let review = review_with_delivery_unit(&root, unit_id)?;
-    review.contracts.validate(&root, &review.units)?;
-    let fresh = single_unit_report(unit_id, proofs::Outcome::Proved);
-    let layers = feature_closures(&review.contracts)?;
-    let with_gap = report(
-        &review,
-        &layers,
-        &graph,
-        clean_binding(&root)?,
-        Some(&fresh),
-    )?;
-    let healthz: Vec<_> = with_gap
-        .journeys
+        .features
         .iter()
-        .filter(|j| {
-            j.feature == "health"
-                && j.entry == "GET /healthz PublicHealth Reads"
-                && j.profile == "cell"
-        })
-        .collect();
-    assert_eq!(healthz.len(), 6);
-    assert!(healthz.iter().all(|j| {
-        j.status == "awaiting-composition"
-            && j.open_layers.len() == 1
-            && j.open_layers.contains("delivery")
-            && j.open_links.is_empty()
-    }));
-    Ok(())
-}
-
-#[test]
-fn journey_certificate_promotes_only_when_gap_closed_and_proof_fresh() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        .map(|(id, f)| Ok((id.as_str(), review.contracts.closure(f)?)))
+        .collect::<Result<_, String>>()?;
     let summaries = std::collections::BTreeMap::new();
     let graph = ModuleGraph::new(&summaries);
-    let unit_id = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
-    let mut review = review_with_delivery_unit(&root, unit_id)?;
-    review
-        .contracts
-        .layers
-        .get_mut("delivery")
-        .ok_or("delivery")?
-        .gap
-        .clear();
-    review.contracts.validate(&root, &review.units)?;
-    let layers = feature_closures(&review.contracts)?;
-    let cached = single_unit_report(unit_id, proofs::Outcome::Cached);
-    let cached_assessment = report(
-        &review,
-        &layers,
-        &graph,
-        clean_binding(&root)?,
-        Some(&cached),
-    )?;
+    let assessment = report(&review, &layers, &graph, super::binding(&root)?, Some(&run))?;
+    assert!(!assessment.journeys.is_empty());
     assert!(
-        cached_assessment
+        assessment
             .journeys
             .iter()
-            .all(|j| j.status == "unknown")
+            .all(|j| j.open_layers.contains("source")
+                && !j.open_links.is_empty()
+                && j.status == "unknown")
     );
-    let fresh = single_unit_report(unit_id, proofs::Outcome::Proved);
-    let promoted = report(
-        &review,
-        &layers,
-        &graph,
-        clean_binding(&root)?,
-        Some(&fresh),
-    )?;
-    let checked = promoted
-        .journeys
-        .iter()
-        .filter(|j| {
-            j.status == "checked-proof" && j.open_layers.is_empty() && j.open_links.is_empty()
-        })
-        .count();
-    let unknown = promoted
-        .journeys
-        .iter()
-        .filter(|j| j.status == "unknown")
-        .count();
-    assert_eq!(checked, 6);
-    assert_eq!(checked.saturating_add(unknown), promoted.journeys.len());
-    assert!(!promoted.release_ready);
-    Ok(())
-}
-
-#[test]
-fn healthz_short_circuit_verifies_clock_advance_and_response_ast() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(super::verify_healthz_short_circuit(&root)?);
-    let server_src =
-        crate::workspace_policy::read(&root.join("crates/norn-api/src/http_server.rs"))?;
-    let runtime_src = crate::workspace_policy::read(&root.join("crates/norn-api/src/runtime.rs"))?;
-    let server_file = parsed(&server_src)?;
-    let runtime_file = parsed(&runtime_src)?;
-    let mutated_clock = server_src.replace(
-        "let _advanced = self.runtime.advance_clock_to(now_ms);",
-        "let _advanced = self.runtime.scope();",
-    );
-    assert_ne!(server_src, mutated_clock);
-    assert!(!super::verify_healthz_ast(
-        &parsed(&mutated_clock)?,
-        &runtime_file
-    ));
-    for (before, after) in [
-        (
-            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
-            "other::json(200, json!({ \"status\": \"ok\" }).to_string())",
-        ),
-        (
-            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
-            "HttpResponse::json(500, json!({ \"status\": \"ok\" }).to_string())",
-        ),
-        (
-            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
-            "HttpResponse::json(200, json!({ \"scope\": self.scope() }).to_string())",
-        ),
-        (
-            "HttpResponse::method_not_allowed(\"GET\")",
-            "HttpResponse::method_not_allowed(self.allowed())",
-        ),
-    ] {
-        let mutated_runtime = runtime_src.replace(before, after);
-        assert_ne!(runtime_src, mutated_runtime, "{after}");
-        assert!(
-            !super::verify_healthz_ast(&server_file, &parsed(&mutated_runtime)?),
-            "{after}"
-        );
-    }
+    assert_eq!(assessment.release_composition, "not-implemented");
+    assert!(!assessment.release_ready);
     Ok(())
 }

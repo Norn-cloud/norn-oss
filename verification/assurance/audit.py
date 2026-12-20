@@ -14,11 +14,38 @@ ALLOWED_AXIOMS = frozenset({"Classical.choice", "propext", "Quot.sound"})
 
 
 def _is_ident_start(ch):
-    return ch.isalpha() or ch == "_"
+    return (ch.isalpha() or ch == "_") and ch not in "λΠΣ"
 
 
 def _is_ident_continue(ch):
     return ch.isalnum() or ch in "_'?!"
+
+
+def _skip_ws_and_comments(text, pos):
+    n = len(text)
+    while pos < n:
+        if text[pos].isspace():
+            pos += 1
+        elif text.startswith("--", pos):
+            end = text.find("\n", pos)
+            pos = n if end < 0 else end + 1
+        elif text.startswith("/-", pos):
+            cdepth = 1
+            pos += 2
+            while pos < n and cdepth:
+                if text.startswith("/-", pos):
+                    cdepth += 1
+                    pos += 2
+                elif text.startswith("-/", pos):
+                    cdepth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+            if cdepth:
+                raise ValueError("unclosed comment")
+        else:
+            break
+    return pos
 
 
 def lean_code(text):
@@ -53,23 +80,25 @@ def lean_code(text):
             code.append("«»" + "\n" * inner.count("\n"))
             pos = end + 1
             in_ident = True
-        elif in_ident and text[pos] == "!":
-            if pos + 1 < len(text) and text[pos + 1] == '"':
+        elif text[pos] == "!":
+            nxt = _skip_ws_and_comments(text, pos + 1)
+            if nxt < len(text) and text[nxt] == '"':
                 raise ValueError("interpolated string literal is not allowed")
-            if pos + 1 < len(text) and text[pos + 1] == "r":
-                hash_end = pos + 2
+            if nxt < len(text) and text[nxt] == "r":
+                hash_end = nxt + 1
                 while hash_end < len(text) and text[hash_end] == "#":
                     hash_end += 1
                 if hash_end < len(text) and text[hash_end] == '"':
                     raise ValueError("interpolated raw string literal is not allowed")
             code.append(text[pos])
             pos += 1
-            in_ident = True
-        elif text[pos] == "r" and not in_ident:
+        elif text[pos] == "r":
             hash_end = pos + 1
             while hash_end < len(text) and text[hash_end] == "#":
                 hash_end += 1
             if hash_end < len(text) and text[hash_end] == '"':
+                if in_ident:
+                    raise ValueError("ambiguous raw string literal is not allowed")
                 closer = '"' + "#" * (hash_end - pos - 1)
                 end = text.find(closer, hash_end + 1)
                 if end < 0:
@@ -82,30 +111,36 @@ def lean_code(text):
                 code.append(text[pos])
                 pos += 1
                 in_ident = True
-        elif text[pos] == "'" and not in_ident:
-            end = pos + 1
-            if end < len(text) and text[end] == "\\":
-                end += 2
-                while end < len(text) and text[end] not in ("'", "\n"):
-                    end += 1
-                if end < len(text) and text[end] == "'":
-                    pos = end + 1
+        elif text[pos] == "'":
+            if text.startswith(('"\'', '\\"\''), pos + 1):
+                raise ValueError("quote character literal is not allowed")
+            if not in_ident:
+                end = pos + 1
+                if end < len(text) and text[end] == "\\":
+                    end += 2
+                    while end < len(text) and text[end] not in ("'", "\n"):
+                        end += 1
+                    if end < len(text) and text[end] == "'":
+                        pos = end + 1
+                        code.append("''")
+                        in_ident = False
+                        continue
+                elif end + 1 < len(text) and text[end] not in ("'", "\n") and text[end + 1] == "'":
+                    pos = end + 2
                     code.append("''")
                     in_ident = False
                     continue
-            elif end + 1 < len(text) and text[end] not in ("'", "\n") and text[end + 1] == "'":
-                pos = end + 2
-                code.append("''")
-                in_ident = False
-                continue
             code.append(text[pos])
             pos += 1
-            in_ident = False
         elif text[pos] == '"':
             pos += 1
             newlines = 0
             while pos < len(text) and text[pos] != '"':
+                if text[pos] == "{":
+                    raise ValueError("braces in string literal are not allowed")
                 if text[pos] == "\\":
+                    if pos + 1 < len(text) and text[pos + 1] == "{":
+                        raise ValueError("braces in string literal are not allowed")
                     if pos + 1 < len(text) and text[pos + 1] == "\n":
                         newlines += 1
                     pos += 2
@@ -357,18 +392,13 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
-    char_spoof = 'def q := \'"\'\naxiom fake : False\ndef tail := "ok"'
-    stripped_spoof = lean_code(char_spoof)
-    if "axiom fake" not in stripped_spoof or lean_code("def x' := '\\''\n") != "def x' := ''\n":
+    if lean_code("def x' := '\\''\n") != "def x' := ''\n":
         return False
     lexer_spoofs = (
-        'def s := f?\'"\'"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s := f!\'"\'"\nelab "x" : command => pure ()\ndef tail := "ok"\n',
         'def «q"» := 1\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r#"a " \\ b"#\nelab "x" : command => pure ()\ndef tail := "ok"\n',
-        'def b : Bool := !\'"\'.isAlpha\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def b : Bool := !r"\\".isEmpty\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := `(λr"\\" => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
     )
     for sample in lexer_spoofs:
         stripped = lean_code(sample)
@@ -379,24 +409,33 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
-    for prefix in ('def b : Bool := !\'"\'.isAlpha', 'def b : Bool := !r"\\".isEmpty'):
-        axiom_sample = f'{prefix}\naxiom fake : False\ndef tail := "ok"\n'
-        axiom_stripped = lean_code(axiom_sample)
-        if not re.findall(r"(?im)^\s*(?:(?:private|protected|unsafe|noncomputable)\s+)*axiom\s+([^\s:]+)", axiom_stripped):
-            return False
-        sorry_sample = f'{prefix}\ntheorem hidden : False := by sorry\ndef tail := "ok"\n'
-        sorry_stripped = lean_code(sorry_sample)
-        if "sorry" not in sorry_stripped or extract_theorems([(pathlib.Path("Spoof.lean"), sorry_stripped)]) != {"hidden"}:
-            return False
-    interp_spoofs = (
+    rejected_literals = (
+        'def q := \'"\'\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def q := \'\\"\'\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := f?\'"\'"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := f!\'"\'"\nelab "x" : command => pure ()\ndef tail := "ok"\n',
+        'def b : Bool := !\'"\'.isAlpha\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def b : Bool := !r"\\".isEmpty\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := `(λ\'"\' => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := `(λ\'\\"\' => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s : String := s!"{"\\""}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s : String := s!"{\'"\'}"\naxiom fake : False\ndef tail := "ok"\n',
         'def s : String := m!"{"\\""}"\ntheorem hidden : False := by sorry\ndef tail := "ok"\n',
         'def s : String := f!"{\'"\'}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s : String := s!r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s : String := s!r#"\\""#\naxiom fake : False\ndef tail := "ok"\n',
+        'def s : String := s! "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s!\n"{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := println! "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s! /- c -/ "ok"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
+        'def s : String := s! -- c\n"ok"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
+        'def s : String := s! r"\\"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s!\nr#"\\""#\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := "plain {x}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
+        'def s := foo_r"\\"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
     )
-    for sample in interp_spoofs:
+    for sample in rejected_literals:
         try:
             lean_code(sample)
             return False

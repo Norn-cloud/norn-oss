@@ -7,9 +7,9 @@ use sha2::{Digest, Sha256};
 
 use crate::baseline_shrink::git;
 use crate::ci::cache::scan_summaries;
-use crate::production_ast::{ModuleGraph, name};
+use crate::production_ast::ModuleGraph;
 use crate::workspace_policy::read;
-use crate::{Violation, proofs, route_authz, violation, workspace};
+use crate::{Violation, proofs, route_authz, workspace};
 
 mod callers;
 mod contracts;
@@ -24,7 +24,7 @@ mod surfaces;
 #[cfg(test)]
 mod tests;
 
-use contracts::{Contracts, JourneyCertificate};
+use contracts::Contracts;
 pub(crate) use effects::{Effect, effects};
 use surfaces::Inventory;
 
@@ -59,387 +59,6 @@ struct Review {
     findings: Vec<Violation>,
 }
 
-fn find_impl_method<'a>(
-    file: &'a syn::File,
-    receiver: &str,
-    method: &str,
-) -> Option<&'a syn::ImplItemFn> {
-    file.items.iter().find_map(|item| {
-        let syn::Item::Impl(implementation) = item else {
-            return None;
-        };
-        let syn::Type::Path(ty) = &*implementation.self_ty else {
-            return None;
-        };
-        let last = ty.path.segments.last()?;
-        if name(&last.ident) != receiver {
-            return None;
-        }
-        implementation.items.iter().find_map(|member| {
-            let syn::ImplItem::Fn(func) = member else {
-                return None;
-            };
-            (name(&func.sig.ident) == method).then_some(func)
-        })
-    })
-}
-
-fn is_path_eq_healthz(expr: &syn::Expr, expected_var: &str, expected_field: Option<&str>) -> bool {
-    let syn::Expr::Binary(bin) = expr else {
-        return false;
-    };
-    if !matches!(bin.op, syn::BinOp::Eq(_)) {
-        return false;
-    }
-    let lhs_ok = match expected_field {
-        Some(field_name) => matches!(
-            &*bin.left,
-            syn::Expr::Field(field)
-                if matches!(&*field.base, syn::Expr::Path(p) if p.path.is_ident(expected_var))
-                && matches!(&field.member, syn::Member::Named(id) if name(id) == field_name)
-        ),
-        None => matches!(&*bin.left, syn::Expr::Path(p) if p.path.is_ident(expected_var)),
-    };
-    let rhs_ok = matches!(
-        &*bin.right,
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(lit),
-            ..
-        }) if lit.value() == "/healthz"
-    );
-    lhs_ok && rhs_ok
-}
-
-fn is_self_field(expr: &syn::Expr, field_name: &str) -> bool {
-    matches!(
-        expr,
-        syn::Expr::Field(field)
-            if matches!(&*field.base, syn::Expr::Path(p) if p.path.is_ident("self"))
-            && matches!(&field.member, syn::Member::Named(id) if name(id) == field_name)
-    )
-}
-
-fn is_clock_advance_stmt(stmt: &syn::Stmt) -> bool {
-    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
-        return false;
-    };
-    if branch.else_branch.is_some() {
-        return false;
-    }
-    let syn::Expr::Binary(cond) = &*branch.cond else {
-        return false;
-    };
-    if !matches!(cond.op, syn::BinOp::And(_)) || !is_self_field(&cond.left, "live_clock") {
-        return false;
-    }
-    let syn::Expr::Let(expr_let) = &*cond.right else {
-        return false;
-    };
-    let syn::Pat::TupleStruct(pat) = &*expr_let.pat else {
-        return false;
-    };
-    if pat.qself.is_some() || !pat.path.is_ident("Some") || pat.elems.len() != 1 {
-        return false;
-    }
-    let Some(syn::Pat::Ident(binding)) = pat.elems.first() else {
-        return false;
-    };
-    if binding.subpat.is_some() {
-        return false;
-    }
-    let clock_var = name(&binding.ident);
-    let wall_call = matches!(
-        &*expr_let.expr,
-        syn::Expr::Call(call)
-            if matches!(&*call.func, syn::Expr::Path(p) if p.path.is_ident("wall_clock_ms"))
-            && call.args.is_empty()
-    );
-    if !wall_call {
-        return false;
-    }
-    let [syn::Stmt::Local(local)] = branch.then_branch.stmts.as_slice() else {
-        return false;
-    };
-    if !matches!(local.pat, syn::Pat::Ident(_) | syn::Pat::Wild(_)) {
-        return false;
-    }
-    let Some(init) = &local.init else {
-        return false;
-    };
-    if init.diverge.is_some() {
-        return false;
-    }
-    let syn::Expr::MethodCall(call) = &*init.expr else {
-        return false;
-    };
-    is_self_field(&call.receiver, "runtime")
-        && name(&call.method) == "advance_clock_to"
-        && call.args.len() == 1
-        && matches!(call.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident(clock_var.as_str()))
-}
-
-fn is_req_str_binding(stmt: &syn::Stmt, var_name: &str, field_name: &str) -> bool {
-    let syn::Stmt::Local(local) = stmt else {
-        return false;
-    };
-    let syn::Pat::Ident(binding) = &local.pat else {
-        return false;
-    };
-    if name(&binding.ident) != var_name || binding.subpat.is_some() {
-        return false;
-    }
-    let Some(init) = &local.init else {
-        return false;
-    };
-    if init.diverge.is_some() {
-        return false;
-    }
-    let syn::Expr::MethodCall(call) = &*init.expr else {
-        return false;
-    };
-    name(&call.method) == "as_str"
-        && call.args.is_empty()
-        && matches!(
-            &*call.receiver,
-            syn::Expr::Field(field)
-                if matches!(&*field.base, syn::Expr::Path(p) if p.path.is_ident("req"))
-                && matches!(&field.member, syn::Member::Named(id) if name(id) == field_name)
-        )
-}
-
-fn is_healthz_handle_branch(stmt: &syn::Stmt) -> bool {
-    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
-        return false;
-    };
-    if !is_path_eq_healthz(&branch.cond, "req", Some("path")) || branch.else_branch.is_some() {
-        return false;
-    }
-    let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice() else {
-        return false;
-    };
-    let Some(syn::Expr::MethodCall(call)) = ret.expr.as_deref() else {
-        return false;
-    };
-    is_self_field(&call.receiver, "runtime")
-        && name(&call.method) == "dispatch"
-        && call.args.len() == 2
-        && matches!(call.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident("req"))
-        && matches!(call.args.get(1), Some(syn::Expr::Path(p)) if p.path.is_ident("None"))
-}
-
-fn is_exact_path(expr: &syn::Expr, expected: &[&str]) -> bool {
-    let syn::Expr::Path(path) = expr else {
-        return false;
-    };
-    path.qself.is_none()
-        && path.path.leading_colon.is_none()
-        && path.path.segments.len() == expected.len()
-        && path
-            .path
-            .segments
-            .iter()
-            .zip(expected)
-            .all(|(seg, &want)| seg.arguments.is_empty() && name(&seg.ident) == want)
-}
-
-fn tokens_mention_self(tokens: proc_macro2::TokenStream) -> bool {
-    tokens.into_iter().any(|tree| match tree {
-        proc_macro2::TokenTree::Ident(ident) => name(&ident) == "self",
-        proc_macro2::TokenTree::Group(group) => tokens_mention_self(group.stream()),
-        proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
-    })
-}
-
-fn expr_mentions_self(expr: &syn::Expr) -> bool {
-    struct SelfFinder(bool);
-    impl<'ast> syn::visit::Visit<'ast> for SelfFinder {
-        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-            if name(ident) == "self" {
-                self.0 = true;
-            }
-        }
-        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if tokens_mention_self(mac.tokens.clone()) {
-                self.0 = true;
-            }
-            syn::visit::visit_macro(self, mac);
-        }
-    }
-    let mut finder = SelfFinder(false);
-    syn::visit::visit_expr(&mut finder, expr);
-    finder.0
-}
-
-fn is_healthz_dispatch_branch(stmt: &syn::Stmt) -> bool {
-    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
-        return false;
-    };
-    if !is_path_eq_healthz(&branch.cond, "path", None) || branch.else_branch.is_some() {
-        return false;
-    }
-    let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice() else {
-        return false;
-    };
-    let Some(syn::Expr::If(method_branch)) = ret.expr.as_deref() else {
-        return false;
-    };
-    let method_get = matches!(
-        &*method_branch.cond,
-        syn::Expr::Binary(bin)
-            if matches!(bin.op, syn::BinOp::Eq(_))
-            && matches!(&*bin.left, syn::Expr::Path(p) if p.path.is_ident("method"))
-            && matches!(
-                &*bin.right,
-                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(lit), .. })
-                    if lit.value() == "GET"
-            )
-    );
-    let then_json = matches!(
-        method_branch.then_branch.stmts.as_slice(),
-        [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-            if is_exact_path(&call.func, &["HttpResponse", "json"])
-                && call.args.len() == 2
-                && matches!(
-                    call.args.first(),
-                    Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(lit), .. }))
-                        if lit.base10_parse::<u16>().ok() == Some(200)
-                )
-                && call.args.iter().all(|arg| !expr_mentions_self(arg))
-    );
-    let else_405 = matches!(
-        method_branch.else_branch.as_ref().map(|(_, expr)| &**expr),
-        Some(syn::Expr::Block(block))
-            if matches!(
-                block.block.stmts.as_slice(),
-                [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-                    if is_exact_path(&call.func, &["HttpResponse", "method_not_allowed"])
-                        && call.args.len() == 1
-                        && call.args.iter().all(|arg| !expr_mentions_self(arg))
-            )
-    );
-    method_get && then_json && else_405
-}
-
-fn verify_healthz_ast(server_file: &syn::File, runtime_file: &syn::File) -> bool {
-    let Some(handle) = find_impl_method(server_file, "ServerState", "handle") else {
-        return false;
-    };
-    let Some(dispatch) = find_impl_method(runtime_file, "CellRuntime", "dispatch") else {
-        return false;
-    };
-    let handle_ok = handle
-        .block
-        .stmts
-        .first()
-        .is_some_and(is_clock_advance_stmt)
-        && handle
-            .block
-            .stmts
-            .get(1)
-            .is_some_and(is_healthz_handle_branch);
-    let dispatch_ok = dispatch
-        .block
-        .stmts
-        .first()
-        .is_some_and(|stmt| is_req_str_binding(stmt, "method", "method"))
-        && dispatch
-            .block
-            .stmts
-            .get(1)
-            .is_some_and(|stmt| is_req_str_binding(stmt, "path", "path"))
-        && dispatch
-            .block
-            .stmts
-            .get(2)
-            .is_some_and(is_healthz_dispatch_branch);
-    handle_ok && dispatch_ok
-}
-
-fn verify_healthz_short_circuit(root: &Path) -> Result<bool, String> {
-    let server_src = read(&root.join("crates/norn-api/src/http_server.rs"))?;
-    let runtime_src = read(&root.join("crates/norn-api/src/runtime.rs"))?;
-    let server_file = syn::parse_file(&server_src).map_err(|e| format!("http_server.rs: {e}"))?;
-    let runtime_file = syn::parse_file(&runtime_src).map_err(|e| format!("runtime.rs: {e}"))?;
-    Ok(verify_healthz_ast(&server_file, &runtime_file))
-}
-
-fn check_journey_certificates(
-    root: &Path,
-    contracts: &Contracts,
-    network: &domains::Network,
-    findings: &mut Vec<Violation>,
-) -> Result<(), String> {
-    for (id, cert) in &contracts.journey_certificates {
-        let feature_links = network
-            .feature_links
-            .get(&cert.feature)
-            .ok_or_else(|| format!("journey certificate {id}: missing feature links"))?;
-        let expected_links: BTreeSet<String> = network
-            .links
-            .iter()
-            .filter(|(_, link)| {
-                cert.active_layers.contains(&link.provider)
-                    && cert.active_layers.contains(&link.consumer)
-            })
-            .map(|(edge, _)| edge.clone())
-            .collect();
-        if !cert.active_links.is_subset(feature_links) || cert.active_links != expected_links {
-            findings.push(violation(
-                GUARD,
-                format!(
-                    "journey certificate {id}: active_links must equal all declared handoffs between active_layers"
-                ),
-            ));
-        }
-        for site in &cert.dispatch_chain {
-            let Some((path, symbol)) = site.split_once("::") else {
-                findings.push(violation(
-                    GUARD,
-                    format!("journey certificate {id}: malformed dispatch site {site}"),
-                ));
-                continue;
-            };
-            let in_active_layer = cert.active_layers.iter().any(|layer| {
-                network
-                    .domains
-                    .get(layer)
-                    .is_some_and(|domain| domain.inputs.contains_key(path))
-            });
-            if !in_active_layer {
-                findings.push(violation(
-                    GUARD,
-                    format!("journey certificate {id}: {path} absent from active_layers inputs"),
-                ));
-            }
-            let unique_symbol = network
-                .production_functions
-                .get(path)
-                .is_some_and(|fns| fns.iter().filter(|item| item.as_str() == symbol).count() == 1);
-            if !unique_symbol {
-                findings.push(violation(
-                    GUARD,
-                    format!(
-                        "journey certificate {id}: missing or ambiguous dispatch symbol {site}"
-                    ),
-                ));
-            }
-        }
-        let is_healthz_narrow = cert.feature == "health"
-            && cert.entry == "GET /healthz PublicHealth Reads"
-            && cert.profile == "cell"
-            && cert.active_layers.len() == 1
-            && cert.active_layers.contains("delivery")
-            && cert.active_links.is_empty();
-        if is_healthz_narrow && !verify_healthz_short_circuit(root)? {
-            findings.push(violation(
-                GUARD,
-                format!("journey certificate {id}: GET /healthz short-circuit invariant violated"),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Review, String> {
     let policy = policy::Policy::load(root)?;
     let contracts = Contracts::parse(&read(&root.join(CONTRACTS))?)?;
@@ -458,7 +77,6 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     let production_calls = callers::check(root, graph, &contracts, &units, commit.as_deref())?;
     let network =
         domains::Network::load(root, &contracts, &units, commit.as_deref(), &mut findings)?;
-    check_journey_certificates(root, &contracts, &network, &mut findings)?;
     Ok(Review {
         policy,
         requirements_sha256: policy::inputs(root)?,
@@ -540,7 +158,7 @@ struct Journey<'a> {
     observer: &'a str,
     layers: &'a BTreeSet<String>,
     open_layers: BTreeSet<&'a str>,
-    open_links: BTreeSet<&'a str>,
+    open_links: &'a BTreeSet<String>,
     status: &'static str,
 }
 
@@ -572,8 +190,9 @@ fn evidence<'a>(id: &str, scope: &proofs::Scope, run: Option<&'a proofs::Report>
     }
 }
 
-const RELEASE_COMPOSITION: &str = "per-journey-v1";
-const COMPOSITION_LIMIT: &str = "Per-journey composition promotes only certified journeys with fresh cold proofs and proved active handoffs; uncertified rows remain open.";
+const RELEASE_COMPOSITION: &str = "not-implemented";
+const COMPOSITION_LIMIT: &str =
+    "Whole-journey proof composition is not implemented. Counts track open requirements.";
 
 #[derive(Serialize)]
 struct Report<'a> {
@@ -595,7 +214,6 @@ fn open_edges(review: &Review) -> Vec<String> {
         .contracts
         .layers
         .iter()
-        .filter(|(_, l)| !l.gap.is_empty())
         .map(|(id, l)| format!("{id}: {}", l.gap))
         .collect();
     open.extend(
@@ -803,183 +421,9 @@ fn explain_journey(
         },
         candidate_units: candidate_units(review, journey, run)?,
         open_domains: open_domains(review, journey),
-        open_handoffs: journey
-            .open_links
-            .iter()
-            .copied()
-            .map(str::to_owned)
-            .collect(),
-        correspondence: match journey.status {
-            "checked-proof" => "Per-journey certificate verified with fresh cold proof replay.",
-            "awaiting-composition" => {
-                "Active path narrowed by journey certificate; awaiting proved implementation units."
-            }
-            _ => COMPOSITION_LIMIT,
-        },
+        open_handoffs: journey.open_links.iter().cloned().collect(),
+        correspondence: COMPOSITION_LIMIT,
     })
-}
-
-fn matching_certificate<'a>(
-    contracts: &'a Contracts,
-    feature: &str,
-    entry: &str,
-    profile: &str,
-    observer: &str,
-) -> Option<&'a JourneyCertificate> {
-    contracts.journey_certificates.values().find(|cert| {
-        cert.feature == feature
-            && cert.entry == entry
-            && cert.profile == profile
-            && cert.observers.contains(observer)
-    })
-}
-
-fn expected_active_links<'a>(
-    network: &'a domains::Network,
-    cert: &JourneyCertificate,
-) -> BTreeSet<&'a str> {
-    network
-        .links
-        .iter()
-        .filter(|(_, link)| {
-            cert.active_layers.contains(&link.provider)
-                && cert.active_layers.contains(&link.consumer)
-        })
-        .map(|(edge, _)| edge.as_str())
-        .collect()
-}
-
-fn evaluate_certified_journey<'a>(
-    review: &'a Review,
-    proof_units: &BTreeMap<&'a str, Evidence<'a>>,
-    structural_ok: bool,
-    dirty_paths: usize,
-    cert: &'a JourneyCertificate,
-) -> (BTreeSet<&'a str>, BTreeSet<&'a str>, &'static str) {
-    let contracts = &review.contracts;
-    let expected_links = expected_active_links(&review.network, cert);
-    let links_match = cert.active_links.len() == expected_links.len()
-        && cert
-            .active_links
-            .iter()
-            .all(|edge| expected_links.contains(edge.as_str()));
-    let open_links: BTreeSet<&'a str> = expected_links
-        .iter()
-        .copied()
-        .chain(cert.active_links.iter().map(String::as_str))
-        .filter(|edge| {
-            review
-                .network
-                .links
-                .get(*edge)
-                .is_none_or(|link| link.status != "checked-proof")
-        })
-        .collect();
-    let is_verified_impl = |id: &str| {
-        review
-            .units
-            .get(id)
-            .is_some_and(|scope| scope.kind == "implementation-contract")
-            && proof_units
-                .get(id)
-                .is_some_and(|item| item.kind == "checked-proof")
-    };
-    let all_units_valid = contracts::layers_have_unique_units(&contracts.layers)
-        && cert.proof_units.iter().all(|id| {
-            review
-                .units
-                .get(id)
-                .is_some_and(|scope| scope.kind == "implementation-contract")
-                && cert.active_layers.iter().any(|layer| {
-                    contracts.layers.get(layer).is_some_and(|spec| {
-                        spec.units.contains(id)
-                            && contracts::has_dispatch_caller(spec, id, &cert.dispatch_chain)
-                    })
-                })
-        });
-    let all_units_fresh = cert.proof_units.iter().all(|id| {
-        proof_units
-            .get(id.as_str())
-            .is_some_and(|item| item.kind == "checked-proof")
-    });
-    let unclosed_layers: BTreeSet<&'a str> = cert
-        .active_layers
-        .iter()
-        .map(String::as_str)
-        .filter(|layer| {
-            contracts.layers.get(*layer).is_none_or(|spec| {
-                !spec.gap.is_empty()
-                    || !cert.proof_units.iter().any(|id| {
-                        spec.units.contains(id)
-                            && contracts::has_dispatch_caller(spec, id, &cert.dispatch_chain)
-                            && is_verified_impl(id.as_str())
-                    })
-            })
-        })
-        .collect();
-    if structural_ok
-        && dirty_paths == 0
-        && links_match
-        && open_links.is_empty()
-        && all_units_valid
-        && all_units_fresh
-        && !cert.proof_units.is_empty()
-        && unclosed_layers.is_empty()
-    {
-        return (BTreeSet::new(), open_links, "checked-proof");
-    }
-    let status = if links_match
-        && open_links.is_empty()
-        && all_units_valid
-        && (cert.proof_units.is_empty() || (all_units_fresh && structural_ok && dirty_paths == 0))
-    {
-        "awaiting-composition"
-    } else {
-        "unknown"
-    };
-    (unclosed_layers, open_links, status)
-}
-
-fn evaluate_journey<'a>(
-    review: &'a Review,
-    closure: &'a BTreeSet<String>,
-    feature_links: &'a BTreeSet<String>,
-    proof_units: &BTreeMap<&'a str, Evidence<'a>>,
-    structural_ok: bool,
-    dirty_paths: usize,
-    cert: Option<&'a JourneyCertificate>,
-) -> (BTreeSet<&'a str>, BTreeSet<&'a str>, &'static str) {
-    if let Some(cert) = cert {
-        return evaluate_certified_journey(review, proof_units, structural_ok, dirty_paths, cert);
-    }
-    let contracts = &review.contracts;
-    let open_layers: BTreeSet<&'a str> = closure
-        .iter()
-        .map(String::as_str)
-        .filter(|layer| {
-            contracts
-                .layers
-                .get(*layer)
-                .is_none_or(|l| !l.gap.is_empty())
-        })
-        .collect();
-    let open_links: BTreeSet<&'a str> = feature_links
-        .iter()
-        .map(String::as_str)
-        .filter(|edge| {
-            review
-                .network
-                .links
-                .get(*edge)
-                .is_none_or(|link| link.status != "checked-proof")
-        })
-        .collect();
-    let status = if open_layers.is_empty() && open_links.is_empty() {
-        "awaiting-composition"
-    } else {
-        "unknown"
-    };
-    (open_layers, open_links, status)
 }
 
 fn report<'a>(
@@ -991,17 +435,11 @@ fn report<'a>(
 ) -> Result<Report<'a>, String> {
     let mut journeys = Vec::new();
     let contracts = &review.contracts;
-    let structural_ok = review.findings.is_empty();
-    let proof_units: BTreeMap<&'a str, Evidence<'a>> = review
-        .units
-        .iter()
-        .map(|(id, scope)| (id.as_str(), evidence(id, scope, run)))
-        .collect();
     for (feature, f) in &contracts.features {
         let closure = layers
             .get(feature.as_str())
             .ok_or("missing feature closure")?;
-        let feature_links = review
+        let open_links = review
             .network
             .feature_links
             .get(feature)
@@ -1009,30 +447,39 @@ fn report<'a>(
         for entry in &f.entries {
             for profile in &f.profiles {
                 for observer in contracts.observers.keys() {
-                    let cert = matching_certificate(contracts, feature, entry, profile, observer);
-                    let (open_layers, open_links, status) = evaluate_journey(
-                        review,
-                        closure,
-                        feature_links,
-                        &proof_units,
-                        structural_ok,
-                        binding.dirty_paths,
-                        cert,
-                    );
+                    let open_layers = closure
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|layer| {
+                            contracts
+                                .layers
+                                .get(*layer)
+                                .is_none_or(|l| !l.gap.is_empty())
+                        })
+                        .collect::<BTreeSet<_>>();
                     journeys.push(Journey {
                         feature,
                         entry,
                         profile,
                         observer,
                         layers: closure,
-                        open_layers,
                         open_links,
-                        status,
+                        status: if open_layers.is_empty() && open_links.is_empty() {
+                            "awaiting-composition"
+                        } else {
+                            "unknown"
+                        },
+                        open_layers,
                     });
                 }
             }
         }
     }
+    let proof_units = review
+        .units
+        .iter()
+        .map(|(id, scope)| (id.as_str(), evidence(id, scope, run)))
+        .collect();
     let effects = graph
         .production_files()
         .keys()
@@ -1043,6 +490,7 @@ fn report<'a>(
         })
         .collect();
     let unresolved = open_edges(review);
+    let structural_ok = review.findings.is_empty();
     let release_ready = structural_ok
         && !journeys.is_empty()
         && binding.dirty_paths == 0

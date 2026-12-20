@@ -297,7 +297,7 @@ def check_impact(network, contracts, interfaces, base):
     full = bool(REVIEW in touched or outside or old is None or old_interfaces is None
                 or old_obligations is None or old_spock is None or any(
         old.get(k, {}) != contracts.get(k, {})
-        for k in ("profiles", "observers", "mediation", "journey_certificates")))
+        for k in ("profiles", "observers", "mediation")))
     if plan["full_review"] is not full:
         raise ValueError("wrong full-review decision")
     if full:
