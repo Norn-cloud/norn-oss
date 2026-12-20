@@ -683,6 +683,77 @@ fn assert_refused_install(
     );
 }
 
+#[cfg(kernel_trace)]
+fn install(store: &mut HostStore, cm: &Model, input: InstalledDefinitionInput, expected: u64) {
+    store
+        .install_definitions(cm.clone(), input, Some(expected), SCOPE)
+        .expect("install");
+}
+
+#[cfg(kernel_trace)]
+fn install_input(tag: &str, at: u64, cm: &Model) -> InstalledDefinitionInput {
+    model_install_input(tag, at, cm, &[])
+}
+
+#[cfg(kernel_trace)]
+fn contact(id: &str, email: &str) -> FactWriteRow {
+    put(CONTACT_TYPE, id, &[("email", email)])
+}
+
+#[cfg(kernel_trace)]
+fn email(store: &HostStore, key: &str, version: Option<u64>) -> Vec<String> {
+    labels(store, CONTACT_TYPE, key, version, "email")
+}
+
+#[cfg(kernel_trace)]
+fn assert_install_refusal(
+    store: &mut HostStore,
+    candidate: &Model,
+    input: InstalledDefinitionInput,
+    expected: u64,
+    needle: &str,
+) {
+    let checked = store.check_definitions_in_scope(candidate, &input, Some(expected), SCOPE);
+    assert!(
+        matches!(
+            checked,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains(needle) && reason.contains(CONTACT)
+        ),
+        "unexpected check outcome: {checked:?}"
+    );
+    let installed = store.install_definitions(candidate.clone(), input, Some(expected), SCOPE);
+    assert!(
+        matches!(
+            installed,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains(needle) && reason.contains(CONTACT)
+        ),
+        "unexpected install outcome: {installed:?}"
+    );
+}
+
+#[cfg(kernel_trace)]
+fn reveal_input(
+    cm: &Model,
+    roles: &[&str],
+    extra: Option<&str>,
+    at: u64,
+) -> InstalledDefinitionInput {
+    let mut extras = vec![reveal_policy(roles)];
+    if let Some(role) = extra {
+        let mut second = reveal_policy(&[role]);
+        second["artifactId"] = json!("marking.app.reveal.policy");
+        second["name"] = json!("AppReveal");
+        extras.push(second);
+    }
+    model_install_input("reveal", at, cm, &extras)
+}
+
+#[cfg(kernel_trace)]
+#[path = "../../../verification/kernel-v2/drivers/migration.rs"]
+mod migration_trace;
+
 #[hegel::test(cases(5))]
 fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
     check_reveal_policy(draw(&tc, 0u16..100));
