@@ -160,6 +160,7 @@ impl Policies {
             actor: principal.subject.clone(),
             kind: principal.kind.clone(),
             roles: authority(principal),
+            clearance: principal.clearance.clone(),
             action_id: msg.action_id.clone(),
             object: Some(object),
             scope: scope_wire.clone(),

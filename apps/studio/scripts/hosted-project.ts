@@ -3,8 +3,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as Schema from "effect/Schema"
 import { uiPack } from "./screen-admission.ts"
+import { installedReports } from "./installed-reports.ts"
 import { studioPacks } from "./studio-packs.ts"
-import { catalogManifest, checkPackProject, packIds, packPath } from "./work-sources.ts"
+import { catalogManifest, checkedCatalog } from "./work-sources.ts"
 
 const admitted=Schema.is(Schema.Struct({admitted:Schema.Literal(true),receiptSha256:Schema.String}))
 
@@ -15,15 +16,22 @@ function checkProject(cwd:string,binary:string) {
     throw Error("Check the installed Norn project before loading it in Studio.")
 }
 
+export function checkedStudioPacks(dir:string) {
+  const packs=studioPacks(dir)
+  const apps=packs.flatMap(pack=>pack.apps.flatMap(app=>[app,...(app.surfaces ?? [])]))
+  installedReports(dir)?.checkWork(apps)
+  return packs
+}
+
 export function copyCatalog(project:string,snapshot:string,binary:string) {
   checkProject(project,binary)
   const source=join(project,"definitions")
   const dir=join(snapshot,"definitions")
   const manifest=catalogManifest(source)
   writeFileSync(join(snapshot,"norn.json"),JSON.stringify(manifest,null,2)+"\n",{flag:"wx",mode:0o600})
-  const ids=packIds(dir)
-  for (const id of ids) cpSync(checkPackProject(source,id),packPath(dir,id),{recursive:true,errorOnExist:true,force:false})
-  studioPacks(dir)
+  const copy={recursive:true,errorOnExist:true,force:false}
+  for (const {id,path} of checkedCatalog(source)) cpSync(path,join(snapshot,"packs",id),copy)
+  checkedStudioPacks(dir)
   checkProject(snapshot,binary)
 }
 

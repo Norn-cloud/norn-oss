@@ -64,8 +64,10 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
 }
 
 export function assignedApps(install: Installation, user: string) {
-  const {blueprint,pages}=install
-  const granted=objectGrants(blueprint).filter(grant=>grant.user===user)
+  return appsForGrants(install,objectGrants(install.blueprint).filter(grant=>grant.user===user))
+}
+
+export function appsForGrants({blueprint,pages}:Installation, granted:readonly {source:string;role:string}[]) {
   const sources=new Set(granted.map(grant=>grant.source))
   const visible=blueprint.apps.filter(app=>sources.has(app.source))
   const used=new Set(visible.map(app=>app.source))

@@ -3,15 +3,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::{Abs, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{BinOp, Literal, Op, ReadPath};
+use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{MarkingId, ObjectTypeName, RefusalReason, RuntimeObject, RuntimeValue};
 use norn_kernel::action_commit::v2_claims::{
     ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest,
 };
 use norn_kernel::action_commit::v2_commit::{
-    V2Admitted, V2CommitPlan, V2Stop, check_v2_commit_with_declassify, decode_v2_replay_slot,
+    LawObservation, V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit_with_declassify,
+    decode_v2_replay_slot,
 };
 use norn_kernel::action_commit::v2_exec::claim_key;
+use norn_kernel::action_commit::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
     ClaimBinding, CommitModel, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable,
@@ -20,7 +23,7 @@ use norn_kernel::{
 use serde::{Deserialize, Serialize};
 
 use crate::authz::{Authorize, token_refusal};
-use crate::defs::{Action, Definitions, Rule};
+use crate::defs::{Action, Definitions, LocalLaw, Rule};
 use crate::values::{to_core, to_runtime, to_wire, wire_like, wire_typed};
 
 pub const REFUSAL_FORMAT: &str = "norn/refusal@2";
@@ -176,7 +179,7 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
             None,
         );
     };
-    if let Some(clause) = action.def.unsupported_wasm_clause() {
+    if let Some(clause) = ctx.defs.unsupported_wasm_clause(action) {
         return refused(
             fail(
                 "v2.wasm.unsupported_clause",
@@ -190,8 +193,9 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
             None,
         );
     }
-    let (masked, reveal) = masking(ctx.defs, action, ctx.principal, catalog);
-    match run(ctx, action, msg, &masked, catalog) {
+    let effective_clearance = ctx.authz.effective_clearance(ctx.defs, ctx.principal);
+    let (masked, reveal) = masking(ctx.defs, action, &effective_clearance, catalog);
+    match run(ctx, action, msg, &effective_clearance, &masked, catalog) {
         Ok((preview, commit)) => Decided {
             preflight: Preflight {
                 can_run: true,
@@ -232,6 +236,7 @@ fn run<H: CellHost + ?Sized>(
     ctx: &Ctx<'_, H>,
     action: &Action,
     msg: &ActionMsg,
+    effective_clearance: &[MarkingId],
     masked: &[MaskedField],
     catalog: Option<&TypeCatalog<'_>>,
 ) -> Result<(Preview, Commit), Stopped> {
@@ -264,7 +269,7 @@ fn run<H: CellHost + ?Sized>(
     let clearance = ctx
         .defs
         .catalog
-        .label(&ctx.principal.clearance)
+        .label(effective_clearance)
         .map_err(|_error| internal())?;
     let links = BTreeMap::new();
     let plan = V2CommitPlan {
@@ -288,27 +293,16 @@ fn run<H: CellHost + ?Sized>(
         .defs
         .release_authority(&msg.action_id, &ctx.principal.roles)
         .map_err(|_error| internal())?;
-    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(|stop| {
-        let refusal = Box::new(refuse(stop.refusal()));
-        match stop {
-            V2Stop::Unauthorized(code) => unauthorized(code).into(),
-            V2Stop::Replayed(recorded) => Stopped {
-                refusal,
-                replayed: Some(recorded),
-            },
-            V2Stop::Unwired
-            | V2Stop::ReplayMismatch
-            | V2Stop::DeltaDigestUnbound
-            | V2Stop::Labels(_)
-            | V2Stop::Claims(_)
-            | V2Stop::Law { .. }
-            | V2Stop::Host(_)
-            | V2Stop::StaleRead { .. } => Stopped::from(refusal),
-        }
-    })?;
+    let admitted = check_v2_commit_with_declassify(&plan, &grants).map_err(stop_to_stopped)?;
     guards(ctx.defs, action, &inputs, &rows, &trigger.key)?;
     let (preview, after) = project(ctx.defs, action, &rows, write_values)?;
     check_named(ctx.defs, catalog, &after, &rows)?;
+    let write_laws = evaluate_write_laws(ctx, &clearance, &after, &rows)?;
+    let final_admitted = if write_laws.is_empty() {
+        admitted
+    } else {
+        admit_with_laws(&plan, &grants, &write_laws)?
+    };
     let preview = mask_preview(action, preview, masked);
     let writes = build_writes(
         ctx.host,
@@ -319,7 +313,199 @@ fn run<H: CellHost + ?Sized>(
         after,
         &rows,
     )?;
-    Ok((preview, Commit { admitted, writes }))
+    Ok((
+        preview,
+        Commit {
+            admitted: final_admitted,
+            writes,
+        },
+    ))
+}
+
+fn stop_to_stopped<E>(stop: V2Stop<E>) -> Stopped {
+    let refusal = Box::new(refuse(stop.refusal()));
+    match stop {
+        V2Stop::Unauthorized(code) => unauthorized(code).into(),
+        V2Stop::Replayed(recorded) => Stopped {
+            refusal,
+            replayed: Some(recorded),
+        },
+        V2Stop::Unwired
+        | V2Stop::ReplayMismatch
+        | V2Stop::DeltaDigestUnbound
+        | V2Stop::Labels(_)
+        | V2Stop::Claims(_)
+        | V2Stop::Law { .. }
+        | V2Stop::Host(_)
+        | V2Stop::StaleRead { .. } => Stopped::from(refusal),
+    }
+}
+
+fn admit_with_laws<H: CellHost + ?Sized>(
+    plan: &V2CommitPlan<'_, H>,
+    grants: &LabelSet,
+    laws: &[WriteLaw],
+) -> Result<V2Admitted, Stopped> {
+    let with_laws = V2CommitPlan {
+        host: plan.host,
+        idempotency_key: plan.idempotency_key,
+        recorded: plan.recorded,
+        record: plan.record,
+        authorize: plan.authorize,
+        summary: plan.summary,
+        catalog: plan.catalog,
+        clearance: plan.clearance,
+        sinks: plan.sinks,
+        rows: plan.rows,
+        links: plan.links,
+        delta: plan.delta,
+        claim_reads: plan.claim_reads,
+        laws,
+        now_ms: plan.now_ms,
+    };
+    check_v2_commit_with_declassify(&with_laws, grants).map_err(stop_to_stopped)
+}
+
+fn evaluate_write_laws<H: CellHost + ?Sized>(
+    ctx: &Ctx<'_, H>,
+    clearance: &LabelSet,
+    after: &BTreeMap<&str, RuntimeObject>,
+    rows: &BTreeMap<&str, &Bound>,
+) -> Result<Vec<WriteLaw>, Stopped> {
+    let mut laws = Vec::new();
+    for (&binding, values) in after {
+        let row = rows.get(binding).ok_or_else(internal)?;
+        let Some(object_laws) = ctx.defs.laws.get(&row.key.object_type) else {
+            continue;
+        };
+        for local_law in object_laws {
+            check_law_clearance(ctx, row, local_law, clearance)?;
+            let law = match evaluate_law(local_law, values) {
+                Ok(Value::Bool(holds)) => WriteLaw {
+                    id: local_law.rule.id.clone(),
+                    observation: LawObservation::Forall {
+                        counterexample: !holds,
+                    },
+                    coverage: SliceCoverage::Native,
+                    policy: UnknownPolicy::Refuse,
+                },
+                Ok(_) | Err(_) => WriteLaw {
+                    id: local_law.rule.id.clone(),
+                    observation: LawObservation::Forall {
+                        counterexample: false,
+                    },
+                    coverage: SliceCoverage::Partial,
+                    policy: UnknownPolicy::Refuse,
+                },
+            };
+            laws.push(law);
+        }
+    }
+    Ok(laws)
+}
+
+fn check_law_clearance<H: CellHost + ?Sized>(
+    ctx: &Ctx<'_, H>,
+    row: &Bound,
+    law: &LocalLaw,
+    clearance: &LabelSet,
+) -> Result<(), Stopped> {
+    for path in law.rule.facts.admitted().read_types().keys() {
+        let property = path.property.as_str();
+        let static_label = ctx.defs.label(&row.key.object_type, property);
+        if !ctx.defs.catalog.flows_to(&static_label, clearance) {
+            return Err(fail(
+                "ifc.uncleared",
+                RefusalCategory::Permission,
+                "the result depends on data above your clearance",
+            )
+            .into());
+        }
+        if row.state.exists()
+            && row
+                .state
+                .values
+                .as_ref()
+                .is_some_and(|existing| existing.contains_key(property))
+        {
+            let props = [property];
+            let markings = ctx
+                .host
+                .fact_property_markings(&row.key, row.state.version, Some(&props))
+                .map_err(|_error| internal())?
+                .ok_or_else(|| fail("ifc.lineage", RefusalCategory::Internal, ""))?;
+            let ids: Vec<MarkingId> = markings.into_iter().map(MarkingId).collect();
+            let runtime_label = ctx
+                .defs
+                .catalog
+                .label(&ids)
+                .map_err(|_error| fail("ifc.lineage", RefusalCategory::Internal, ""))?;
+            if !ctx.defs.catalog.flows_to(&runtime_label, clearance) {
+                return Err(fail(
+                    "ifc.uncleared",
+                    RefusalCategory::Permission,
+                    "the result depends on data above your clearance",
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn evaluate_law(law: &LocalLaw, values: &RuntimeObject) -> Evaluated {
+    let admitted = law.rule.facts.admitted();
+    let mut reads = BTreeMap::new();
+    for (path, ty) in admitted.read_types() {
+        if !path.hops.is_empty() || path.alias != law.alias {
+            return Err(Box::new(invalid(
+                "v2.wasm.unsupported_clause",
+                "write law read path is not locally evaluable",
+            )));
+        }
+        let present = if let CoreType::Option { inner } = ty {
+            inner
+        } else {
+            ty
+        };
+        if let Some(raw) = values
+            .get(path.property.as_str())
+            .filter(|raw| **raw != RuntimeValue::Null)
+        {
+            reads.insert(
+                path.clone(),
+                to_core(present, raw).ok_or_else(|| {
+                    Box::new(invalid(
+                        "core.read",
+                        "a stored value does not fit its declared type",
+                    ))
+                })?,
+            );
+        }
+    }
+    let validated = ValidatedInputs::new(admitted, Vec::new(), reads)
+        .map_err(|e| Box::new(invalid("core.contract", &format!("{e:?}"))))?;
+    let report = eval(admitted, &validated)
+        .map_err(|e| Box::new(invalid("core.contract", &format!("{e:?}"))))?;
+    match report.exit {
+        EvalExit::Value(value) => Abs::rule_output(&law.rule.output, value).ok_or_else(|| {
+            Box::new(fail(
+                "core.out_of_range",
+                RefusalCategory::Precondition,
+                format!("{} leaves its declared range", law.rule.id),
+            ))
+        }),
+        EvalExit::Trap(site) => Err(Box::new(fail(
+            "core.trap",
+            RefusalCategory::Precondition,
+            format!("{} traps: {site:?}", law.rule.id),
+        ))),
+        EvalExit::OutOfFuel => Err(Box::new(fail(
+            "core.fuel",
+            RefusalCategory::Limit,
+            format!("{} ran out of fuel", law.rule.id),
+        ))),
+    }
 }
 
 fn check_named(
@@ -737,10 +923,10 @@ fn evaluate(
 fn masking(
     defs: &Definitions,
     action: &Action,
-    principal: &Principal,
+    clearance: &[MarkingId],
     catalog: Option<&TypeCatalog<'_>>,
 ) -> (Vec<MaskedField>, Option<RevealPrompt>) {
-    let cleared: BTreeSet<&MarkingId> = principal.clearance.iter().collect();
+    let clearance_label = defs.catalog.label(clearance).ok();
     let mut masked = Vec::new();
     let mut reveal = None;
     for write in &action.def.writes {
@@ -753,7 +939,12 @@ fn masking(
         });
         let mut seen = BTreeSet::new();
         for marking in local.into_iter().flatten().chain(effective) {
-            if cleared.contains(marking) || !seen.insert(marking) {
+            let is_cleared = clearance_label.as_ref().is_some_and(|allowed| {
+                defs.catalog
+                    .label([marking])
+                    .is_ok_and(|required| defs.catalog.flows_to(&required, allowed))
+            });
+            if is_cleared || !seen.insert(marking) {
                 continue;
             }
             let prefix = format!("{}/", marking.as_str());

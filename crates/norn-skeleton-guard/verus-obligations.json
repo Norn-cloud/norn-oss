@@ -27,6 +27,17 @@
     "proof:expired_window_stays_closed": "proof fn expired_window_stays_closed(start: u64, now: u64, later: u64, expires: u64, age: u64)\n        requires start <= now, now <= later, !current_window(start, now, expires, age),\n        ensures !current_window(start, later, expires, age),",
     "proof:lookup_cannot_change_identity": "proof fn lookup_cannot_change_identity(a: Seq<char>, b: Seq<char>, observed: Seq<char>, kind: Seq<char>, count: usize)\n        requires group_lookup(a, observed, kind, count), group_lookup(b, observed, kind, count),\n        ensures a == b,"
   },
+  "crates/norn-api/src/guest/admission.rs": {
+    "@specification": "4e87c0036544c077927f26dca067e68fce639d2763b73174ea00fedabc8a5cf6",
+    "current_grant": "result => ensures\n    result == (\n        current.grant@ == presented.grant@\n        && current.generation > 0 && current.generation == presented.generation\n        && current.revision > 0 && current.revision == presented.revision\n        && !revoked && issued <= token_issued && token_issued <= now && now < expires\n    ),\n    result ==> grant_matches(current, presented),",
+    "independent": "result => ensures\n    result == (\n        guest.issuer@ == customer.issuer@\n        && guest.subject@ != customer.subject@\n        && guest.local@ != customer.local@\n    ),\n    result == separate(guest, customer),\n    result == separate(customer, guest),",
+    "live_at": "result => ensures\n    result == (\n        now_ms >= start_ms && now_ms >= floor_ms\n        && now_ms / 1000 < token_expires && now_ms / 1000 < grant_expires\n    ),\n    result == inside_window(now_ms, start_ms, floor_ms, token_expires, grant_expires),",
+    "permits": "result => ensures\n    result == session_permits(s, channel),",
+    "proof:a_replacement_never_accepts_the_prior_binding": "proof fn a_replacement_never_accepts_the_prior_binding(\n        previous: GrantVersion, current: GrantVersion, presented: GrantVersion,\n    )\n        requires\n            grant_matches(previous, presented),\n            previous.generation < current.generation || previous.revision < current.revision,\n        ensures\n            !grant_matches(current, presented),",
+    "proof:an_expired_window_cannot_reopen_on_a_later_retry": "proof fn an_expired_window_cannot_reopen_on_a_later_retry(\n        at: u64, retry: u64, start: u64, floor: u64, token: u64, expiry: u64,\n    )\n        requires\n            start <= at, floor <= at, at <= retry,\n            !inside_window(at, start, floor, token, expiry),\n        ensures\n            !inside_window(retry, start, floor, token, expiry),",
+    "proof:changing_one_identifier_cannot_create_an_independent_publisher": "proof fn changing_one_identifier_cannot_create_an_independent_publisher(\n        guest: Person, same_subject: Person, same_person: Person,\n    )\n        requires\n            guest.subject@ == same_subject.subject@,\n            guest.local@ == same_person.local@,\n        ensures\n            !separate(guest, same_subject),\n            !separate(guest, same_person),",
+    "proof:guest_cannot_manage_or_publish": "proof fn guest_cannot_manage_or_publish(s: Session)\n        ensures\n            session_permits(s, Channel::Guest) ==>\n                !session_permits(s, Channel::Management) && !session_permits(s, Channel::Publication),\n            session_permits(s, Channel::Proposal) ==> session_permits(s, Channel::Guest),\n            session_permits(s, Channel::Publication) ==> session_permits(s, Channel::Management),"
+  },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",
     "apply_mask": "result => ensures\n    result == apply_mask_spec(policy, value, value_is_null, has_pseudonym_key),",
@@ -82,7 +93,7 @@
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
   "crates/norn-cell/src/history_selection.rs": {
-    "@specification": "ffa4101904848d4057ea8ece2c01adf057f29370aebc3e67c66ad001acc5abcc",
+    "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
     "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
     "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
@@ -248,6 +259,18 @@
     "direct_artifact_write_allowed": "r => ensures\n    #![verifier::proof_note(\"direct_artifact_write_truth_table\")]\n    r == expected_direct_write(*kind, *lifecycle),",
     "proof:direct_artifact_write_truth_table": "proof fn direct_artifact_write_truth_table(\n        kind: ArtifactKind,\n        lifecycle: ArtifactLifecycle,\n    )\n        ensures\n            expected_direct_write(kind, lifecycle)\n                == !(authority_bearing(kind) && grants_runtime_authority(lifecycle)),\n            authority_bearing(kind) && grants_runtime_authority(lifecycle)\n                ==> !expected_direct_write(kind, lifecycle),\n            !authority_bearing(kind) ==> expected_direct_write(kind, lifecycle),\n            !grants_runtime_authority(lifecycle) ==> expected_direct_write(kind, lifecycle),"
   },
+  "crates/norn-ir/src/calendar.rs": {
+    "@specification": "efdbbbbe0eb60c5681db4e1c10af2698943310e65fae5579750c8db0c89fc319",
+    "civil_from_days": "result => ensures\n    result == civil_from_days_checked_spec(days),\n    result matches Some((y, m, d)) ==> (y as int, m as int, d as int) == civil_from_days_spec(days as int),",
+    "days_from_civil": "result => ensures\n    result == days_from_civil_checked_spec(year, month, day),\n    0 <= year && year <= 9_999 && is_valid_civil(year as int, month as int, day as int) ==>\n        result == Some(days_from_civil_spec(year as int, month as int, day as int) as i64),",
+    "div_rem_euclid": "r =>\n    requires d >= 2,\n    ensures\n        r.0 as int == (a as int) / (d as int),\n        r.1 as int == (a as int) % (d as int),\n        0 <= r.1 && r.1 < d,",
+    "proof:calendar_overflow_boundaries": "proof fn calendar_overflow_boundaries()\n        ensures\n            days_from_civil_checked_spec(i64::MIN, 1, 1) is None,\n            days_from_civil_checked_spec(i64::MAX, 12, 31) is None,\n            civil_from_days_checked_spec(i64::MAX) is None,",
+    "proof:civil_days_roundtrip": "proof fn civil_days_roundtrip(year: int, month: int, day: int)\n        requires is_valid_civil(year, month, day),\n        ensures civil_from_days_spec(days_from_civil_spec(year, month, day)) == (year, month, day),",
+    "proof:civil_epoch_and_zero_anchors": "proof fn civil_epoch_and_zero_anchors()\n        ensures\n            days_from_civil_spec(1970, 1, 1) == 0,\n            days_from_civil_spec(0, 1, 1) == -719_528,\n            days_from_civil_checked_spec(1970, 1, 1) == Some(0_i64),\n            days_from_civil_checked_spec(0, 1, 1) == Some(-719_528_i64),\n            civil_from_days_spec(0) == (1970_int, 1_int, 1_int),\n            civil_from_days_spec(-719_528) == (0_int, 1_int, 1_int),\n            civil_from_days_checked_spec(0_i64) == Some((1970_i64, 1_u32, 1_u32)),\n            civil_from_days_checked_spec(-719_528_i64) == Some((0_i64, 1_u32, 1_u32)),",
+    "proof:days_civil_roundtrip": "proof fn days_civil_roundtrip(days: int)\n        ensures ({\n            let c = civil_from_days_spec(days);\n            is_valid_civil(c.0, c.1, c.2) && days_from_civil_spec(c.0, c.1, c.2) == days\n        }),",
+    "proof:four_digit_years_never_overflow": "proof fn four_digit_years_never_overflow(year: i64, month: u32, day: u32)\n        requires\n            0 <= year && year <= 9_999,\n            is_valid_civil(year as int, month as int, day as int),\n        ensures ({\n            let d = days_from_civil_spec(year as int, month as int, day as int);\n            days_from_civil_checked_spec(year, month, day) == Some(d as i64)\n                && fits_i64(d)\n                && civil_from_days_checked_spec(d as i64) == Some((year, month, day))\n        }),",
+    "proof:next_civil_date_advances_days_by_one": "proof fn next_civil_date_advances_days_by_one(year: int, month: int, day: int)\n        requires is_valid_civil(year, month, day),\n        ensures ({\n            let next = next_civil_date(year, month, day);\n            is_valid_civil(next.0, next.1, next.2)\n                && days_from_civil_spec(next.0, next.1, next.2)\n                    == days_from_civil_spec(year, month, day) + 1\n        }),"
+  },
   "crates/norn-ir/src/exact_sum.rs": {
     "@specification": "1454478f737b7ab65c804d4945f2c4bdd2983e575e75db81f3cea9590fefd090",
     "ExactSum::add": "r =>\n        requires self.bounded(),\n        ensures r.is_none() == (self.count() == u32::MAX),\n            r.is_some() ==> r.unwrap().count() == self.count() + 1,\n            r.is_some() ==> r.unwrap().positives() == self.positives() + positive(term as int),\n            r.is_some() ==> r.unwrap().negatives() == self.negatives() + positive(-(term as int)),\n            r.is_some() ==> r.unwrap().bounded(),\n            forall|xs: Seq<int>| r.is_some() && #[trigger] self.represents(xs)\n                ==> r.unwrap().represents(xs.push(term as int))",
@@ -259,6 +282,22 @@
     "U160::plus": "r =>\n        requires self.value() + rhs.value() < radix() * 0x1_0000_0000,\n        ensures r.value() == self.value() + rhs.value()",
     "absolute": "r => ensures\n        r.value() == positive(term as int) + positive(-(term as int))",
     "proof:permutation": "proof fn permutation(a: Seq<int>, b: Seq<int>)\n        requires a.to_multiset() == b.to_multiset(),\n        ensures sum(a) == sum(b), mag(a) == mag(b),"
+  },
+  "crates/norn-ir/src/i18n_core.rs": {
+    "@specification": "6ae08b238bd3727f944c479408524dd9af691b637b2ad3dc14997ae0ce711d26",
+    "contains_nul": "r => ensures r == has_nul(bytes@)",
+    "fnv1a_fold": "r => ensures r == fnv1a_bytes_spec(init, bytes@)",
+    "fnv1a_step": "r => ensures r == fnv1a_byte_spec(hash, byte)",
+    "format_message_id_bytes": "r => ensures\n    r@ == format_message_id_spec(hash),\n    r@.len() == 17,\n    forall |i: int| 0 <= i < 17 ==> #[trigger] r@[i] < 128u8,",
+    "hex_nibble": "r =>\n    requires nibble < 16u64,\n    ensures\n        r == hex_nibble_spec(nibble),\n        r < 128u8,",
+    "message_id_hash": "r => ensures\n    r == message_hash_spec(\n        source@,\n        match context {\n            Some(c) => Some(c@),\n            None => None,\n        },\n    ),",
+    "proof:context_literal_differs_from_none": "proof fn context_literal_differs_from_none(source: Seq<u8>)\n        requires !has_nul(source),\n        ensures\n            message_hash_spec(source, Some(seq![b'c', b'o', b'n', b't', b'e', b'x', b't']))\n                != message_hash_spec(source, None),",
+    "proof:distinct_context_prefix_separates_all_messages": "proof fn distinct_context_prefix_separates_all_messages(\n        source: Seq<u8>,\n        c1: Option<Seq<u8>>,\n        c2: Option<Seq<u8>>,\n    )\n        requires\n            !has_nul(source),\n            !has_nul(context_or_empty(c1)),\n            !has_nul(context_or_empty(c2)),\n            fnv1a_bytes_spec(FNV_OFFSET, context_or_empty(c1))\n                != fnv1a_bytes_spec(FNV_OFFSET, context_or_empty(c2)),\n        ensures\n            message_hash_spec(source, c1) != message_hash_spec(source, c2),",
+    "proof:empty_context_equals_none": "proof fn empty_context_equals_none(source: Seq<u8>)\n        ensures message_hash_spec(source, Some(Seq::empty())) == message_hash_spec(source, None),",
+    "proof:fnv1a_byte_injective": "proof fn fnv1a_byte_injective(h1: u64, h2: u64, byte: u8)\n        requires fnv1a_byte_spec(h1, byte) == fnv1a_byte_spec(h2, byte),\n        ensures h1 == h2,",
+    "proof:fnv1a_bytes_injective": "proof fn fnv1a_bytes_injective(h1: u64, h2: u64, bytes: Seq<u8>)\n        requires fnv1a_bytes_spec(h1, bytes) == fnv1a_bytes_spec(h2, bytes),\n        ensures h1 == h2,\n        decreases bytes.len(),",
+    "proof:format_message_id_injective": "proof fn format_message_id_injective(h1: u64, h2: u64)\n        requires format_message_id_spec(h1) == format_message_id_spec(h2),\n        ensures h1 == h2,",
+    "proof:nul_byte_rejects_message_id": "proof fn nul_byte_rejects_message_id(source: Seq<u8>, context: Option<Seq<u8>>)\n        ensures\n            (message_hash_spec(source, context) is None)\n                <==> (has_nul(source) || has_nul(context_or_empty(context))),"
   },
   "crates/norn-ir/src/v2/integrity.rs": {
     "@specification": "ad4efa386e6f1782348f4588a1057c6e77a740a0229d7f4146bded64f27d8160",
@@ -372,10 +411,18 @@
     "validate_read_token": "r => ensures\n    r == expected_read_token(context_matches, semantics, completeness, requirement),"
   },
   "crates/norn-kernel/src/replay_decision.rs": {
-    "@specification": "ac9c19b76a3788e65a78cc631df0c5ffa24189239f76a75e7f49945c5f12fcad",
+    "@specification": "ecdc668e8a12f3722be5eb771c1cb24d734db00390d883649206c7dfdb59cb10",
     "classify_replay_slot": "r => ensures\n    replay_slot_matches(version, has_values, r),",
+    "decide_generated_replay": "r => ensures\n    generated_replay_decision_spec(recorded, *target, r),",
+    "decide_replay": "r => ensures\n    replay_decision_spec(recorded, *call, r),",
     "disposition": "r => ensures\n    replay_result(recorded, same, r),",
-    "proof:fresh_iff_vacant": "proof fn fresh_iff_vacant<R>(slot: Recorded<R>, same: bool)\n        ensures replay_result(slot, same, ReplayDecision::Fresh) <==> slot == Recorded::Empty,"
+    "proof:fresh_iff_vacant": "proof fn fresh_iff_vacant<R>(slot: Recorded<R>, same: bool)\n        ensures replay_result(slot, same, ReplayDecision::Fresh) <==> slot == Recorded::Empty,",
+    "proof:generated_replay_requires_v2_and_same_identity": "proof fn generated_replay_requires_v2_and_same_identity<'a, 'b, R>(\n        record: R,\n        identity: GeneratedCall<'a>,\n        target: GeneratedTarget<'b>,\n        same_input: bool,\n        result: ReplayDecision<R>,\n    )\n        requires\n            generated_replay_decision_spec(\n                Recorded::Record((record, identity, same_input)),\n                target,\n                result,\n            ),\n        ensures\n            (result == ReplayDecision::Replay(record))\n                <==> same_generated_call_spec(identity, target, same_input),\n            (result == ReplayDecision::Replay(record))\n                ==> optional_text_eq(identity.effect_kind, Some(\"v2\")),\n            (result == ReplayDecision::Conflict)\n                <==> !same_generated_call_spec(identity, target, same_input),",
+    "proof:replay_binds_same_identity": "proof fn replay_binds_same_identity<'a, 'b, R>(\n        record: R,\n        identity: CallIdentity<'a>,\n        call: CallIdentity<'b>,\n        same_input: bool,\n        result: ReplayDecision<R>,\n    )\n        requires\n            replay_decision_spec(Recorded::Record((record, identity, same_input)), call, result),\n        ensures\n            (result == ReplayDecision::Replay(record))\n                <==> same_call_spec(identity, call, same_input),\n            (result == ReplayDecision::Conflict)\n                <==> !same_call_spec(identity, call, same_input),",
+    "same_call": "result => ensures\n    result == same_call_spec(*recorded, *call, same_input),",
+    "same_generated_call": "result => ensures\n    result == same_generated_call_spec(*recorded, *target, same_input),",
+    "same_optional_text": "result => ensures\n    result == optional_text_eq(left, right),",
+    "same_trace": "result => ensures\n    result == trace_eq(left, right),"
   },
   "crates/norn-kernel/src/timer_schedule.rs": {
     "@specification": "66c2a9dde83511126cc027376d89bd6ba1ec421626f6085b9219b883942591e4",

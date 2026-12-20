@@ -5,17 +5,16 @@ import { checkViews } from "../exact/record-views.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { modules } from "./work-admission.ts"
+import { workModule } from "./work-sources.ts"
 import { choice, entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
 
 const routePattern = /^[a-z][a-z0-9-]{0,23}$/
 const accents = ["indigo","amber","emerald","violet"] as const
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 
-function appSource(app: AppDesign) {
+function appSource(dir: string, app: AppDesign) {
   if (app.kind === "records") return app.source+".Record"
-  const module=modules[app.kind]
-  if (!module) throw Error("No checked record type is available for this app.")
+  const module=workModule(dir,app.kind)
   return app.source+"."+module.source
 }
 
@@ -84,7 +83,7 @@ export function checkSurfaces(project: Blueprint): void {
   }
 }
 
-export function surfaces(f: Form, {app,project,editor}: Active) {
+export function surfaces(f: Form, {app,project,editor,dir}: Active) {
   const pages=app.surfaces ?? []
   const selected=f.list("Shared pages","Create another page over this app’s same records and business rules. Company duties control access to the shared record.","Pages",[
     ...pages.map(page=>entry(page.id,page.title,page.space,page.role || "All assigned people")),...(editor.assign?[entry("+","+ Add shared page")]:[]),
@@ -100,8 +99,8 @@ export function surfaces(f: Form, {app,project,editor}: Active) {
   const views=app.kind === "records" ? app.views ?? [] : []
   const fields=app.kind === "records" ? app.model.fields : []
   const blocks=app.kind === "records" ? app.blocks ?? [] : []
-  f.heading(target ? "Edit shared page" : "New shared page",target ? "Page address · /apps/"+target.id : "A second queue over the same " + appSource(app) + " records. Changes, history and rules stay with the company object.")
-  f.note("Source records · "+app.title+" · "+appSource(app))
+  f.heading(target ? "Edit shared page" : "New shared page",target ? "Page address · /apps/"+target.id : "A second queue over the same " + appSource(dir,app) + " records. Changes, history and rules stay with the company object.")
+  f.note("Source records · "+app.title+" · "+appSource(dir,app))
   f.field("title","Page name",title,[],"For example, My approvals")
   if (!target) f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
   f.field("space","Space",target?.space ?? app.space,[],"Shared pages can live beside other work in a space.")

@@ -17,6 +17,14 @@
       "supervisor": "supervisor"
     }
   },
+  "module": {
+    "source": "CashAccount",
+    "file": "cash-desk",
+    "imports": [],
+    "setup": [
+      "register_account"
+    ]
+  },
   "apps": [
     {
       "source": "treasury",

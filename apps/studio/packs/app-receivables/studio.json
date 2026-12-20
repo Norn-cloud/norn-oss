@@ -17,6 +17,17 @@
       "reviewer": "reviewer"
     }
   },
+  "module": {
+    "source": "Receivable",
+    "file": "receivables",
+    "imports": [
+      "open_receivable",
+      "record_report",
+      "record_credit",
+      "correct_credit"
+    ],
+    "setup": []
+  },
   "apps": [
     {
       "source": "receivables",

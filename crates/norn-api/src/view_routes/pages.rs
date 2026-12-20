@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::{label::LabelSet, ty::CoreType, view::ViewIrV2};
 use norn_olap_datafusion::snapshot_bus::{
-    ArrowSnapshotBus, SnapshotTable, label_flows_to, label_join,
+    ArrowSnapshotBus, SnapshotTable, label_flows_to, label_flows_to_with_catalog, label_join,
 };
 use norn_olap_datafusion::v2_view::{GroupedView, ViewError, view_table_labelled};
 use serde_json::Value;
@@ -102,10 +102,14 @@ impl Budget {
         columns: &[(String, CoreType, LabelSet)],
         rows: &[norn_ir::RuntimeObject],
         clearance: &LabelSet,
+        catalog: Option<&LabelCatalog>,
     ) -> Result<(), Refusal> {
         let readable = columns
             .iter()
-            .filter(|(_, _, label)| label_flows_to(label, clearance))
+            .filter(|(_, _, label)| match catalog {
+                Some(catalog) => label_flows_to_with_catalog(label, clearance, catalog),
+                None => label_flows_to(label, clearance),
+            })
             .map(|(name, _, _)| name)
             .collect::<Vec<_>>();
         for row in rows {
@@ -249,7 +253,7 @@ impl Projection {
                     }
                 }
             }
-            if label_flows_to(&label, clearance) {
+            if label_flows_to_with_catalog(&label, clearance, catalog) {
                 row_labels.push(label);
                 raw_rows.push(
                     columns
@@ -268,7 +272,7 @@ impl Projection {
             }
         }
         if let Some(budget) = budget {
-            budget.charge_projection(columns, &raw_rows, clearance)?;
+            budget.charge_projection(columns, &raw_rows, clearance, Some(catalog))?;
         }
         view_table_labelled(&view.from.0, row_labels, columns, &raw_rows)
             .map_err(|error| view_refusal(&view.view_id, error))
@@ -326,12 +330,12 @@ mod tests {
         )?];
         budget.bytes = u64::try_from(r#"{"a":"é"}"#.len())?;
         budget
-            .charge_projection(&fields, &rows, &clear)
+            .charge_projection(&fields, &rows, &clear, None)
             .map_err(|e| e.code)?;
         assert_eq!(budget.bytes, 0);
         assert!(
             budget
-                .charge_projection(&fields, &rows, &clear)
+                .charge_projection(&fields, &rows, &clear, None)
                 .is_err_and(|e| e.status == 413)
         );
         Ok(())

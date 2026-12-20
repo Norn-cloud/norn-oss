@@ -455,7 +455,11 @@ impl<E: SqlEngine> Projection<'_, E> {
             .reader
             .identity_properties(&rec.object_type)?
             .iter()
-            .all(|f| self.permits(markings.get(f).into_iter().flatten().map(String::as_str))))
+            .all(|f| {
+                markings
+                    .get(f)
+                    .is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))
+            }))
     }
 
     fn project_classified(
@@ -473,7 +477,9 @@ impl<E: SqlEngine> Projection<'_, E> {
             .values
             .iter()
             .filter(|(f, _)| {
-                self.permits(markings.get(*f).into_iter().flatten().map(String::as_str))
+                markings
+                    .get(*f)
+                    .is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))
             })
             .map(|(f, v)| (f.clone(), DisclosedField(v.clone())))
             .collect();
@@ -482,5 +488,90 @@ impl<E: SqlEngine> Projection<'_, E> {
             id: rec.id.clone(),
             fields,
         }))
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    use norn_ir::{ObjectTypeDef, RuntimeValue};
+    use serde_json::json;
+
+    use super::{AuthorityGrants, DisclosureRole, Projection};
+    use crate::classification::ClassificationLabel;
+    use crate::read::ClassifiedRecord;
+    use crate::{HostStore, Model, ObjectRecord};
+
+    #[test]
+    fn missing_marking_key_fails_closed_for_fields_and_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let def: ObjectTypeDef = serde_json::from_value(json!({
+            "name": "demo.Item",
+            "identity": [{"name": "pk", "properties": ["code"]}],
+            "properties": [
+                {"id": "code", "type": {"kind": "text"}},
+                {"id": "public", "type": {"kind": "text"}},
+                {"id": "missing_key", "type": {"kind": "text"}}
+            ]
+        }))?;
+        let model = Model::from_definitions(&[def], &[])?;
+        let store = HostStore::open_in_memory(model)?;
+        let authority = store.issue_caller_authority(AuthorityGrants {
+            principal: "alice".to_owned(),
+            clearance: ClassificationLabel::default(),
+            roles: BTreeMap::from([(
+                DisclosureRole::Read,
+                BTreeSet::from(["org_demo/dev".to_owned()]),
+            )]),
+            declassifications: BTreeSet::new(),
+        });
+        let projection = Projection {
+            reader: store.read(),
+            catalog: Arc::new(BTreeMap::new()),
+            authority: &authority,
+            role: DisclosureRole::Read,
+            reveals: None,
+        };
+        let record = ObjectRecord {
+            object_type: "demo.Item".to_owned(),
+            id: "item-1".to_owned(),
+            scope: "org_demo/dev".to_owned(),
+            version: 1,
+            values: BTreeMap::from([
+                ("code".to_owned(), RuntimeValue::String("C1".to_owned())),
+                ("public".to_owned(), RuntimeValue::String("ok".to_owned())),
+                (
+                    "missing_key".to_owned(),
+                    RuntimeValue::String("secret".to_owned()),
+                ),
+            ]),
+        };
+
+        let missing_identity = ClassifiedRecord {
+            record: &record,
+            held: false,
+            occurrence: BTreeSet::new(),
+            markings: Some(BTreeMap::from([("public".to_owned(), Vec::new())])),
+        };
+        assert!(!projection.permits_identity(&missing_identity)?);
+        assert!(projection.project_classified(&missing_identity)?.is_none());
+
+        let missing_field = ClassifiedRecord {
+            record: &record,
+            held: false,
+            occurrence: BTreeSet::new(),
+            markings: Some(BTreeMap::from([
+                ("code".to_owned(), Vec::new()),
+                ("public".to_owned(), Vec::new()),
+            ])),
+        };
+        let disclosed = projection.project_classified(&missing_field)?;
+        let row = disclosed.ok_or("expected row with verified identity")?;
+        assert!(row.fields().contains_key("code"));
+        assert!(row.fields().contains_key("public"));
+        assert!(!row.fields().contains_key("missing_key"));
+        Ok(())
     }
 }

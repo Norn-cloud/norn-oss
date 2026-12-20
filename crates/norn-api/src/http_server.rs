@@ -511,6 +511,20 @@ impl PrincipalResolver {
         })
     }
 
+    #[must_use]
+    pub fn dispatch_guest<E: SqlEngine>(
+        &self,
+        runtime: &CellRuntime<E>,
+        req: &HttpRequest,
+    ) -> HttpResponse {
+        let verifier = self
+            .jwks
+            .as_ref()
+            .filter(|_| crate::guest::routes::bearer(req).is_ok())
+            .and_then(|jwks| jwks.current_verifier().ok());
+        crate::guest::dispatch(runtime, req, verifier.as_deref(), &wall_clock_ms)
+    }
+
     pub async fn resolve_async(
         &self,
         req: &HttpRequest,
@@ -768,6 +782,9 @@ impl<E: SqlEngine> ServerState<E> {
                 );
             }
             return self.runtime.dispatch(req, None);
+        }
+        if req.path.starts_with("/v1/guest/") {
+            return self.resolver.dispatch_guest(&self.runtime, req);
         }
         let now_secs = Duration::from_millis(self.runtime.clock_ms()).as_secs();
         let actor = match self.resolver.resolve(req, self.runtime.scope(), now_secs) {

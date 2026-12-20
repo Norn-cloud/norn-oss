@@ -100,6 +100,27 @@ pub struct Pdp {
     entitlements: Vec<EntitlementInput>,
 }
 
+impl AccessRequest {
+    #[must_use]
+    pub fn matches_direct_entitlement(
+        &self,
+        grant: &CapabilityGrant,
+        entitlement: &EntitlementInput,
+    ) -> bool {
+        let Some(scope) = &self.scope else {
+            return false;
+        };
+        is_well_formed(self)
+            && self.delegation == Delegation::Direct
+            && matches!(
+                entitlement.entitlement.grantee,
+                norn_ir::entitlement::EntitlementGrantee::Principal { .. }
+            )
+            && allows_grants(std::slice::from_ref(grant), &capability_query(self), scope)
+            && !evaluate_enforced_kinds(self, scope, std::slice::from_ref(entitlement)).is_empty()
+    }
+}
+
 impl Pdp {
     pub fn new(access: ValidatedPolicySet, grants: &[CapabilityGrant]) -> Result<Self, AuthzError> {
         Ok(Self {

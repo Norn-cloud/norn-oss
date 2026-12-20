@@ -23,6 +23,24 @@ const $ReportedRule = Schema.Struct({ sourceFields: Schema.mutable(Schema.Array(
 const $NornIrSourceRecordRef = Schema.Struct({ record: Schema.String, system: Schema.String })
 const $ReportedSource = Schema.Struct({ fields: Schema.Record(Schema.String, $ReportedRule), mappingVersion: Schema.String, sourceRecordRef: $NornIrSourceRecordRef, sourceVersion: Schema.String })
 const $FieldChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), logicalTime: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), reportedSource: Schema.optionalKey(Schema.NullOr($ReportedSource)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $GuestScope = Schema.Union([Schema.Struct({ fields: Schema.mutable(Schema.Array(Schema.String)), kind: Schema.Literals(["evidence"]), objectId: Schema.String, objectType: Schema.String, version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }), Schema.Struct({ artifactId: Schema.String, kind: Schema.Literals(["proposal"]), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })])
+const $GuestAccess = Schema.Struct({ environmentId: Schema.String, expiresAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grantId: Schema.String, orgId: Schema.String, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), scope: $GuestScope })
+const $GuestBinding = Schema.Struct({ generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grantId: Schema.String, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $GuestSelection = Schema.Struct({ digest: Schema.String, grant: $GuestBinding, proposalId: Schema.String })
+const $GuestActivity = Schema.Struct({ atMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grant: $GuestBinding, operation: Schema.String, personId: Schema.String, proposal: Schema.optionalKey(Schema.NullOr($GuestSelection)) })
+const $GuestApproval = Schema.Struct({ engagementId: Schema.String, expiresAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), firmId: Schema.String, grantId: Schema.String, personId: Schema.String, purpose: Schema.String, scope: $GuestScope, subject: Schema.String })
+const $GuestAudit = Schema.Struct({ activities: Schema.mutable(Schema.Array($GuestActivity)), approval: $GuestApproval, environmentId: Schema.String, grant: $GuestBinding, issuer: Schema.String, orgId: Schema.String, revoked: Schema.Boolean, sponsorId: Schema.String, truncated: Schema.Boolean })
+const $GuestChange = Schema.Union([Schema.Struct({ approval: $GuestApproval, operation: Schema.Literals(["approve"]) }), Schema.Struct({ expiresAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grant: $GuestBinding, operation: Schema.Literals(["renew"]) }), Schema.Struct({ expiresAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grant: $GuestBinding, operation: Schema.Literals(["reissue"]) }), Schema.Struct({ grant: $GuestBinding, operation: Schema.Literals(["revoke"]) }), Schema.Struct({ engagementId: Schema.String, firmId: Schema.String, operation: Schema.Literals(["revokeEngagement"]) })])
+const $GuestConfirmation = Schema.Struct({ commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), environmentId: Schema.String, grants: Schema.mutable(Schema.Array($GuestBinding)), orgId: Schema.String })
+const $GuestDraft = Schema.Struct({ artifactJson: Schema.String, proposalId: Schema.String })
+const $GuestEvidence = Schema.Struct({ masked: Schema.mutable(Schema.Array(Schema.String)), objectId: Schema.String, objectType: Schema.String, values: Schema.Record(Schema.String, Schema.Unknown), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $GuestPreflight = Schema.Struct({ preflight: Schema.String, selection: $GuestSelection })
+const $GuestPublish = Schema.Struct({ expectedSnapshot: Schema.String, selection: $GuestSelection })
+const $GuestReceipt = Schema.Struct({ commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), replayed: Schema.Boolean, selection: $GuestSelection })
+const $GuestViewOrder = Schema.Struct({ column: Schema.String, descending: Schema.Boolean })
+const $GuestViewSettings = Schema.Struct({ defaultLimit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), orderBy: Schema.mutable(Schema.Array($GuestViewOrder)) })
+const $GuestReview = Schema.Struct({ after: $GuestViewSettings, before: $GuestViewSettings, draft: $GuestDraft, plan: $DefinitionsPlan, scope: $GuestScope, selection: $GuestSelection })
+const $GuestSubmission = Schema.Struct({ draft: $GuestDraft, preflight: Schema.String })
 const $LayoutSidecar = Schema.Record(Schema.String, Schema.Unknown)
 const $RefusalCategory = Schema.Literals(["visibility", "permission", "precondition", "conflict", "invalid", "limit", "internal"])
 const $RefusalFormat = Schema.Literals(["norn/refusal@2"])
@@ -62,6 +80,14 @@ const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, envi
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
+const $guest_access$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $guest_audit$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, grantId: Schema.String })
+const $read_guest_evidence$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $change_guest_grants$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $submit_guest_proposal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $preflight_guest_proposal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $publish_guest_proposal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $review_guest_proposal$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_labels_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, locale: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
 const $post_message$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $query_objects$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200))), sort: Schema.optionalKey(Schema.String), filter: Schema.optionalKey(Schema.String), after: Schema.optionalKey(Schema.String) })
@@ -88,6 +114,24 @@ export const schemas = {
   DefinitionsChangeRequest: $DefinitionsChangeRequest,
   DefinitionsPlan: $DefinitionsPlan,
   FieldChanges: $FieldChanges,
+  GuestAccess: $GuestAccess,
+  GuestActivity: $GuestActivity,
+  GuestApproval: $GuestApproval,
+  GuestAudit: $GuestAudit,
+  GuestBinding: $GuestBinding,
+  GuestChange: $GuestChange,
+  GuestConfirmation: $GuestConfirmation,
+  GuestDraft: $GuestDraft,
+  GuestEvidence: $GuestEvidence,
+  GuestPreflight: $GuestPreflight,
+  GuestPublish: $GuestPublish,
+  GuestReceipt: $GuestReceipt,
+  GuestReview: $GuestReview,
+  GuestScope: $GuestScope,
+  GuestSelection: $GuestSelection,
+  GuestSubmission: $GuestSubmission,
+  GuestViewOrder: $GuestViewOrder,
+  GuestViewSettings: $GuestViewSettings,
   LayoutSidecar: $LayoutSidecar,
   McpError: $McpError,
   McpMessage: $McpMessage,
@@ -180,6 +224,94 @@ export interface paths {
     get: operations["get_definitions_catalog"]
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/access": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["guest_access"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/audit": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["guest_audit"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/evidence": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["read_guest_evidence"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/grants": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["change_guest_grants"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/proposals": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["submit_guest_proposal"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/proposals:preflight": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["preflight_guest_proposal"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/proposals:publish": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["publish_guest_proposal"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/guest/proposals:review": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get?: never
+    put?: never
+    post: operations["review_guest_proposal"]
     delete?: never
     options?: never
     head?: never
@@ -294,6 +426,24 @@ export interface components {
     DefinitionsChangeRequest: typeof $DefinitionsChangeRequest.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
     FieldChanges: typeof $FieldChanges.Type
+    GuestAccess: typeof $GuestAccess.Type
+    GuestActivity: typeof $GuestActivity.Type
+    GuestApproval: typeof $GuestApproval.Type
+    GuestAudit: typeof $GuestAudit.Type
+    GuestBinding: typeof $GuestBinding.Type
+    GuestChange: typeof $GuestChange.Type
+    GuestConfirmation: typeof $GuestConfirmation.Type
+    GuestDraft: typeof $GuestDraft.Type
+    GuestEvidence: typeof $GuestEvidence.Type
+    GuestPreflight: typeof $GuestPreflight.Type
+    GuestPublish: typeof $GuestPublish.Type
+    GuestReceipt: typeof $GuestReceipt.Type
+    GuestReview: typeof $GuestReview.Type
+    GuestScope: typeof $GuestScope.Type
+    GuestSelection: typeof $GuestSelection.Type
+    GuestSubmission: typeof $GuestSubmission.Type
+    GuestViewOrder: typeof $GuestViewOrder.Type
+    GuestViewSettings: typeof $GuestViewSettings.Type
     LayoutSidecar: typeof $LayoutSidecar.Type
     McpError: typeof $McpError.Type
     McpMessage: typeof $McpMessage.Type
@@ -425,6 +575,136 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  guest_access: {
+    parameters: {
+      query: typeof $guest_access$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestAccess.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  guest_audit: {
+    parameters: {
+      query: typeof $guest_audit$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestAudit.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  read_guest_evidence: {
+    parameters: {
+      query: typeof $read_guest_evidence$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestScope.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestEvidence.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  change_guest_grants: {
+    parameters: {
+      query: typeof $change_guest_grants$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestChange.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestConfirmation.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  submit_guest_proposal: {
+    parameters: {
+      query: typeof $submit_guest_proposal$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestSubmission.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestReceipt.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  preflight_guest_proposal: {
+    parameters: {
+      query: typeof $preflight_guest_proposal$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestDraft.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestPreflight.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  publish_guest_proposal: {
+    parameters: {
+      query: typeof $publish_guest_proposal$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestPublish.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $DefinitionsApplied.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  review_guest_proposal: {
+    parameters: {
+      query: typeof $review_guest_proposal$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: { content: { "application/json": typeof $GuestSelection.Type } }
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $GuestReview.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      401: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   get_labels_catalog: {

@@ -31,7 +31,7 @@ structure Engine where
   promised : Program → Feature → Prop
   eligible : Program → Feature → State → Prop
   client : Program → Feature → State → Input → Prop
-  success : Program → Feature → State → Input → State → Output → Prop
+  success : Program → Feature → Job → State → Input → State → Output → Prop
   call : Program → State → Input → Nat → Option (State × Output)
   accepted : Program → Job → State → Prop
   enabled : Program → Job → State → Prop
@@ -91,9 +91,9 @@ def ObserverNoninterference : Prop :=
       (history (m.execute p) y (pairs.map Prod.snd)).map (m.observe o)
 
 inductive Succeeds (m : Engine) (p : m.Program) (f : m.Feature) : m.State → Prop
-  | finish {x i} : m.client p f x i →
-      m.success p f x i (m.execute p x i).1 (m.execute p x i).2 →
-      (∃ w, m.accepted p w (m.execute p x i).1) → Succeeds m p f x
+  | finish {x i w} : m.client p f x i →
+      m.success p f w x i (m.execute p x i).1 (m.execute p x i).2 →
+      m.accepted p w (m.execute p x i).1 → Succeeds m p f x
   | more {x i} : m.client p f x i → Succeeds m p f (m.execute p x i).1 → Succeeds m p f x
 
 def FeatureCompleteness : Prop :=
@@ -110,12 +110,16 @@ def fair (p : m.Program) (x : m.State) (events : Nat → m.Input) : Prop :=
   ∀ w, WeakFair (fun n => m.enabled p w (m.stream p x events n))
     (fun n => m.fired p w (m.stream p x events n) (events n))
 
+def Pending (p : m.Program) (w : m.Job) (x : m.State) : Prop :=
+  m.accepted p w x ∧ ¬ m.finished p w x
+
 def AcceptedProgress : Prop :=
+  (∃ p w x, m.admitted p ∧ m.reachable p x ∧ m.Pending p w x) ∧
   ∀ p, m.admitted p → ∀ x, m.reachable p x →
     (∀ i, ∃ n, ∀ k, n ≤ k → m.call p x i k = some (m.execute p x i)) ∧
     (∃ events, m.fair p x events) ∧
-    ∀ events, m.fair p x events → ∀ w start, m.accepted p w (m.stream p x events start) →
-      ∃ last, start ≤ last ∧ m.finished p w (m.stream p x events last)
+    ∀ events, m.fair p x events → ∀ w start, m.Pending p w (m.stream p x events start) →
+      ∃ last, start < last ∧ m.finished p w (m.stream p x events last)
 
 def Guarantees : Prop :=
   m.AdmissionSoundness ∧ m.ExecutionRefinement ∧ m.ObserverNoninterference ∧

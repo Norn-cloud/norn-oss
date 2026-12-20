@@ -115,7 +115,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         self.now
     }
     pub fn advance_to(&mut self, now: LogicalTime) {
-        self.now = self.now.max(now);
+        self.now = LogicalTime::from_millis(norn_kernel::timer_schedule::effective_now(
+            now.as_millis(),
+            self.now.as_millis(),
+        ));
     }
     #[must_use]
     pub fn published(&self) -> &[CommitReceipt] {
@@ -325,19 +328,19 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
-    pub fn install_reviewed_definitions(
+    pub fn install_reviewed_definitions<'a>(
         &mut self,
         candidate: Model,
         input: &InstalledDefinitionInput,
         expected: Option<u64>,
-        snapshot: &crate::store::DefinitionSnapshot,
+        snapshot: impl Into<crate::store::guest::DefinitionReview<'a>>,
     ) -> Result<InstalledDefinitionSet, CellError> {
         let installed = self.store.install_definitions_at(
             candidate,
             input,
             expected,
             &self.scope,
-            Some(snapshot),
+            Some(snapshot.into()),
         )?;
         self.advance_to(LogicalTime::from_millis(installed.installed_at));
         Ok(installed)
@@ -890,14 +893,23 @@ where
         commit: &mut CellCommit<E, C, I>,
     ) -> Result<(), CommitError<CellError>> {
         let catalog = self.store.model().type_catalog();
-        for w in &mut commit.writes {
-            if let FactMutation::Put { values } = &mut w.mutation {
-                *values = catalog
+        let normalized = commit
+            .writes
+            .iter()
+            .map(|w| match &w.mutation {
+                FactMutation::Put { values } => catalog
                     .effective_object_values(&w.key.object_type, values)
+                    .map(Some)
                     .map_err(|e| CommitError::EffectiveValues {
                         key: w.key.clone(),
                         reason: e.to_string(),
-                    })?;
+                    }),
+                FactMutation::Delete => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (w, next) in commit.writes.iter_mut().zip(normalized) {
+            if let (FactMutation::Put { values }, Some(next)) = (&mut w.mutation, next) {
+                *values = next;
             }
         }
         Ok(())
@@ -942,24 +954,18 @@ where
             })
             .transpose()
             .map_err(CommitError::Host)?;
-        let prior = quantity
-            .map(|(_, key)| {
-                self.store
-                    .read()
-                    .receipt_by_idempotency_key(MAIN_WORLD, key)
-            })
-            .transpose()
-            .map_err(CommitError::Host)?
-            .flatten();
-        if prior.is_none() {
-            self.normalize_commit_values(&mut commit)?;
-        }
+        let normalization_error = match self.normalize_commit_values(&mut commit) {
+            Ok(()) => None,
+            Err(error) if quantity.is_some() => Some(error),
+            Err(error) => return Err(error),
+        };
         let mut batch = self.batch(&commit).map_err(CommitError::Host)?;
+        let has_bookkeeping = bookkeeping.is_some();
         let bookkeeping_head = if let Some((event, expected_head)) = bookkeeping {
             batch.events.push(event);
             expected_head
         } else {
-            batch.events.append(&mut self.attached);
+            batch.events.extend(self.attached.iter().cloned());
             None
         };
         batch.marking_reads.retain(|r| !references.contains(r));
@@ -977,11 +983,11 @@ where
         if let Some((request, key)) = quantity {
             batch.quantity = Some(crate::store::QuantityBatch(request.to_vec()));
             batch.idempotency_key = Some(key.to_owned());
-            if let Some(receipt) = prior {
-                batch.logical_time = receipt.body.logical_time;
-            }
         }
         let guard = |reader: &HostReader<'_, S>| {
+            if let Some(error) = normalization_error {
+                return Err(error);
+            }
             if let Some(head) = bookkeeping_head
                 && reader.head_commit_seq().map_err(CommitError::Host)? != head
             {
@@ -1020,6 +1026,9 @@ where
             &mut |_| Ok(()),
         ) {
             Ok((CommitVersions { written, linked }, outcome)) => {
+                if !has_bookkeeping {
+                    self.attached.clear();
+                }
                 let body = &outcome.receipt().body;
                 let (written, linked) = if matches!(outcome, CommitOutcome::Replayed(_)) {
                     (written_versions(body), written_link_versions(body))

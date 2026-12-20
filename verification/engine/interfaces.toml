@@ -5,55 +5,19 @@ authority = [
   "verification/engine/catalogue_bits.rs",
   "verification/engine/catalogue_overflow.rs",
 ]
-durable = ["verification/assurance/Checkpoint.lean"]
-simulation = ["verification/assurance/Frontier.lean"]
-checker = [
-  "verification/assurance/RankBridge.lean",
-  "verification/assurance/Reachability.lean",
-  "verification/assurance/Shortest.lean",
-]
 commit = [
-  "verification/assurance/Booking.lean",
-  "verification/assurance/Probes.lean",
-  "verification/assurance/VersionScan.lean",
-  "verification/assurance/version_scan.py",
   "verification/engine/booking_handoff.rs",
-]
-"authority->commit" = [
-  "verification/assurance/CashShift.lean",
-  "verification/assurance/CashFlow.lean",
-  "verification/assurance/CashProof.lean",
-  "verification/assurance/cash_controls.py",
-  "verification/assurance/treasury-release.json",
-  "verification/assurance/treasury.py",
 ]
 "commit->durable" = [
   "verification/engine/version_handoff.rs",
-  "verification/assurance/CashShift.lean",
-  "verification/assurance/CashProof.lean",
 ]
 "durable->authority" = [
   "verification/engine/grid_to_fields.rs",
-  "verification/assurance/CheckpointSwap.lean",
-  "verification/assurance/StorageLink.lean",
   "verification/engine/marking_to_grid.rs",
 ]
 "authority->derived" = [
   "verification/engine/marking_to_grid.rs",
   "verification/engine/marking_to_search.rs",
-]
-"authority->delivery" = [
-  "verification/assurance/CashShift.lean",
-  "verification/assurance/CashFlow.lean",
-  "verification/assurance/CashProof.lean",
-  "verification/assurance/StorageLink.lean",
-  "verification/assurance/Subscription.lean",
-  "verification/assurance/Delivery.lean",
-]
-"external->delivery" = [
-  "verification/assurance/CashShift.lean",
-  "verification/assurance/CashWork.lean",
-  "verification/assurance/CashProof.lean",
 ]
 
 [owners]
@@ -63,8 +27,9 @@ commit = [
 "crates/norn-api/src/authz.rs" = "authority"
 "crates/norn-api/src/enterprise_effect.rs" = "external"
 "crates/norn-api/src/enterprise_guard.rs" = "authority"
-"crates/norn-api/src/principal/enterprise.rs" = "authority"
+"crates/norn-api/src/guest" = "authority"
 "crates/norn-api/src/principal/enterprise" = "authority"
+"crates/norn-api/src/principal/enterprise.rs" = "authority"
 "crates/norn-api/src/runtime/drive/delivery.rs" = "external"
 "crates/norn-api/src/policy.rs" = "authority"
 "crates/norn-api/src/principal.rs" = "authority"

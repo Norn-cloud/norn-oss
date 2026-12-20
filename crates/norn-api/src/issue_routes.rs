@@ -1040,7 +1040,8 @@ pub fn report_issue<E: SqlEngine>(
     let raw_hash =
         disclosure.is_none_or(|runtime| world_values(host, runtime, cell.owner(), actor));
     let tenant_id = host.scope().key();
-    let effective_now_ms = now_ms.max(cell.now().as_millis());
+    let effective_now_ms =
+        norn_kernel::timer_schedule::effective_now(now_ms, cell.now().as_millis());
 
     let (bound, mut existing) = {
         let reader = cell.owner().read();

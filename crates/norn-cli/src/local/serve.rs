@@ -358,6 +358,11 @@ pub(super) fn dispatch_serve_outcome(
         }
         return RoutedResponse::plain(cell.dispatch(req, None));
     }
+    if req.path.starts_with("/v1/guest/") {
+        return super::dev_server::observe_dispatch(cell, req, || {
+            state.resolver.dispatch_guest(cell, req)
+        });
+    }
     match state
         .resolver
         .resolve_caller(req, cell.scope(), wall_clock_secs())
