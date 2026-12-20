@@ -66,6 +66,8 @@ const wall = E.resolveLocalTimestamp("2026-10-25T02:30:00", "Europe/Paris", "lat
 const elapsed = E.secondsBetween(wall, E.resolveLocalTimestamp("2026-10-25T03:30:00", "Europe/Paris", "reject"))
 const a = E.read<Decimal>("invoice", "total")
 const b = E.dec("1.00")
+const nearest = E.nearestQuotients(a, b)
+const consistent = E.fold(nearest, false, (found, q) => found || q === a)
 const over = Norn.declassify(a > b, "pay.amount", "comparison")
 const band = Norn.declassify(a >= b ? "high" : "low", "pay.amount", "classification")
 const amount = Norn.declassify(E.sub(a, b), "pay.amount", "variance")
@@ -204,6 +206,8 @@ export type AuthoringContract = [
   Require<Issued["invoice"] extends WriteShape<typeof Invoice>["currency"] ? false : true>,
   Require<"payments" extends keyof WriteShape<typeof Evidence> ? false : true>,
   Require<typeof elapsed extends Expr<Decimal> ? true : false>,
+  Require<typeof nearest extends Expr<readonly Decimal[]> ? true : false>,
+  Require<typeof consistent extends Expr<boolean> ? true : false>,
   Require<"guess" extends Parameters<typeof E.resolveLocalTimestamp>[2] ? false : true>,
   Require<ReturnType<typeof E.daysBetween> extends Expr<number> ? true : false>,
   Require<typeof over extends Expr<boolean> ? true : false>,

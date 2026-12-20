@@ -84,6 +84,8 @@ const suites = [
       { name: "Currency literals respect the declared code.", source: 'const invalid: Operand<Currency<"USD">> = "EUR"' },
       { name: "Decimal expressions cannot pass as integer literals.", source: 'const count: Operand<number> = E.dec("1.00")' },
       { name: "Integer expressions cannot pass as decimal literals.", source: "const amount: Operand<Decimal> = E.int(1)" },
+      { name: "Nearest quotients require decimal operands.", source: 'E.nearestQuotients(row.total, E.int(1))' },
+      { name: "A rounded tie can produce two candidates.", source: 'const q: Operand<Decimal> = E.nearestQuotients(row.total, E.dec("2.00"))' },
       { name: "Nullable expressions require handling absence.", source: 'void (E.read<Decimal | null>("row","amount") + E.dec("1.00"))' },
       { name: "Date comparisons reject numeric operands.", source: 'void E.le(E.date("2026-01-01"), E.dec("1.00"))' },
       { name: "Numeric comparisons reject dates.", source: 'void E.lt(E.int(1), E.date("2026-01-01"))' },

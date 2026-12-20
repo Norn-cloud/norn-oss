@@ -103,6 +103,8 @@ export const E = {
   mul: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<Numeric>): Native<V> => expr("mul", lhs, rhs),
   div: (num: Operand<Numeric>, den: Operand<Numeric>, spec: { readonly scale: number; readonly rounding: Rounding }): Native<Decimal> =>
     expr("div", num, den, spec),
+  nearestQuotients: (numerator: Expr<Decimal>, denominator: Expr<Decimal>): Native<ReadonlyArray<Decimal>> =>
+    expr("nearestQuotients", numerator, denominator),
   round: (value: Operand<Numeric>, scale: number, mode: Rounding): Native<Decimal> => expr("round", value, scale, mode),
   min: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("min", lhs, rhs),
   max: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Native<V> => expr("max", lhs, rhs),
