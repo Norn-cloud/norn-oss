@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { createPublicKey, verify } from "node:crypto"
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -15,7 +16,7 @@ import type { Send } from "../exact/work-session.ts"
 type Host = Awaited<ReturnType<typeof runOperationsHost>> & { account?: ReturnType<typeof accountService> }
 export type StudioGateway = {origin:string; forward:(destination:string,request:Request)=>Promise<Response>}
 
-function accountService(gateway?:StudioGateway) {
+function accountService(home:string,gateway?:StudioGateway) {
   const origin = gateway?.origin ?? "https://studio.example.com"
   const counts = {profile:0,projected:0,session:0}
   const forward = (destination:string,path:string,init:RequestInit) =>
@@ -35,8 +36,25 @@ function accountService(gateway?:StudioGateway) {
       const projected = request.headers.get("x-norn-session-projection") === "1"
       if (projected) counts.projected++
       const sessionBinding = {authMethod:"oauth",revision:version.toString(16).padStart(64,"0")}
-      return Response.json({user,organization:{id:"company",name:"Test company",role:"owner"},environmentId:"dev",roles:["admin"],
-        ...(projected ? {sessionBinding} : {})})
+      const profile = {user,organization:{id:"company",name:"Test company",role:"owner"},environmentId:"dev",roles:["admin"],
+        ...(projected ? {sessionBinding} : {})}
+      const ticket = request.headers.get("x-norn-session-candidates")
+      if (!ticket) return Response.json(profile)
+      assert(projected)
+      const [header,body,signature] = ticket.split(".")
+      assert(header && body && signature)
+      const key = createPublicKey(await readFile(join(home,"issuer.pem")))
+      assert(verify("RSA-SHA256", Buffer.from(header+"."+body), key, Buffer.from(signature,"base64url")))
+      const claims = JSON.parse(Buffer.from(body,"base64url").toString())
+      assert.equal(claims.sub,user.id)
+      assert.equal(claims.iss,origin+"/work")
+      assert.equal(claims.aud,origin+"/api/me")
+      assert.equal(claims.revision,sessionBinding.revision)
+      assert.equal(claims.organizationId,profile.organization.id)
+      assert.equal(claims.environmentId,profile.environmentId)
+      assert(claims.exp > Date.now()/1000 && claims.exp - claims.iat <= 15)
+      assert(Array.isArray(claims.subjects) && claims.subjects.length <= 99)
+      return Response.json({...profile,activeCandidates:claims.subjects.map((id:string)=>members.includes(id))})
     }
     assert.equal(request.url,origin + "/api/auth/get-session")
     counts.session++
@@ -64,7 +82,7 @@ export async function login(host: Host, id: string) {
     const options = {...init,headers:{cookie,...headers,...init.headers}}
     return host.account ? host.account.forward(host.url,studioPath(origin,path),options) : fetch(host.url+path,options)
   }
-  const me = async () => (await send("/api/me",{})).json() as Promise<{sessionPin:string;revision:string;roles:string[]}>
+  const me = async () => (await send("/api/me",{})).json() as Promise<{sessionPin:string;revision:string;roles:string[];principal:string;user:{name:string}}>
   const initial = await me()
   if (!host.account) assert((await send("/api/workspaces/company/activate",{method:"POST",headers:{"x-norn-session":initial.sessionPin},body:"{}"})).ok)
   const session = (await me()).sessionPin
@@ -498,8 +516,12 @@ async function setup(host: Host) {
   assert.match(heldOrders.rows[1]!.reason,/held order/)
   const till = await kim.queue("","cash-count")
   const reviewer = (await kim.profile()).workPin
-  const setup = ["cash-count",reviewer,"","register-till","user:sam"] as const
-  assert.deepEqual(till.offers[0]?.choices.items.map(person => person.id),["user:sam"])
+  const member = await sam.me()
+  const candidates = till.offers.find(offer=>offer.id==="register-till")?.choices.items
+  assert(candidates && candidates.length === 1)
+  assert.equal(candidates[0]!.title,member.user.name)
+  assert.equal(candidates[0]!.id,member.principal)
+  const setup = ["cash-count",reviewer,"","register-till",candidates[0]!.id] as const
   const opening = await prepareStep(kim.send,adapters,...setup,till.stamp)
   assert.equal(opening.status,"ready",opening.message)
   assert.equal((await submitStep(kim.send,adapters,...setup,opening.proof)).status,"confirmed")
@@ -645,7 +667,7 @@ export async function studioFixture(shared:boolean,definitions=join(import.meta.
   const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
   const assets = join(home,"web")
   await mkdir(assets)
-  const account = shared ? accountService(gateway) : undefined
+  const account = shared ? accountService(home,gateway) : undefined
   const identity = account ? {kind:"studio" as const,origin:account.origin,dispatch:account.dispatch} : {kind:"sample" as const}
   const options = {home,...(gateway ? {serviceOnly:true} : {assets}),users,workspaces,identity,port:0,definitions,revision:() => "fixed"}
   const start = async () => ({...await runOperationsHost(options),...(account ? {account} : {})})

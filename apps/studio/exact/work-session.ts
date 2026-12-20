@@ -1,5 +1,5 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
-import { decodeStrict } from "./studio-schema.ts"
+import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
 import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
@@ -7,7 +7,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import type { CellRow, WorkAdapter, WorkContext } from "./work-items.ts"
+import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage } from "./work-pages.ts"
 
@@ -63,7 +63,12 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
       !Array.isArray(me.roles) || !me.roles.length || !Array.isArray(me.operationPages) ||
       typeof me.practice !== "boolean" || me.operationPages.length > 24) throw Error("No active workspace")
   const org = text(me.organization.id), env = text(me.environmentId)
-  const actor = "user:" + text(me.studio === true && record(me.testing) ? me.testing.id : me.user.id)
+  const subject = text(me.studio === true && record(me.testing) ? me.testing.id : me.user.id)
+  const actor = text(me.principal)
+  if (actor.split(":").length !== 2 || !actor.startsWith("user:") || actor.slice(5) !== subject)
+    throw Error("Invalid workspace principal")
+  const clock = me.clock === undefined ? undefined : decodeStrict(WorkClockSchema,me.clock)
+  if (clock && businessDay(clock.timezone,new Date(clock.asOf)) !== clock.date) throw Error("Invalid business date")
   const roles = me.roles.map(text).sort()
   const sources = me.workCatalog===undefined ? [] : readCatalog(me.workCatalog,roles)
   const designs = sources.flatMap(app => authorizedDesigns(app,roles))
@@ -87,8 +92,12 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   const cashSupervisor=me.workCatalog===undefined ? "supervisor" : sources.find(app=>app.kind==="cash-count")?.bindings.supervisor
   const assignees = cashSupervisor && roles.includes(cashSupervisor) && Array.isArray(me.assignees) ? me.assignees.map(item => {
     if (!record(item)) throw Error("Invalid workspace member")
-    return { id: "user:" + text(item.id), name: text(item.name) }
-  }) : []
+    const id = text(item.principal)
+    if (id === actor || !/^user:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) || id.includes(".."))
+      throw Error("Invalid workspace member")
+    return { id, name:text(item.name) }
+  }) : undefined
+  if (assignees && new Set(assignees.map(person => person.id)).size !== assignees.length) throw Error("Duplicate workspace member")
   const revision = text(me.revision), session = text(me.sessionPin)
   const versionedReveal = me.versionedReveal === true
   const pin = JSON.stringify([actor, org, env, roles, revision, session, me.practice, versionedReveal])
@@ -101,7 +110,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     if (adapter.roles.some(role => roles.includes(role))) pages.push(page)
     ids.add(adapter.id)
   }
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, pages, assignees, designs, installed }
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages, assignees, designs, installed }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string) {
@@ -201,7 +210,7 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   if (!record(receipt) || receipt.objectType !== objectType || receipt.id !== id || receipt.version !== version ||
       receipt.actor !== active.actor || receipt.property !== property || !value || !/^-?\d+(\.\d+)?$/.test(value) ||
       receipt.purpose !== purpose || typeof receipt.receiptHash !== "string" ||
-      !/^sha256:[a-f0-9]{64}$/.test(receipt.receiptHash)) throw Error("Unconfirmed disclosure")
+      !/^[a-f0-9]{64}$/.test(receipt.receiptHash)) throw Error("Unconfirmed disclosure")
   await check()
   if (epoch !== disclosureEpoch) throw new StaleSelection()
   for (const [k,v] of revealed) if (v.until < Date.now() || !k.startsWith("[" + JSON.stringify(active.pin) + ",")) revealed.delete(k)
@@ -243,7 +252,9 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   }
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
-    actor: active.actor, roles: active.roles, practice: active.practice, assignees: active.assignees,
+    actor: active.actor, roles: active.roles, practice: active.practice,
+    ...(active.assignees ? {assignees:active.assignees} : {}),
+    ...(active.clock ? {clock:active.clock} : {}),
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
       const data = await readRows(read, active.org + "/" + active.env, type)

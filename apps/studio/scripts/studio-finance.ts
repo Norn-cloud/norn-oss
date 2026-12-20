@@ -28,12 +28,18 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
   if (!adapter || adapter.namespace!==object.source) throw Error("The native access definition is missing.")
   const extension=(artifact:Artifact) => artifact.payload.extensions?.["norn.v2/1.0.0"]
   const actions=new Set(adapter.actions)
-  const ids=new Set<string>()
+  const ids=new Set<string>(), timezones=new Set<string>()
   for (const artifact of artifacts) {
     const action=extension(artifact)?.action
-    if (action?.contract?.actionId && actions.delete(action.contract.actionId)) ids.add(action.access)
+    if (action?.contract?.actionId && actions.delete(action.contract.actionId)) {
+      ids.add(action.access)
+      timezones.add(action.timezone ?? "UTC")
+    }
   }
   if (actions.size || ids.size!==1) throw Error("The installed actions need one unambiguous finance policy.")
+  const timezone = [...timezones][0]
+  if (timezones.size !== 1 || typeof timezone !== "string" || !timezone)
+    throw Error("The installed finance actions must use the same business calendar.")
   const [id]=ids
   const candidates=artifacts.filter(artifact=>artifact.artifactId===id+".policy")
   if (candidates.length!==1) throw Error("The installed finance policy is missing or ambiguous.")
@@ -52,7 +58,7 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
   const grants=translate(policy.grants)
   if (Object.values(grants).some(list=>list.some(action=>!adapter.actions.includes(action))))
     throw Error("The finance policy refers to an unavailable action.")
-  return {...policy,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify)}
+  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify)}
 }
 
 export function installedFinance(project:Blueprint,artifacts:Artifact[]):FinancePolicyReader {

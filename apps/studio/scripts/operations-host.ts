@@ -1,4 +1,5 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign as signBytes } from "node:crypto"
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
+import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { validKey } from "../exact/pipeline.ts"
@@ -70,19 +71,16 @@ export type OperationsHostOptions = {
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function b64url(value: Uint8Array | string) {
-  return Buffer.from(value).toString("base64url")
-}
-
 function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
+  const subject = userSubject(session.user.id)
   return {
     iss: issuer,
     aud: audience,
-    sub: session.user.id,
+    sub: subject.sub,
     iat: now,
     exp: now + lifetime,
     norn: {
-      kind: "user",
+      kind: subject.kind,
       org: workspace.id,
       env: workspace.environmentId,
       role: "member",
@@ -94,12 +92,9 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
 
 function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
   const now = Math.floor(Date.now() / 1000)
-  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "local-studio" }))
   const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
   if (definitions) claims.norn.role = "admin"
-  const body = b64url(JSON.stringify(claims))
-  const value = head + "." + body
-  return value + "." + signBytes("RSA-SHA256", Buffer.from(value), privateKey).toString("base64url")
+  return workToken(privateKey,claims)
 }
 
 export function workspaceBinding(workspace:OperationsWorkspace,authority:string) {
@@ -327,12 +322,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({ok:false,message:message.slice(0,800)},422)
         }
       }
-      if (profile && session) {
-        const assignees = managed?.assignees ?? (workspace && activeUser && userRoles.includes("supervisor")
+      const cashiers = async () => {
+        if (!session || !workspace || !activeUser) return []
+        const candidates = managed?.assignees ?? (!runtime && userRoles.includes("supervisor")
           ? options.users.filter(user => user.id !== activeUser.id && Object.hasOwn(user.workspaceRoles, workspace.id) &&
             user.workspaceRoles[workspace.id]?.includes("cashier"))
             .map(user => ({ id: user.id, name: user.name }))
           : [])
+        return studio ? confirmedMembers(studio,request,session,candidates,privateKey).catch(() => undefined) : candidates
+      }
+      if (profile && session) {
+        const assignees = await cashiers()
+        if (assignees?.length && !await sameAccount()) return denied(403)
         return json({
           user: session.user,
           organization: session.organization,
@@ -343,7 +344,11 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           versionedReveal,
           revision: currentRevision,
           sessionPin: session.pin,
-          assignees,
+          ...(activeUser && workspace && userRoles.length ? {
+            principal:userSubject(managed?.person.id ?? activeUser.id).principal,
+            clock:businessClock(managed?.timezone ?? "UTC"),
+          } : {}),
+          assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
           operationPages: managed?.pages ?? (workspace && userRoles.length && options.pages ? options.pages(workspace.id) : []),
         })
@@ -384,6 +389,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const origin = managed?.origin ?? cell.origin
         const target = request.method === "POST" ? revealTarget(endpoint) : null
         if (target && !versionedReveal) return denied(403)
+        const registration = /^\/v2\/actions\/treasury\.register_account(?:\/|$)/.test(endpoint)
+        const cashier = registration ? selectedCashier(bodyBytes) : undefined
+        if (registration && (!cashier || !/^\/v2\/actions\/treasury\.register_account(?:\/preflight)?$/.test(endpoint) ||
+          request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) return denied(400)
         const sourceVersionHeader = request.headers.get("x-norn-source-version")
         const importApp = request.headers.get("x-norn-import-app")
         if ((sourceVersionHeader===null)!==(importApp===null)) return denied(400)
@@ -417,6 +426,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         let done: (() => void) | undefined
         try {
           if (request.method === "POST" && !managed?.testing) done = runtime?.beginWrite()
+          if (registration) {
+            const eligible = await cashiers()
+            if (!eligible) return denied(503)
+            if (!eligible.some(person => userSubject(person.id).principal === cashier)) return denied(403)
+            if (!await stillCurrent()) return json({status:"stale"},409)
+          }
           if (target) {
             const status = await inspectReveal(origin,target,url.search,headers,bodyBytes).catch(() => 503)
             if (status !== 200) return denied(status)

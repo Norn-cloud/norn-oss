@@ -7,6 +7,7 @@ export type StudioSession = {
   environmentId: string | null
   amr: "password" | "magic_link" | "oauth"
   pin: string
+  accountRevision?: string
 }
 
 export class MembershipChanged extends Error {}
@@ -82,7 +83,7 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     const binding = sessionBinding(me)
     if (binding) {
       const amr = binding.authMethod
-      return { user, organization, environmentId, amr, pin: mac(["membership",binding.revision,amr,scope]) }
+      return { user, organization, environmentId, amr, accountRevision:binding.revision, pin: mac(["membership",binding.revision,amr,scope]) }
     }
     const known = readPins.get(key)
     if (request.method === "GET" && known && known.until > Date.now() && known.scope === scope && readPin === known.pin)

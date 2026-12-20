@@ -67,6 +67,14 @@ Keep existing account routes at `/api/*`. Forward `/work/api/*` to the loopback 
 
 Keep the account service origin, workspace ID, environment and practice flag stable for the lifetime of a cell. Directory changes require a service restart. Authors publish app and duty changes in Studio. The service refuses hosted directories that configure business roles or fixed applications. A legacy fixed cell needs a reviewed migration before it can use managed releases. Preserve the old directory and data until that migration is complete.
 
+## Till assignment and business dates
+
+A supervisor chooses a named cashier in Work. The gateway derives the exact principal from the same subject and kind it sends to the native host. It checks the current company, environment, cashier duty and active membership, excludes the supervisor and repeats the checks before forwarding both preflight and commit. If membership cannot be checked, till setup is unavailable. The native `treasury.register_account` action requires a nonempty cashier ID. Directory membership is a gateway guarantee.
+
+The account service pins the Work issuer’s public verifier per company and environment. The gateway sends `x-norn-session-candidates` only from the service to the existing `/api/me` endpoint with a session projection. This RS256 request uses the Work key, issuer `<origin>/work`, audience `<origin>/api/me`, a maximum lifetime of 15 seconds, the actor, organization, environment, session revision and at most 99 candidate subjects from the approved directory. The account response supplies one `activeCandidates` boolean per candidate in request order. No directory listing or role assignment is required from the account endpoint.
+
+The host projects the date, action time zone and observation time from its clock. Work suggests seven calendar days for a new allocation request. The signed action uses the cell’s own business date and accepts a decision through the expiry day. A changed proposal requires a fresh review. Refreshing never extends an existing approval. The displayed date is advisory because a persisted cell may have advanced further than the host clock.
+
 ## Account contract
 
 The service mounts at `/work/api/` on the existing HTTPS account origin. The account service owns sign-in, membership, workspace selection and sign-out. The browser uses its existing session cookie. The Work host has no password form, email delivery or account database.

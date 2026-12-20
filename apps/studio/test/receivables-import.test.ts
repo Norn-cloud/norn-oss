@@ -28,6 +28,7 @@ function context(orders: CellRow[] = [], credits: CellRow[] = [], statements: Ce
   }
   return {
     actor: "reviewer",
+    clock:{date:"2025-01-10",timezone:"UTC",asOf:"2025-01-10T09:00:00.000Z"},
     roles: ["reviewer"],
     practice: false,
     read: async objectType => rows[objectType] ?? [],
@@ -47,6 +48,20 @@ function creditLine(version: number, amount: string) {
   return ["credit", "ORD-1", "Beacon Foods", "Operating", "USD", amount, "BANK-1", "Bank", String(version),
     "2025-01-02", "2025-01-02T09:00:00Z"].join(",")
 }
+
+test("statement observation follows the business timezone and the host clock", async () => {
+  const work = context([order()])
+  work.clock = {date:"2025-01-03",timezone:"Asia/Tokyo",asOf:"2025-01-02T15:00:00.000Z"}
+  const preview = async (when:string) => {
+    const line = creditLine(1,"100.00").replace("2025-01-02,2025-01-02T09:00:00Z","2025-01-03,"+when)
+    return (await planReceivables(work,[csvHeader,line].join("\n"),false))[0]!
+  }
+  expect((await preview("2025-01-02T15:00:00Z")).status).toBe("Ready")
+  expect((await preview("2025-01-02T14:59:59Z")).status).toBe("Held")
+  expect((await preview("2025-01-02T15:00:01Z")).status).toBe("Held")
+  delete work.clock
+  expect((await preview("2025-01-02T15:00:00Z")).status).toBe("Held")
+})
 
 test("rejects physical lines that split a quoted CSV record", async () => {
   const input = [

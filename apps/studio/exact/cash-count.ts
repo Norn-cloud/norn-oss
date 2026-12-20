@@ -268,16 +268,20 @@ export const cashCount: WorkAdapter = {
     ])
     const visible = accounts.filter(account => account.state !== "retired")
     const rows = visible.map(account => item(account, counts, reviews, context))
-    const setup = context.roles.includes("supervisor") && !!context.assignees?.length
+    const supervisor = context.roles.includes("supervisor")
+    const setup = supervisor && !!context.assignees?.length
     const offers = !visible.length && setup ? [registerOffer(context)] : []
+    const setupMessage = !supervisor ? "A supervisor must assign a cashier to a till first."
+      : !context.assignees ? "Cashier membership couldn’t be confirmed. Refresh before setting up a till."
+      : !setup ? "Assign the cashier duty to another current company member in Studio, then refresh."
+      : "Set up a cash till to start a shift."
     return {
       rows,
       metrics: [
         { id: "shifts", label: "Open tills", value: String(rows.filter(row => "shifts" in row.contributions).length) },
         { id: "review", label: "Needs review", value: String(rows.filter(row => "review" in row.contributions).length) },
       ],
-      empty: !visible.length ? (setup ? "Set up a cash till to start a shift." : "A supervisor must assign a cashier to a till first.")
-        : "No cash till needs attention.",
+      empty: !visible.length ? setupMessage : "No cash till needs attention.",
       offers,
     }
   },

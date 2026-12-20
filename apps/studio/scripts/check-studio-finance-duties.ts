@@ -139,9 +139,14 @@ export async function checkStudioFinanceDuties() {
     const cashier=(await sam.profile()).workPin
     const reviewer=(await kim.profile()).workPin
     const setup=await kim.queue("","cash-count")
-    const register=await prepareStep(kim.send,adapters,"cash-count",reviewer,"","register-till","user:sam",setup.stamp)
+    const choice=setup.offers.find(offer=>offer.id==="register-till")?.choices.items[0]
+    assert(choice)
+    const member=await sam.me()
+    assert.equal(choice.title,member.user.name)
+    assert.equal(choice.id,member.principal)
+    const register=await prepareStep(kim.send,adapters,"cash-count",reviewer,"","register-till",choice.id,setup.stamp)
     assert.equal(register.status,"ready",register.message)
-    assert.equal((await submitStep(kim.send,adapters,"cash-count",reviewer,"","register-till","user:sam",register.proof)).status,"confirmed")
+    assert.equal((await submitStep(kim.send,adapters,"cash-count",reviewer,"","register-till",choice.id,register.proof)).status,"confirmed")
     const till=await kim.queue("main-till","cash-count")
     const opening=await prepareStep(kim.send,adapters,"cash-count",reviewer,"main-till","open-shift","400.00",till.stamp)
     assert.equal(opening.status,"ready",opening.message)

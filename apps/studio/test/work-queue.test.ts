@@ -42,7 +42,7 @@ const page: WorkPage = {
   bindings: [{ action: "receivables.request_evidence", scope: "record", after: "record", roles: ["collector"],
     ids: ["receivable", "request"], inputs: [{name:"request_code",kind:"text"},{name:"reason",kind:"text"}] }],
 }
-const me = { operations: true, organization: {id:"office"}, user: {id:"sam"}, roles: ["collector"], environmentId: "local",
+const me = { operations: true, principal:"user:sam", clock:{date:"2026-03-01",timezone:"UTC",asOf:"2026-03-01T10:00:00.000Z"}, organization: {id:"office"}, user: {id:"sam"}, roles: ["collector"], environmentId: "local",
   revision: "1", sessionPin: "current", practice: false, operationPages: [page] }
 const { pin } = workSession(me, programs)
 function order(n: number) {

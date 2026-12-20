@@ -9,7 +9,7 @@ const adapters = [cashCount]
 const page = {id:"cash-count", title:"Cash count", source:"treasury.CashAccount", definition:"a".repeat(64), size:12,
   accent:"indigo", bindings:[{action:"treasury.reconcile_count",scope:"record",after:"record",roles:["supervisor"],
     ids:["account","count","review","variance"],inputs:[]}]}
-const me = {user:{id:"reviewer"},organization:{id:"company"},roles:["supervisor"],environmentId:"sample",
+const me = {user:{id:"reviewer"},principal:"user:reviewer",organization:{id:"company"},roles:["supervisor"],environmentId:"sample",
   practice:false,revision:"1",sessionPin:"current",operations:true,operationPages:[page]}
 
 afterEach(hideProtected)
@@ -65,7 +65,7 @@ function cell(capability: unknown, respond?:Reply) {
       const body = JSON.parse(String(init.body)) as Record<string,unknown>
       requests.push({header:new Headers(init.headers).get("if-match"),body})
       const receipt = {objectType,id,version:number,property,actor:"user:reviewer",
-        purpose:"Review submitted count",receiptHash:"sha256:" + "b".repeat(64)}
+        purpose:"Review submitted count",receiptHash:"b".repeat(64)}
       if (respond) return respond({body,receipt})
       return Response.json({receipt,value:account ? 120 : 123})
     }
@@ -96,7 +96,7 @@ test("unadvertised capabilities hide offers and reject a direct reveal without s
 
 test("two distinct protected fields carry their own strong header and numeric body pins", async () => {
   const {reveal,queue,requests} = cell(true)
-  expect((await reveal((await queue()).stamp)).status).toBe("confirmed")
+  expect(await reveal((await queue()).stamp)).toMatchObject({status:"confirmed",receipt:"b".repeat(64)})
   const shown = await queue()
   expect(shown.detail[0]?.amount).toBe("$120.00")
   expect(shown.hideAfter).toBeGreaterThan(0)
@@ -130,7 +130,7 @@ test("a refusal on the second disclosure hides the first, clears the selection a
 
 test("the receipt identifies this actor, property, reason and record before any value is displayed", async () => {
   for (const change of [{actor:"user:other"},{purpose:"other"},{id:"other"},{objectType:"treasury.CashCount"},
-    {property:"counted_amount"},{receiptHash:""},{receiptHash:"invalid"}]) {
+    {property:"counted_amount"},{receiptHash:""},{receiptHash:"invalid"},{receiptHash:"sha256:" + "b".repeat(64)}]) {
     const {queue,reveal} = cell(true,({receipt}) => Response.json({receipt:{...receipt,...change},value:120}))
     expect((await reveal((await queue()).stamp)).status).toBe("denied")
     expect((await queue()).detail[0]?.amount).toBe("")

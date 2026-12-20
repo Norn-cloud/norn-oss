@@ -1,4 +1,12 @@
 import type { WorkCommand } from "./studio-boundary.ts"
+import type { WorkClock } from "./studio-schema.ts"
+
+export function businessDay(timezone:string, now:Date):string {
+  const fields = new Intl.DateTimeFormat("en", {
+    timeZone:timezone, calendar:"iso8601", numberingSystem:"latn", year:"numeric", month:"2-digit", day:"2-digit",
+  }).formatToParts(now)
+  return ["year","month","day"].map(type => fields.find(item => item.type === type)!.value).join("-")
+}
 
 export function recordInitials(title:string) {
   return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
@@ -26,6 +34,7 @@ export type WorkContext = {
   actor: string
   roles: readonly string[]
   practice: boolean
+  clock?: WorkClock
   assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
 }

@@ -193,11 +193,14 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
     const roles = assignedRoles(blueprint,person.id)
     const assigned = assignedApps({blueprint,pages},person.id)
-    const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count")
-    const assignees=cashObjects.some(object=>roles.includes(dutyOf(object,"supervisor")))
-      ? people.filter(candidate=>candidate.id!==person.id&&cashObjects.some(object=>assignedRoles(blueprint,candidate.id).includes(dutyOf(object,"cashier")))) : []
-    const allowed=allowedEndpoints(blueprint,roles,test?.financePolicy ?? store.publishedFinance())
-    return { person,roles,editor,assignees,...assigned,allowed,revision:release,testing:!!test,origin:test?.origin ?? origin }
+    const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count" && roles.includes(dutyOf(object,"supervisor")))
+    const assignees=cashObjects.length ? people.filter(candidate=>candidate.id!==person.id &&
+      cashObjects.some(object=>assignedRoles(blueprint,candidate.id).includes(dutyOf(object,"cashier")))) : []
+    const policy=test?.financePolicy ?? store.publishedFinance()
+    const receivables=blueprint.objects.find(object=>object.kind==="receivables")
+    const timezone=receivables ? policy(receivables).timezone : "UTC"
+    const allowed=allowedEndpoints(blueprint,roles,policy)
+    return { person,roles,editor,assignees,...assigned,allowed,timezone,revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)

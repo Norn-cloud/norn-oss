@@ -220,6 +220,12 @@ function summarize(context: WorkContext, order: Row, sources: Map<string,Row>, r
   const value = usd(minor), remaining = usd(due - minor)
   facts.push(creditFact("Matched credit",credit),
     { label: "Account", value: account }, { label: "If applied", value: usd(received + minor) + " received · " + remaining + " outstanding" })
+  if (!today || !expiry) {
+    progress(row,"approval")
+    row.status = "Calendar unavailable"
+    row.reason = "Refresh to check the business date before requesting, deciding or applying an allocation."
+    return row
+  }
   const current = proposals.filter(p => p.values.credit_code === credit.values.credit_code &&
     p.values.source_digest === credit.values.digest && p.values.order_received_minor === received &&
     p.values.order_reported_minor === reported && p.values.order_report_reference === values.report_reference &&
@@ -293,8 +299,10 @@ export const receivables: WorkAdapter = {
     ])
     const statements = new Map(sources.map(s => [statementKey(s), s]))
     const byReport = grouped(reports), byRequest = grouped(requests), byCredit = grouped(credits), byProposal = grouped(proposals)
-    const now = Date.now(), today = new Date(now).toISOString().slice(0,10)
-    const expiry = new Date(now + 7 * 86400000).toISOString().slice(0,10)
+    const today = context.clock?.date ?? ""
+    const through = new Date(today + "T00:00:00Z")
+    if (today) through.setUTCDate(through.getUTCDate() + 7)
+    const expiry = today ? through.toISOString().slice(0,10) : ""
     let total = 0, received = 0
     const rows = orders.map(order => {
       const ref = text(order,"order_ref")

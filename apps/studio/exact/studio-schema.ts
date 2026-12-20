@@ -34,6 +34,13 @@ const Operator = Schema.Literals(["eq", "ne", "gt", "ge", "lt", "le", "present"]
 const Destination = Schema.Literals(["record", "queue"])
 const RecordText = Text.check(Schema.makeFilter<string>(recordTextFits))
 const RecordDate = Text.check(Schema.makeFilter<string>(isRecordDate))
+export const WorkClockSchema = Schema.Struct({
+  date:RecordDate,
+  timezone:Schema.String.check(Schema.isMinLength(1),Schema.isMaxLength(100)),
+  asOf:Schema.String.check(Schema.makeFilter<string>(value =>
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value)),
+})
+export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
 export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})

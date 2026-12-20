@@ -17,7 +17,7 @@ type View = { viewId: string; access: string; from: string; select: Select[]; fi
 type Definition = {
   object?: {name: string; scope: string[]; properties: Record<string,{ type:{kind:string}; markings?:unknown }> }
   views?: View[]
-  action?: {access: string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
+  action?: {access: string; timezone?:string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
   access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
 type Artifact = { artifactId:string; payload:{ extensions?:Record<string,Definition> } }

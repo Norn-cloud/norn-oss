@@ -17,7 +17,7 @@ import { cashCount } from "../exact/cash-count.ts"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
 
-type Identity = { cookie: string; revision: string; pin: string }
+type Identity = { cookie: string; revision: string; pin: string; principal: string }
 type JsonRecord = Record<string, unknown>
 type Host = Awaited<ReturnType<typeof runOperationsHost>>
 
@@ -72,7 +72,8 @@ async function enterSample(host: string, id: string): Promise<Identity> {
   assert(activated.ok, `Could not activate ${namespace}`)
   const profile = await json(await fetch(host + "/api/me", { headers: { cookie } }))
   assert(typeof profile.revision === "string" && typeof profile.sessionPin === "string", "Missing action pins")
-  return { cookie, revision: profile.revision, pin: profile.sessionPin }
+  assert(typeof profile.principal === "string" && profile.principal, "Missing signed principal")
+  return { cookie, revision: profile.revision, pin: profile.sessionPin, principal: profile.principal }
 }
 
 async function action(host: string, identity: Identity, name: string, ids: Record<string, string>, input: JsonRecord) {
@@ -248,11 +249,11 @@ async function checkShift(host: string, cashier: Identity, supervisor: Identity)
     fetch(host + "/api/host/v1/objects/treasury.CashAccount/" + account + "/reveal?" + query,{
       method:"POST",headers:headers(host,{cookie:actor.cookie,"content-type":"application/json",
         "x-norn-session":actor.pin,"x-norn-revision":actor.revision,...(version ? {"if-match":'"' + version + '"'} : {})}),
-      body:JSON.stringify({property:"expected_balance",purpose:"Review submitted count",idempotencyKey:"reveal-"+account}),
+      body:JSON.stringify({property:"expected_balance",expectedVersion:version,purpose:"Review submitted count",idempotencyKey:"reveal-"+account}),
     })
   for (const account of ["front", "rear"]) {
     await accepted(supervisor, "register_account", {account}, {
-      assigned_cashier_id: "user:collector-one", currency:"USD", account_kind:"cash_till", resource_code: account,
+      assigned_cashier_id: cashier.principal, currency:"USD", account_kind:"cash_till", resource_code: account,
     })
     await accepted(supervisor, "open_shift", {account}, {expected_balance:"300.00",previous_shift:0})
     const count = account + "-1"
@@ -262,7 +263,7 @@ async function checkShift(host: string, cashier: Identity, supervisor: Identity)
     await accepted(cashier, "submit_count", handoff, {counted_amount:"299.99",shift_number:1})
     await expectRefusal(host, cashier, "treasury.submit_count", {account,count:count+"-again"},
       {counted_amount:"299.99",shift_number:1}, "treasury.shift_not_open")
-    assert((await reveal(supervisor,account)).status === 428,"Missing reveal version.")
+    assert((await reveal(supervisor,account)).status === 400,"Missing reveal version.")
     assert((await reveal(supervisor,account,2)).status === 412,"Stale reveal version.")
     assert((await reveal(cashier,account,3)).status === 403,"Cashier saw the protected value.")
     const current = await reveal(supervisor,account,3)
@@ -387,11 +388,11 @@ async function verify() {
     assert(receivable.response.ok && object(receivable.value.values) && receivable.value.values.received_minor === 2000000 &&
       receivable.value.values.status === "part_paid", "Partial receipt state is incorrect")
     assert(recordedCredit.response.ok && object(recordedCredit.value.values) &&
-      recordedCredit.value.values.allocated_by === "user:collector-one" &&
+      recordedCredit.value.values.allocated_by === collector.principal &&
       recordedCredit.value.values.allocated_proposal === proposalId && recordedCredit.value.values.allocated_amount_minor === 2000000,
       "Allocation history is incomplete")
     assert(proposal.response.ok && object(proposal.value.values) && proposal.value.values.status === "applied" &&
-      proposal.value.values.reviewer === "user:reviewer-two", "Decision history is incomplete")
+      proposal.value.values.reviewer === reviewer.principal, "Decision history is incomplete")
     assert(evidenceRequest.response.ok && object(evidenceRequest.value.values) && evidenceRequest.value.values.status === "resolved",
       "The durable evidence request was not resolved")
     const privateRead = await read(host.url, outsider, "Receivable", order)
@@ -436,7 +437,7 @@ async function verify() {
     assert(winner >= 0 && decisions.filter(item => item.response.ok).length === 1, "Expected one winning decision")
     const recorded = (await read(host.url, collector, "AllocationProposal", contest.proposal)).value.values
     assert(object(recorded) && recorded.status === (winner === 0 ? "approved" : "declined") &&
-      recorded.reviewer === (winner === 0 ? "user:reviewer-two" : "user:independent"), "Conflicting decisions changed the winning outcome")
+      recorded.reviewer === (winner === 0 ? reviewer.principal : independent.principal), "Conflicting decisions changed the winning outcome")
     const corrected = "credit-1047-corrected"
     const correction = { credit_code: corrected, source_version: 2, digest: "sha256:0123456789abcdff", direction: "credit",
       amount_minor: 500000, booking_date: "2026-12-17", observed_at: "2026-12-17T13:00:00Z" }

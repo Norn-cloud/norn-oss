@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test"
+import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
+import { workSession, type Send } from "../exact/work-session.ts"
+import { businessClock } from "../scripts/work-identity.ts"
 import { receivables } from "../exact/receivables.ts"
 import type { CellRow, WorkContext } from "../exact/work-items.ts"
 
@@ -49,9 +53,87 @@ function declinedProposal(code: string, selection: number): CellRow {
 function context(data: Record<string, CellRow[]>, roles = ["collector", "reviewer"]): WorkContext {
   return {
     actor: "user:reviewer-A", roles, practice: true,
+    clock:{date:"2026-01-05",timezone:"UTC",asOf:"2026-01-05T00:00:00.000Z"},
     read: async objectType => data[objectType] ?? [],
   }
 }
+
+test("crossing business midnight after preflight cannot silently change the submitted terms", async () => {
+  const page: WorkPage = {
+    id:"receivables",title:"Receivables",size:12,source:"receivables.Receivable",definition:"a".repeat(64),accent:"indigo",
+    bindings:[{ action:"receivables.propose_allocation",scope:"record",after:"record",roles:["collector"],
+      ids:["receivable","source","credit","proposal"],inputs:[
+        {name:"proposal_code",kind:"text"},{name:"amount_minor",kind:"int"},{name:"expires_on",kind:"date"},
+      ] }],
+  }
+  const profile = { operations:true,principal:"user:reviewer-A",organization:{id:"office"},user:{id:"reviewer-A"},
+    roles:["collector"],environmentId:"local",revision:"1",sessionPin:"current",practice:false,operationPages:[page],
+    clock:businessClock("America/New_York",Date.parse("2028-03-01T04:59:59Z")) }
+  const adapters = [receivables]
+  const {pin} = workSession(profile,adapters)
+  const data = context({
+    "receivables.Receivable":[receivable("credit-A",3)],
+    "receivables.BankCredit":[credit("credit-A","statement-A",1)],
+    "receivables.CreditSource":[source("credit-A","statement-A",1)],
+  })
+  const requests:string[] = []
+  const send:Send = async (path,init) => {
+    if (path === "/api/me") return Response.json(profile)
+    const route = new URL(path,"http://127.0.0.1").pathname
+    if (init.method === "POST") {
+      const body = JSON.parse(String(init.body))
+      requests.push(route + " " + body.input.expires_on)
+      return Response.json({ok:true})
+    }
+    const objectType = route.split("/").at(-1)!
+    const records = (await data.read(objectType)).map(item => ({...item,objectType,scope:"office/local",
+      withheld:false,withheldProperties:[],values:{...item.values,status:item.values.status ?? item.state}}))
+    return Response.json({objectType,records,quarantineCount:0,next:null,total:{count:records.length,approximate:false}})
+  }
+  const queue = () => loadQueue(send,adapters,page.id,pin,orderRef,"",0,"all")
+  const step = [page.id,pin,orderRef,"propose_allocation",""] as const
+  const proposed = await prepareStep(send,adapters,...step,(await queue()).stamp)
+  expect(proposed.status).toBe("ready")
+  expect(requests).toEqual(["/api/host/v2/actions/receivables.propose_allocation/preflight 2028-03-07"])
+  profile.clock = businessClock("America/New_York",Date.parse("2028-03-01T05:00:00Z"))
+  expect((await submitStep(send,adapters,...step,proposed.proof)).status).toBe("stale")
+  expect(requests).toHaveLength(1)
+  const replacement = await prepareStep(send,adapters,...step,(await queue()).stamp)
+  expect(replacement.status).toBe("ready")
+  expect(replacement.proof).not.toBe(proposed.proof)
+  expect(requests[1]).toBe("/api/host/v2/actions/receivables.propose_allocation/preflight 2028-03-08")
+  expect(() => workSession({...profile,clock:{...profile.clock,date:"2028-02-29"}},adapters)).toThrow("Invalid business date")
+})
+
+test("a proposal is valid through the local expiry day and a fresh default never extends its terms", async () => {
+  const prior = declinedProposal("credit-A", 3)
+  const pending = row(prior.id, { ...prior.values, expires_on: "2028-02-29", status: "pending" }, "pending")
+  const data = {
+    "receivables.Receivable": [receivable("credit-A", 3)],
+    "receivables.BankCredit": [credit("credit-A", "statement-A", 1)],
+    "receivables.CreditSource": [source("credit-A", "statement-A", 1)],
+    "receivables.AllocationProposal": [pending],
+  }
+  const work = context(data)
+  const before = businessClock("America/New_York", Date.parse("2028-03-01T04:59:59Z"))
+  const after = businessClock("America/New_York", Date.parse("2028-03-01T05:00:00Z"))
+  expect(before.date).toBe("2028-02-29")
+  expect(after.date).toBe("2028-03-01")
+  const lastDay = (await receivables.load({ ...work, clock: before })).rows[0]!
+  expect(lastDay.offers.map(offer => offer.id)).toContain("approved")
+  expect(lastDay.facts.find(fact => fact.label === "Requested by")?.value).toContain("Valid through 2028-02-29")
+  const nextDay = (await receivables.load({ ...work, clock: after })).rows[0]!
+  expect(nextDay.status).toBe("Review required again")
+  expect(nextDay.offers.map(offer => offer.id)).not.toContain("approved")
+  expect(nextDay.offers.find(offer => offer.id === "propose_allocation")?.command("").input).toMatchObject({
+    expires_on: "2028-03-08", proposal_code: "proposal-ORDER-1-2",
+  })
+  expect(pending.values.expires_on).toBe("2028-02-29")
+  delete work.clock
+  const unavailable = (await receivables.load(work)).rows[0]!
+  expect(unavailable.status).toBe("Calendar unavailable")
+  expect(unavailable.offers).toHaveLength(0)
+})
 
 test("confirmed evidence history keeps the exact superseded statement version after correction", async () => {
   const old = credit("credit-v1", "statement-A", 1, "superseded")

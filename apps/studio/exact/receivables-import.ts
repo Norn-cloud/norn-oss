@@ -1,4 +1,4 @@
-import { digest } from "./work-items.ts"
+import { businessDay, digest } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import { usd } from "./receivables.ts"
 import type { ReviewDataType } from "./review.ts"
@@ -51,11 +51,12 @@ function minor(value: string) {
   return amount
 }
 
-function instant(date: string, time: string) {
+function instant(date: string, time: string, clock: WorkContext["clock"]) {
+  if (!clock) throw Error("Refresh to check the business date before recording a credit.")
   if (!/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) ||
       !Number.isFinite(Date.parse(date)) || !Number.isFinite(Date.parse(time)) ||
       new Date(date).toISOString().slice(0,10) !== date || new Date(time).toISOString().replace(".000Z","Z") !== time ||
-      date > time.slice(0,10) || Date.parse(time) > Date.now()) throw Error("Check the booking date and UTC observation time.")
+      date > businessDay(clock.timezone,new Date(time)) || date > clock.date || Date.parse(time) > Date.parse(clock.asOf)) throw Error("Check the booking date and UTC observation time.")
   return time
 }
 
@@ -141,7 +142,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
       const source = bySource.get(key)
       const fixed = { source_system: system, source_ref: reference, order_ref: order, customer, account_ref: account, currency }
       const fields = { credit_code: code, source_version: Number(version), direction: kind, amount_minor: amount,
-        booking_date: booked, observed_at: instant(booked,observed) }
+        booking_date: booked, observed_at: instant(booked,observed,context.clock) }
       const input = { ...fields, digest: await digest([fixed,fields]) }
       const existing = byCredit.get(code)
       if (existing) {
