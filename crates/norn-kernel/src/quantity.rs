@@ -369,8 +369,7 @@ fn selected_legs(
         let value = number(&leg.amount_unscaled)?;
         let total = number(&original.amount_unscaled)?;
         if !remaining_ids.insert(&leg.leg_id)
-            || value.abs() > total.abs()
-            || (value != 0 && value.signum() != total.signum())
+            || !resolution_core::leg_remaining_valid(value, total)
             || leg.account_id != original.account_id
             || leg.unit_id != original.unit_id
             || leg.layer != original.layer
@@ -399,10 +398,7 @@ fn selected_legs(
                         .ok_or(QuantityError::InvalidContract)?;
                     let selected = number(&slice.amount_unscaled)?;
                     let remaining = number(&leg.amount_unscaled)?;
-                    if selected == 0
-                        || selected.signum() != remaining.signum()
-                        || selected.abs() > remaining.abs()
-                    {
+                    if resolution_core::slice_remainder(remaining, selected).is_none() {
                         return Err(QuantityError::InvalidContract);
                     }
                     leg.amount_unscaled.clone_from(&slice.amount_unscaled);
@@ -419,10 +415,12 @@ fn subtract_legs(
 ) -> Result<(), QuantityError> {
     for leg in &mut reservation.remaining {
         if let Some(slice) = selected.iter().find(|slice| slice.leg_id == leg.leg_id) {
-            leg.amount_unscaled = number(&leg.amount_unscaled)?
-                .checked_sub(number(&slice.amount_unscaled)?)
-                .ok_or(QuantityError::Overflow)?
-                .to_string();
+            leg.amount_unscaled = resolution_core::subtract_remaining(
+                number(&leg.amount_unscaled)?,
+                number(&slice.amount_unscaled)?,
+            )
+            .ok_or(QuantityError::Overflow)?
+            .to_string();
         }
     }
     reservation
@@ -672,7 +670,7 @@ pub fn prepare_quantity(
             if !identity(reservation_id) {
                 return Err(QuantityError::InvalidContract);
             }
-            if *expires_at <= now {
+            if !resolution_core::reserve_deadline_valid(now, *expires_at) {
                 return Err(QuantityError::Expired);
             }
             plan.reservation = Some((

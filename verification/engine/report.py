@@ -9,8 +9,8 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY, ROOT,
-                      bridge_material, check_bridge_queries, mutate, sha)
+from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY,
+                      RESOLUTION, ROOT, bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
@@ -425,7 +425,7 @@ def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
     require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
-    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow"} and controls.get("local_compositions") == {
+    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
     require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
     require(len(CONTROLS) == len(controls["controls"])
@@ -482,6 +482,23 @@ def check_controls(controls, units):
     require({"build_rank_targets", "validate_rank_targets", "validate_targets"} <= graph["executable_contracts"].keys()
             and "accepted_ranks_are_exact_shortest_distances" in graph["theorem_statements"],
             "unbound graph adapter or rank theorem")
+    resolution = units[RESOLUTION]
+    require({"decide", "finish", "reserve_deadline_valid", "leg_remaining_valid",
+             "slice_remainder", "subtract_remaining"}
+            <= resolution["executable_contracts"].keys()
+            and {"one_successful_full_resolution_at_most",
+                 "slice_remainder_conserves_and_bounds",
+                 "booking_terminal_stays_terminal_and_unchanged",
+                 "booking_partial_post_stays_open",
+                 "booking_partial_void_stays_open",
+                 "booking_fold_conserves",
+                 "booking_fold_at_most_one_close",
+                 "booking_fold_deadline_expiry_closes",
+                 "booking_run_invariants",
+                 "booking_expiry_finishes_fair_run",
+                 "booking_nonvacuous_fair_expiry"}
+            <= resolution["theorem_statements"].keys(),
+            "unbound reservation decision or booking conservation theorem")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)

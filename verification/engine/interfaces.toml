@@ -17,6 +17,7 @@ commit = [
   "verification/assurance/Probes.lean",
   "verification/assurance/VersionScan.lean",
   "verification/assurance/version_scan.py",
+  "verification/engine/booking_handoff.rs",
 ]
 "authority->commit" = [
   "verification/assurance/CashShift.lean",
