@@ -970,6 +970,12 @@ mod confidential_outcome {
                     property: "variance".into(),
                     purpose: Some("review completed cash count".into()),
                     idempotency_key: "supervisor-variance".into(),
+                    expected_version: Some(
+                        visible
+                            .version
+                            .and_then(std::num::NonZeroU64::new)
+                            .expect("current count version"),
+                    ),
                 },
                 &PolicyObjectAccess,
             )

@@ -10,6 +10,7 @@ pub use disclosure::{
 };
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use norn_cell::{HostReader, MAIN_WORLD, ObjectRecord, engine::SqlEngine};
@@ -340,6 +341,54 @@ pub struct NornRevealRequest {
     #[doc = " The caller's key for this reveal: a retry with the same key replays"]
     #[doc = " the first receipt."]
     pub idempotency_key: String,
+    #[serde(default, deserialize_with = "present_version")]
+    #[schema(value_type = Option<u64>, minimum = 1, nullable = false)]
+    pub expected_version: Option<NonZeroU64>,
+}
+
+fn present_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NonZeroU64>, D::Error> {
+    NonZeroU64::deserialize(deserializer).map(Some)
+}
+
+impl NornRevealRequest {
+    pub(crate) fn parse(
+        body: &str,
+        headers: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Self, Refusal> {
+        let mut request: Self =
+            serde_json::from_str(body).map_err(|error| Refusal::invalid(error.to_string()))?;
+        let mut fields = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("if-match"));
+        let Some((_, values)) = fields.next() else {
+            return Ok(request);
+        };
+        let invalid =
+            || Refusal::invalid("If-Match requires a single strong quoted positive object version");
+        let [value] = values.as_slice() else {
+            return Err(invalid());
+        };
+        if fields.next().is_some() {
+            return Err(invalid());
+        }
+        let version = value
+            .trim_matches([' ', '\t'])
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .filter(|v| !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<NonZeroU64>().ok())
+            .ok_or_else(invalid)?;
+        if request
+            .expected_version
+            .is_some_and(|expected| expected != version)
+        {
+            return Err(Refusal::invalid("expectedVersion and If-Match must agree"));
+        }
+        request.expected_version = Some(version);
+        Ok(request)
+    }
 }
 
 #[doc = " The receipt a reveal wrote to the ledger."]
@@ -402,7 +451,7 @@ fn reveal_denied() -> Refusal {
     )
 }
 
-#[utoipa::path(post, path = "/v1/objects/{type}/{id}/reveal", operation_id = "reveal_object_property", params(crate::scope::ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded.")), request_body = NornRevealRequest, responses((status = 200, description = "The stored value of the marked property and the ledger receipt of this reveal: who, what, when and why.", body = NornRevealed), (status = 400, description = "The request was refused as invalid (`request.invalid`): a malformed body, key or purpose.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, or the caller's policy does not allow `norn.reveal` for every marking on the property.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable, or the property is not marked; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused: the object changed during the reveal (`object.snapshot_moved`, retryable) or the key was used for another reveal (`reveal.idempotency_conflict`).", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
+#[utoipa::path(post, path = "/v1/objects/{type}/{id}/reveal", operation_id = "reveal_object_property", params(crate::scope::ScopeQuery, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded."), ("id" = String, Path, description = "The object identity; percent-escapes are decoded."), ("If-Match" = Option<String>, Header, description = "Single strong quoted decimal object version. Must agree with expectedVersion when supplied.")), request_body = NornRevealRequest, responses((status = 200, description = "The stored value of the marked property and the ledger receipt of this reveal: who, what, when and why.", body = NornRevealed), (status = 400, description = "The request was refused as invalid (`request.invalid`): a malformed body, key, purpose or version constraint.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, or the caller's policy does not allow `norn.reveal` for every marking on the property.", body = Refusal), (status = 404, description = "The request was refused (`object.not_found`): the object is absent, quarantined or not readable, or the property is not marked; these are not told apart.", body = Refusal), (status = 409, description = "The request was refused: the object changed during the reveal (`object.snapshot_moved`, retryable) or the key was used for another reveal (`reveal.idempotency_conflict`).", body = Refusal), (status = 412, description = "The selected object version is stale (`object.version_mismatch`). No value or reveal receipt was issued.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 #[doc = " PRIVACY-2: reveal one marked property of one readable object to `actor`."]
 #[doc = " The row gate (Population and Values) applies first, so an unreadable"]
 #[doc = " object refuses like an absent one. The PDP then decides `norn.reveal` for"]
@@ -447,15 +496,28 @@ pub fn reveal<E: SqlEngine>(
     let value = row
         .values
         .get(&request.property)
-        .cloned()
         .ok_or_else(crate::object_routes::not_found)?;
     let (_resolved, entries) =
         resolve_markings(&catalog, &ids, |marking| host.reveals(&actor, marking));
     if !projection_core::reveal_permitted(&entries) {
         return Err(reveal_denied());
     }
+    if request
+        .expected_version
+        .is_some_and(|selected| selected.get() != row.version)
+    {
+        return Err(Refusal::new(
+            http::StatusCode::PRECONDITION_FAILED,
+            crate::refusal::codes::OBJECT_VERSION_MISMATCH,
+            "the selected object version is stale",
+            "read the latest version and select the property again",
+        ));
+    }
     let receipt = record_reveal(host, &actor, &row, (&request.property, ids), &purpose, key)?;
-    Ok(NornRevealed { value, receipt })
+    Ok(NornRevealed {
+        value: value.clone(),
+        receipt,
+    })
 }
 
 pub(crate) fn record_reveal<E: SqlEngine>(

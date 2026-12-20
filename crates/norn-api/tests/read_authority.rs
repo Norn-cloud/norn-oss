@@ -491,21 +491,6 @@ fn committed_reveal_replays_only_with_a_current_grant() {
     let c = contact();
     let query = scope_query("example", "dev");
     let actor = Some("viewer");
-    let request = NornRevealRequest {
-        property: "email".into(),
-        purpose: Some("contact".into()),
-        idempotency_key: "read-1".into(),
-    };
-    let release = || {
-        reveal(
-            &c.host,
-            &query,
-            actor,
-            ("marking.Contact", "contact-1"),
-            &request,
-            &Mapping,
-        )
-    };
     let read = || {
         get_object(
             &c.host,
@@ -518,6 +503,22 @@ fn committed_reveal_replays_only_with_a_current_grant() {
         .expect("visible object")
     };
     let first = read();
+    let request = NornRevealRequest {
+        property: "email".into(),
+        purpose: Some("contact".into()),
+        idempotency_key: "read-1".into(),
+        expected_version: Some(std::num::NonZeroU64::new(first.version).expect("current version")),
+    };
+    let release = || {
+        reveal(
+            &c.host,
+            &query,
+            actor,
+            ("marking.Contact", "contact-1"),
+            &request,
+            &Mapping,
+        )
+    };
     let wire = serialize_disclosed(&first).expect("response");
     assert!(!wire.contains("secret@example.test"));
     assert!(

@@ -54,4 +54,6 @@ mod host_perimeter;
 mod issues;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
+mod reveal_expected_version;
+#[cfg(not(target_arch = "wasm32"))]
 mod v2_actions;

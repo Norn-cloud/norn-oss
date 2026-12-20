@@ -149,7 +149,7 @@ impl Router {
                     ("access-control-allow-origin", origin.to_owned()),
                     (
                         "access-control-allow-headers",
-                        "authorization, content-type, if-none-match".to_owned(),
+                        "authorization, content-type, if-match, if-none-match".to_owned(),
                     ),
                     ("access-control-expose-headers", "etag".to_owned()),
                     (
@@ -198,6 +198,13 @@ impl Router {
                 .is_none()
         {
             return json_refusal(StatusCode::FORBIDDEN, "authz.denied", "access denied");
+        }
+        if let Err(err) = norn_api::http_server::validate_reveal_headers(
+            request.method().as_str(),
+            &path,
+            request.headers(),
+        ) {
+            return json_refusal(StatusCode::BAD_REQUEST, &err.code, &err.message);
         }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
@@ -370,6 +377,7 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
             "authorization"
                 | "content-encoding"
                 | "content-type"
+                | "if-match"
                 | "if-none-match"
                 | "x-norn-dev-token"
                 | "x-norn-actor"

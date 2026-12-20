@@ -205,6 +205,11 @@ impl CellActor {
         if let Some(refused) = collect_body(&mut req, limit).await {
             return refused.into();
         }
+        if let Err(refusal) =
+            norn_api::http_server::validate_reveal_headers(&method, &raw_path, req.headers())
+        {
+            return into_rivet_response(HttpResponse::refusal(&refusal)).into();
+        }
         let headers = collect_headers(req.headers());
         let Ok(body) = String::from_utf8(req.into_body()) else {
             return into_rivet_response(HttpResponse::refusal(&Refusal::invalid(
