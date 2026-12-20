@@ -96,8 +96,10 @@ pub(crate) fn check_entry(entry: &Value, writers: &[&str], proved: bool) -> Resu
                     .and_then(Value::as_u64)
                     .is_some_and(|n| n <= 16)
             );
-            assert!(!arr(case, "/bindings")?.is_empty());
-            assert!(!arr(case, "/checkedFields")?.is_empty());
+            for field in ["/bindings", "/checkedFields"] {
+                let names = arr(case, field)?;
+                assert!(matches!(names, [_, ..]) && names.iter().all(Value::is_string));
+            }
             total = total
                 .checked_add(
                     case.get("branches")
@@ -174,7 +176,9 @@ fn check_local_grade(source: &str, law: &str, model_digest: &str) -> Result<()> 
     assert_eq!(s(proof, "/lawId"), Some(law));
     assert_eq!(s(proof, "/proof"), Some("structural"));
     let evidence = s(proof, "/evidenceDigest").ok_or("missing evidence digest")?;
-    assert!(!evidence.is_empty());
+    let digest = evidence.strip_prefix("sha256:").unwrap_or(evidence);
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_ne!(evidence, model_digest);
     let report: Value = serde_json::from_str(&grades(&candidates, &ctx)?)?;
     let items = report

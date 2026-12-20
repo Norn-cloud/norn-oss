@@ -10,7 +10,8 @@ fn stored_bool(id: &str) -> Value {
 }
 
 fn entity(name: &str, extends: Option<&str>, stored: Value, typed: Option<Value>) -> Value {
-    let mut object_type = json!({ "name": name, "properties": stored });
+    let mut object_type = json!({ "name": name });
+    object_type["properties"] = stored;
     if let Some(parent) = extends {
         object_type["extends"] = json!(parent);
     }

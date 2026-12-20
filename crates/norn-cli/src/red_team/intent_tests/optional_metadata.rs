@@ -109,17 +109,23 @@ fn optional_presence_preservation_covers_writers_and_drops_invalid_guards() -> R
 
 #[test]
 fn optional_fallback_preservation_covers_writers_and_drops_invalid_guards() -> Result<()> {
-    let c = "ctx.input.used > E.orElse(ctx.input.cap, 10)";
-    let u = "E.isSome(ctx.input.used > 5 ? ctx.input.cap : null)";
-    let cg: &[&str] = &[c];
-    let ug: &[&str] = &[u];
-    let both: &[&str] = &[c, u];
-    let w: &[&str] = &["ctx.input.used > E.orElse(ctx.input.other, 10)"];
-    let a: &[&str] = &["ctx.item.used > ctx.input.cap"];
-    let l: &[&str] = &["ctx.item.used > 10"];
-    check_cap([cg, a, l], true)?;
-    check_cap([both, a, l], true)?;
-    for guards in [[NO, a, l], [w, a, l], [ug, a, l], [cg, NO, l], [cg, a, NO]] {
+    let create_test = "ctx.input.used > E.orElse(ctx.input.cap, 10)";
+    let unsupported_test = "E.isSome(ctx.input.used > 5 ? ctx.input.cap : null)";
+    let create: &[&str] = &[create_test];
+    let unsupported: &[&str] = &[unsupported_test];
+    let both: &[&str] = &[create_test, unsupported_test];
+    let wrong: &[&str] = &["ctx.input.used > E.orElse(ctx.input.other, 10)"];
+    let adjust: &[&str] = &["ctx.item.used > ctx.input.cap"];
+    let clear: &[&str] = &["ctx.item.used > 10"];
+    check_cap([create, adjust, clear], true)?;
+    check_cap([both, adjust, clear], true)?;
+    for guards in [
+        [NO, adjust, clear],
+        [wrong, adjust, clear],
+        [unsupported, adjust, clear],
+        [create, NO, clear],
+        [create, adjust, NO],
+    ] {
         check_cap(guards, false)?;
     }
     Ok(())
