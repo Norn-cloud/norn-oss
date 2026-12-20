@@ -133,6 +133,42 @@ export const Item = Norn.object(app, {{ name: "Item", implements: ["core.Entity"
 }
 
 #[test]
+fn protected_properties_reject_repeated_declarations_but_allow_nested_markings() {
+    let origin = r#"import { Norn, T as Ty, marking as mark } from "@norn/authoring/v2"
+const Inner = mark("lab.restricted", Ty.bool())
+export const Wrapped = Ty.protected("lab.secret", Inner)"#;
+    let item_decl = format!(
+        r#"{ITEM}
+export const Item = Norn.object(app, {{ name: "Item", implements: ["core.Entity"], properties: {{ flag: Wrapped }} }})"#
+    );
+    let consumer = format!(
+        r#"import {{ Norn }} from "@norn/authoring/v2"
+import {{ Wrapped }} from "./origin"
+{item_decl}"#
+    );
+    let consumer_file = ("/lab/consumer.ts", consumer.as_str());
+    check_item(&[("/lab/origin.ts", origin), consumer_file], |row| {
+        let Some(flag) = row.properties.get("flag") else {
+            panic!("missing flag")
+        };
+        assert_eq!(flag.ty, CoreType::Bool);
+        let labels: Vec<_> = flag.markings.iter().map(|m| m.0.as_str()).collect();
+        assert_eq!(labels, ["lab.secret", "lab.restricted"]);
+    });
+    for cyclic in [
+        origin.replace("Ty.bool()", "Wrapped"),
+        origin.replace(", Inner)", ", Wrapped)"),
+    ] {
+        rejected(
+            &[("/lab/origin.ts", &cyclic), consumer_file],
+            "NORN-V2-LITERAL",
+        );
+        let local = format!("{cyclic}\n{item_decl}");
+        rejected(&[("/lab/consumer.ts", &local)], "NORN-V2-LITERAL");
+    }
+}
+
+#[test]
 fn imported_links_use_the_declared_target_and_cardinality() {
     let base = format!(
         r#"import {{ Norn, T }} from "@norn/authoring/v2"

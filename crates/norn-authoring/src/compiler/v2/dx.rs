@@ -623,10 +623,18 @@ fn property(
         return Ok(());
     }
     let mut ty_node = value;
+    let mut visited = BTreeSet::new();
     let mut markings = Vec::new();
     let mut collaborative = None;
     loop {
         if let Some(call) = scope.marking_call(ty_node) {
+            if !visited.insert(call) {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "a protected property cannot refer to itself",
+                    call,
+                ));
+            }
             let [id, inner] = call.as_call_expression().arguments().nodes() else {
                 return Err(CompileError::new(
                     "NORN-V2-LITERAL",
