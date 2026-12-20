@@ -120,7 +120,7 @@
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
       "verification/kernel-v2/replay.mjs": "c8c7d268eef94aea78ad3a4ce5edc96500e41f51efda6f4f3846c6362addea9e",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
-      "verification/kernel-v2/models/visibility.spock": "87b364f96ca0103fd8fc27c86b9ba686dc7dcaedea73481760fdecaf91a4220d",
+      "verification/kernel-v2/models/visibility.spock": "8e2c4b344483f84bfdbfbb7b5a271437b0d66f10113dd539bdb996f204f73f57",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",

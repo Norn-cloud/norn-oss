@@ -11,6 +11,7 @@ use norn_cell_rivet::blob_store::{LocalFsBlobStore, install_blob_store};
 use norn_cell_rivet::config::RivetAuthConfig;
 use norn_cell_rivet::git_actor::{RivetCellGovernanceBridge, install_governance_bridge};
 use norn_cell_rivet::router::{Router, app};
+use norn_cell_rivet::services::StorageServices;
 use rivetkit::client::{Client, ClientConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -57,13 +58,15 @@ async fn main() -> Result<()> {
             |port| format!("0.0.0.0:{port}"),
         )
     });
-    let git_hosting = match std::env::var("NORN_GIT_HOSTING_ENABLED") {
-        Ok(value) => value
-            .parse::<bool>()
-            .context("NORN_GIT_HOSTING_ENABLED must be true or false")?,
-        Err(std::env::VarError::NotPresent) => false,
-        Err(error) => return Err(error).context("NORN_GIT_HOSTING_ENABLED"),
-    };
+    let services =
+        StorageServices::from_lookup(|key| std::env::var_os(key)).map_err(anyhow::Error::msg)?;
+    let lake = std::env::var_os("NORN_LAKE_DIR").map(PathBuf::from);
+    let warning = (services == StorageServices::default()
+        && lake.as_ref().is_some_and(|dir| !dir.as_os_str().is_empty()))
+    .then_some("NORN_LAKE_DIR is unused because analytics, search and Git hosting are disabled");
+    let directory = services
+        .directory(&endpoint, lake)
+        .map_err(anyhow::Error::msg)?;
     let auth_config = RivetAuthConfig::from_lookup(|key| std::env::var(key).ok())
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
     let principal_resolver = auth_config
@@ -78,38 +81,25 @@ async fn main() -> Result<()> {
         .transpose()
         .context("NORN_CHECKPOINT_KEY")?;
     install_checkpoint_key(checkpoint_key);
-    let lake_dir = std::env::var("NORN_LAKE_DIR")
-        .ok()
-        .filter(|dir| !dir.trim().is_empty());
-    if let Some(dir) = &lake_dir {
-        let store = LocalFsBlobStore::open(PathBuf::from(dir))
-            .with_context(|| format!("open NORN_LAKE_DIR `{dir}`"))?;
-        install_blob_store(Arc::new(store))?;
-    }
-    let secure_transport = endpoint.parse::<http::Uri>().is_ok_and(|uri| {
-        uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.authority().is_some()
-    });
-    anyhow::ensure!(
-        !git_hosting || (secure_transport && lake_dir.is_some()),
-        "Git hosting requires an HTTPS engine endpoint and NORN_LAKE_DIR"
-    );
     let client = Client::new(ClientConfig::new(endpoint));
-    if secure_transport && lake_dir.is_some() {
-        norn_cell_rivet::access::install_with_git_hosting(resolver, client.clone(), git_hosting)?;
-        if git_hosting {
+    if let Some(dir) = directory {
+        norn_cell_rivet::access::install(resolver, client.clone(), services)?;
+        let store = LocalFsBlobStore::open(dir).context("open NORN_LAKE_DIR")?;
+        install_blob_store(Arc::new(store))?;
+        if services.git {
             install_governance_bridge(Arc::new(RivetCellGovernanceBridge::new(client.clone())));
         }
     }
-    let router = Arc::new(configured_router(client, git_hosting)?);
+    let router = Arc::new(configured_router(client, services)?);
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
-    let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone(), git_hosting));
+    let mut runner = tokio::spawn(serve_actors(runner_config, shutdown.clone(), services));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, warning, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
@@ -141,7 +131,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn configured_router(client: Client, git_hosting: bool) -> Result<Router> {
+fn configured_router(client: Client, services: StorageServices) -> Result<Router> {
     let allowed_origins = std::env::var("NORN_ALLOWED_ORIGINS")
         .ok()
         .map_or_default(|raw| {
@@ -150,7 +140,7 @@ fn configured_router(client: Client, git_hosting: bool) -> Result<Router> {
                 .filter(|s| !s.is_empty())
                 .collect()
         });
-    let mut router = Router::new_with_git_hosting(client, allowed_origins, git_hosting);
+    let mut router = Router::new_with_storage(client, allowed_origins, services);
     if let Some(raw) = std::env::var_os("NORN_TENANT_ENVIRONMENTS") {
         router = router
             .with_tenant_environments(raw.to_str().context("invalid NORN_TENANT_ENVIRONMENTS")?)
@@ -162,14 +152,14 @@ fn configured_router(client: Client, git_hosting: bool) -> Result<Router> {
 async fn serve_actors(
     config: rivetkit::ServeConfig,
     shutdown: CancellationToken,
-    git_hosting_enabled: bool,
+    services: StorageServices,
 ) -> Result<()> {
     const FIRST: Duration = Duration::from_secs(1);
     const LONGEST: Duration = Duration::from_secs(30);
     let mut backoff = FIRST;
     loop {
         let started = Instant::now();
-        let served = norn_cell_rivet::registry_with_git_hosting(git_hosting_enabled)
+        let served = norn_cell_rivet::registry_with_storage(services)
             .serve_with_config(config.clone(), shutdown.clone())
             .await;
         if shutdown.is_cancelled() {

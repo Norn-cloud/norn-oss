@@ -13,23 +13,30 @@ from snapshot import LEAN, capture
 ALLOWED_AXIOMS = frozenset({"Classical.choice", "propext", "Quot.sound"})
 
 
-def _is_ident_char(ch):
-    return ch.isalnum() or ch in "_'?!»"
+def _is_ident_start(ch):
+    return ch.isalpha() or ch == "_"
+
+
+def _is_ident_continue(ch):
+    return ch.isalnum() or ch in "_'?!"
 
 
 def lean_code(text):
     code = []
     pos = 0
     depth = 0
+    in_ident = False
     while pos < len(text):
         if text.startswith("/-", pos):
             if depth == 0:
                 code.append(" ")
+                in_ident = False
             depth += 1
             pos += 2
         elif depth and text.startswith("-/", pos):
             depth -= 1
             pos += 2
+            in_ident = False
         elif depth:
             if text[pos] == "\n":
                 code.append("\n")
@@ -37,6 +44,7 @@ def lean_code(text):
         elif text.startswith("--", pos):
             end = text.find("\n", pos)
             pos = len(text) if end < 0 else end
+            in_ident = False
         elif text[pos] == "«":
             end = text.find("»", pos + 1)
             if end < 0:
@@ -44,7 +52,20 @@ def lean_code(text):
             inner = text[pos + 1:end]
             code.append("«»" + "\n" * inner.count("\n"))
             pos = end + 1
-        elif text[pos] == "r" and (pos == 0 or not _is_ident_char(text[pos - 1])):
+            in_ident = True
+        elif in_ident and text[pos] == "!":
+            if pos + 1 < len(text) and text[pos + 1] == '"':
+                raise ValueError("interpolated string literal is not allowed")
+            if pos + 1 < len(text) and text[pos + 1] == "r":
+                hash_end = pos + 2
+                while hash_end < len(text) and text[hash_end] == "#":
+                    hash_end += 1
+                if hash_end < len(text) and text[hash_end] == '"':
+                    raise ValueError("interpolated raw string literal is not allowed")
+            code.append(text[pos])
+            pos += 1
+            in_ident = True
+        elif text[pos] == "r" and not in_ident:
             hash_end = pos + 1
             while hash_end < len(text) and text[hash_end] == "#":
                 hash_end += 1
@@ -56,10 +77,12 @@ def lean_code(text):
                 inner = text[hash_end + 1:end]
                 code.append('""' + "\n" * inner.count("\n"))
                 pos = end + len(closer)
+                in_ident = False
             else:
                 code.append(text[pos])
                 pos += 1
-        elif text[pos] == "'" and (pos == 0 or not _is_ident_char(text[pos - 1])):
+                in_ident = True
+        elif text[pos] == "'" and not in_ident:
             end = pos + 1
             if end < len(text) and text[end] == "\\":
                 end += 2
@@ -68,13 +91,16 @@ def lean_code(text):
                 if end < len(text) and text[end] == "'":
                     pos = end + 1
                     code.append("''")
+                    in_ident = False
                     continue
             elif end + 1 < len(text) and text[end] not in ("'", "\n") and text[end + 1] == "'":
                 pos = end + 2
                 code.append("''")
+                in_ident = False
                 continue
             code.append(text[pos])
             pos += 1
+            in_ident = False
         elif text[pos] == '"':
             pos += 1
             newlines = 0
@@ -91,8 +117,11 @@ def lean_code(text):
                 raise ValueError("unclosed string")
             pos += 1
             code.append('""' + "\n" * newlines)
+            in_ident = False
         else:
-            code.append(text[pos])
+            ch = text[pos]
+            code.append(ch)
+            in_ident = _is_ident_continue(ch) if in_ident else _is_ident_start(ch)
             pos += 1
     if depth:
         raise ValueError("unclosed comment")
@@ -338,6 +367,8 @@ def parser_fixture_check():
         'def «q"» := 1\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r#"a " \\ b"#\nelab "x" : command => pure ()\ndef tail := "ok"\n',
+        'def b : Bool := !\'"\'.isAlpha\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def b : Bool := !r"\\".isEmpty\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
     )
     for sample in lexer_spoofs:
         stripped = lean_code(sample)
@@ -348,6 +379,29 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
+    for prefix in ('def b : Bool := !\'"\'.isAlpha', 'def b : Bool := !r"\\".isEmpty'):
+        axiom_sample = f'{prefix}\naxiom fake : False\ndef tail := "ok"\n'
+        axiom_stripped = lean_code(axiom_sample)
+        if not re.findall(r"(?im)^\s*(?:(?:private|protected|unsafe|noncomputable)\s+)*axiom\s+([^\s:]+)", axiom_stripped):
+            return False
+        sorry_sample = f'{prefix}\ntheorem hidden : False := by sorry\ndef tail := "ok"\n'
+        sorry_stripped = lean_code(sorry_sample)
+        if "sorry" not in sorry_stripped or extract_theorems([(pathlib.Path("Spoof.lean"), sorry_stripped)]) != {"hidden"}:
+            return False
+    interp_spoofs = (
+        'def s : String := s!"{"\\""}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s!"{\'"\'}"\naxiom fake : False\ndef tail := "ok"\n',
+        'def s : String := m!"{"\\""}"\ntheorem hidden : False := by sorry\ndef tail := "ok"\n',
+        'def s : String := f!"{\'"\'}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s!r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s : String := s!r#"\\""#\naxiom fake : False\ndef tail := "ok"\n',
+    )
+    for sample in interp_spoofs:
+        try:
+            lean_code(sample)
+            return False
+        except ValueError:
+            pass
     for broken in ('def broken := "unclosed', 'def broken := «unclosed', 'def broken := r#"unclosed"'):
         try:
             lean_code(broken)

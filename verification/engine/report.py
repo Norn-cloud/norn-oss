@@ -25,11 +25,30 @@ import providers
 
 
 SPOCK_OBLIGATIONS = "crates/norn-skeleton-guard/spock-obligations.json"
+ASCII_WS = " \t\n\r\x0c"
+ASCII_WS_RE = re.compile(r"[ \t\n\r\x0c]+")
 
 
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def _trim_ascii_ws(text):
+    return text.strip(ASCII_WS)
+
+
+def _canonical_ws(text):
+    return " ".join(part for part in ASCII_WS_RE.split(text) if part)
+
+
+def _skip_spock_string(source, start):
+    i, n = start + 1, len(source)
+    while i < n:
+        if source[i] == '"':
+            return i + 1
+        i += 2 if source[i] == "\\" else 1
+    return None
 
 
 def _strip_spock_comments(source):
@@ -70,11 +89,11 @@ def _find_matching(source, start, open_ch, close_ch):
     while i < n:
         ch = source[i]
         if ch == '"':
-            i += 1
-            while i < n and source[i] != '"':
-                i += 2 if source[i] == "\\" else 1
-            require(i < n, "unclosed Spock string literal")
-        elif ch == open_ch:
+            nxt = _skip_spock_string(source, i)
+            require(nxt is not None, "unclosed Spock string literal")
+            i = nxt
+            continue
+        if ch == open_ch:
             depth += 1
         elif ch == close_ch:
             depth -= 1
@@ -85,7 +104,7 @@ def _find_matching(source, start, open_ch, close_ch):
 
 
 def _peel_spock_wrappers(expr):
-    current = expr.strip()
+    current = _trim_ascii_ws(expr)
     while True:
         if current.startswith("(") and current.endswith(")"):
             pair = ("(", ")")
@@ -95,7 +114,7 @@ def _peel_spock_wrappers(expr):
             break
         try:
             if _find_matching(current, 0, pair[0], pair[1]) == len(current) - 1:
-                current = current[1:-1].strip()
+                current = _trim_ascii_ws(current[1:-1])
                 continue
         except ValueError:
             break
@@ -103,19 +122,112 @@ def _peel_spock_wrappers(expr):
     return current
 
 
-def _split_top_level_eq(expr):
+def _split_top_level_implies(expr):
     depth = 0
-    eq_pos = None
+    found = None
     i, n = 0, len(expr)
     while i < n:
         ch = expr[i]
         if ch == '"':
-            i += 1
-            while i < n and expr[i] != '"':
-                i += 2 if expr[i] == "\\" else 1
-            if i >= n:
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
                 return None
-            i += 1
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if ch == ";":
+                return None
+            if expr.startswith("==>", i):
+                if found is None:
+                    found = i
+                i += 3
+                continue
+        i += 1
+    if found is None:
+        return None
+    return expr[:found], expr[found + 3:]
+
+
+def _split_top_level_chain(expr, op):
+    depth = 0
+    parts = []
+    start = 0
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if ch == ";":
+                return None
+            if expr.startswith(op, i):
+                parts.append(expr[start:i])
+                i += len(op)
+                start = i
+                continue
+        i += 1
+    if not parts:
+        return None
+    parts.append(expr[start:])
+    return parts
+
+
+def _match_spock_cmp(expr, i, n):
+    prev_ch = expr[i - 1] if i > 0 else None
+    if expr.startswith("==", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"=", "!", "<", ">"} and next_ch not in {"=", ">"}:
+            return "==", 2
+    elif expr.startswith("!=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"=", "!", "<", ">"} and next_ch != "=":
+            return "!=", 2
+    elif expr.startswith("<=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"<", "="} and next_ch != "=":
+            return "<=", 2
+    elif expr.startswith(">=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {">", "="} and next_ch != "=":
+            return ">=", 2
+    elif expr[i] == "<":
+        next_ch = expr[i + 1] if i + 1 < n else None
+        if prev_ch != "<" and next_ch not in {"=", "<"}:
+            return "<", 1
+    elif expr[i] == ">":
+        next_ch = expr[i + 1] if i + 1 < n else None
+        if prev_ch not in {">", "=", "-"} and next_ch not in {"=", ">"}:
+            return ">", 1
+    return None
+
+
+def _split_top_level_cmp(expr):
+    depth = 0
+    found = None
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                return None
+            i = nxt
             continue
         if ch in "({[":
             depth += 1
@@ -126,40 +238,142 @@ def _split_top_level_eq(expr):
         elif depth == 0:
             if expr.startswith(("&&", "||", "==>"), i) or ch == ";":
                 return None
-            if expr.startswith("==", i):
-                prev_ch = expr[i - 1] if i > 0 else ""
-                next_ch = expr[i + 2] if i + 2 < n else ""
-                if prev_ch not in "=!<>" and next_ch not in "=>":
-                    if eq_pos is not None:
-                        return None
-                    eq_pos = i
-                    i += 2
-                    continue
+            matched = _match_spock_cmp(expr, i, n)
+            if matched is not None:
+                if found is not None:
+                    return None
+                op, width = matched
+                found = (op, i, width)
+                i += width
+                continue
         i += 1
-    if eq_pos is None:
+    if found is None:
         return None
-    return expr[:eq_pos], expr[eq_pos + 2:]
+    op, pos, width = found
+    return op, expr[:pos], expr[pos + width:]
+
+
+def _trivial_spock_truth(body):
+    current = _peel_spock_wrappers(body)
+    if current in {"", "true"}:
+        return True
+    if current == "false":
+        return False
+    imp = _split_top_level_implies(current)
+    if imp is not None:
+        lhs, rhs = imp
+        lhs_val = _trivial_spock_truth(lhs)
+        rhs_val = _trivial_spock_truth(rhs)
+        if lhs_val is False or rhs_val is True:
+            return True
+        if lhs_val is True and rhs_val is False:
+            return False
+        left = _canonical_ws(_peel_spock_wrappers(lhs))
+        right = _canonical_ws(_peel_spock_wrappers(rhs))
+        return True if (left and left == right) else None
+    disj = _split_top_level_chain(current, "||")
+    if disj is not None:
+        all_false = True
+        for part in disj:
+            val = _trivial_spock_truth(part)
+            if val is True:
+                return True
+            if val is None:
+                all_false = False
+        return False if all_false else None
+    conj = _split_top_level_chain(current, "&&")
+    if conj is not None:
+        all_true = True
+        for part in conj:
+            val = _trivial_spock_truth(part)
+            if val is False:
+                return False
+            if val is None:
+                all_true = False
+        return True if all_true else None
+    cmp_parts = _split_top_level_cmp(current)
+    if cmp_parts is not None:
+        op, lhs, rhs = cmp_parts
+        left = _canonical_ws(_peel_spock_wrappers(lhs))
+        right = _canonical_ws(_peel_spock_wrappers(rhs))
+        if left and left == right:
+            return op in {"==", "<=", ">="}
+        return None
+    if current.startswith("!"):
+        inner = _trivial_spock_truth(current[1:])
+        return None if inner is None else (not inner)
+    return None
 
 
 def _is_trivial_spock_body(body):
+    return _trivial_spock_truth(body) is not None
+
+
+def _split_top_level_commas(expr):
+    depth = 0
+    parts = []
+    start = 0
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                break
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(expr[start:i])
+            i += 1
+            start = i
+            continue
+        i += 1
+    parts.append(expr[start:])
+    return parts
+
+
+def _is_trivial_spock_next(body):
     current = _peel_spock_wrappers(body)
-    if current in {"", "true", "false"}:
+    if current in {"", "self", "true", "false"}:
         return True
-    if current.startswith("!"):
-        inner = current[1:].strip()
-        if inner.startswith(("(", "{", "!")) or inner in {"true", "false"}:
-            return _is_trivial_spock_body(inner)
-    eq = _split_top_level_eq(current)
-    if eq is not None:
-        left = " ".join(_peel_spock_wrappers(eq[0]).split())
-        right = " ".join(_peel_spock_wrappers(eq[1]).split())
-        return bool(left) and left == right
+    if current.startswith("any"):
+        rest = _trim_ascii_ws(current[3:])
+        if rest.startswith("{") and rest.endswith("}"):
+            try:
+                if _find_matching(rest, 0, "{", "}") == len(rest) - 1:
+                    return all(_is_trivial_spock_next(item) for item in _split_top_level_commas(rest[1:-1]))
+            except ValueError:
+                pass
     return False
+
+
+def _extract_model_binding(model_body, model, field):
+    found = None
+    pattern = re.compile(rf"(?<![A-Za-z0-9_:])({re.escape(field)})(?![A-Za-z0-9_])[ \t\n\r\x0c]*=", re.ASCII)
+    pos = 0
+    while True:
+        fm = pattern.search(model_body, pos)
+        if fm is None:
+            break
+        semi = model_body.find(";", fm.end())
+        require(semi >= 0, f"{model}: unterminated {field} binding")
+        target = _trim_ascii_ws(model_body[fm.end():semi])
+        require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", target, re.ASCII),
+                f"{model}: invalid {field} binding {target}")
+        require(found is None, f"{model}: duplicate {field} binding")
+        found = target.split("::", 1)[1]
+        pos = semi + 1
+    require(found is not None, f"{model}: missing {field} binding")
+    return found
 
 
 def _extract_spock_items(stripped, keyword, model):
     items = {}
-    pattern = re.compile(rf"\b{keyword}\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+    pattern = re.compile(rf"\b{keyword}[ \t\n\r\x0c]+([A-Za-z_][A-Za-z0-9_]*)[ \t\n\r\x0c]*\(", re.ASCII)
     pos = 0
     while True:
         fm = pattern.search(stripped, pos)
@@ -171,8 +385,8 @@ def _extract_spock_items(stripped, keyword, model):
         brace_open = stripped.find("{", paren_end + 1)
         require(brace_open >= 0, f"{model}: missing body for {keyword} {name}")
         brace_end = _find_matching(stripped, brace_open, "{", "}")
-        full = " ".join(stripped[fm.start():brace_end + 1].split())
-        body = " ".join(stripped[brace_open + 1:brace_end].split())
+        full = _canonical_ws(stripped[fm.start():brace_end + 1])
+        body = _canonical_ws(stripped[brace_open + 1:brace_end])
         items[name] = (full, body)
         pos = brace_end + 1
     return items
@@ -180,26 +394,34 @@ def _extract_spock_items(stripped, keyword, model):
 
 def extract_spock_obligations(source, model):
     stripped = _strip_spock_comments(source)
-    matches = list(re.finditer(rf"\bmodel\s+{re.escape(model)}\s*\{{", stripped))
+    matches = list(re.finditer(rf"\bmodel[ \t\n\r\x0c]+{re.escape(model)}[ \t\n\r\x0c]*\{{", stripped, re.ASCII))
     require(len(matches) == 1, f"expected one model {model}")
     match = matches[0]
     m_end = _find_matching(stripped, match.end() - 1, "{", "}")
-    model_block = " ".join(stripped[match.start():m_end + 1].split())
+    model_block = _canonical_ws(stripped[match.start():m_end + 1])
     model_body = stripped[match.end():m_end]
+    init_binding = _extract_model_binding(model_body, model, "init")
+    next_binding = _extract_model_binding(model_body, model, "next")
+    require(init_binding == "init" and next_binding == "next",
+            f"{model}: init and next bindings must reference State::init and State::next")
     obligations = set()
     for field in ("invariants", "inductive", "step_properties"):
-        for fm in re.finditer(rf"\b{field}\s*=\s*\[([^\]]*)\]", model_body):
+        for fm in re.finditer(rf"\b{field}[ \t\n\r\x0c]*=[ \t\n\r\x0c]*\[([^\]]*)\]", model_body, re.ASCII):
             for raw in fm.group(1).split(","):
-                item = raw.strip()
+                item = _trim_ascii_ws(raw)
                 if not item:
                     continue
-                require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", item),
+                require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", item, re.ASCII),
                         f"{model}: invalid obligation {item}")
                 obligations.add(item)
     require(bool(obligations), f"{model}: no declared obligations")
     fns = _extract_spock_items(stripped, "fn", model)
     raw_actions = _extract_spock_items(stripped, "action", model)
-    require("init" in raw_actions and "next" in raw_actions, f"{model}: missing init or next action")
+    require(init_binding in raw_actions and next_binding in raw_actions,
+            f"{model}: missing init or next action")
+    require(bool(_peel_spock_wrappers(raw_actions[init_binding][1])), f"{model}: empty init action body")
+    require(not _is_trivial_spock_next(raw_actions[next_binding][1]),
+            f"{model}: trivial or empty next action body")
     statements = {}
     for obl in sorted(obligations):
         fn_name = obl.split("::", 1)[1]
@@ -209,7 +431,7 @@ def extract_spock_obligations(source, model):
         statements[obl] = sha(full.encode())
     actions = {name: sha(full.encode()) for name, (full, _) in sorted(raw_actions.items())}
     helpers = {name: sha(full.encode()) for name, (full, _) in sorted(fns.items())}
-    source_sha = sha(" ".join(stripped.split()).encode())
+    source_sha = sha(_canonical_ws(stripped).encode())
     spec_sha = fingerprint({"actions": actions, "helpers": helpers,
                             "model_sha256": sha(model_block.encode()),
                             "obligations": statements, "source_sha256": source_sha})
@@ -387,7 +609,26 @@ def check_clients(surfaces):
     }
 
 
+def _check_disjoint_layer_units(layers):
+    seen = set()
+    for layer in layers.values():
+        for unit_id in layer["units"]:
+            require(unit_id not in seen, f"proof unit {unit_id} is declared in multiple layers")
+            seen.add(unit_id)
+
+
+def _unit_has_dispatch_caller(layer, unit_id, dispatch_chain):
+    dispatch_files = {site.partition("::")[0] for site in dispatch_chain if "::" in site}
+    for binding, sites in layer.get("callers", {}).items():
+        bound_unit, sep, _ = binding.partition("#")
+        if sep and bound_unit == unit_id:
+            if any(site.partition("::")[0] in dispatch_files for site in sites if "::" in site):
+                return True
+    return False
+
+
 def _certificate_index(contracts, layers, feature_links, network, required_laws, scopes=None):
+    _check_disjoint_layer_units(layers)
     certs = {}
     for cert_id, cert in contracts.get("journey_certificates", {}).items():
         feature = cert.get("feature")
@@ -419,12 +660,6 @@ def _certificate_index(contracts, layers, feature_links, network, required_laws,
                 f"{cert_id}: active_links must equal all declared handoffs between active_layers")
         require(set(cert.get("required_laws", ())) == set(required_laws),
                 f"{cert_id}: incomplete required_laws")
-        for unit_id in cert.get("proof_units", ()):
-            require(any(unit_id in layers[layer]["units"] for layer in active_layers),
-                    f"{cert_id}: proof unit {unit_id} is not declared in active_layers")
-            if scopes is not None:
-                require(unit_id in scopes and scopes[unit_id]["kind"] == "implementation-contract",
-                        f"{cert_id}: non-implementation unit {unit_id} cannot certify a journey")
         dispatch_chain = cert.get("dispatch_chain", ())
         require(bool(dispatch_chain), f"{cert_id}: missing dispatch_chain")
         for site in dispatch_chain:
@@ -435,6 +670,18 @@ def _certificate_index(contracts, layers, feature_links, network, required_laws,
             functions = network.get("production_functions", {}).get(path)
             require(isinstance(functions, list) and functions.count(symbol) == 1,
                     f"{cert_id}: missing or ambiguous dispatch symbol {site}")
+        for unit_id in cert.get("proof_units", ()):
+            require(
+                any(
+                    unit_id in layers[layer]["units"]
+                    and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
+                    for layer in active_layers
+                ),
+                f"{cert_id}: proof unit {unit_id} lacks an active-layer caller in dispatch_chain",
+            )
+            if scopes is not None:
+                require(unit_id in scopes and scopes[unit_id]["kind"] == "implementation-contract",
+                        f"{cert_id}: non-implementation unit {unit_id} cannot certify a journey")
         for observer in cert["observers"]:
             key = (feature, entry, profile, observer)
             require(key not in certs, f"{cert_id}: duplicate journey certificate for {key}")
@@ -443,7 +690,9 @@ def _certificate_index(contracts, layers, feature_links, network, required_laws,
 
 
 def _expected_certified_row(cert, engine, layers, network, units):
+    _check_disjoint_layer_units(layers)
     active_layers = set(cert["active_layers"])
+    dispatch_chain = cert.get("dispatch_chain", ())
     expected_links = {
         edge for edge in network["links"]
         if set(edge.split("->")) <= active_layers
@@ -461,13 +710,21 @@ def _expected_certified_row(cert, engine, layers, network, units):
     for unit_id in proof_units:
         require(unit_id in units and units[unit_id]["scope"] == "implementation-contract",
                 f"non-implementation certificate proof unit {unit_id}")
-        require(any(unit_id in layers[layer]["units"] for layer in active_layers),
-                f"certificate proof unit {unit_id} is not declared in active_layers")
+        require(
+            any(
+                unit_id in layers[layer]["units"]
+                and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
+                for layer in active_layers
+            ),
+            f"certificate proof unit {unit_id} lacks an active-layer caller in dispatch_chain",
+        )
     all_units_fresh = all(units[unit_id]["evidence"] == "checked-proof" for unit_id in proof_units)
     unclosed_layers = sorted(
         layer for layer in active_layers
         if layers[layer]["gap"] or not any(
-            unit_id in layers[layer]["units"] and units[unit_id]["evidence"] == "checked-proof"
+            unit_id in layers[layer]["units"]
+            and _unit_has_dispatch_caller(layers[layer], unit_id, dispatch_chain)
+            and units[unit_id]["evidence"] == "checked-proof"
             for unit_id in proof_units
         )
     )
@@ -1243,7 +1500,12 @@ def combine(folder, revision, base, expected):
     qty_id = "spock:prove:quantity-ledger"
     qty_check = scopes[qty_id]["check"]
     qty_src = (ROOT / qty_check["dir"] / (qty_check["spec"] + ".spock")).read_text()
-    for trivial in ("true", "{ true }", "!false", "1 == 1", "{ (1) == { 1 } }"):
+    for trivial in (
+        "true", "{ true }", "!false", "1 == 1", "{ (1) == { 1 } }",
+        "true && true", "true || valid(self.data.gross)", "valid(self.data.gross) || true",
+        "valid(self.data.gross) ==> true", "self.data.now <= self.data.now",
+        "self.data.now >= self.data.now", "!(self.data.now != self.data.now)",
+    ):
         gutted_qty = qty_src.replace(
             "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
             f"fn partial(self) -> Bool {{ {trivial} }}",
@@ -1256,6 +1518,9 @@ def combine(folder, revision, base, expected):
     )
     reject(lambda: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], noop_next_qty),
            "no-op Spock next transition")
+    idle_next_qty = qty_src.replace("next = State::next;", "next = State::idle;")
+    reject(lambda: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], idle_next_qty),
+           "redirected Spock next binding")
     reject(lambda: spock_obligation_contracts({**qty_check, "specification_sha256": "0" * 64},
                                               qty_id, spock_pins[qty_id], qty_src),
            "tampered Spock specification digest")
@@ -1275,29 +1540,45 @@ def combine(folder, revision, base, expected):
     ]
     reject(lambda: check_journeys({**engine, "journeys": promoted_uncertified}, units),
            "uncertified journey promotion")
-    healthz_idx = next(
-        i for i, row in enumerate(engine["journeys"])
-        if row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
-        and row["profile"] == "cell"
-    )
-    promoted_empty = [
-        {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
-        if i == healthz_idx else row
-        for i, row in enumerate(engine["journeys"])
-    ]
-    reject(lambda: check_journeys({**engine, "journeys": promoted_empty}, units),
-           "certified journey promoted with empty proof_units")
     healthz_cert = engine["review"]["contracts"]["journey_certificates"]["healthz_cell"]
+    if not healthz_cert.get("proof_units"):
+        healthz_idx = next(
+            i for i, row in enumerate(engine["journeys"])
+            if row["feature"] == "health" and row["entry"] == "GET /healthz PublicHealth Reads"
+            and row["profile"] == "cell"
+        )
+        promoted_empty = [
+            {**row, "status": "checked-proof", "open_layers": [], "open_links": []}
+            if i == healthz_idx else row
+            for i, row in enumerate(engine["journeys"])
+        ]
+        reject(lambda: check_journeys({**engine, "journeys": promoted_empty}, units),
+               "certified journey promoted with empty proof_units")
     impl_unit = next(name for name, item in units.items() if item["scope"] == "implementation-contract")
     model_unit = next(name for name, item in units.items() if item["scope"] == "protocol-model")
+    def without_unit(base_layers, target_unit):
+        return {
+            name: {**spec, "units": [u for u in spec["units"] if u != target_unit]}
+            for name, spec in base_layers.items()
+        }
     reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
                                            engine, layers, network, units),
            "unrelated layer unit accepted in journey certificate")
-    layers_with_model = {**layers, "delivery": {**layers["delivery"], "units": [model_unit]}}
+    layers_with_dup = {**layers, "delivery": {**layers["delivery"], "units": [impl_unit]}}
+    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
+                                           engine, layers_with_dup, network, units),
+           "duplicate layer unit accepted in journey certificate")
+    layers_with_model = {
+        **without_unit(layers, model_unit),
+        "delivery": {**layers["delivery"], "units": [model_unit]},
+    }
     reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [model_unit]},
                                            engine, layers_with_model, network, units),
            "bare protocol model unit accepted in journey certificate")
-    layers_with_script = {**layers, "delivery": {**layers["delivery"], "units": [script]}}
+    layers_with_script = {
+        **without_unit(layers, script),
+        "delivery": {**layers["delivery"], "units": [script]},
+    }
     reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [script]},
                                            engine, layers_with_script, network, units),
            "sampled trace unit accepted in journey certificate")
@@ -1305,10 +1586,41 @@ def combine(folder, revision, base, expected):
         {**healthz_cert, "active_layers": ["authority", "delivery"], "active_links": []},
         engine, layers, network, units),
         "omitted handoff between active layers accepted in journey certificate")
-    delivery_layers_open = {**layers, "delivery": {**layers["delivery"], "units": [impl_unit]}}
-    delivery_layers_closed = {**layers, "delivery": {**layers["delivery"], "units": [impl_unit], "gap": ""}}
+    moved_impl = without_unit(layers, impl_unit)
+    delivery_layers_unbound = {
+        **moved_impl,
+        "delivery": {**moved_impl["delivery"], "units": [impl_unit], "callers": {}, "gap": ""},
+    }
     fresh_units = {**units, impl_unit: {**units[impl_unit], "evidence": "checked-proof"}}
+    reject(lambda: _expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
+                                           engine, delivery_layers_unbound, network, fresh_units),
+           "delivery unit without dispatch_chain caller accepted in journey certificate")
+    delivery_callers = {
+        f"{impl_unit}#bound": ["crates/norn-api/src/http_server.rs::ServerState::handle"],
+    }
+    delivery_layers_open = {
+        **moved_impl,
+        "delivery": {
+            **moved_impl["delivery"],
+            "units": [impl_unit],
+            "callers": delivery_callers,
+            "gap": "open delivery gap",
+        },
+    }
+    delivery_layers_closed = {
+        **moved_impl,
+        "delivery": {
+            **moved_impl["delivery"],
+            "units": [impl_unit],
+            "callers": delivery_callers,
+            "gap": "",
+        },
+    }
     cached_units = {**units, impl_unit: {**units[impl_unit], "evidence": "cached-verdict"}}
+    require(_expected_certified_row({**healthz_cert, "proof_units": []},
+                                    engine, delivery_layers_closed, network, fresh_units)
+            == (["delivery"], [], "awaiting-composition"),
+            "empty proof_units promoted certified journey")
     require(_expected_certified_row({**healthz_cert, "proof_units": [impl_unit]},
                                     engine, delivery_layers_open, network, fresh_units)
             == (["delivery"], [], "awaiting-composition"),
@@ -1576,9 +1888,54 @@ class TestAntiInflationAndSpockPins(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             _certificate_index(bad_contracts, layers, feature_links, network, required_laws, scopes)
-        layers_with_model = {
+        dup_layers = {
             **layers,
-            "delivery": {**layers["delivery"], "units": ["spock:prove:visibility"]},
+            "delivery": {
+                **layers["delivery"],
+                "units": [commit_unit],
+                "callers": {f"{commit_unit}#decide": ["crates/norn-api/src/http_server.rs::ServerState::handle"]},
+            },
+        }
+        with self.assertRaises(ValueError):
+            _certificate_index(bad_contracts, dup_layers, feature_links, network, required_laws, scopes)
+        unbound_delivery = {
+            **layers,
+            "delivery": {**layers["delivery"], "units": ["crates/norn-api/src/http_server_core.rs"], "callers": {}},
+        }
+        unbound_contracts = {
+            **contracts,
+            "journey_certificates": {
+                "healthz_cell": {**cert, "proof_units": ["crates/norn-api/src/http_server_core.rs"]},
+            },
+        }
+        with self.assertRaises(ValueError):
+            _certificate_index(unbound_contracts, unbound_delivery, feature_links, network, required_laws, scopes)
+        with self.assertRaises(ValueError):
+            _expected_certified_row(
+                {**cert, "proof_units": ["crates/norn-api/src/http_server_core.rs"]},
+                engine, unbound_delivery, network, units,
+            )
+        wrong_caller_delivery = {
+            **layers,
+            "delivery": {
+                **layers["delivery"],
+                "units": ["crates/norn-api/src/http_server_core.rs"],
+                "callers": {
+                    "crates/norn-api/src/http_server_core.rs#ok": [
+                        "crates/norn-api/src/route_table.rs::routes",
+                    ],
+                },
+            },
+        }
+        with self.assertRaises(ValueError):
+            _certificate_index(unbound_contracts, wrong_caller_delivery, feature_links, network, required_laws, scopes)
+        layers_without_vis = {
+            name: {**spec, "units": [u for u in spec["units"] if u != "spock:prove:visibility"]}
+            for name, spec in layers.items()
+        }
+        layers_with_model = {
+            **layers_without_vis,
+            "delivery": {**layers_without_vis["delivery"], "units": ["spock:prove:visibility"]},
         }
         with self.assertRaises(ValueError):
             _expected_certified_row({**cert, "proof_units": ["spock:prove:visibility"]},
@@ -1605,16 +1962,48 @@ class TestAntiInflationAndSpockPins(unittest.TestCase):
             _certificate_index(omitted_link_contracts, layers, feature_links, network, required_laws, scopes)
 
     def test_requires_closed_gap_and_promotes_valid_delivery_unit(self):
-        contracts, layers, _, network, engine, units, _, _ = self._fixture()
+        contracts, layers, feature_links, network, engine, units, scopes, required_laws = self._fixture()
         cert = contracts["journey_certificates"]["healthz_cell"]
         delivery_unit = "crates/norn-api/src/http_server_core.rs"
-        open_layers = {**layers, "delivery": {**layers["delivery"], "units": [delivery_unit]}}
+        delivery_callers = {
+            f"{delivery_unit}#healthz_ok": ["crates/norn-api/src/http_server.rs::ServerState::handle"],
+        }
+        open_layers = {
+            **layers,
+            "delivery": {
+                **layers["delivery"],
+                "units": [delivery_unit],
+                "callers": delivery_callers,
+                "gap": "open delivery gap",
+            },
+        }
+        bound_contracts = {
+            **contracts,
+            "journey_certificates": {"healthz_cell": {**cert, "proof_units": [delivery_unit]}},
+        }
+        self.assertEqual(
+            len(_certificate_index(bound_contracts, open_layers, feature_links, network, required_laws, scopes)),
+            len(contracts["observers"]),
+        )
         self.assertEqual(
             _expected_certified_row({**cert, "proof_units": [delivery_unit]},
                                     engine, open_layers, network, units),
             (["delivery"], [], "awaiting-composition"),
         )
-        closed_layers = {**layers, "delivery": {**layers["delivery"], "units": [delivery_unit], "gap": ""}}
+        closed_layers = {
+            **layers,
+            "delivery": {
+                **layers["delivery"],
+                "units": [delivery_unit],
+                "callers": delivery_callers,
+                "gap": "",
+            },
+        }
+        self.assertEqual(
+            _expected_certified_row({**cert, "proof_units": []},
+                                    engine, closed_layers, network, units),
+            (["delivery"], [], "awaiting-composition"),
+        )
         cached_units = {**units, delivery_unit: {**units[delivery_unit], "evidence": "cached-verdict"}}
         self.assertEqual(
             _expected_certified_row({**cert, "proof_units": [delivery_unit]},
@@ -1628,7 +2017,7 @@ class TestAntiInflationAndSpockPins(unittest.TestCase):
         )
 
     def test_spock_pins_trivial_rejection_and_noop_next_drift(self):
-        pins = read(ROOT / SPOCK_OBLIGATIONS)
+        pins = impact.parse_spock_obligations((ROOT / SPOCK_OBLIGATIONS).read_text())
         specs = {
             "spock:prove:commitment": ("formal/spock/commitment.spock", "transfer"),
             "spock:prove:reconciliation": ("formal/spock/reconciliation.spock", "reconcile"),
@@ -1645,22 +2034,55 @@ class TestAntiInflationAndSpockPins(unittest.TestCase):
             extracted = extract_spock_obligations((ROOT / rel).read_text(), model)
             self.assertEqual(extracted, pins[unit_id], unit_id)
         qty_src = (ROOT / "verification/kernel-v2/models/quantity-ledger.spock").read_text()
-        for trivial in ("true", "(true)", "{ true }", "{ ( { true } ) }", "!false", "!{ (false) }",
-                        "1 == 1", "{ (1) == { 1 } }"):
+        for trivial in (
+            "true", "(true)", "{ true }", "{ ( { true } ) }", "!false", "!{ (false) }",
+            "1 == 1", "{ (1) == { 1 } }", "true && true", "true || valid(self.data.gross)",
+            "valid(self.data.gross) || true", "valid(self.data.gross) ==> true",
+            "self.data.now <= self.data.now", "self.data.now >= self.data.now",
+            "!(self.data.now != self.data.now)",
+        ):
             gutted = qty_src.replace(
                 "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
                 f"fn partial(self) -> Bool {{ {trivial} }}",
             )
             with self.assertRaises(ValueError, msg=trivial):
                 extract_spock_obligations(gutted, "quantity")
-        noop_next = qty_src.replace(
-            "action next(self) -> State {",
-            "action next(self) -> State { self } action unused_next(self) -> State {",
-        )
-        self.assertNotEqual(
-            extract_spock_obligations(noop_next, "quantity")["specification_sha256"],
-            pins["spock:prove:quantity-ledger"]["specification_sha256"],
-        )
+        for mutated in (
+            qty_src.replace(
+                "action next(self) -> State {",
+                "action next(self) -> State { self } action unused_next(self) -> State {",
+            ),
+            qty_src.replace(
+                "action next(self) -> State {",
+                "action next(self) -> State { any { self } } action unused_next(self) -> State {",
+            ),
+            qty_src.replace("next = State::next;", "next = State::idle;"),
+            qty_src.replace("init = State::init;", "init = State::idle;"),
+        ):
+            with self.assertRaises(ValueError):
+                extract_spock_obligations(mutated, "quantity")
+        contracts, layers, *_ = self._fixture()
+        self.assertEqual(impact.changed_spock_obligation_domains(pins, pins, layers), set())
+        modified = {
+            **pins,
+            "spock:prove:visibility": {**pins["spock:prove:visibility"], "specification_sha256": "0" * 64},
+        }
+        self.assertEqual(impact.changed_spock_obligation_domains(pins, modified, layers), {"authority"})
+        removed_obl = {
+            **pins,
+            "spock:prove:visibility": {
+                **pins["spock:prove:visibility"],
+                "obligation_statements": {
+                    k: v for k, v in pins["spock:prove:visibility"]["obligation_statements"].items()
+                    if k != "State::preserved"
+                },
+            },
+        }
+        with self.assertRaises(ValueError):
+            impact.changed_spock_obligation_domains(pins, removed_obl, layers)
+        removed_model = {k: v for k, v in pins.items() if k != "spock:prove:visibility"}
+        with self.assertRaises(ValueError):
+            impact.changed_spock_obligation_domains(pins, removed_model, layers)
 
 
 if __name__ == "__main__":

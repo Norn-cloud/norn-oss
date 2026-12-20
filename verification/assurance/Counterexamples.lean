@@ -44,7 +44,11 @@ abbrev base : Engine where
   specInitial _ b := b = false
   observe _ out := out
   publicState _ _ s := [s.written, s.delivered]
-  publicInput _ _ _ := [true]
+  publicInput _ _ i :=
+    match i with
+    | .write => [true, false]
+    | .read => [false, true]
+    | .deliver => [false, false]
   protectedObserver _ _ := True
   secretState _ _ s := [s.secret]
   releases _ _ _ _ := []

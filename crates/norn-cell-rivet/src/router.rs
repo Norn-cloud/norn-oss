@@ -13,6 +13,7 @@ use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
 use crate::search_actor::SEARCH_ACTOR;
+use crate::services::{ActorKind, StorageServices};
 use crate::thread::global_ingress_budget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,17 +53,15 @@ impl std::error::Error for RouteError {}
 
 #[doc = "`pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError>`\n\n# Errors\n\n`Result<RouteTarget, RouteError>`"]
 pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteError> {
-    let mut segments = path.split('/').skip(1);
-    let first = segments.next();
-    let second = segments.next();
-    if first == Some("git") {
+    let kind = ActorKind::for_path(path);
+    if kind == ActorKind::Git {
         return parse_git_route_target(path);
     }
     let scope = resolve_scope(query).map_err(|message| RouteError {
         code: "request.invalid",
         message: message.to_owned(),
     })?;
-    if first == Some("v2") && matches!(second, Some("search" | "analytics")) {
+    if matches!(kind, ActorKind::Search | ActorKind::Analytics) {
         validate_route_path(path)?;
         if !safe_route_segment(&scope.org_id, 128) || !safe_route_segment(&scope.environment_id, 64)
         {
@@ -71,7 +70,7 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
                 message: "invalid storage scope".to_owned(),
             });
         }
-        return Ok(if second == Some("search") {
+        return Ok(if kind == ActorKind::Search {
             RouteTarget::Search(scope)
         } else {
             RouteTarget::Analytics(scope)
@@ -85,7 +84,7 @@ pub struct Router {
     client: Client,
     tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
-    git_hosting_enabled: bool,
+    services: StorageServices,
 }
 
 impl fmt::Debug for Router {
@@ -96,23 +95,23 @@ impl fmt::Debug for Router {
 
 impl Router {
     #[must_use]
-    #[doc = "`pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
-    pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
-        Self::new_with_git_hosting(client, allowed_origins, false)
+    #[doc = "`pub fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
+    pub fn new(client: Client, allowed_origins: Vec<String>) -> Self {
+        Self::new_with_storage(client, allowed_origins, StorageServices::default())
     }
 
     #[must_use]
-    #[doc = "`pub const fn new_with_git_hosting(client: Client, allowed_origins: Vec<String>, enabled: bool) -> Self`"]
-    pub const fn new_with_git_hosting(
+    #[doc = "`pub const fn new_with_storage(client: Client, allowed_origins: Vec<String>, services: StorageServices) -> Self`"]
+    pub const fn new_with_storage(
         client: Client,
         allowed_origins: Vec<String>,
-        enabled: bool,
+        services: StorageServices,
     ) -> Self {
         Self {
             client,
             tenant_environments: None,
             allowed_origins,
-            git_hosting_enabled: enabled,
+            services,
         }
     }
 
@@ -165,7 +164,7 @@ impl Router {
 
     async fn dispatch(&self, request: Request) -> Response {
         let path = request.uri().path().to_owned();
-        if !self.git_hosting_enabled && path.split('/').nth(1) == Some("git") {
+        if !self.services.enabled(ActorKind::for_path(&path)) {
             return json_refusal(
                 StatusCode::NOT_FOUND,
                 "route.not_found",

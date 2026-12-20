@@ -21,6 +21,7 @@ mod units;
 
 pub(crate) use contracts::parse_contracts;
 pub(crate) use pins::{GUARD, check};
+pub(crate) use spock_obligations::parse_spock_obligations;
 pub use surface::specification_digests;
 use tools::Resolved;
 pub(crate) use units::enrolled_protocol;

@@ -10,6 +10,7 @@ SPEC = "verification/engine/contracts.toml"
 LINKS = "verification/engine/interfaces.toml"
 REVIEW = "verification/engine/PROMISES.md"
 OBLIGATIONS = "crates/norn-skeleton-guard/verus-obligations.json"
+SPOCK_OBLIGATIONS = "crates/norn-skeleton-guard/spock-obligations.json"
 
 
 def normalized(value):
@@ -36,6 +37,65 @@ def previous_json(base, name):
     if not git("ls-tree", "--name-only", base, "--", name).strip():
         return None
     return parse_obligations(git("show", f"{base}:{name}"))
+
+
+def previous_spock_obligations(base, name):
+    if not git("ls-tree", "--name-only", base, "--", name).strip():
+        return None
+    return parse_spock_obligations(git("show", f"{base}:{name}"))
+
+
+def parse_spock_obligations(source):
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate Spock obligation key {key}")
+            result[key] = value
+        return result
+    parsed = json.loads(source, object_pairs_hook=unique_pairs)
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("empty or malformed Spock obligation registry")
+    for unit_id, entry in parsed.items():
+        if (not isinstance(unit_id, str) or not unit_id.startswith("spock:prove:")
+                or unit_id.strip() != unit_id or not isinstance(entry, dict)
+                or set(entry) != {"model", "obligation_statements", "specification_sha256"}):
+            raise ValueError(f"malformed Spock obligation entry {unit_id}")
+        model = entry["model"]
+        statements = entry["obligation_statements"]
+        spec_sha = entry["specification_sha256"]
+        if (not isinstance(model, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", model, re.ASCII) is None
+                or not isinstance(statements, dict) or not statements
+                or not isinstance(spec_sha, str) or re.fullmatch(r"[0-9a-f]{64}", spec_sha, re.ASCII) is None
+                or any(not isinstance(k, str)
+                       or re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", k, re.ASCII) is None
+                       or not isinstance(v, str)
+                       or re.fullmatch(r"[0-9a-f]{64}", v, re.ASCII) is None
+                       for k, v in statements.items())):
+            raise ValueError(f"malformed Spock obligation statements for {unit_id}")
+    return parsed
+
+
+def changed_spock_obligation_domains(before, after, layers):
+    if before is None or after is None:
+        return None
+    for unit_id, old_model in before.items():
+        if unit_id not in after:
+            raise ValueError(f"removed pinned Spock model {unit_id}")
+        if after[unit_id]["model"] != old_model["model"]:
+            raise ValueError(f"changed pinned Spock model name for {unit_id}")
+        if old_model["obligation_statements"].keys() - after[unit_id]["obligation_statements"].keys():
+            raise ValueError(f"removed pinned Spock obligation from {unit_id}")
+    units = set(before) | set(after)
+    changed = {unit_id for unit_id in units if before.get(unit_id) != after.get(unit_id)}
+    result = set()
+    for unit_id in units:
+        owners = {name for name, layer in layers.items() if unit_id in layer["units"]}
+        if len(owners) != 1:
+            raise ValueError(f"Spock obligation unit has missing or ambiguous domain owner {unit_id}")
+        if unit_id in changed:
+            result.update(owners)
+    return result
 
 
 def parse_obligations(source):
@@ -221,17 +281,21 @@ def check_impact(network, contracts, interfaces, base):
     old_obligations = previous_json(base, OBLIGATIONS)
     current_obligations = parse_obligations((ROOT / OBLIGATIONS).read_text())
     changed_obligations = changed_obligation_domains(old_obligations, current_obligations, contracts["layers"])
+    old_spock = previous_spock_obligations(base, SPOCK_OBLIGATIONS)
+    current_spock = parse_spock_obligations((ROOT / SPOCK_OBLIGATIONS).read_text())
+    changed_spock = changed_spock_obligation_domains(old_spock, current_spock, contracts["layers"])
     touched = set(git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0")) - {""}
     local = set()
     outside = set()
-    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS}:
+    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS, SPOCK_OBLIGATIONS}:
         impacted = path_domains(path, contracts, interfaces, domains)
         local.update(impacted)
         if not impacted or path == str(POLICY.relative_to(ROOT)):
             outside.add(path)
     if plan["outside_ownership"] != sorted(outside):
         raise ValueError("unaccounted input outside domain ownership")
-    full = bool(REVIEW in touched or outside or old is None or old_interfaces is None or old_obligations is None or any(
+    full = bool(REVIEW in touched or outside or old is None or old_interfaces is None
+                or old_obligations is None or old_spock is None or any(
         old.get(k, {}) != contracts.get(k, {})
         for k in ("profiles", "observers", "mediation", "journey_certificates")))
     if plan["full_review"] is not full:
@@ -240,7 +304,8 @@ def check_impact(network, contracts, interfaces, base):
         expected = set(domains), set(links), set(features)
     else:
         expected = incremental(plan, old, old_interfaces, contracts, interfaces, local, features, touched,
-                               obligation_domains=changed_obligations, domains=domains)
+                               obligation_domains=changed_obligations,
+                               spock_obligation_domains=changed_spock, domains=domains)
     if refresh_features(contracts, expected[0], expected[2]) != set(plan["refresh_feature_evidence"]):
         raise ValueError("stale or unrelated feature evidence")
     if expected != (set(plan["reprove_domains"]), set(plan["recheck_links"]), set(plan["recompose_features"])):
@@ -302,14 +367,20 @@ def path_domains(path, contracts, interfaces, domains=None):
 
 
 def incremental(plan, old, before, contracts, current, local, features, touched,
-                read_pair=lean_pair, obligation_domains=(), domains=None):
+                read_pair=lean_pair, obligation_domains=(), spock_obligation_domains=(), domains=None):
     edges, changed, boundaries = set(), set(), set()
     if obligation_domains is None:
         raise ValueError("missing prior Verus obligation registry")
+    if spock_obligation_domains is None:
+        raise ValueError("missing prior Spock obligation registry")
     if obligation_domains:
         if OBLIGATIONS not in touched or OBLIGATIONS not in set(plan["boundary_changes"]):
             raise ValueError("changed Verus contracts need a boundary review")
         boundaries.update(obligation_domains)
+    if spock_obligation_domains:
+        if SPOCK_OBLIGATIONS not in touched or SPOCK_OBLIGATIONS not in set(plan["boundary_changes"]):
+            raise ValueError("changed Spock obligations need a boundary review")
+        boundaries.update(spock_obligation_domains)
     previous_inputs = before.get("proof_inputs", {})
     for name, paths in previous_inputs.items():
         if not set(paths) <= set(current.get("proof_inputs", {}).get(name, [])):
@@ -323,14 +394,19 @@ def incremental(plan, old, before, contracts, current, local, features, touched,
     moved = {prefix for prefix in old_owners.keys() | owners.keys()
              if old_owners.get(prefix) != owners.get(prefix)}
     paths = set(plan["boundary_changes"])
-    allowed_paths = (touched - {SPEC, LINKS, REVIEW} - ({OBLIGATIONS} if not obligation_domains else set())) | moved
+    allowed_paths = (
+        touched
+        - {SPEC, LINKS, REVIEW}
+        - ({OBLIGATIONS} if not obligation_domains else set())
+        - ({SPOCK_OBLIGATIONS} if not spock_obligation_domains else set())
+    ) | moved
     if not moved <= paths <= allowed_paths:
         raise ValueError("invalid paths in boundary changes")
     proof_bindings = before.get("proof_inputs", {})
     lean_boundaries = set()
     lean_private = set()
     required_boundaries = set()
-    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS}:
+    for path in touched - {SPEC, LINKS, REVIEW, OBLIGATIONS, SPOCK_OBLIGATIONS}:
         old_static = static_path_domains(path, old, before)
         current_static = static_path_domains(path, contracts, current)
         referenced = path_domains(path, contracts, current, domains) | old_static
@@ -365,7 +441,7 @@ def incremental(plan, old, before, contracts, current, local, features, touched,
     if not required_boundaries <= paths:
         raise ValueError("non-private input missing from boundary changes")
     for path in paths:
-        if path == OBLIGATIONS:
+        if path in {OBLIGATIONS, SPOCK_OBLIGATIONS}:
             continue
         boundaries.update(path_domains(path, contracts, current, domains))
         boundaries.update(static_path_domains(path, old, before))

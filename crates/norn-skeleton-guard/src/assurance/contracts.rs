@@ -133,6 +133,28 @@ fn supports(entry: &str, profile: &str) -> bool {
     }
 }
 
+pub(super) fn has_dispatch_caller(layer: &Layer, unit: &str, dispatch_chain: &Names) -> bool {
+    let dispatch_files: BTreeSet<&str> = dispatch_chain
+        .iter()
+        .filter_map(|site| site.split_once("::").map(|(path, _)| path))
+        .collect();
+    layer.callers.iter().any(|(binding, sites)| {
+        binding.split_once('#').map(|(path, _)| path) == Some(unit)
+            && sites.iter().any(|site| {
+                site.split_once("::")
+                    .is_some_and(|(path, _)| dispatch_files.contains(path))
+            })
+    })
+}
+
+pub(super) fn layers_have_unique_units(layers: &BTreeMap<String, Layer>) -> bool {
+    let mut seen = BTreeSet::new();
+    layers
+        .values()
+        .flat_map(|layer| layer.units.iter())
+        .all(|unit| seen.insert(unit.as_str()))
+}
+
 fn validate_dispatch_chain(id: &str, dispatch_chain: &Names, root: &Path) -> Result<(), String> {
     for site in dispatch_chain {
         let Some((path, symbol)) = site.split_once("::") else {
@@ -277,7 +299,13 @@ impl Contracts {
                     return Err(bad(&format!("{id}: missing or invalid source {path}")));
                 }
             }
-            used.extend(l.units.iter());
+            for unit in &l.units {
+                if !used.insert(unit) {
+                    return Err(bad(&format!(
+                        "proof unit {unit} is declared in multiple layers"
+                    )));
+                }
+            }
         }
         if !used.iter().copied().eq(units.keys()) {
             let actual: BTreeSet<_> = units.keys().collect();
@@ -343,13 +371,14 @@ impl Contracts {
                 )));
             }
             let in_active_layer = cert.active_layers.iter().any(|layer| {
-                self.layers
-                    .get(layer)
-                    .is_some_and(|spec| spec.units.contains(unit))
+                self.layers.get(layer).is_some_and(|spec| {
+                    spec.units.contains(unit)
+                        && has_dispatch_caller(spec, unit, &cert.dispatch_chain)
+                })
             });
             if !in_active_layer {
                 return Err(bad(&format!(
-                    "journey certificate {id}: proof unit {unit} is not declared in active_layers"
+                    "journey certificate {id}: proof unit {unit} lacks an active-layer caller in dispatch_chain"
                 )));
             }
         }

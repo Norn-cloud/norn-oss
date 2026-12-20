@@ -535,7 +535,7 @@ fn journey_certificate_rejects_unrelated_model_and_omitted_link() -> Result<(), 
             &review.network,
             &mut findings,
         )?;
-        assert!(!findings.is_empty());
+        assert_ne!(findings.len(), 0);
         let layers = feature_closures(&review.contracts)?;
         let run = single_unit_report(commit_unit, proofs::Outcome::Proved);
         let assessment = report(&review, &layers, &graph, clean_binding(&root)?, Some(&run))?;
@@ -555,13 +555,18 @@ fn review_with_delivery_unit(root: &Path, unit_id: &str) -> Result<super::Review
             .units
             .remove(unit_id)
     );
-    review
+    let delivery = review
         .contracts
         .layers
         .get_mut("delivery")
-        .ok_or("delivery")?
-        .units
-        .insert(unit_id.to_owned());
+        .ok_or("delivery")?;
+    delivery.units.insert(unit_id.to_owned());
+    delivery.callers.insert(
+        format!("{unit_id}#decide"),
+        std::collections::BTreeSet::from([
+            "crates/norn-api/src/http_server.rs::ServerState::handle".to_owned(),
+        ]),
+    );
     review
         .contracts
         .journey_certificates
@@ -570,6 +575,64 @@ fn review_with_delivery_unit(root: &Path, unit_id: &str) -> Result<super::Review
         .proof_units
         .insert(unit_id.to_owned());
     Ok(review)
+}
+
+#[test]
+fn journey_certificate_rejects_unbound_delivery_unit_and_duplicate_layer_unit() -> Result<(), String>
+{
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let summaries = std::collections::BTreeMap::new();
+    let graph = ModuleGraph::new(&summaries);
+    let unit_id = "crates/norn-kernel/src/action_commit/v2_claims_core.rs";
+    {
+        let mut review = fixture_review(&root)?;
+        assert!(
+            review
+                .contracts
+                .layers
+                .get_mut("commit")
+                .ok_or("commit")?
+                .units
+                .remove(unit_id)
+        );
+        let delivery = review
+            .contracts
+            .layers
+            .get_mut("delivery")
+            .ok_or("delivery")?;
+        delivery.units.insert(unit_id.to_owned());
+        delivery.gap.clear();
+        review
+            .contracts
+            .journey_certificates
+            .get_mut("healthz_cell")
+            .ok_or("healthz_cell")?
+            .proof_units
+            .insert(unit_id.to_owned());
+        assert!(review.contracts.validate(&root, &review.units).is_err());
+        let layers = feature_closures(&review.contracts)?;
+        let fresh = single_unit_report(unit_id, proofs::Outcome::Proved);
+        let assessment = report(
+            &review,
+            &layers,
+            &graph,
+            clean_binding(&root)?,
+            Some(&fresh),
+        )?;
+        assert!(assessment.journeys.iter().all(|j| j.status == "unknown"));
+    }
+    {
+        let mut review = fixture_review(&root)?;
+        review
+            .contracts
+            .layers
+            .get_mut("delivery")
+            .ok_or("delivery")?
+            .units
+            .insert(unit_id.to_owned());
+        assert!(review.contracts.validate(&root, &review.units).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -665,21 +728,47 @@ fn journey_certificate_promotes_only_when_gap_closed_and_proof_fresh() -> Result
 }
 
 #[test]
-fn healthz_short_circuit_verifies_clock_advance_statement() -> Result<(), String> {
+fn healthz_short_circuit_verifies_clock_advance_and_response_ast() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(super::verify_healthz_short_circuit(&root)?);
     let server_src =
         crate::workspace_policy::read(&root.join("crates/norn-api/src/http_server.rs"))?;
     let runtime_src = crate::workspace_policy::read(&root.join("crates/norn-api/src/runtime.rs"))?;
+    let server_file = parsed(&server_src)?;
     let runtime_file = parsed(&runtime_src)?;
-    let mutated_src = server_src.replace(
+    let mutated_clock = server_src.replace(
         "let _advanced = self.runtime.advance_clock_to(now_ms);",
         "let _advanced = self.runtime.scope();",
     );
-    assert_ne!(server_src, mutated_src);
+    assert_ne!(server_src, mutated_clock);
     assert!(!super::verify_healthz_ast(
-        &parsed(&mutated_src)?,
+        &parsed(&mutated_clock)?,
         &runtime_file
     ));
+    for (before, after) in [
+        (
+            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
+            "other::json(200, json!({ \"status\": \"ok\" }).to_string())",
+        ),
+        (
+            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
+            "HttpResponse::json(500, json!({ \"status\": \"ok\" }).to_string())",
+        ),
+        (
+            "HttpResponse::json(200, json!({ \"status\": \"ok\" }).to_string())",
+            "HttpResponse::json(200, json!({ \"scope\": self.scope() }).to_string())",
+        ),
+        (
+            "HttpResponse::method_not_allowed(\"GET\")",
+            "HttpResponse::method_not_allowed(self.allowed())",
+        ),
+    ] {
+        let mutated_runtime = runtime_src.replace(before, after);
+        assert_ne!(runtime_src, mutated_runtime, "{after}");
+        assert!(
+            !super::verify_healthz_ast(&server_file, &parsed(&mutated_runtime)?),
+            "{after}"
+        );
+    }
     Ok(())
 }

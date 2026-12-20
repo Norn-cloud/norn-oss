@@ -10,10 +10,12 @@ use super::super::{CONTRACTS, Contracts, effects};
 use super::{INTERFACES, Manifest, Names, endpoints, fingerprint, surface};
 
 const OBLIGATIONS: &str = crate::proofs::PINNED_CONTRACTS;
+const SPOCK_OBLIGATIONS: &str = crate::proofs::PINNED_SPOCK_OBLIGATIONS;
 
-fn obligation_domains(
-    modules: &BTreeMap<String, BTreeMap<String, String>>,
+fn obligation_domains<T>(
+    modules: &BTreeMap<String, T>,
     contracts: &Contracts,
+    registry_path: &str,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut result = BTreeMap::new();
     for module in modules.keys() {
@@ -25,7 +27,7 @@ fn obligation_domains(
             .collect();
         let [owner] = owners.as_slice() else {
             return Err(format!(
-                "{OBLIGATIONS}: missing or ambiguous proof domain for {module}"
+                "{registry_path}: missing or ambiguous proof domain for {module}"
             ));
         };
         result.insert(module.clone(), owner.clone());
@@ -44,11 +46,44 @@ fn changed_obligations(before: &str, after: &str, contracts: &Contracts) -> Resu
             }
         }
     }
-    let owners = obligation_domains(&current_values, contracts)?;
+    let owners = obligation_domains(&current_values, contracts, OBLIGATIONS)?;
     Ok(owners
         .into_iter()
         .filter_map(|(module, owner)| {
             (old_values.get(&module) != current_values.get(&module)).then_some(owner)
+        })
+        .collect())
+}
+
+fn changed_spock_obligations(
+    before: &str,
+    after: &str,
+    contracts: &Contracts,
+) -> Result<Names, String> {
+    let old_values = crate::proofs::parse_spock_obligations(before)?;
+    let current_values = crate::proofs::parse_spock_obligations(after)?;
+    for (unit, old_model) in &old_values {
+        let Some(current_model) = current_values.get(unit) else {
+            return Err(format!("{SPOCK_OBLIGATIONS}: removed Spock model {unit}"));
+        };
+        if current_model.model != old_model.model {
+            return Err(format!(
+                "{SPOCK_OBLIGATIONS}: changed Spock model name for {unit}"
+            ));
+        }
+        for name in old_model.obligation_statements.keys() {
+            if !current_model.obligation_statements.contains_key(name) {
+                return Err(format!(
+                    "{SPOCK_OBLIGATIONS}: removed Spock obligation {unit}#{name}"
+                ));
+            }
+        }
+    }
+    let owners = obligation_domains(&current_values, contracts, SPOCK_OBLIGATIONS)?;
+    Ok(owners
+        .into_iter()
+        .filter_map(|(unit, owner)| {
+            (old_values.get(&unit) != current_values.get(&unit)).then_some(owner)
         })
         .collect())
 }
@@ -331,7 +366,7 @@ impl Impact {
         unit_inputs: &BTreeMap<String, Vec<PathBuf>>,
     ) {
         for path in changes {
-            if path == OBLIGATIONS {
+            if matches!(path.as_str(), OBLIGATIONS | SPOCK_OBLIGATIONS) {
                 continue;
             }
             if path == "verification/engine/PROMISES.md" {
@@ -414,7 +449,11 @@ impl Impact {
         for path in changes {
             if matches!(
                 path.as_str(),
-                OBLIGATIONS | CONTRACTS | INTERFACES | "verification/engine/PROMISES.md"
+                OBLIGATIONS
+                    | SPOCK_OBLIGATIONS
+                    | CONTRACTS
+                    | INTERFACES
+                    | "verification/engine/PROMISES.md"
             ) {
                 continue;
             }
@@ -639,6 +678,15 @@ pub(super) fn compare(
         }
         None => impact.all(contracts, manifest),
     }
+    let after_spock = crate::workspace_policy::read(&root.join(SPOCK_OBLIGATIONS))?;
+    match base_blob(root, base, SPOCK_OBLIGATIONS)? {
+        Some(before) => {
+            for domain in changed_spock_obligations(&before, &after_spock, contracts)? {
+                impact.boundary(SPOCK_OBLIGATIONS, &domain, manifest)?;
+            }
+        }
+        None => impact.all(contracts, manifest),
+    }
     if let (Some(text), Some(interfaces)) = (
         base_blob(root, base, CONTRACTS)?,
         base_blob(root, base, INTERFACES)?,
@@ -667,7 +715,10 @@ pub(super) fn compare(
 
 #[cfg(test)]
 mod tests {
-    use super::{Contracts, Impact, Manifest, Names, Snapshot, changed_obligations};
+    use super::{
+        Contracts, Impact, Manifest, Names, Snapshot, changed_obligations,
+        changed_spock_obligations,
+    };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -1008,6 +1059,41 @@ mod tests {
             );
         let prior = serde_json::to_string(&prior_pins).map_err(|error| error.to_string())?;
         assert!(changed_obligations(&prior, &unchanged, &contracts).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_spock_obligations_map_to_their_domains_and_reject_removal() -> Result<(), String> {
+        let contracts = Contracts::parse(SPEC)?;
+        let original = crate::proofs::parse_spock_obligations(include_str!(
+            "../../../../../crates/norn-skeleton-guard/spock-obligations.json"
+        ))?;
+        let unchanged = serde_json::to_string(&original).map_err(|error| error.to_string())?;
+        assert!(changed_spock_obligations(&unchanged, &unchanged, &contracts)?.is_empty());
+        let mut modified = original.clone();
+        let entry = modified
+            .get_mut("spock:prove:visibility")
+            .ok_or("missing visibility pin")?;
+        entry.specification_sha256 = "0".repeat(64);
+        let modified_json = serde_json::to_string(&modified).map_err(|error| error.to_string())?;
+        assert_eq!(
+            changed_spock_obligations(&unchanged, &modified_json, &contracts)?,
+            Names::from(["authority".into()])
+        );
+        let mut removed_obl = original.clone();
+        removed_obl
+            .get_mut("spock:prove:visibility")
+            .ok_or("missing visibility pin")?
+            .obligation_statements
+            .remove("State::preserved");
+        let removed_obl_json =
+            serde_json::to_string(&removed_obl).map_err(|error| error.to_string())?;
+        assert!(changed_spock_obligations(&unchanged, &removed_obl_json, &contracts).is_err());
+        let mut removed_model = original;
+        removed_model.remove("spock:prove:visibility");
+        let removed_model_json =
+            serde_json::to_string(&removed_model).map_err(|error| error.to_string())?;
+        assert!(changed_spock_obligations(&unchanged, &removed_model_json, &contracts).is_err());
         Ok(())
     }
 

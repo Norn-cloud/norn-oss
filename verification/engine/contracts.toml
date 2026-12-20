@@ -618,4 +618,4 @@ required_laws = [
   "positive-witness",
   "refinement",
 ]
-scope = "Delivery-only short-circuit in ServerState::handle and CellRuntime::dispatch with zero DB, authz or kernel state; awaiting proved delivery units for checked-proof promotion."
+scope = "Delivery-only short-circuit in ServerState::handle (after optional live_clock advance_clock_to wall-clock update) and CellRuntime::dispatch with zero DB, authz or kernel state; awaiting proved delivery units for checked-proof promotion."

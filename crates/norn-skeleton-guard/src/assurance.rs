@@ -227,6 +227,49 @@ fn is_healthz_handle_branch(stmt: &syn::Stmt) -> bool {
         && matches!(call.args.get(1), Some(syn::Expr::Path(p)) if p.path.is_ident("None"))
 }
 
+fn is_exact_path(expr: &syn::Expr, expected: &[&str]) -> bool {
+    let syn::Expr::Path(path) = expr else {
+        return false;
+    };
+    path.qself.is_none()
+        && path.path.leading_colon.is_none()
+        && path.path.segments.len() == expected.len()
+        && path
+            .path
+            .segments
+            .iter()
+            .zip(expected)
+            .all(|(seg, &want)| seg.arguments.is_empty() && name(&seg.ident) == want)
+}
+
+fn tokens_mention_self(tokens: proc_macro2::TokenStream) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => name(&ident) == "self",
+        proc_macro2::TokenTree::Group(group) => tokens_mention_self(group.stream()),
+        proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
+    })
+}
+
+fn expr_mentions_self(expr: &syn::Expr) -> bool {
+    struct SelfFinder(bool);
+    impl<'ast> syn::visit::Visit<'ast> for SelfFinder {
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            if name(ident) == "self" {
+                self.0 = true;
+            }
+        }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if tokens_mention_self(mac.tokens.clone()) {
+                self.0 = true;
+            }
+            syn::visit::visit_macro(self, mac);
+        }
+    }
+    let mut finder = SelfFinder(false);
+    syn::visit::visit_expr(&mut finder, expr);
+    finder.0
+}
+
 fn is_healthz_dispatch_branch(stmt: &syn::Stmt) -> bool {
     let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
         return false;
@@ -254,7 +297,14 @@ fn is_healthz_dispatch_branch(stmt: &syn::Stmt) -> bool {
     let then_json = matches!(
         method_branch.then_branch.stmts.as_slice(),
         [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-            if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "json"))
+            if is_exact_path(&call.func, &["HttpResponse", "json"])
+                && call.args.len() == 2
+                && matches!(
+                    call.args.first(),
+                    Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(lit), .. }))
+                        if lit.base10_parse::<u16>().ok() == Some(200)
+                )
+                && call.args.iter().all(|arg| !expr_mentions_self(arg))
     );
     let else_405 = matches!(
         method_branch.else_branch.as_ref().map(|(_, expr)| &**expr),
@@ -262,7 +312,9 @@ fn is_healthz_dispatch_branch(stmt: &syn::Stmt) -> bool {
             if matches!(
                 block.block.stmts.as_slice(),
                 [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-                    if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "method_not_allowed"))
+                    if is_exact_path(&call.func, &["HttpResponse", "method_not_allowed"])
+                        && call.args.len() == 1
+                        && call.args.iter().all(|arg| !expr_mentions_self(arg))
             )
     );
     method_get && then_json && else_405
@@ -832,18 +884,19 @@ fn evaluate_certified_journey<'a>(
                 .get(id)
                 .is_some_and(|item| item.kind == "checked-proof")
     };
-    let all_units_valid = cert.proof_units.iter().all(|id| {
-        review
-            .units
-            .get(id)
-            .is_some_and(|scope| scope.kind == "implementation-contract")
-            && cert.active_layers.iter().any(|layer| {
-                contracts
-                    .layers
-                    .get(layer)
-                    .is_some_and(|spec| spec.units.contains(id))
-            })
-    });
+    let all_units_valid = contracts::layers_have_unique_units(&contracts.layers)
+        && cert.proof_units.iter().all(|id| {
+            review
+                .units
+                .get(id)
+                .is_some_and(|scope| scope.kind == "implementation-contract")
+                && cert.active_layers.iter().any(|layer| {
+                    contracts.layers.get(layer).is_some_and(|spec| {
+                        spec.units.contains(id)
+                            && contracts::has_dispatch_caller(spec, id, &cert.dispatch_chain)
+                    })
+                })
+        });
     let all_units_fresh = cert.proof_units.iter().all(|id| {
         proof_units
             .get(id.as_str())
@@ -856,10 +909,11 @@ fn evaluate_certified_journey<'a>(
         .filter(|layer| {
             contracts.layers.get(*layer).is_none_or(|spec| {
                 !spec.gap.is_empty()
-                    || !cert
-                        .proof_units
-                        .iter()
-                        .any(|id| spec.units.contains(id) && is_verified_impl(id.as_str()))
+                    || !cert.proof_units.iter().any(|id| {
+                        spec.units.contains(id)
+                            && contracts::has_dispatch_caller(spec, id, &cert.dispatch_chain)
+                            && is_verified_impl(id.as_str())
+                    })
             })
         })
         .collect();
