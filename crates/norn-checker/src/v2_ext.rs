@@ -157,6 +157,15 @@ pub(crate) fn check_scoped(
             out: &mut out,
         };
         presentation::check(&mut site, ext);
+        if let Some(object) = ext.get("object")
+            && let Err(reason) = count::check_owner(object)
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/object/countEligibility"),
+                reason,
+            );
+        }
         if ext.pointer("/object/invariants").is_some() {
             site.push(
                 codes::CORE_ADMIT,

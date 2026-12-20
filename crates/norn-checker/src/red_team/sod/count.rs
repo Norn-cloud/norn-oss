@@ -227,6 +227,23 @@ fn preserves_revocation(action: &ActionRoot, ty: &str, active: &str) -> bool {
 fn check_authority(ctx: &TermContext<'_>, spec: &CountAction) -> Result<(), String> {
     let ty = &spec.authority;
     let grant = &spec.binding;
+    if grant.eligibility.is_some() {
+        let owner = ctx
+            .set
+            .entity_v2_extensions
+            .get(ty)
+            .and_then(|ext| v2_json_get(ext, "object"))
+            .and_then(|object| v2_json_get(object, "countEligibility"))
+            .ok_or("count authority needs owner-defined eligibility")?
+            .decode::<norn_ir::v2::decision::CountEligibility>()?;
+        if !is_immutable_after_produce(ctx, &spec.subject, &owner.subject_company_field)
+            || owner.fields().iter().any(|&field| {
+                field != owner.active_field && !is_immutable_after_produce(ctx, ty, field)
+            })
+        {
+            return Err("count must preserve the subject company and all issued eligibility facts except revocation state".into());
+        }
+    }
     if ctx.related.get(ty).is_none_or(|types| types.len() != 1)
         || !ctx
             .v2_creators
