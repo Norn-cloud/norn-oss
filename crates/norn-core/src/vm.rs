@@ -1718,7 +1718,7 @@ pub(crate) fn run_flat(
     budget: u64,
     scratch: Option<&mut EvalScratch>,
 ) -> Result<EvalReport, ContractError> {
-    let fast_fuel = budget >= core.report().cost_bound;
+    let fast_fuel = core.report().cost_bound < u64::MAX && budget >= core.report().cost_bound;
     if let Some(scratch) = scratch {
         if scratch.vm_bool.len() < flat.num_bool {
             scratch.vm_bool.resize(flat.num_bool, false);
@@ -1811,7 +1811,7 @@ fn run_flat_regs(
     r_val: &mut [FrameSlot],
 ) -> Result<EvalReport, ContractError> {
     let mut pc: usize = 0;
-    let mut fuel: u64 = 0;
+    let mut fuel = crate::fuel::TurnFuel::new(budget);
     let mut block_start_fuel: u64 = 0;
     let mut executed = ExecutedMask::default();
 
@@ -1853,10 +1853,10 @@ fn run_flat_regs(
                 executed_reads: executed.into_footprint(&compiled.read_paths),
                 fuel_used: trap_fuel(pc, block_start, cur_fuel),
             }),
-            Stop::Fuel => Ok(EvalReport {
+            Stop::Fuel(used) => Ok(EvalReport {
                 exit: EvalExit::OutOfFuel,
                 executed_reads: executed.into_footprint(&compiled.read_paths),
-                fuel_used: cur_fuel,
+                fuel_used: used,
             }),
             Stop::Internal(why) => Err(ContractError::Internal(why)),
         }
@@ -1937,28 +1937,27 @@ fn run_flat_regs(
             .ok_or(ContractError::Internal("vm pc out of bounds"))?;
         if !fast_fuel {
             let cost = flat.meta.get(pc).map_or(0, |m| m.fuel_cost);
-            if cost > 0 {
-                fuel = fuel.saturating_add(cost);
-                if fuel > budget {
-                    return Ok(EvalReport {
-                        exit: EvalExit::OutOfFuel,
-                        executed_reads: executed.into_footprint(&compiled.read_paths),
-                        fuel_used: fuel,
-                    });
-                }
+            if cost > 0
+                && let Err(exhausted) = fuel.charge(cost)
+            {
+                return Ok(EvalReport {
+                    exit: EvalExit::OutOfFuel,
+                    executed_reads: executed.into_footprint(&compiled.read_paths),
+                    fuel_used: exhausted.used,
+                });
             }
         }
 
         match instr.op {
             OP_BLOCK_FUEL => {
                 if fast_fuel {
-                    block_start_fuel = fuel;
+                    block_start_fuel = fuel.spent();
                     let bf = flat
                         .block_fuels
                         .get(usize::from(instr.a))
                         .copied()
                         .unwrap_or(0);
-                    fuel = fuel.saturating_add(bf);
+                    fuel.burn(bf);
                 }
             }
             OP_HALT => {
@@ -1968,7 +1967,7 @@ fn run_flat_regs(
                 return Ok(EvalReport {
                     exit: EvalExit::Value(val),
                     executed_reads: executed.into_footprint(&compiled.read_paths),
-                    fuel_used: fuel,
+                    fuel_used: fuel.spent(),
                 });
             }
             OP_JUMP => {
@@ -2065,7 +2064,13 @@ fn run_flat_regs(
                                 )?;
                             }
                             Err(Fault::Trap(kind)) => {
-                                return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                                return trap_report(
+                                    pc,
+                                    block_start_fuel,
+                                    fuel.spent(),
+                                    kind,
+                                    executed,
+                                );
                             }
                             Err(Fault::Shape) => {
                                 return Err(ContractError::Internal("value shape"));
@@ -2202,7 +2207,7 @@ fn run_flat_regs(
                         return trap_report(
                             pc,
                             block_start_fuel,
-                            fuel,
+                            fuel.spent(),
                             TrapKind::OutOfRange,
                             executed,
                         );
@@ -2227,7 +2232,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2253,7 +2258,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2278,7 +2283,7 @@ fn run_flat_regs(
                             write_any_val(dst_bank, instr.dst, out, r_bool, r_i64, r_dec, r_val)?;
                         }
                         Err(Fault::Trap(kind)) => {
-                            return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                            return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                         }
                         Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                     }
@@ -2339,7 +2344,13 @@ fn run_flat_regs(
                     a.checked_abs()
                 };
                 let Some(val) = out else {
-                    return trap_report(pc, block_start_fuel, fuel, TrapKind::Overflow, executed);
+                    return trap_report(
+                        pc,
+                        block_start_fuel,
+                        fuel.spent(),
+                        TrapKind::Overflow,
+                        executed,
+                    );
                 };
                 let meta = flat.meta.get(pc).ok_or(ContractError::Internal("meta"))?;
                 let elided =
@@ -2353,7 +2364,7 @@ fn run_flat_regs(
                         return trap_report(
                             pc,
                             block_start_fuel,
-                            fuel,
+                            fuel.spent(),
                             TrapKind::OutOfRange,
                             executed,
                         );
@@ -2378,7 +2389,13 @@ fn run_flat_regs(
                     _ => Some(a.max(b)),
                 };
                 let Some(val) = out else {
-                    return trap_report(pc, block_start_fuel, fuel, TrapKind::Overflow, executed);
+                    return trap_report(
+                        pc,
+                        block_start_fuel,
+                        fuel.spent(),
+                        TrapKind::Overflow,
+                        executed,
+                    );
                 };
                 let meta = flat.meta.get(pc).ok_or(ContractError::Internal("meta"))?;
                 let elided =
@@ -2393,7 +2410,7 @@ fn run_flat_regs(
                         return trap_report(
                             pc,
                             block_start_fuel,
-                            fuel,
+                            fuel.spent(),
                             TrapKind::OutOfRange,
                             executed,
                         );
@@ -2435,7 +2452,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2456,7 +2473,9 @@ fn run_flat_regs(
                 };
                 let raw = match num::arith(op, a.num(), b.num()) {
                     Ok(n) => n,
-                    Err(kind) => return trap_report(pc, block_start_fuel, fuel, kind, executed),
+                    Err(kind) => {
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
+                    }
                 };
                 let meta = flat.meta.get(pc).ok_or(ContractError::Internal("meta"))?;
                 let d_idx = usize::try_from(meta.aux).unwrap_or(usize::MAX);
@@ -2471,7 +2490,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2507,7 +2526,9 @@ fn run_flat_regs(
                     .ok_or(ContractError::Internal("dec spec"))?;
                 let q = match num::div(a.num(), b.num(), div_spec.scale, div_spec.rounding) {
                     Ok(m) => m,
-                    Err(kind) => return trap_report(pc, block_start_fuel, fuel, kind, executed),
+                    Err(kind) => {
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
+                    }
                 };
                 match conform_dec_value(
                     Num {
@@ -2522,7 +2543,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2554,7 +2575,7 @@ fn run_flat_regs(
                         return finish_stop(
                             pc,
                             block_start_fuel,
-                            fuel,
+                            fuel.spent(),
                             scaled_refusal(meta.id, refusal),
                             executed,
                         );
@@ -2567,7 +2588,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("dec reg"))? = out;
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2584,7 +2605,7 @@ fn run_flat_regs(
                 let raw = match ops::unary_value(fun, &arg) {
                     Ok(v) => v,
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 };
@@ -2603,7 +2624,7 @@ fn run_flat_regs(
                             write_any_val(dst_bank, instr.dst, out, r_bool, r_i64, r_dec, r_val)?;
                         }
                         Err(Fault::Trap(kind)) => {
-                            return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                            return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                         }
                         Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                     }
@@ -2630,7 +2651,7 @@ fn run_flat_regs(
                 let raw = match ops::binary_value(fun, &lhs, &rhs, ty) {
                     Ok(v) => v,
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 };
@@ -2644,7 +2665,7 @@ fn run_flat_regs(
                             write_any_val(dst_bank, instr.dst, out, r_bool, r_i64, r_dec, r_val)?;
                         }
                         Err(Fault::Trap(kind)) => {
-                            return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                            return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                         }
                         Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                     }
@@ -2665,7 +2686,7 @@ fn run_flat_regs(
                         return Err(ContractError::Internal("value shape"));
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                 }
             }
@@ -2680,7 +2701,7 @@ fn run_flat_regs(
                 let raw = match ops::eval_take(&text, meta.aux) {
                     Ok(v) => v,
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 };
@@ -2691,7 +2712,7 @@ fn run_flat_regs(
                             .ok_or(ContractError::Internal("val reg"))? = FrameSlot::Owned(out);
                     }
                     Err(Fault::Trap(kind)) => {
-                        return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                        return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                     }
                     Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                 }
@@ -2706,7 +2727,7 @@ fn run_flat_regs(
                         return trap_report(
                             pc,
                             block_start_fuel,
-                            fuel,
+                            fuel.spent(),
                             TrapKind::UnwrapNone,
                             executed,
                         );
@@ -2737,7 +2758,7 @@ fn run_flat_regs(
                             write_any_val(dst_bank, instr.dst, out, r_bool, r_i64, r_dec, r_val)?;
                         }
                         Err(Fault::Trap(kind)) => {
-                            return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                            return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                         }
                         Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                     }
@@ -2760,7 +2781,13 @@ fn run_flat_regs(
                         match conform(raw, ty) {
                             Ok(out) => out,
                             Err(Fault::Trap(kind)) => {
-                                return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                                return trap_report(
+                                    pc,
+                                    block_start_fuel,
+                                    fuel.spent(),
+                                    kind,
+                                    executed,
+                                );
                             }
                             Err(Fault::Shape) => {
                                 return Err(ContractError::Internal("value shape"));
@@ -2839,7 +2866,7 @@ fn run_flat_regs(
                             )?;
                         }
                         Err(Fault::Trap(kind)) => {
-                            return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                            return trap_report(pc, block_start_fuel, fuel.spent(), kind, executed);
                         }
                         Err(Fault::Shape) => return Err(ContractError::Internal("value shape")),
                     }
@@ -2883,7 +2910,7 @@ fn run_flat_regs(
                             return trap_report(
                                 pc,
                                 block_start_fuel,
-                                fuel,
+                                fuel.spent(),
                                 TrapKind::OutOfRange,
                                 executed,
                             );
@@ -2922,7 +2949,13 @@ fn run_flat_regs(
                             match num::rescale(number.m, number.s, *scale, *rounding) {
                                 Ok(m) => m,
                                 Err(kind) => {
-                                    return trap_report(pc, block_start_fuel, fuel, kind, executed);
+                                    return trap_report(
+                                        pc,
+                                        block_start_fuel,
+                                        fuel.spent(),
+                                        kind,
+                                        executed,
+                                    );
                                 }
                             }
                         };
@@ -2930,7 +2963,7 @@ fn run_flat_regs(
                             return trap_report(
                                 pc,
                                 block_start_fuel,
-                                fuel,
+                                fuel.spent(),
                                 TrapKind::OutOfRange,
                                 executed,
                             );
@@ -2939,7 +2972,7 @@ fn run_flat_regs(
                             return trap_report(
                                 pc,
                                 block_start_fuel,
-                                fuel,
+                                fuel.spent(),
                                 TrapKind::Overflow,
                                 executed,
                             );
@@ -2959,7 +2992,7 @@ fn run_flat_regs(
                                     return trap_report(
                                         pc,
                                         block_start_fuel,
-                                        fuel,
+                                        fuel.spent(),
                                         TrapKind::OutOfRange,
                                         executed,
                                     );
@@ -2970,7 +3003,7 @@ fn run_flat_regs(
                                     return trap_report(
                                         pc,
                                         block_start_fuel,
-                                        fuel,
+                                        fuel.spent(),
                                         TrapKind::TextTooLong,
                                         executed,
                                     );
@@ -2988,11 +3021,12 @@ fn run_flat_regs(
                 let steps = matched.map_or(arm_count, |idx| {
                     u64::try_from(idx).unwrap_or(u64::MAX).saturating_add(1)
                 });
-                if !charge_match_steps(&mut fuel, budget, fast_fuel, steps, table.width) {
+                if let Err(fuel_used) = charge_match_steps(&mut fuel, fast_fuel, steps, table.width)
+                {
                     return Ok(EvalReport {
                         exit: EvalExit::OutOfFuel,
                         executed_reads: executed.into_footprint(&compiled.read_paths),
-                        fuel_used: fuel,
+                        fuel_used,
                     });
                 }
                 let Some(arm_idx) = matched else {
@@ -3006,7 +3040,7 @@ fn run_flat_regs(
                             kind: TrapKind::OutOfRange,
                         }),
                         executed_reads: executed.into_footprint(&compiled.read_paths),
-                        fuel_used: fuel,
+                        fuel_used: fuel.spent(),
                     });
                 };
                 pc = usize::from(
@@ -3043,7 +3077,9 @@ fn run_flat_regs(
                 let refs: Vec<&Value> = owned_scruts.iter().collect();
                 let mut cursor = match atomize_scrutinees_for_dag(&refs, &table.columns, dag, at) {
                     Ok(c) => c,
-                    Err(stop) => return finish_stop(pc, block_start_fuel, fuel, stop, executed),
+                    Err(stop) => {
+                        return finish_stop(pc, block_start_fuel, fuel.spent(), stop, executed);
+                    }
                 };
                 let step = step_match(&mut cursor, None)
                     .map_err(|_err| ContractError::Internal("match dag step"))?;
@@ -3058,11 +3094,12 @@ fn run_flat_regs(
                 let steps = matched.map_or(arm_count, |idx| {
                     u64::try_from(idx).unwrap_or(u64::MAX).saturating_add(1)
                 });
-                if !charge_match_steps(&mut fuel, budget, fast_fuel, steps, table.width) {
+                if let Err(fuel_used) = charge_match_steps(&mut fuel, fast_fuel, steps, table.width)
+                {
                     return Ok(EvalReport {
                         exit: EvalExit::OutOfFuel,
                         executed_reads: executed.into_footprint(&compiled.read_paths),
-                        fuel_used: fuel,
+                        fuel_used,
                     });
                 }
                 let Some(arm_idx) = matched else {
@@ -3072,7 +3109,7 @@ fn run_flat_regs(
                             kind: TrapKind::OutOfRange,
                         }),
                         executed_reads: executed.into_footprint(&compiled.read_paths),
-                        fuel_used: fuel,
+                        fuel_used: fuel.spent(),
                     });
                 };
                 pc = usize::from(
@@ -3092,28 +3129,30 @@ fn run_flat_regs(
 
 #[inline]
 fn charge_match_steps(
-    fuel: &mut u64,
-    budget: u64,
+    fuel: &mut crate::fuel::TurnFuel,
     fast_fuel: bool,
     steps: u64,
     width: u64,
-) -> bool {
+) -> Result<(), u64> {
     if steps == 0 {
-        return true;
+        return Ok(());
     }
-    let total = steps.saturating_mul(width);
     if fast_fuel {
-        *fuel = fuel.saturating_add(total);
-        return true;
+        fuel.burn(steps.saturating_mul(width));
+        return Ok(());
     }
-    let next = fuel.saturating_add(total);
-    if next <= budget {
-        *fuel = next;
-        return true;
+    let remaining = fuel.remaining();
+    if let Some(total) = steps.checked_mul(width)
+        && total <= remaining
+    {
+        return fuel.charge(total).map_err(|exhausted| exhausted.used);
     }
-    let remaining = budget.saturating_sub(*fuel);
     let steps_to_exceed = remaining.checked_div(width).unwrap_or(0).saturating_add(1);
     let actual = steps_to_exceed.min(steps);
-    *fuel = fuel.saturating_add(actual.saturating_mul(width));
-    false
+    let Some(units) = actual.checked_mul(width) else {
+        fuel.charge(1).map_err(|exhausted| exhausted.used)?;
+        fuel.charge(u64::MAX).map_err(|exhausted| exhausted.used)?;
+        return Err(u64::MAX);
+    };
+    fuel.charge(units).map_err(|exhausted| exhausted.used)
 }

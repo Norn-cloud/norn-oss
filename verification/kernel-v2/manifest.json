@@ -214,7 +214,7 @@
   "exactArithmeticCorrespondence": {
     "scope": "Source drift detection only. The retained scaled proofs cover the original arithmetic model. Shared Core rounding and decimal materialization have distinct source and fixture pins and still need implementation correspondence. Replay extraction and Lean before accepting a new implementation or reference model.",
     "sha256": {
-      "crates/norn-checker/src/entity_instance.rs": "4260d4fa6a4efbe2c2ba0449a7510cf763047c955005868488ceb74d237cae9c",
+      "crates/norn-checker/src/entity_instance.rs": "a14a00c10bbe59a43b237f131242b257c05a8619cba7cc1958e8c3ae9e74df5a",
       "crates/norn-core/src/num.rs": "7cb3247371d5f65325e4f2ecfe52bac00ea0a3412e01f08e40a9d8ab0135f133",
       "crates/norn-ir/src/rounding.rs": "7fef9960fabd402c9a81770cf6b366196d6f78f6e8e7567b2697cc6de010864e",
       "crates/norn-ir/src/runtime.rs": "fe988f91d187582cc23691a312b34d58e8859cc9dc1465ac3882e8dc35329b1b",

@@ -38,19 +38,31 @@ fn obligation_domains<T>(
 fn changed_obligations(before: &str, after: &str, contracts: &Contracts) -> Result<Names, String> {
     let old_values = crate::proofs::parse_contracts(before)?;
     let current_values = crate::proofs::parse_contracts(after)?;
+    let mut retired_targets = Names::new();
     for (module, pins) in &old_values {
-        let prior = current_values.get(module);
+        let (prior, retired_to) = current_values.get(module).map_or_else(
+            || {
+                let canonical = crate::soundness_guards::retired_duplicate_replacement(module);
+                (canonical.and_then(|c| current_values.get(c)), canonical)
+            },
+            |entries| (Some(entries), None),
+        );
         for name in pins.keys() {
             if prior.is_none_or(|entries| !entries.contains_key(name)) {
                 return Err(format!("{OBLIGATIONS}: removed obligation {module}#{name}"));
             }
+        }
+        if let Some(canonical) = retired_to {
+            retired_targets.insert(canonical.to_owned());
         }
     }
     let owners = obligation_domains(&current_values, contracts, OBLIGATIONS)?;
     Ok(owners
         .into_iter()
         .filter_map(|(module, owner)| {
-            (old_values.get(&module) != current_values.get(&module)).then_some(owner)
+            (old_values.get(&module) != current_values.get(&module)
+                || retired_targets.contains(&module))
+            .then_some(owner)
         })
         .collect())
 }

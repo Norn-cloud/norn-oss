@@ -11,6 +11,9 @@ LINKS = "verification/engine/interfaces.toml"
 REVIEW = "verification/engine/PROMISES.md"
 OBLIGATIONS = "crates/norn-skeleton-guard/verus-obligations.json"
 SPOCK_OBLIGATIONS = "crates/norn-skeleton-guard/spock-obligations.json"
+RETIRED_DUPLICATE_VERUS_MODULES = {
+    "crates/norn-expr/src/fuel_core.rs": "crates/norn-core/src/fuel_core.rs",
+}
 
 
 def normalized(value):
@@ -122,12 +125,17 @@ def changed_obligation_domains(before, after, layers):
     if before is None or after is None:
         return None
     for module, pins in before.items():
-        if pins.keys() - after.get(module, {}).keys():
+        replacement = RETIRED_DUPLICATE_VERUS_MODULES.get(module)
+        target = after.get(module) if module in after else (after.get(replacement) if replacement else None)
+        if target is None or pins.keys() - target.keys():
             raise ValueError(f"removed named Verus obligation from {module}")
-    modules = set(before) | set(after)
-    changed = {module for module in modules if before.get(module) != after.get(module)}
+    changed = set()
+    for module in set(before) | set(after):
+        if before.get(module) != after.get(module):
+            target = module if module in after else RETIRED_DUPLICATE_VERUS_MODULES.get(module, module)
+            changed.add(target)
     result = set()
-    for module in modules:
+    for module in set(after):
         owners = {name for name, layer in layers.items() if module in layer["units"]}
         if len(owners) != 1:
             raise ValueError(f"Verus obligation module has missing or ambiguous domain owner {module}")

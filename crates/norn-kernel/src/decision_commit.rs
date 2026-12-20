@@ -248,6 +248,30 @@ impl<'a> TypeCatalog<'a> {
     }
 
     #[must_use]
+    pub fn storage_family(&self, object_type: &ObjectTypeName) -> Vec<ObjectTypeName> {
+        let root_of = |ty: &ObjectTypeName| {
+            let path = self.counter_path(ty);
+            let (root, _) = crate::counter_identity::canonical_fact(ty.as_str(), "", &path);
+            root.to_owned()
+        };
+        let canonical = ObjectTypeName(root_of(object_type));
+        let mut seen = BTreeSet::new();
+        let mut family = Vec::new();
+        if seen.insert(canonical.clone()) {
+            family.push(canonical.clone());
+        }
+        if seen.insert(object_type.clone()) {
+            family.push(object_type.clone());
+        }
+        for def in self.types.values() {
+            if root_of(&def.name) == canonical.as_str() && seen.insert(def.name.clone()) {
+                family.push(def.name.clone());
+            }
+        }
+        family
+    }
+
+    #[must_use]
     pub fn contains(&self, object_type: &ObjectTypeName) -> bool {
         self.types.get(object_type.as_str()).is_some()
     }

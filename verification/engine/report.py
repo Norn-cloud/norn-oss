@@ -1332,16 +1332,23 @@ def combine(folder, revision, base, expected):
     qty_id = "spock:prove:quantity-ledger"
     qty_check = scopes[qty_id]["check"]
     qty_src = (ROOT / qty_check["dir"] / (qty_check["spec"] + ".spock")).read_text()
+    partial_re = re.compile(r"fn\s+partial\s*\(\s*self\s*\)\s*->\s*Bool\s*\{[^{}]*\}")
+    require(len(partial_re.findall(qty_src)) == 1, "expected unique partial invariant in quantity ledger")
+    reformatted_qty = partial_re.sub(
+        lambda m: m.group(0).replace("{", "{\n   ", 1),
+        qty_src,
+        count=1,
+    )
+    require(reformatted_qty != qty_src, "expected reformatted partial invariant to differ")
+    spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], reformatted_qty)
     for trivial in (
         "true", "{ true }", "!false", "1 == 1", "{ (1) == { 1 } }",
         "true && true", "true || valid(self.data.gross)", "valid(self.data.gross) || true",
         "valid(self.data.gross) ==> true", "self.data.now <= self.data.now",
         "self.data.now >= self.data.now", "!(self.data.now != self.data.now)",
     ):
-        gutted_qty = qty_src.replace(
-            "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
-            f"fn partial(self) -> Bool {{ {trivial} }}",
-        )
+        gutted_qty, count = partial_re.subn(f"fn partial(self) -> Bool {{ {trivial} }}", qty_src, count=1)
+        require(count == 1 and gutted_qty != qty_src, f"failed to mutate partial invariant to {trivial}")
         reject(lambda s=gutted_qty: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], s),
                f"gutted Spock invariant set to {trivial}")
     noop_next_qty = qty_src.replace(
