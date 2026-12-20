@@ -10,9 +10,9 @@ import type { Send } from "../exact/work-session.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation, DefinitionsPlan } from "./studio-compile.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
-import { resolveApps } from "./studio-ontology.ts"
-import { objectActions, objectPolicy } from "./studio-permissions.ts"
-import { assignedRoles, type Installation, type LiveVersion } from "./studio-project.ts"
+import { dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
+import { objectActions, objectPolicy, readableViews } from "./studio-permissions.ts"
+import { appsForGrants, assignedRoles, type Installation, type LiveVersion } from "./studio-project.ts"
 
 type Side = "current" | "candidate"
 type Source = { kind:"file"; csv:string; release:number } | { kind:"feed" }
@@ -32,42 +32,14 @@ export type ImpactRuntime = {
 
 function roleViews(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"]) {
   if (!pages.some(page=>page.widgets?.length)) return []
-  const objects=new Map(project.objects.map(object=>[object.source,object]))
-  const roles=new Set(project.objects.filter(object=>object.kind!=="records").flatMap(object=>Object.values(object.bindings)))
-  const result:{role:string;capability:string}[]=[]
-  for (const role of roles) {
-    const sources=new Set(project.objects.filter(object=>Object.values(object.bindings).includes(role)).map(object=>object.source))
-    const ids=new Set<string>()
-    for (const app of project.apps) {
-      if (!sources.has(app.source)) continue
-      ids.add(app.id)
-      const object=objects.get(app.source)
-      if (!object) continue
-      for (const surface of app.surfaces ?? []) {
-        if (!surface.role || (Object.hasOwn(object.bindings,surface.role) && object.bindings[surface.role]===role))
-          ids.add(surface.id)
-      }
-    }
-    const views=new Set<string>()
-    const checked=new Set<string>()
-    for (const page of pages) {
-      const widgets=page.widgets
-      if (!ids.has(page.id) || !widgets?.length) continue
-      const [source=""]=page.source.split(".")
-      const object=objects.get(source)
-      if (!object || object.kind==="records" || !sources.has(source)) continue
-      const reader=policy(object)
-      for (const {view} of widgets) {
-        if (views.has(view)) continue
-        const key=page.source+"\0"+view
-        if (checked.has(key)) continue
-        checked.add(key)
-        if (reader.canReadView(page.source,view,[role])) views.add(view)
-      }
-    }
-    for (const view of views) result.push({role,capability:"view "+view})
-  }
-  return result
+  const duties=new Set(project.objects.filter(object=>object.kind!=="records").flatMap(object=>Object.values(object.bindings)))
+  return [...duties].flatMap(role=>{
+    const granted=project.objects.flatMap(object=>rolesOf(object)
+      .filter(({key})=>dutyOf(object,key)===role).map(({key})=>({source:object.source,role:key})))
+    const assigned=appsForGrants({blueprint:project,pages},granted)
+    const views=readableViews(project,[role],policy,assigned.pages)
+    return [...views].map(view=>({role,capability:"view "+view}))
+  })
 }
 
 export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation,priorPages:Installation["pages"]=[]) {

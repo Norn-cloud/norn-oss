@@ -41,6 +41,25 @@ export function objectActions(object:CompanyObject,readPolicy?:FinancePolicyRead
   })))
 }
 
+export function readableViews(project:Blueprint,roles:string[],policy:FinancePolicyReader,pages:readonly WorkPage[]) {
+  const views=new Set<string>()
+  const checked=new Set<string>()
+  for (const page of pages) {
+    if (!page.widgets?.length) continue
+    const source=page.source.split(".")[0]!
+    const object=project.objects.find(item=>item.source===source)
+    if (!object || object.kind==="records" || !Object.values(object.bindings).some(role=>roles.includes(role))) continue
+    const access=policy(object)
+    for (const {view} of page.widgets) {
+      const key=page.source+"/"+view
+      if (checked.has(key)) continue
+      checked.add(key)
+      if (access.canReadView(page.source,view,roles)) views.add(view)
+    }
+  }
+  return views
+}
+
 export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
   const sources=new Set<string>(), actions=new Set<string>()
   const assigned=new Set(roles)
@@ -49,19 +68,9 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
     sources.add(object.source)
     for (const action of objectActions(object,readPolicy)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
   }
-  const views=new Set<string>()
-  for (const page of assignedPages) {
-    if (!page.widgets?.length) continue
-    const source=page.source.split(".")[0]!
-    const object=project.objects.find(item=>item.source===source)
-    if (!object || object.kind==="records" || !sources.has(source)) continue
-    const policy=readPolicy(object)
-    for (const {view} of page.widgets) {
-      if (policy.canReadView(page.source,view,roles)) views.add("/v1/views/"+view)
-    }
-  }
+  const views=readableViews(project,roles,readPolicy,assignedPages)
   return (endpoint:string) => {
-    if (views.has(endpoint)) return true
+    if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length))
     const action = /^\/v2\/actions\/([a-z0-9_]+\.[a-z0-9_]+)(?:\/|$)/.exec(endpoint)
     if (action) return actions.has(action[1]!)
     const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)

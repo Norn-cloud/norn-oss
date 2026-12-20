@@ -286,7 +286,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
-    const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled)
+    const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages)
     const assignments = objectGrants(project)
     const before = objectGrants(live.blueprint)
     const coverage = project.objects.flatMap(object => {
