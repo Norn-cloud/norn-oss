@@ -306,45 +306,27 @@ fn binary_fingerprint() -> Option<String> {
 }
 
 #[derive(Default)]
-pub(crate) struct KeyBuilder(Vec<u8>);
+struct KeyBuilder(Vec<u8>);
 
 impl KeyBuilder {
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self(Vec::with_capacity(256))
     }
 
-    pub(crate) fn push_bool(&mut self, value: bool) {
-        self.0.push(u8::from(value));
-    }
-
-    pub(crate) fn push_u64(&mut self, value: u64) {
+    fn push_u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
-    pub(crate) fn push_bytes(&mut self, bytes: &[u8]) {
+    fn push_bytes(&mut self, bytes: &[u8]) {
         self.push_u64(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         self.0.extend_from_slice(bytes);
     }
 
-    pub(crate) fn push_str(&mut self, text: &str) {
+    fn push_str(&mut self, text: &str) {
         self.push_bytes(text.as_bytes());
     }
 
-    pub(crate) fn push_opt_str(&mut self, text: Option<&str>) {
-        self.push_bool(text.is_some());
-        if let Some(text) = text {
-            self.push_str(text);
-        }
-    }
-
-    pub(crate) fn push_opt_path(&mut self, path: Option<&Path>) {
-        self.push_bool(path.is_some());
-        if let Some(path) = path {
-            self.push_bytes(path.as_os_str().as_encoded_bytes());
-        }
-    }
-
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+    fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 }
@@ -383,26 +365,6 @@ impl Entry {
         .flatten()
     }
 
-    pub(crate) fn new_raw(stage: &'static str, key_bytes: &[u8]) -> Option<Self> {
-        with_cache(|cache| {
-            let mut full = Vec::with_capacity(
-                cache
-                    .fingerprint
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(key_bytes.len()),
-            );
-            full.extend_from_slice(cache.fingerprint.as_bytes());
-            full.push(0);
-            full.extend_from_slice(key_bytes);
-            let digest = sha256_hex(&full);
-            Self {
-                path: cache.dir.join(stage).join(digest),
-                stage,
-            }
-        })
-    }
-
     fn key_bytes(&self) -> Option<[u8; HASH_HEX_LEN]> {
         let key = self.path.file_name()?.to_str()?.as_bytes();
         <[u8; HASH_HEX_LEN]>::try_from(key).ok()
@@ -435,12 +397,6 @@ impl Entry {
         }
     }
 
-    pub(crate) fn read_raw(&self) -> Option<Vec<u8>> {
-        let payload = self.read_raw_checked();
-        self.record_stats(payload.is_some());
-        payload
-    }
-
     fn read_raw_checked(&self) -> Option<Vec<u8>> {
         let key = self.key_bytes()?;
         let mut buf = crate::cell::read_regular_file_bytes_bounded(
@@ -459,7 +415,7 @@ impl Entry {
         Some(buf.split_off(HASH_HEX_LEN))
     }
 
-    pub(crate) fn write_raw(&self, payload: &[u8]) {
+    fn write_raw(&self, payload: &[u8]) {
         let Some(key) = self.key_bytes() else {
             return;
         };
@@ -620,78 +576,4 @@ where
         entry.write(&report);
     }
     Ok(report)
-}
-
-static SNAPSHOT_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SnapshotEntry {
-    meta: Entry,
-    sqlite_path: PathBuf,
-}
-
-impl SnapshotEntry {
-    pub(crate) fn new(stage: &'static str, inputs: impl Serialize) -> Option<Self> {
-        let meta = Entry::new(stage, inputs)?;
-        let sqlite_path = meta.path.with_extension("sqlite");
-        Some(Self { meta, sqlite_path })
-    }
-
-    pub(crate) fn key(&self) -> Option<&str> {
-        self.meta.path.file_name()?.to_str()
-    }
-
-    pub(crate) fn try_open<T>(&self, open: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
-        let opened = self.verified_path().and_then(open);
-        stats(self.meta.stage, |stats| {
-            if opened.is_some() {
-                stats.hits = stats.hits.saturating_add(1);
-            } else {
-                stats.misses = stats.misses.saturating_add(1);
-            }
-        });
-        opened
-    }
-
-    fn verified_path(&self) -> Option<&Path> {
-        let expected_sha: String = self.meta.read_checked()?;
-        let meta = fs::symlink_metadata(&self.sqlite_path).ok()?;
-        if !meta.file_type().is_file() || meta.len() > MAX_ENTRY_BYTES {
-            return None;
-        }
-        let bytes = fs::read(&self.sqlite_path).ok()?;
-        (sha256_hex(&bytes) == expected_sha).then_some(self.sqlite_path.as_path())
-    }
-
-    pub(crate) fn save(&self, write_snapshot: impl FnOnce(&Path) -> bool) {
-        let Some(parent) = self.sqlite_path.parent() else {
-            return;
-        };
-        if create_private_dir(parent).is_err() {
-            return;
-        }
-        let Some(name) = self.sqlite_path.file_name().and_then(|s| s.to_str()) else {
-            return;
-        };
-        let seq = SNAPSHOT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-        if !write_snapshot(&tmp_path) {
-            drop(fs::remove_file(&tmp_path));
-            return;
-        }
-        let Ok(bytes) = fs::read(&tmp_path) else {
-            drop(fs::remove_file(&tmp_path));
-            return;
-        };
-        if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_ENTRY_BYTES) {
-            drop(fs::remove_file(&tmp_path));
-            return;
-        }
-        let digest = sha256_hex(&bytes);
-        if fs::rename(&tmp_path, &self.sqlite_path).is_ok() {
-            self.meta.write(&digest);
-        } else {
-            drop(fs::remove_file(&tmp_path));
-        }
-    }
 }

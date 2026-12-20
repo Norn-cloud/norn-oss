@@ -14,7 +14,6 @@ use norn_ir::RuntimeValue;
 use reveal::run_reveal_step;
 pub(super) use reveal::{RevealExpect, RevealStep};
 use seed::SeedStep;
-use serde_json::Value;
 
 use crate::authoring::CommandOutput;
 
@@ -225,6 +224,10 @@ const SCENARIO_AFTER_HELP: &str = concat!(
 #[derive(Debug, Args)]
 #[command(after_help = SCENARIO_AFTER_HELP)]
 pub(crate) struct TestArgs {
+    #[arg(long, default_value_t = std::num::NonZeroUsize::MIN, help = "Maximum concurrent isolated cells per shared pack")]
+    pub(crate) jobs: std::num::NonZeroUsize,
+    #[arg(long, help = "Report batch counts to stderr even for short runs")]
+    pub(crate) progress: bool,
     #[command(flatten)]
     pub(crate) selection: ScenarioSelection,
     #[command(flatten)]
@@ -278,8 +281,13 @@ pub(super) struct ScenarioOutcome {
     pub(super) name: String,
     pub(super) file: String,
     pub(super) passed: bool,
+    #[serde(
+        rename = "startupError",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) startup_error: Option<String>,
-    pub(super) steps: Vec<Value>,
+    pub(super) steps: Vec<super::scenario_assert::StepReport>,
 }
 
 pub(crate) fn execute_test(args: &TestArgs) -> CommandOutput {
@@ -519,12 +527,13 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
         &seed_targets,
         &referenced_questions,
     );
-    run_started_scenario(scenario, cell)
+    run_started_scenario(scenario, cell, || {})
 }
 
 pub(super) fn run_started_scenario(
     scenario: &Scenario,
     boot: Result<(ScenarioCell, InstalledBase), BootFailure>,
+    step_done: impl Fn(),
 ) -> Result<ScenarioOutcome, String> {
     let (cell, base) = match boot {
         Ok(cell) => cell,
@@ -549,10 +558,11 @@ pub(super) fn run_started_scenario(
             Ok(Ok(())) => reports.push(step_report_entry(idx, op, true, None)),
             Ok(Err(assertion_err)) => {
                 all_ok = false;
-                reports.push(step_report_entry(idx, op, false, Some(&assertion_err)));
+                reports.push(step_report_entry(idx, op, false, Some(assertion_err)));
             }
             Err(io_err) => return Err(format!("{} step {idx} ({op}): {io_err}", scenario.name)),
         }
+        step_done();
     }
     Ok(ScenarioOutcome {
         name: scenario.name.clone(),

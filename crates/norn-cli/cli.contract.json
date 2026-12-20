@@ -2685,6 +2685,19 @@
             "false"
           ]
         },
+        "jobs": {
+          "long": "jobs",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "1"
+          ],
+          "values": []
+        },
         "json": {
           "long": "json",
           "short": null,
@@ -2709,6 +2722,20 @@
           "required": false,
           "default": [],
           "values": []
+        },
+        "progress": {
+          "long": "progress",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
         },
         "scenarios": {
           "long": null,

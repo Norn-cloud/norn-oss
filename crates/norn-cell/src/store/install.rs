@@ -90,8 +90,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         (!install.deferred_law_check).then_some(install.input.installed_at),
     )?;
     preflight_marking_definition_changes(previous_model, candidate)?;
-    preflight_reveal_policy_changes(previous_model, candidate, prev_set, cand_set)?;
-    super::preflight_new_evidence_values(engine, previous_model, candidate, prev_set, cand_set)?;
+    preflight_reveal_policy_changes(engine, previous_model, candidate, prev_set, cand_set)?;
     let version = actual_version
         .unwrap_or(0)
         .checked_add(1)

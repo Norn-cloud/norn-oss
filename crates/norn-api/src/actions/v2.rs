@@ -50,6 +50,8 @@ fn original_receipt<E: SqlEngine>(
 #[derive(Default)]
 pub struct Mount {
     native: Option<Arc<super::timers::RetainedActions>>,
+    #[cfg(feature = "scenario-harness")]
+    scenario: Option<Arc<native::ScenarioActions>>,
     pinned: Option<Arc<HostedCell>>,
     derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
     key: Option<SigningKey>,
@@ -80,6 +82,10 @@ impl Mount {
     pub(crate) fn invalidate_derived(&mut self) {
         self.derived = None;
         self.native = None;
+        #[cfg(feature = "scenario-harness")]
+        {
+            self.scenario = None;
+        }
     }
 
     fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {

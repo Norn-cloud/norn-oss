@@ -98,9 +98,9 @@ fn scoped_artifacts(
         ))
     })?;
     let artifacts: Vec<ArtifactEnvelope> = values
-        .iter()
+        .into_iter()
         .map(|v| {
-            norn_checker::decode_artifact_json(v).map_err(|f| {
+            norn_checker::decode_artifact_json_owned(v).map_err(|f| {
                 refused(format!(
                     "{label} definition artifact could not be decoded: {f:?}"
                 ))

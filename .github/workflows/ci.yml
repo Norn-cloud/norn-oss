@@ -561,7 +561,12 @@ jobs:
           [[ $CANDIDATE =~ ^"$RUNNER_TEMP"/cli-contract[.][[:alnum:]]{6}/cli[.]contract[.]json$ ]] || exit 0
           [[ -f $CANDIDATE && ! -L $CANDIDATE && ! -L ${CANDIDATE%/*} ]] || exit 0
           if cmp -s crates/norn-cli/cli.contract.json "$CANDIDATE"; then exit 0; fi
-          jq -se 'length == 1 and (.[0] | .format == "norn-cli-contract/1" and (.subcommands | type == "object"))' "$CANDIDATE" >/dev/null
+          jq -se --slurpfile pinned crates/norn-cli/cli.contract.json '
+            length == 1 and ($pinned | length == 1) and
+            (.[0] | .format == $pinned[0].format and
+              (.format | test("^norn-cli-contract/[1-9][0-9]*$")) and
+              (.args | type == "object") and (.subcommands | type == "object"))
+          ' "$CANDIDATE" >/dev/null
           digest=$(sha256sum "$CANDIDATE" | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
