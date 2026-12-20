@@ -713,7 +713,7 @@ impl Actor for AnalyticsActor {
         let scope = parse_tenant_actor_key(ctx.key())
             .map_err(|err| anyhow!("invalid analytics actor key: {err}"))?;
         let service =
-            AnalyticsActorService::new(blob_store(), scope, ANALYTICS_DEFAULT_CACHE_BYTES)
+            AnalyticsActorService::new(blob_store()?, scope, ANALYTICS_DEFAULT_CACHE_BYTES)
                 .map_err(|err| anyhow!("init analytics actor service: {err}"))?;
         Ok(Self { service })
     }

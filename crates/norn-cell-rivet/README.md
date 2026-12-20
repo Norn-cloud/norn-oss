@@ -8,23 +8,36 @@ control plane's instances.
 
 ## Storage actor access
 
-Configure an HTTPS Rivet endpoint and set `NORN_LAKE_DIR` to a persistent,
-case-sensitive directory with file locking and one exclusive runner owner.
-Without both settings the storage routes refuse requests. An invalid or
-already owned directory fails startup. The router and each storage actor authenticate
-the caller and check the tenant and route. Storage requires a JWT verifier and refuses startup with a development token.
-Legacy static keys cannot authorize storage requests, even for reads. Search and analytics require explicit
-`orgId` and `environmentId`. Raw analytics, indexing, raw manifests and
-compaction require admin or owner. Search checks each live document against
-the main world's cell projection before scoring. A stale, masked, withheld or
-mismatched row contributes no hits.
+The ordinary runner registers only the tenant cell. Installed views and
+actions continue to run there. Each extra HTTP service requires a separate
+operator choice.
 
-Git hosting is disabled by default. Set
-`NORN_GIT_HOSTING_ENABLED=true` to register the repository actor, admit Git
-routes and install the governance bridge. The runner requires an HTTPS
-engine endpoint, a persistent lake directory and JWT authorization for this
-mode. It accepts only `true` and `false`. When disabled,
-`/git/*` returns the same 404 for signed-in and anonymous callers.
+| Enable with | Additional actor | Route prefix |
+| --- | --- | --- |
+| `NORN_ANALYTICS_ENABLED=true` | Analytics | `/v2/analytics/` |
+| `NORN_SEARCH_ENABLED=true` | Search | `/v2/search/` |
+| `NORN_GIT_HOSTING_ENABLED=true` | Git repository | `/git/` |
+
+Each switch accepts only true or false. An omitted switch is off. A disabled
+route returns 404 before scope parsing or actor lookup. Enabling one service
+leaves the others off. Only Git hosting installs the governance bridge.
+
+**Upgrading an existing runner** requires setting the corresponding switches
+for any search or analytics endpoints you want to keep. A lake directory alone
+no longer enables either service. With all switches off the runner leaves the
+directory unopened.
+
+For any enabled service, use an HTTPS Rivet endpoint and set `NORN_LAKE_DIR`
+to a persistent, case-sensitive directory with file locking and one exclusive
+runner owner. Startup requires a JWT verifier and rejects development
+credentials and invalid or already owned directories. Storage actors require
+a configured store. The router and the selected actor both check current
+authority. Legacy static keys cannot authorize storage requests.
+
+Search and analytics require explicit `orgId` and `environmentId`. Raw analytics,
+indexing, raw manifests and compaction require admin or owner. Search checks
+each live document against the main world's cell projection before scoring.
+A stale, masked, withheld or mismatched row contributes no hits.
 
 When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
 `norn-code` pack. Pushes require member, admin or owner. Supply one binding

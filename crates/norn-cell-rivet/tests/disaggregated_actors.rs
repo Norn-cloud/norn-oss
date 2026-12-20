@@ -36,6 +36,7 @@ use norn_cell_rivet::search_actor::{
     FieldVisibilityMask, SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest,
     SearchIndexRequest, SearchQueryRequest, SearchTombstone,
 };
+use norn_cell_rivet::services::StorageServices;
 
 #[derive(Debug)]
 struct ToggleGovernanceBridge {
@@ -314,6 +315,15 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
         client.clone(),
         Vec::new(),
     ));
+    let enabled = Arc::new(norn_cell_rivet::router::Router::new_with_storage(
+        client,
+        Vec::new(),
+        StorageServices {
+            analytics: true,
+            search: true,
+            git: true,
+        },
+    ));
     for (method, path) in [
         ("POST", "/v2/search/query?orgId=org_acme&environmentId=prod"),
         (
@@ -321,21 +331,18 @@ async fn specialized_routes_require_cell_policy_before_forwarding() -> Result<()
             "/v2/analytics/manifest?orgId=org_acme&environmentId=prod",
         ),
     ] {
-        let request = http::Request::builder()
-            .method(method)
-            .uri(path)
-            .header("x-norn-roles", "admin")
-            .body(axum::body::Body::empty())?;
-        assert_eq!(
-            Arc::clone(&router).serve(request).await.status(),
-            StatusCode::FORBIDDEN
-        );
+        for (host, status) in [
+            (&router, StatusCode::NOT_FOUND),
+            (&enabled, StatusCode::FORBIDDEN),
+        ] {
+            let request = http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-norn-roles", "admin")
+                .body(axum::body::Body::empty())?;
+            assert_eq!(Arc::clone(host).serve(request).await.status(), status);
+        }
     }
-    let enabled = Arc::new(norn_cell_rivet::router::Router::new_with_git_hosting(
-        client,
-        Vec::new(),
-        true,
-    ));
     for (method, tail) in [
         ("GET", "info/refs"),
         ("POST", "git-upload-pack"),
@@ -1169,14 +1176,20 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     .map_err(anyhow::Error::msg)?
     .with_environment_scope();
     let resolver = PrincipalResolver::serve(None, Some(verifier)).map_err(anyhow::Error::msg)?;
+    let services = StorageServices {
+        analytics: false,
+        search: true,
+        git: true,
+    };
     assert!(
         access::install(
             Arc::new(PrincipalResolver::dev("token".to_owned())),
-            client.clone()
+            client.clone(),
+            services,
         )
         .is_err()
     );
-    access::install_with_git_hosting(Arc::new(resolver), client.clone(), true)?;
+    access::install(Arc::new(resolver), client.clone(), services)?;
     let mut headers = HeaderMap::new();
     headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
     let issue = |role: &str| {
@@ -1192,6 +1205,18 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
             B64.encode(key.sign(msg.as_bytes()).to_bytes())
         )
     };
+    headers.insert("authorization", issue("admin").parse()?);
+    let analytics = "/v2/analytics/manifest?orgId=org_acme&environmentId=prod".parse()?;
+    assert!(
+        access::authorize(
+            &RouteTarget::Analytics(demo_scope()),
+            &http::Method::GET,
+            &analytics,
+            &headers
+        )
+        .await
+        .is_none()
+    );
     let target = RouteTarget::Search(demo_scope());
     for (role, route, env, expected) in [
         ("viewer", "query", "prod", true),
