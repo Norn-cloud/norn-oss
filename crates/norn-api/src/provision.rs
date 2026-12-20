@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
 use norn_cell::{CellError, HostStore, InstalledDefinitionInput, engine::SqlEngine};
+use norn_ir::artifact_governance::direct_artifact_write_allowed;
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -28,6 +29,7 @@ pub mod codes {
     pub const RESERVED_ARTIFACT: &str = "cell.reserved_artifact";
     pub const BASE_MISMATCH: &str = "cell.base_mismatch";
     pub const SCOPE_CONFLICT: &str = "cell.scope_conflict";
+    pub const DIRECT_WRITE_FORBIDDEN: &str = "cell.direct_write_forbidden";
 }
 
 #[derive(Debug, Clone)]
@@ -280,7 +282,23 @@ pub(crate) fn tenant_artifacts(
         refusal.diagnostics = malformed;
         return Err(refusal);
     }
-    let outside: Vec<RefusalDiagnostic> = tenant
+    let outside = check_tenant_scope(cell, &tenant);
+    if !outside.is_empty() {
+        return Err(refused(outside));
+    }
+    if tenant
+        .iter()
+        .any(|artifact| kernel_set::is_reserved(&artifact.artifact_id))
+    {
+        return Err(Refusal::host(
+            "a reserved artifact passed the submission check",
+        ));
+    }
+    Ok(tenant)
+}
+
+fn check_tenant_scope(cell: &CellScope, tenant: &[ArtifactEnvelope]) -> Vec<RefusalDiagnostic> {
+    tenant
         .iter()
         .enumerate()
         .filter(|(_, artifact)| {
@@ -296,19 +314,7 @@ pub(crate) fn tenant_artifacts(
                 format!("/artifacts/{index}/scope"),
             )
         })
-        .collect();
-    if !outside.is_empty() {
-        return Err(refused(outside));
-    }
-    if tenant
-        .iter()
-        .any(|artifact| kernel_set::is_reserved(&artifact.artifact_id))
-    {
-        return Err(Refusal::host(
-            "a reserved artifact passed the submission check",
-        ));
-    }
-    Ok(tenant)
+        .collect()
 }
 
 pub fn admit_submission(
@@ -342,6 +348,22 @@ pub fn admit_submission(
         ));
     }
     let tenant = tenant_artifacts(cell, &request.artifacts, refused)?;
+    let mut governed = Vec::new();
+    for (index, artifact) in tenant.iter().enumerate() {
+        if !direct_artifact_write_allowed(&artifact.kind(), &artifact.lifecycle) {
+            governed.push(RefusalDiagnostic::error(
+                codes::DIRECT_WRITE_FORBIDDEN,
+                format!(
+                    "{} cannot be directly written in {:?} lifecycle",
+                    artifact.artifact_id, artifact.lifecycle
+                ),
+                format!("/artifacts/{index}/lifecycle"),
+            ));
+        }
+    }
+    if !governed.is_empty() {
+        return Err(refused(governed));
+    }
     let base_outside: Vec<RefusalDiagnostic> = base
         .artifacts
         .iter()
@@ -635,5 +657,59 @@ mod tests {
         );
         let err = kernel_set::kernel_model(&[sup, sub]).err();
         assert!(matches!(err, Some(KernelRefusal::Refused(_))), "{err:?}");
+    }
+
+    #[test]
+    fn admit_submission_enforces_direct_artifact_write_governance() {
+        use serde_json::json;
+        let base = TrustedBase::from_sources(&[UNITS]).unwrap();
+        let entity = |lifecycle: &str| {
+            json!({
+                "irVersion": "0.1",
+                "artifactId": "shop.Item.entity",
+                "kind": "entity",
+                "namespace": "shop",
+                "name": "Item",
+                "version": "1.0.0",
+                "lifecycle": lifecycle,
+                "scope": {"orgId": "org_a", "environmentId": "prod"},
+                "dependencies": [],
+                "provenance": {"source": "authoring_sdk"},
+                "payload": {
+                    "entityVersion": "2.0",
+                    "objectType": {
+                        "name": "shop.Item",
+                        "properties": [{"id": "code", "type": {"kind": "text"}}],
+                        "identity": [{"name": "primary", "properties": ["code"]}]
+                    }
+                }
+            })
+        };
+        let source_schema = json!({
+            "irVersion": "0.1",
+            "artifactId": "shop.Import.source_schema",
+            "kind": "source_schema",
+            "namespace": "shop",
+            "name": "Import",
+            "version": "1.0.0",
+            "lifecycle": "active",
+            "scope": {"orgId": "org_a", "environmentId": "prod"},
+            "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {}
+        });
+        let submit = |artifact: serde_json::Value| {
+            let body = json!({"baseSha256": base.sha256(), "artifacts": [artifact]}).to_string();
+            admit_submission(&base, &cell(), &body)
+        };
+        let err = submit(entity("active")).expect_err("active entity must be refused");
+        assert_eq!(err.code, codes::PROVISION_REFUSED);
+        assert_eq!(err.status, 422);
+        assert!(err.diagnostics.iter().any(|d| {
+            d.code == codes::DIRECT_WRITE_FORBIDDEN
+                && d.span.as_ref().map(|s| s.pointer.as_str()) == Some("/artifacts/0/lifecycle")
+        }));
+        assert!(submit(entity("draft")).is_ok());
+        assert!(submit(source_schema).is_ok());
     }
 }
