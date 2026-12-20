@@ -140,154 +140,295 @@ function arrow(tip: Point, from: Point) {
   return `M${tip.x} ${tip.y} l${-10*x+5*y} ${-10*y-5*x} l${-10*y} ${10*x} Z`
 }
 
-function labelSpace(height:number) {
-  const cells = new Set<number>()
-  const occupied = new Map<number, Set<string>>()
-  function box(x:number,y:number,w:number,h:number,write:boolean,ends?:string[]) {
-    for(let i=Math.floor(x/8);i<=Math.floor((x+w)/8);i++) {
-      for(let j=Math.floor(y/8);j<=Math.floor((y+h)/8);j++) {
-        const id = j*128+i
-        if(!write) {
-          if(cells.has(id) || ends?.some(type => occupied.get(id)?.has(type))) return false
-        } else if(ends) {
-          const seen = occupied.get(id) ?? new Set<string>()
-          for(const type of ends) seen.add(type)
-          occupied.set(id,seen)
-        } else cells.add(id)
-      }
-    }
-    return true
-  }
-  return {
-    reserve:(x:number,y:number,w:number,h:number) => box(x,y,w,h,true),
-    cost(point:(t:number)=>Point, length:number) {
-      let cost = 0
-      const steps = Math.min(64,Math.ceil(length/16))
-      for(let n=1;n<steps;n++) {
-        const {x,y} = point(n/steps)
-        if(x<8 || x>900 || y<8 || y>height-8) cost+=20
-        else if(!box(x,y,1,1,false)) cost++
-      }
-      return cost
-    },
-    place(label:string, point:(t:number)=>Point,ends:string[]) {
-      const w = Math.min(132, 16 + 7*label.length)
-      for (const t of [0.5,0.42,0.58,0.33,0.67,0.25,0.75,0.17,0.83]) {
-        const {x,y} = point(t)
-        if(x < w/2 || x > 908-w/2 || y < 14 || y > height-14 || !box(x-w/2,y-12,w,24,false,ends)) continue
-        box(x-w/2,y-12,w,24,true,ends)
-        return {x:Math.round(x), y:Math.round(y)}
-      }
-      return {x:-1,y:-1}
-    }
-  }
-}
-
-function route(a: Point, b: Point, bend: number) {
-  if (a === b) {
-    const start = {x:a.x-16, y:a.y-Math.sqrt(21**2-16**2)}
-    const tip = {x:a.x+16, y:start.y}
-    const y = a.y-72-Math.abs(bend)
-    return {d:`M${start.x} ${start.y} C${a.x-76} ${y} ${a.x+76} ${y} ${tip.x} ${tip.y}`,
-      arrow:arrow(tip, {x:a.x+76,y}), point:() => ({x:a.x,y:y+14})}
-  }
-  const length = Math.hypot(b.x-a.x,b.y-a.y)
-  const c = {x:(a.x+b.x)/2-bend*(b.y-a.y)/length, y:(a.y+b.y)/2+bend*(b.x-a.x)/length}
-  const rim = (p:Point) => {
-    const scale = 21 / Math.hypot(c.x-p.x,c.y-p.y)
-    return {x:p.x + (c.x-p.x)*scale, y:p.y + (c.y-p.y)*scale}
-  }
-  const start = rim(a), end = rim(b)
-  return {d:`M${start.x} ${start.y} Q${c.x} ${c.y} ${end.x} ${end.y}`, arrow:arrow(end,c),
-    point:(t:number) => ({
-      x:(1-t)**2*start.x + 2*t*(1-t)*c.x + t*t*end.x,
-      y:(1-t)**2*start.y + 2*t*(1-t)*c.y + t*t*end.y,
-    })}
-}
-
-const role = (t: OntologyType) => t.incoming.length
-  ? t.outgoing.length ? "Connected" : "Referenced"
-  : t.outgoing.length ? "Origins" : "Independent"
-const roles = ["Connected", "Referenced", "Origins", "Independent"]
 const tone = (i: number, colors: readonly Tone[]) => colors[i % colors.length]!
 const shortName = (id: string) => id.split(".").at(-1)!.replace(/([a-z])([A-Z])/g, "$1 $2")
 
 type PageLinks = Pick<OntologyType, "id" | "outgoing">
 
-function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, bySource: boolean,
-  start: number, colors: ObjectColors, palette: readonly Tone[]) {
-  const members = new Map<string, OntologyType[]>()
-  for (const {id} of types) {
-    const t = index.get(id)!
-    const group = bySource ? t.sourceDomain || "No mapped source" : role(t)
-    const bucket = members.get(group) ?? []
-    bucket.push(t)
-    members.set(group, bucket)
+const CARD = {w:164, h:62}
+const STRIP = {w:160, h:48}
+const PORT = CARD.w / 2
+const ROW = 90
+const SLOTS = [[454],[220,688],[136,454,772],[108,338,568,798]] as const
+
+type Curve = {s:Point; c1:Point; c2:Point; e:Point}
+type Card = {x:number; y:number; w:number; h:number; id:string}
+type MapCard = {id:string; label:string; icon:string; tone:string; x:number; y:number
+  fieldCount:number; linkCount:number; isolated:boolean; summary:string; outLabels:string[]}
+
+const byId = (a:string, b:string) => a < b ? -1 : a > b ? 1 : 0
+const r1 = (n:number) => Math.round(n * 10) / 10 || 0
+const plural = (n:number, one:string, many:string) => `${n} ${n === 1 ? one : many}`
+
+function at({s,c1,c2,e}:Curve, t:number): Point {
+  const u = 1 - t
+  return {x:u**3*s.x + 3*u*u*t*c1.x + 3*u*t*t*c2.x + t**3*e.x, y:u**3*s.y + 3*u*u*t*c1.y + 3*u*t*t*c2.y + t**3*e.y}
+}
+
+function svgPath({s,c1,c2,e}:Curve) {
+  return `M${r1(s.x)} ${r1(s.y)} C${r1(c1.x)} ${r1(c1.y)} ${r1(c2.x)} ${r1(c2.y)} ${r1(e.x)} ${r1(e.y)}`
+}
+
+function head({s,c1,c2,e}:Curve) {
+  const from = c2.x !== e.x || c2.y !== e.y ? c2 : c1.x !== e.x || c1.y !== e.y ? c1 : s
+  const length = Math.hypot(e.x - from.x, e.y - from.y) || 1
+  const ux = (e.x - from.x) / length, uy = (e.y - from.y) / length
+  const bx = e.x - 9 * ux, by = e.y - 9 * uy
+  return `M${r1(e.x)} ${r1(e.y)} L${r1(bx - 4.5 * uy)} ${r1(by + 4.5 * ux)} L${r1(bx + 4.5 * uy)} ${r1(by - 4.5 * ux)} Z`
+}
+
+function port(n:Point, dy:number, side:1 | -1): Point {
+  return {x:n.x + side * Math.sqrt(PORT ** 2 - dy ** 2), y:n.y + dy}
+}
+
+function labelSpace(width:number, height:number) {
+  const stride = Math.ceil(width / 4) + 2
+  const cells = new Set<number>()
+  const visit = (x:number, y:number, w:number, h:number, write:boolean) => {
+    for (let i = Math.floor(x / 4); i <= Math.floor((x + w) / 4); i++)
+      for (let j = Math.floor(y / 4); j <= Math.floor((y + h) / 4); j++) {
+        if (write) cells.add(j * stride + i)
+        else if (cells.has(j * stride + i)) return false
+      }
+    return true
   }
-  const groups = [...members].sort(([a],[b]) => bySource ? a.localeCompare(b) : roles.indexOf(a) - roles.indexOf(b))
-  const nodes = new Map<string, {x:number; y:number; label:string; id:string; icon:string; tone:string}>()
-  let bottom = 0, top = 0
-  const islands = groups.map(([label, items], i) => {
-    const x = i % 2 * 454 + 12
-    if (i % 2 === 0) top = bottom + 12
-    const y = top
-    const color = tone(bySource ? i : roles.indexOf(label),palette)
-    const across = Math.min(3, items.length)
-    const rows = Math.ceil(items.length / across)
-    const h = Math.max(248, rows * 100 + 48)
-    bottom = Math.max(bottom, y + h)
-    for (const [j, item] of items.entries()) {
-      const row = Math.floor(j / across)
-      const cols = Math.min(across, items.length - row * across)
-      nodes.set(item.id, {id:item.id, label:item.label, icon:typeIcon(item), tone:objectTone(item.id, colors),
-        x:x + Math.round(426 * (j % across + 0.5) / cols),
-        y:y + 34 + Math.round((h - 48) * (row + 0.5) / rows) + (rows === 1 && cols > 1 ? j % 2 ? 46 : -22 : 0)})
-    }
-    return {id:label, label, tone:color, x, y, h, ids:items.map(item => item.id)}
-  })
-  const groupsByPair = new Map<string,{start:string; end:string; id:string; label:string}[]>()
-  for (const item of types) {
-    for (const edge of item.outgoing) {
-      if (!nodes.has(edge.targetType)) continue
-      const pair = JSON.stringify([item.id,edge.targetType].sort())
-      const bundle = groupsByPair.get(pair) ?? []
-      bundle.push({start:item.id, end:edge.targetType, id:JSON.stringify([item.id,edge.id]), label:predicate(edge.label)})
-      groupsByPair.set(pair,bundle)
-    }
+  return {
+    reserve:(x:number, y:number, w:number, h:number) => visit(x, y, w, h, true),
+    place(label:string, curve:Curve, near:(w:number) => Point[] = () => []) {
+      const w = Math.min(118, 14 + Math.ceil(6.4 * label.length))
+      for (const {x, y} of [...[0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map(t => at(curve, t)), ...near(w)]) {
+        if (x - w / 2 < 4 || x + w / 2 > width - 4 || y < 15 || y > height - 15 || !visit(x - w / 2, y - 11, w, 22, false)) continue
+        visit(x - w / 2, y - 11, w, 22, true)
+        return {x:Math.round(x), y:Math.round(y)}
+      }
+      return {x:-1, y:-1}
+    },
   }
-  const labels = labelSpace(bottom + 12)
-  for(const z of islands) labels.reserve(z.x+10,z.y+8,Math.min(390,z.label.length*9+55),32)
-  for(const n of nodes.values()) {
-    labels.reserve(n.x-24,n.y-24,48,48)
-    const w = Math.min(140,18+8*n.label.length)
-    labels.reserve(n.x-w/2,n.y+24,w,n.label.length>16?44:26)
+}
+
+function branches(ids: string[], links: readonly (readonly [string, string])[]) {
+  const empty = () => new Map(ids.map(id => [id, new Set<string>()]))
+  const succ = empty(), pred = empty(), near = empty()
+  for (const [u, v] of links) {
+    if (u === v || !succ.has(u) || !succ.has(v)) continue
+    succ.get(u)!.add(v); pred.get(v)!.add(u)
+    near.get(u)!.add(v); near.get(v)!.add(u)
   }
-  const paths = [...groupsByPair.values()].flatMap(bundle => {
-    const first = bundle[0]!
-    const a = nodes.get(first.start)!, b = nodes.get(first.end)!
-    const length = Math.hypot(a.x-b.x,a.y-b.y)
-    const lane = Math.min(78, length*0.52, 200 / Math.max(1,bundle.length-1))
-    let bend = 0, best = Infinity
-    if(a !== b) {
-      for(const candidate of [0,-65,65,-135,135,-210,210,-278,278]) {
-        let cost = 0
-        for(let i=0;i<bundle.length;i++) {
-          const arc = route(a,b,candidate+(i-(bundle.length-1)/2)*lane)
-          cost += labels.cost(arc.point,length)
+  const sorted = (set: Set<string>) => [...set].sort(byId)
+  const seen = new Set<string>()
+  const comps: string[][] = []
+  for (const root of [...ids].sort(byId)) {
+    if (seen.has(root)) continue
+    const group = [root]
+    seen.add(root)
+    for (const id of group) for (const next of sorted(near.get(id)!)) if (!seen.has(next)) { seen.add(next); group.push(next) }
+    comps.push(group.sort(byId))
+  }
+  comps.sort((a, b) => b.length - a.length || byId(a[0]!, b[0]!))
+  return comps.map(comp => {
+    const state = new Map<string, 1 | 2>()
+    const back = new Set<string>()
+    const post: string[] = []
+    const starts = comp.slice().sort((a, b) => pred.get(a)!.size - pred.get(b)!.size || byId(a, b))
+    for (const root of starts) {
+      if (state.has(root)) continue
+      state.set(root, 1)
+      const stack = [{id:root, next:sorted(succ.get(root)!), i:0}]
+      while (stack.length) {
+        const top = stack.at(-1)!
+        if (top.i < top.next.length) {
+          const v = top.next[top.i++]!
+          const mark = state.get(v)
+          if (mark === 1) back.add(JSON.stringify([top.id, v]))
+          else if (!mark) { state.set(v, 1); stack.push({id:v, next:sorted(succ.get(v)!), i:0}) }
+        } else {
+          state.set(top.id, 2)
+          post.push(top.id)
+          stack.pop()
         }
-        if(cost < best) { best=cost; bend=candidate }
-        if(!cost) break
       }
     }
-    return bundle.map((edge,i) => {
-      const curve = a === b ? i*Math.min(22,56/bundle.length) : bend + (i-(bundle.length-1)/2)*lane
-      const {d,arrow,point} = edge.start === a.id ? route(a,b,curve) : route(b,a,-curve)
-      const startLabel = labels.place(edge.label,point,[edge.start])
-      const endLabel = a === b ? startLabel : labels.place(edge.label,point,[edge.end])
-      return {...edge,d,arrow,x:startLabel.x,y:startLabel.y,endX:endLabel.x,endY:endLabel.y}
+    const col = new Map(comp.map(id => [id, 0]))
+    for (const u of post.reverse()) for (const v of succ.get(u)!)
+      if (!back.has(JSON.stringify([u, v]))) col.set(v, Math.max(col.get(v)!, col.get(u)! + 1))
+    const ahead = (u: string) => [...succ.get(u)!].filter(v => !back.has(JSON.stringify([u, v])))
+    for (const u of comp) if (![...pred.get(u)!].some(p => !back.has(JSON.stringify([p, u]))) && ahead(u).length)
+      col.set(u, Math.min(...ahead(u).map(v => col.get(v)!)) - 1)
+    const cols: string[][] = []
+    for (const id of comp) (cols[col.get(id)!] ??= []).push(id)
+    for (let c = 0; c < cols.length; c++) cols[c] ??= []
+    const centered = (layer: string[]) => new Map(layer.map((id, i) => [id, i - (layer.length - 1) / 2]))
+    const sweep = (c: number, ref: string[] | undefined) => {
+      if (!ref?.length) return
+      const place = centered(ref), now = centered(cols[c]!)
+      const bary = (id: string) => {
+        const hits = [...near.get(id)!].filter(n => place.has(n)).map(n => place.get(n)!)
+        return hits.length ? hits.reduce((a, b) => a + b, 0) / hits.length : now.get(id)!
+      }
+      cols[c] = cols[c]!.map(id => ({id, key:bary(id), was:now.get(id)!}))
+        .sort((a, b) => a.key - b.key || a.was - b.was || byId(a.id, b.id)).map(n => n.id)
+    }
+    for (let pass = 0; pass < 4; pass++) {
+      for (let c = 1; c < cols.length; c++) sweep(c, cols[c - 1])
+      for (let c = cols.length - 2; c >= 0; c--) sweep(c, cols[c + 1])
+    }
+    return cols
+  })
+}
+
+function columnX(c: number, cols: number) {
+  return cols <= 4 ? SLOTS[cols - 1]![c]! : 18 + 230 * c + 115
+}
+
+type Route = {curve:Curve; kind:"forward" | "back" | "side" | "self"}
+
+function candidates(a: Point, b: Point, rank: number, size: number, kind: Route["kind"], bySource: boolean): Curve[] {
+  const step = Math.min(14, 28 / Math.max(1, size - 1))
+  const dy = (rank - (size - 1) / 2) * step
+  const swing = (side: 1 | -1) => [0, -56, 56, -104, 104, -150, 150].map(bow => {
+    const s = port(a, dy, side), e = port(b, dy, side === 1 ? -1 : 1)
+    const mx = (s.x + e.x) / 2
+    return {s, c1:{x:mx, y:s.y + bow}, c2:{x:mx, y:e.y + bow}, e}
+  })
+  if (kind === "self") {
+    const s = port(a, -31, 1), e = port(a, -16, 1), r = 30 + rank * 14
+    return [{s, c1:{x:s.x, y:s.y - r}, c2:{x:a.x + PORT + r, y:e.y}, e}]
+  }
+  if (kind === "forward") return swing(1)
+  if (kind === "side") return [1, -1].flatMap(side => [0, 1, 2].map(n => {
+    const s = port(a, dy, side as 1 | -1), e = port(b, dy, side as 1 | -1)
+    const out = (side === 1 ? Math.max(s.x, e.x) : Math.min(s.x, e.x)) + side * (36 + rank * 16 + n * 40)
+    return {s, c1:{x:out, y:s.y}, c2:{x:out, y:e.y}, e}
+  }))
+  const arcs = [34, 70, 110].flatMap(h => [-1, 1].map(v => {
+    const s = port(a, 31 * v, -1), e = port(b, 31 * v, 1)
+    const y = (v < 0 ? Math.min(s.y, e.y) : Math.max(s.y, e.y)) + v * (h + rank * 14)
+    return {s, c1:{x:s.x, y}, c2:{x:e.x, y}, e}
+  }))
+  return bySource ? [...swing(-1), ...arcs] : [...arcs, ...swing(-1)]
+}
+
+function route(a: Card, b: Card, rank: number, size: number, kind: Route["kind"], bySource: boolean,
+  cards: Card[], width: number, height: number): Curve {
+  let best: Curve | undefined, cost = Infinity
+  for (const curve of candidates(a, b, rank, size, kind, bySource)) {
+    let score = 0
+    for (let n = 1; n < 32; n++) {
+      const {x, y} = at(curve, n / 32)
+      if (x < 2 || x > width - 2 || y < 2 || y > height - 2) score += 3
+      else if (cards.some(c => c.id !== a.id && c.id !== b.id && Math.abs(x - c.x) <= c.w / 2 + 4 && Math.abs(y - c.y) <= c.h / 2 + 4)) score++
+    }
+    if (score < cost) { cost = score; best = curve }
+    if (!score) break
+  }
+  return best!
+}
+
+function card(t: OntologyType, x: number, y: number, isolated: boolean, index: ReadonlyMap<string, OntologyType>, colors: ObjectColors): MapCard {
+  const name = (id: string) => index.get(id)?.label ?? shortName(id)
+  const fields = plural(t.fields.length, "field", "fields")
+  const links = t.incoming.length + t.outgoing.length
+  return {id:t.id, label:t.label, icon:typeIcon(t), tone:objectTone(t.id, colors), x, y,
+    fieldCount:t.fields.length, linkCount:links, isolated,
+    summary:links ? `${fields} · ${plural(links, "link", "links")}` : `${fields} · Unlinked`,
+    outLabels:[...t.outgoing.map(e => `→ ${predicate(e.label)} → ${name(e.targetType)}`),
+      ...t.incoming.map(e => `← ${predicate(e.label)} ← ${name(e.targetType)}`)].slice(0, 3)}
+}
+
+function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, bySource: boolean,
+  start: number, colors: ObjectColors, palette: readonly Tone[]) {
+  const members = types.map(({id}) => index.get(id)!).sort((a, b) => byId(a.id, b.id))
+  const present = new Set(members.map(t => t.id))
+  const links = types.flatMap(t => t.outgoing.filter(e => present.has(e.targetType)).map(e => [t.id, e.targetType] as const))
+  const nodes = new Map<string, MapCard>()
+  const islands: {id:string; label:string; tone:string; x:number; y:number; w:number; h:number; ids:string[]}[] = []
+  let width = 908, bottom = 0
+  if (bySource) {
+    const groups = new Map<string, OntologyType[]>()
+    for (const t of members) {
+      const key = t.sourceDomain || "No mapped source"
+      groups.set(key, [...groups.get(key) ?? [], t])
+    }
+    let y = 12
+    for (const [i, [label, items]] of [...groups].sort(([a], [b]) => a.localeCompare(b)).entries()) {
+      const w = width - 24, inner = w - 28
+      const across = Math.max(1, Math.floor((inner + 24) / (CARD.w + 24)))
+      const rows = Math.ceil(items.length / across), h = 44 + rows * 84 + 16
+      const slot = inner / across
+      for (const [j, t] of items.entries()) {
+        const row = Math.floor(j / across), inRow = Math.min(across, items.length - row * across)
+        nodes.set(t.id, card(t, Math.round(26 + (across - inRow) * slot / 2 + slot * (j % across + 0.5)), y + 44 + row * 84 + 31, false, index, colors))
+      }
+      islands.push({id:label, label, tone:tone(i, palette), x:12, y, w, h, ids:items.map(t => t.id)})
+      y += h + 12
+    }
+    bottom = y - 12
+  } else {
+    const connected = members.filter(t => t.incoming.length || t.outgoing.length)
+    const unlinked = members.filter(t => !t.incoming.length && !t.outgoing.length)
+    const comps = branches(connected.map(t => t.id), links)
+    const chains = comps.filter(c => c.flat().length > 1), single = comps.filter(c => c.flat().length === 1).map(c => c[0]![0]!)
+    const cols = Math.max(1, ...chains.map(c => c.length))
+    width = cols <= 4 ? 908 : cols * 230 + 36
+    let y = 52
+    const place = (id: string, x: number, cy: number) => nodes.set(id, card(index.get(id)!, x, cy, false, index, colors))
+    for (const comp of chains) {
+      const rows = Math.max(...comp.map(layer => layer.length))
+      for (const [c, layer] of comp.entries()) for (const [p, id] of layer.entries())
+        place(id, columnX(c, cols), y + 31 + ((rows - layer.length) / 2 + p) * ROW)
+      y += rows * ROW - 28 + 32
+    }
+    const slots = cols <= 4 ? SLOTS[3] : Array.from({length:cols}, (_, c) => columnX(c, cols))
+    for (const [j, id] of single.entries()) {
+      const row = Math.floor(j / slots.length), inRow = Math.min(slots.length, single.length - row * slots.length)
+      const lead = cols <= 4 ? (SLOTS[inRow - 1] ?? slots) : slots
+      place(id, lead[j % slots.length]!, y + 31 + row * ROW)
+    }
+    if (single.length) y += Math.ceil(single.length / slots.length) * ROW - 28 + 32
+    if (connected.length) {
+      islands.push({id:"Connected", label:"Relationships", tone:"indigo", x:12, y:12, w:width - 24, h:y - 32 + 20 - 12, ids:connected.map(t => t.id)})
+      bottom = y - 32 + 20
+    }
+    if (unlinked.length) {
+      const top = connected.length ? bottom + 14 : 12, w = width - 24
+      const across = Math.max(1, Math.floor((w - 28 + 12) / (STRIP.w + 12)))
+      const rows = Math.ceil(unlinked.length / across), slot = (w - 28) / across
+      for (const [j, t] of unlinked.entries())
+        nodes.set(t.id, card(t, Math.round(26 + slot * (j % across + 0.5)), top + 44 + Math.floor(j / across) * 60 + 24, true, index, colors))
+      islands.push({id:"Unlinked", label:"Unlinked types", tone:"neutral", x:12, y:top, w, h:44 + rows * 60 + 12, ids:unlinked.map(t => t.id)})
+      bottom = top + 44 + rows * 60 + 12
+    }
+  }
+  const height = bottom + 12
+  const cards: Card[] = [...nodes.values()].map(n => ({id:n.id, x:n.x, y:n.y, ...(n.isolated ? STRIP : CARD)}))
+  const box = new Map(cards.map(c => [c.id, c]))
+  const groupsByPair = new Map<string, {start:string; end:string; id:string; label:string}[]>()
+  for (const item of types) for (const edge of item.outgoing) {
+    if (!nodes.has(edge.targetType)) continue
+    const pair = JSON.stringify([item.id, edge.targetType].sort())
+    groupsByPair.set(pair, [...groupsByPair.get(pair) ?? [], {start:item.id, end:edge.targetType, id:JSON.stringify([item.id, edge.id]), label:predicate(edge.label)}])
+  }
+  const kindOf = (a: Card, b: Card): Route["kind"] =>
+    a === b ? "self" : Math.abs(b.x - a.x) < CARD.w + 20 ? "side" : b.x > a.x ? "forward" : "back"
+  const routed = [...groupsByPair.values()].flatMap(bundle => {
+    const kinds = bundle.map(e => kindOf(box.get(e.start)!, box.get(e.end)!))
+    return bundle.map((edge, i) => {
+      const a = box.get(edge.start)!, b = box.get(edge.end)!
+      const peers = kinds.filter(k => k === kinds[i]).length, rank = kinds.slice(0, i).filter(k => k === kinds[i]).length
+      return {edge, curve:route(a, b, rank, peers, kinds[i]!, bySource, cards, width, height)}
     })
   })
-  return {id:String(start), start, height:bottom + 12, islands, nodes:[...nodes.values()], paths}
+  const labels = labelSpace(width, height)
+  for (const z of islands) labels.reserve(z.x + 8, z.y + 6, Math.min(z.w - 16, 220), 28)
+  for (const c of cards) labels.reserve(c.x - c.w / 2 - 2, c.y - c.h / 2 - 2, c.w + 4, c.h + 4)
+  const paths = routed.map(({edge, curve}) => {
+    const a = box.get(edge.start)!
+    const spot = labels.place(edge.label, curve, w => edge.start !== edge.end ? [] : [
+      {x:curve.c2.x + 6 + w / 2, y:curve.c1.y + 4}, {x:a.x + PORT + 8 + w / 2, y:a.y - 44}, {x:a.x, y:curve.c1.y - 4}])
+    return {...edge, d:svgPath(curve), arrow:head(curve), x:spot.x, y:spot.y, endX:spot.x, endY:spot.y,
+      sx:r1(curve.s.x), sy:r1(curve.s.y), ex:r1(curve.e.x), ey:r1(curve.e.y)}
+  })
+  return {id:String(start), start, width, height, islands, nodes:[...nodes.values()], paths}
 }
 
 function mapPages(included: OntologyType[], limit: number) {
