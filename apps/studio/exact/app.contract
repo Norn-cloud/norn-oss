@@ -313,8 +313,7 @@ component App
     else
       narrow = !narrow
   action toggleTheme
-    scheme = dark ? "light" : "dark"
-    setScheme(dark ? "light" : "dark")
+    appearance(dark ? "light" : "dark")
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
   derive viewRoute = top(nav).name == "viewPage" or top(nav).name == "viewRecord"
   derive viewsHome = top(nav).name == "operations" and current(b) and !b.local and !b.connected
@@ -2138,6 +2137,7 @@ component ObjectSpace
   state controls = false
   derive needle = term.trim().toLowerCase()
   derive map = mode == "Map" or (mode == "" and initialMap)
+  derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => option.label, case none => tab }
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
   action find(value: string)
@@ -2220,7 +2220,7 @@ component ObjectSpace
                   text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
                 PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-              column flex=1 min-width=0 min-height=0 testId="object-panel-Records"
+              column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
                 ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected, retryAccess=retry, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspect, browse=toggleDirectory)
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
@@ -2248,7 +2248,7 @@ component ObjectSpace
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
                 if !single or !directory
-                  scroll flex=1 min-height=0 min-width=0 testId=`object-panel-${tab}`
+                  scroll flex=1 min-height=0 min-width=0
                     column padding=(width < 1260 ? 14 : 22) gap=14
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
                         if single
@@ -2273,35 +2273,36 @@ component ObjectSpace
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-                      if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
-                        row gap=10 flex-wrap="wrap"
-                          for src in item.datasets key=src.id
-                            button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
-                              row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
-                                SystemMark(system=src.system, size=27)
-                              column flex=1 min-width=0 gap=4
-                                text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
-                                text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
-                              text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
-                              image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
-                      if tab == "Relationships"
-                        TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
-                        if item.previewFields.length > 0
-                          column gap=2
-                            row gap=8 align-items="center"
-                              text "Fields" font="type.strong"
-                              text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
-                              if item.fields.length > item.previewFields.length
-                                button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
-                                  text "View all" font="type.meta"
-                                  image "symbol:forward-chevron" font-size=12 aria-hidden=true
-                            TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
-                      else if tab == "Fields"
-                        text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
-                        TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
-                      else
-                        for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
-                          TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+                      column gap=14 min-width=0 role="tabpanel" aria-label=panelLabel testId=`object-panel-${tab}`
+                        if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
+                          row gap=10 flex-wrap="wrap"
+                            for src in item.datasets key=src.id
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                                row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                                  SystemMark(system=src.system, size=27)
+                                column flex=1 min-width=0 gap=4
+                                  text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
+                                  text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
+                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
+                                image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
+                        if tab == "Relationships"
+                          TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
+                          if item.previewFields.length > 0
+                            column gap=2
+                              row gap=8 align-items="center"
+                                text "Fields" font="type.strong"
+                                text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
+                                if item.fields.length > item.previewFields.length
+                                  button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
+                                    text "View all" font="type.meta"
+                                    image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                              TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
+                        else if tab == "Fields"
+                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
+                          TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
+                        else
+                          for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
+                            TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
 
 component SystemMark
   props
@@ -2408,7 +2409,7 @@ component LinkProperty
     inspect: action
     incoming: bool
   view
-    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px"
+    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px" testId=`link-property-${incoming ? "in" : "out"}-${edge.id}`
       view height=8 width=8 border-radius=4 background-color=tagInk(edge.tone)
       column gap=3 flex=1 min-width=0
         text edge.statement font="type.row" text-align="start" overflow-wrap="anywhere"
@@ -2943,10 +2944,12 @@ component RecordExplorer
               image "symbol:search" font-size=15 color="ink.muted" aria-hidden=true
             input value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0 font="type.row" color="ink.primary" background-color="surface.island" border-width=0
             text `${found.length}` color="ink.muted" font="type.mono" testId="record-count"
-            button class=Tool press=flipOrder aria-label="Reverse order" aria-pressed=reverse
-              text (reverse ? "↑" : "↓") font-size=18
-            button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
-              image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
+            if found.length > 1
+              button class=Tool press=flipOrder aria-label="Reverse order" aria-pressed=reverse
+                text (reverse ? "↑" : "↓") font-size=18
+            if page.states.length > 1 or stage != ""
+              button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
+                image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
           if stage != ""
             button class=PillAction press=setStage("")
               text (match first(page.states.filter(s => s.id == stage)) { case some(s) => `${s.label} ×`, case none => `${stage} ×` })

@@ -91,7 +91,7 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
     for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 112 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 113 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   return { artifacts, receipt: String(checked.receiptSha256), laws:checked.lawHonestySummary }

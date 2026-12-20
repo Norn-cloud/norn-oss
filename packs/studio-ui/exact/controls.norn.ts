@@ -45,7 +45,6 @@ export const configureSegments = Norn.action(studio, {
   }),
 })
 
-// Each accepted example is catalogued by the digest of its measured control state.
 export const ControlObservation = Norn.object(studio, {
   name: "ControlObservation",
   implements: ["canon.Catalog"],

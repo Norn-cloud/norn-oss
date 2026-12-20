@@ -172,7 +172,8 @@ async function checkPreview(url: string) {
     assert.match((await fetch(url + route)).headers.get("content-type") ?? "", /^text\/html/)
   }
   assert.equal((await fetch(url + "unknown")).status, 404)
-  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  const executablePath = process.env.CHROME
+  const browser = await chromium.launch(executablePath ? { executablePath } : {})
   try {
     if (process.env.RECORD_BENCH) {
       assert(pack, "Set EXACT_LIVE_TEST to the isolated preview pack")
@@ -356,9 +357,20 @@ async function checkPreview(url: string) {
     await text("Atlas Mills").waitFor()
     assert.equal(await page.getByTestId("order-ORD-1045").count(), 0)
     await orders.fill("")
+    const palette = (tab: typeof page) => tab.getByTestId("work-title").evaluate(el => getComputedStyle(el).colorScheme)
+    assert.equal(await palette(page),"light")
     await button("Toggle theme").click()
+    assert.equal(await palette(page),"dark")
     await capture("dark")
+    const restored = await page.context().newPage()
+    try {
+      await restored.goto(url)
+      assert.equal(await palette(restored),"dark")
+      await restored.reload()
+      assert.equal(await palette(restored),"dark")
+    } finally { await restored.close() }
     await button("Toggle theme").click()
+    assert.equal(await palette(page),"light")
     const sidebar = page.getByTestId("rail-operations")
     assert.equal(await sidebar.getByText("Northwind Trading").count(), 0)
     await button("Orders").click()
@@ -490,6 +502,11 @@ async function checkPreview(url: string) {
       await page.getByTestId(prefix + requested).waitFor()
       if (requested === "Records") await page.getByTestId("record-count").waitFor()
       const track = page.getByTestId(group)
+      if (panel) {
+        const label = requested === "Lineage" ? "Mappings" : requested
+        assert.equal(await track.getByRole("tab",{selected:true,name:label,exact:true}).count(),1)
+        assert(await page.getByRole("tabpanel",{name:label,exact:true}).isVisible())
+      }
       await track.scrollIntoViewIfNeeded()
       admitInteraction(join(import.meta.dir,"../exact"),{
         ...await track.evaluate(measureControl), purpose, requested,
@@ -499,7 +516,20 @@ async function checkPreview(url: string) {
     }
     for (const width of [622,1440]) {
       await page.setViewportSize({width,height:1000})
-      for (const tab of ["Fields","Records","Lineage","Relationships"]) await exercise("panel",tab)
+      for (const tab of ["Fields","Records","Lineage","Relationships"]) {
+        await exercise("panel",tab)
+        if (tab === "Fields") assert.equal(await page.getByTestId("field-count").innerText(),"10 fields")
+      }
+      const links = page.getByTestId("object-panel-Relationships").locator(
+        width < 1200 ? 'button[data-testid^="link-property-"]:visible' : 'button[data-testid^="neighbor-"]:visible')
+      assert.equal(await links.count(),width < 1200 ? 5 : 4)
+      for (const link of await links.all()) {
+        await link.scrollIntoViewIfNeeded()
+        assert(await link.evaluate(node => {
+          const r = node.getBoundingClientRect()
+          return node.contains(document.elementFromPoint(r.x + r.width / 2,r.y + r.height / 2))
+        }),await link.getAttribute("aria-label") ?? "Unreachable relationship")
+      }
       const relation = width < 1200 ? button("Holding → Owned by → Party") : page.getByTestId("neighbor-out-canon.Party")
       await relation.click()
       assert.equal(await page.getByTestId("object-title").innerText(),"Party")
@@ -591,7 +621,9 @@ async function checkPreview(url: string) {
     await page.getByTestId("show-canon.Delivery").click()
     assert.equal(await page.getByTestId("node-canon.Delivery").count(), 0)
     await page.getByTestId("graph-reset").click()
+    await page.getByTestId("node-canon.Delivery").waitFor()
     await page.getByTestId("graph-filters").click()
+    assert.equal(await page.getByTestId("graph-reset").count(),0)
     await page.getByTestId("graph-isolate").click()
     await page.getByTestId("node-canon.Item").waitFor()
     assert.equal(await page.getByTestId("node-Order").count(), 0)
@@ -809,7 +841,7 @@ async function checkPreview(url: string) {
       const follower = Bun.spawn([...cli, "follow", file, db, "1"], { stdout: "pipe", stderr: "pipe" })
       const output = follower.stdout.getReader()
       const diagnostics = follower.stderr.getReader()
-      const event = async (read: Promise<{ value?: Uint8Array }>) => {
+      const event = async (read: ReturnType<typeof output.read>) => {
         const deadline = AbortSignal.timeout(8000)
         const result = await Promise.race([read, new Promise<never>((_, reject) => {
           deadline.addEventListener("abort", () => reject(Error("Watcher timed out")), {once: true})
