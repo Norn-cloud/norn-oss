@@ -13,10 +13,14 @@ type Variant = (&'static str, &'static str, &'static str, bool);
 const BASE_PROPS: &str = "code: T.text({ maxBytes: 48 }), title: T.text({ maxBytes: 120 }), priority: T.int({ lo: 1, hi: 5 }), amount: T.decimal({ scale: 2, lo: \"0\", hi: \"100000\" }), active: T.bool()";
 const RENAMED_PROPS: &str = "enabled: T.bool(), total: T.decimal({ scale: 2, lo: \"0\", hi: \"100000\" }), rank: T.int({ lo: 1, hi: 5 }), headline: T.text({ maxBytes: 120 }), slug: T.text({ maxBytes: 48 })";
 const MAX_BYTES_PROPS: &str = "code: T.text({ maxBytes: 96 }), title: T.text({ maxBytes: 240 }), priority: T.int({ lo: 1, hi: 5 }), amount: T.decimal({ scale: 2, lo: \"0\", hi: \"100000\" }), active: T.bool()";
+const WAIVER_REASON: &str = "Separate operational queue boundary";
 const WAIVER: &str = " distinctFrom: [{ target: \"alpha.WorkItem\", reason: \"Separate operational queue boundary\" }],";
+const BASE_WAIVER: &str = " distinctFrom: [{ target: \"beta.TaskCard\", reason: \"Base-side waiver cannot exempt candidate\" }],";
 const DUP_CODE: &str = "NORN-STRUCTURAL-DUPLICATE";
 const BASE_CLI: &str =
     "norn check --foundation --org org_probe --env dev --forbid-structural-duplicates --json";
+const ARTIFACTS_CLI: &str =
+    "norn check --foundation --org org_probe --env dev --strict-anchoring --format compact";
 const STRICT_MODES: &[(&str, bool, &[&str])] = &[
     ("manifest strict", true, &["norn", "check", "--json"]),
     (
@@ -93,19 +97,39 @@ fn assert_outcome(label: &str, out: &CommandOutput, report: &Value, expect_refus
     assert_eq!(dup_diag, expect_refusal, "{label}: {report}");
 }
 
+fn assert_pair(label: &str, report: &Value, pair: (&str, &str, &str), present: bool, waived: bool) {
+    let (kind, left, right) = pair;
+    let mut row = json!({"kind": kind, "leftId": left, "rightId": right, "similarityBps": 10_000, "waived": waived});
+    if waived && let Some(map) = row.as_object_mut() {
+        map.insert("waiverReason".to_owned(), json!(WAIVER_REASON));
+    }
+    let dups = if present { json!([row]) } else { json!([]) };
+    let expected = json!({"format": "norn-checker/structural@1", "status": "complete", "nonTrivialDuplicates": dups, "decodeErrors": []});
+    assert_eq!(
+        report.get("structural"),
+        Some(&expected),
+        "{label}: {report}"
+    );
+}
+
 fn run_project_cases(tag: &str, cases: &[Variant]) -> TestResult {
     let ws = TempWorkspace::new(tag)?;
+    let pair = ("candidate_exact", "alpha.WorkItem", "beta.TaskCard");
     ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
     ws.write("src/beta.ts", &module("beta", "TaskCard", "", BASE_PROPS))?;
     ws.write("norn.json", &manifest(false))?;
     let (out, report) = exec_check(Some(&ws), &["norn", "check", "--json"])?;
     assert_outcome("non-strict baseline", &out, &report, false);
+    assert_pair("non-strict baseline", &report, pair, true, false);
     for &(mode, strict, argv) in STRICT_MODES {
         ws.write("norn.json", &manifest(strict))?;
         for &(case, extra, props, expect_refusal) in cases {
             ws.write("src/beta.ts", &module("beta", "TaskCard", extra, props))?;
             let (out, report) = exec_check(Some(&ws), argv)?;
-            assert_outcome(&format!("{mode} / {case}"), &out, &report, expect_refusal);
+            let label = format!("{mode} / {case}");
+            assert_outcome(&label, &out, &report, expect_refusal);
+            let waived = !extra.is_empty();
+            assert_pair(&label, &report, pair, expect_refusal || waived, waived);
         }
     }
     Ok(())
@@ -136,24 +160,73 @@ fn whole_project_strict_modes_allow_waiver_and_different_max_bytes() -> TestResu
 #[test]
 fn forbid_structural_duplicates_checks_authored_base_original_and_waiver() -> TestResult {
     let ws = TempWorkspace::new("struct-dup-base")?;
-    let base = ws.write(
-        "base/alpha.ts",
-        &module("alpha", "WorkItem", "", BASE_PROPS),
-    )?;
-    let base_arg = base.to_string_lossy().into_owned();
-    let cases: [Variant; 4] = [
-        ("base distinctFrom", WAIVER, BASE_PROPS, false),
-        ("base maxBytes", "", MAX_BYTES_PROPS, false),
-        ("base exact", "", BASE_PROPS, true),
-        ("base renamed", "", RENAMED_PROPS, true),
-    ];
-    for (label, extra, props, expect_refusal) in cases {
+    let pair = ("base_duplicate", "beta.TaskCard", "alpha.WorkItem");
+    for (label, base_extra, extra, props, expect_refusal) in [
+        ("base distinctFrom", "", WAIVER, BASE_PROPS, false),
+        ("base maxBytes", "", "", MAX_BYTES_PROPS, false),
+        ("base exact", "", "", BASE_PROPS, true),
+        ("base renamed", "", "", RENAMED_PROPS, true),
+        ("base waiver rejected", BASE_WAIVER, "", BASE_PROPS, true),
+    ] {
+        let base = ws.write(
+            "base/alpha.ts",
+            &module("alpha", "WorkItem", base_extra, BASE_PROPS),
+        )?;
         let cand = ws.write("cand/beta.ts", &module("beta", "TaskCard", extra, props))?;
+        let base_arg = base.to_string_lossy().into_owned();
         let cand_arg = cand.to_string_lossy().into_owned();
         let mut argv: Vec<&str> = BASE_CLI.split_whitespace().collect();
         argv.extend(["--source", &cand_arg, "--base", &base_arg]);
         let (out, report) = exec_check(None, &argv)?;
         assert_outcome(label, &out, &report, expect_refusal);
+        let waived = !extra.is_empty();
+        assert_pair(label, &report, pair, expect_refusal || waived, waived);
+    }
+    Ok(())
+}
+
+#[test]
+fn compiled_artifacts_strict_anchoring_reports_compact_diagnostics_and_waivers() -> TestResult {
+    let ws = TempWorkspace::new("struct-dup-artifacts")?;
+    ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
+    let src = ws.path().join("src").to_string_lossy().into_owned();
+    for (label, extra, expect_refusal) in [
+        ("artifacts compact", "", true),
+        ("artifacts waived", WAIVER, false),
+    ] {
+        ws.write(
+            "src/beta.ts",
+            &module("beta", "TaskCard", extra, BASE_PROPS),
+        )?;
+        let mut compile: Vec<&str> = "norn compile --org org_probe --env dev"
+            .split_whitespace()
+            .collect();
+        compile.push(&src);
+        let compiled = run(Cli::try_parse_from(compile)?.command);
+        assert_eq!(compiled.exit_code, 0, "{label}: {}", compiled.stderr);
+        let art = ws.write("a.json", &compiled.stdout)?;
+        let art_arg = art.to_string_lossy().into_owned();
+        let mut argv: Vec<&str> = ARTIFACTS_CLI.split_whitespace().collect();
+        argv.extend(["--artifacts", &art_arg]);
+        let (out, report) = exec_check(None, &argv)?;
+        assert_outcome(label, &out, &report, expect_refusal);
+        let summary = expect_refusal.then(|| json!({"unwaived": 1, "byKind": {"candidate_exact": 1}, "pairs": ["alpha.WorkItem ~ beta.TaskCard (10000 bps)"]}));
+        assert_eq!(
+            report.get("structuralDuplicatesSummary"),
+            summary.as_ref(),
+            "{report}"
+        );
+        if expect_refusal {
+            let dup = report
+                .pointer("/diagnostics/0")
+                .ok_or("missing compact diag")?;
+            assert_eq!(report.get("receiptSha256"), Some(&Value::Null), "{report}");
+            assert_eq!(dup.get("severity"), Some(&json!("error")), "{report}");
+            let loc = dup.get("location");
+            assert_eq!(loc, Some(&json!("alpha.WorkItem")), "{report}");
+            let fix = dup.get("fix").and_then(Value::as_str);
+            assert!(fix.is_some_and(|f| f.contains("distinctFrom")), "{report}");
+        }
     }
     Ok(())
 }
