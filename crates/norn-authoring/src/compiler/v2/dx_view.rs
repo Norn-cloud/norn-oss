@@ -12,7 +12,7 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Declared, Registry, local_id, name_error, object_ref, row_program};
-use super::model::{DomainDecl, ObjectDecl};
+use super::model::{DomainDecl, ObjectDecl, PropertyDecl};
 use super::syntax::{Namespace, Scope, is_dotted_id, is_member_id};
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
@@ -129,7 +129,7 @@ pub(super) fn view(
         access: Some(access),
     };
     if view.uses_measure_sources() {
-        attach_currencies(&mut view.select, object);
+        attach_currencies(&mut view.select, registry, object);
     }
     Ok(Declared {
         kind: DefinitionKind::View,
@@ -139,13 +139,29 @@ pub(super) fn view(
     })
 }
 
-fn attach_currencies(columns: &mut [ViewColumn], object: &ObjectDecl) {
+fn attach_currencies(columns: &mut [ViewColumn], registry: &Registry, object: &ObjectDecl) {
     for column in columns {
-        column.currency_source = column
-            .stored_property()
-            .and_then(|property| object.properties.get(property.as_str()))
-            .and_then(|field| field.contract.currency_source.clone());
+        column.currency_source = column.stored_path().and_then(|path| {
+            resolve_property(registry, object, path)?
+                .contract
+                .currency_source
+                .as_ref()
+                .map(|source| source.prefixed(&path.hops))
+        });
     }
+}
+
+fn resolve_property<'a>(
+    registry: &'a Registry,
+    object: &'a ObjectDecl,
+    path: &ViewPath,
+) -> Option<&'a PropertyDecl> {
+    let mut current = object;
+    for hop in &path.hops {
+        let target = &current.link(hop.as_str())?.target;
+        current = registry.object(&target.0)?;
+    }
+    current.properties.get(path.property.as_str())
 }
 
 fn read_access(
@@ -545,3 +561,6 @@ fn reads(core: &CoreProgram) -> Vec<ReadPath> {
     }
     out
 }
+
+#[cfg(test)]
+mod measure_tests;
