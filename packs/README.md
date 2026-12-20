@@ -11,7 +11,16 @@ The [root index](../norn-packs.json) lists typed sources you can copy and change
 
 ## Copy and review
 
-Run these commands from a downstream project with a scoped `norn.json`. Replace the revision with the full commit you reviewed.
+For the first source pack, start in an empty directory outside any existing Norn project. Choose a local project name, organization and environment. Replace the revision with the full commit you reviewed.
+
+```sh
+norn add purchase-requests --init orders --org org_demo --env dev --from Norn-cloud/norn-oss --ref <commit>
+norn check
+```
+
+The CLI stages the editable copy and its lock, then checks the project with foundation and strict anchoring before publishing `norn.json`. The lock supplies the pack's source roots. The scope is local and grants no access to a cell. On Linux and macOS the first install uses exclusive directory renames. A rejected upstream or failed check leaves the destination empty.
+
+With an existing scoped `norn.json`, omit the initialization flags. Add a pack once and use the update commands for later revisions.
 
 ```sh
 norn add purchase-requests --from Norn-cloud/norn-oss --ref <commit>
