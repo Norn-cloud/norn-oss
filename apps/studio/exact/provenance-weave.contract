@@ -1,0 +1,254 @@
+use vizColor, softColor, tagInk, StatusPill, Well from "./registry.contract"
+use IconSmall, IconMicro, glyph from "./controls.contract"
+
+shape WeaveChoice
+  id: string
+  label: string
+  active: bool
+
+shape WeaveSpan
+  id: string
+  text: string
+  fieldId: string
+  tone: string
+  masked: bool
+
+shape WeaveLine
+  id: string
+  spans: WeaveSpan[]
+
+shape WeaveField
+  id: string
+  kind: string
+  tone: string
+  matched: bool
+  value: string
+  evidence: string
+  transform: string
+  marking: string
+  marked: bool
+  visibility: string
+  canReveal: bool
+  revealLabel: string
+  taint: string
+
+shape WeaveWire
+  id: string
+  fieldId: string
+  tone: string
+  d: string
+  y1: number
+  y2: number
+
+shape WeaveStat
+  label: string
+  value: string
+  tone: string
+
+shape WeaveGate
+  id: string
+  name: string
+  status: string
+  detail: string
+  tone: string
+
+shape WeaveNotice
+  kind: string
+  title: string
+  detail: string
+  hash: string
+  tone: string
+
+shape WeaveView
+  sourceId: string
+  roleId: string
+  roleLabel: string
+  revealField: string
+  sourceTitle: string
+  sourceMeta: string
+  target: string
+  matchedLabel: string
+  sources: WeaveChoice[]
+  roles: WeaveChoice[]
+  lines: WeaveLine[]
+  fields: WeaveField[]
+  wires: WeaveWire[]
+  stats: WeaveStat[]
+  gates: WeaveGate[]
+  notice: WeaveNotice
+  width: number
+  height: number
+  lineHeight: number
+  fieldHeight: number
+  sourceTop: number
+  fieldTop: number
+
+fn weaveFocus(active: string, id: string): bool = active == "" or active == id
+fn wireWidth(active: string, id: string): number = active == id ? 2.5 : active == "" ? 1.6 : 1.2
+fn wireOpacity(active: string, id: string): number = active == id ? 1 : active == "" ? 0.8 : 0.22
+fn markingInk(field: WeaveField): string = field.visibility == "denied" ? "ink.rose" : field.visibility == "revealable" ? "ink.amber" : "ink.emerald"
+fn markingFill(field: WeaveField): string = field.visibility == "denied" ? "viz.rose.soft" : field.visibility == "revealable" ? "viz.amber.soft" : "viz.emerald.soft"
+fn markingState(field: WeaveField): string = field.visibility == "denied" ? "Redacted" : field.visibility == "revealable" ? "Masked" : field.visibility == "revealed" ? "Revealed" : "Visible"
+
+style WeaveChip
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
+  min-height=30 padding="0 11px" border-radius="radius.pill" cursor="pointer" white-space="nowrap"
+  font="type.row" color="ink.muted" background-color="transparent" border-width=1 border-style="solid" border-color="line.border"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 819px)
+    min-height=44
+
+style WeaveSpanButton
+  display="flex" align-items="center" flex-shrink=0 padding="1px 6px" border-radius=5 cursor="pointer"
+  border-width=1 border-style="solid" white-space="nowrap" font="type.mono"
+  :hover
+    opacity=0.85
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+style WeaveFieldButton
+  display="flex" flex-direction="column" align-items="stretch" justify-content="center" gap=3 flex=1 min-width=0
+  box-sizing="border-box" padding="6px 9px" border-radius="radius.card" cursor="pointer" text-align="start"
+  background-color="surface.island" border-width=1 border-style="solid" color="ink.primary"
+  :hover
+    background-color="surface.well"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+style WeaveReveal
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=5 flex-shrink=0
+  min-height=30 padding="0 10px" border-radius="radius.pill" cursor="pointer" white-space="nowrap"
+  font="type.meta" color="ink.primary" background-color="surface.raised" box-shadow="shadow.control" border-width=0
+  :hover
+    background-color="surface.well"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 819px)
+    min-height=44
+
+component ProvenanceWeave
+  state sourceId = "invoice-pdf"
+  state roleId = "reviewer"
+  state activeField = ""
+  state revealField = ""
+  resource weave = provenanceWeave(sourceId, roleId, revealField) as shape WeaveView else empty()
+  action pickSource(id: string)
+    sourceId = id
+    activeField = ""
+    revealField = ""
+  action pickRole(id: string)
+    roleId = id
+    revealField = ""
+  action isolate(id: string)
+    activeField = activeField == id ? "" : id
+  action reveal(id: string)
+    activeField = id
+    revealField = id
+  view
+    column gap=16 min-width=0 box-sizing="border-box" padding=18 border-radius="radius.island" background-color="surface.island" box-shadow="shadow.island" border-width=1 border-style="solid" border-color="line.hairline" testId="provenance-weave"
+      row gap=12 align-items="flex-start" justify-content="space-between" flex-wrap="wrap"
+        column gap=4 min-width=0 flex="1 1 280px"
+          text "Provenance weave" role="heading" aria-level=2 font="type.hero" color="ink.primary"
+          text `Source evidence → typed ${weave.target} · every value carries its span, transform and marking` font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        row gap=4 flex-wrap="wrap" role="radiogroup" aria-label="Source document" padding=3 border-radius="radius.pill" background-color="surface.well"
+          for s in weave.sources key=s.id
+            button class=WeaveChip role="radio" aria-checked=s.active press=pickSource(s.id) testId=`weave-source-${s.id}` background-color=(s.active ? "surface.raised" : "transparent") box-shadow=(s.active ? "shadow.control" : "none") border-color=(s.active ? "line.border" : "transparent") color=(s.active ? "ink.primary" : "ink.muted")
+              image glyph("document") class=IconSmall aria-hidden=true
+              text s.label font="type.row"
+      row gap=10 flex-wrap="wrap" align-items="center"
+        text "Viewing as" font="type.meta" color="ink.faint"
+        row gap=6 flex-wrap="wrap" role="radiogroup" aria-label="Role"
+          for r in weave.roles key=r.id
+            button class=WeaveChip role="radio" aria-checked=r.active press=pickRole(r.id) testId=`weave-role-${r.id}` background-color=(r.active ? "action.fill" : "transparent") border-color=(r.active ? "action.fill" : "line.border") color=(r.active ? "action.text" : "ink.muted")
+              image glyph("person") class=IconMicro aria-hidden=true
+              text r.label font="type.row"
+        view flex=1 min-width=8
+        row gap=14 flex-wrap="wrap"
+          for st in weave.stats key=st.label
+            row gap=6 align-items="baseline"
+              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(st.tone) aria-hidden=true
+              text st.value font="type.stat" font-variant-numeric="tabular-nums" color="ink.primary"
+              text st.label font="type.meta" color="ink.muted"
+      row gap=0 flex-wrap="wrap" align-items="stretch" min-width=0 testId="weave-canvas"
+        column class=Well flex="1 1 300px" min-width=0 box-sizing="border-box" padding="0 12px 12px" testId="weave-source"
+          column gap=2 height=54 justify-content="center" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.well"
+            row gap=6 align-items="center" min-width=0
+              image glyph("document") class=IconSmall color="ink.faint" aria-hidden=true
+              text weave.sourceTitle font="type.strong" color="ink.primary" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+            text weave.sourceMeta font="type.mono" color="ink.faint" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          column min-width=0 padding-top=weave.sourceTop
+            for line in weave.lines key=line.id
+              row gap=3 align-items="center" height=weave.lineHeight min-width=0 overflow="hidden" testId=`weave-${line.id}`
+                for sp in line.spans key=sp.id
+                  if sp.fieldId == ""
+                    text sp.text font="type.row" color="ink.muted" white-space="nowrap"
+                  else
+                    button class=WeaveSpanButton press=isolate(sp.fieldId) aria-pressed=(activeField == sp.fieldId) aria-label=`Trace ${sp.fieldId}` testId=`weave-span-${sp.fieldId}` background-color=(sp.masked ? "bar.redacted" : softColor(sp.tone)) border-color=(activeField == sp.fieldId ? vizColor(sp.tone) : "transparent") opacity=(weaveFocus(activeField, sp.fieldId) ? 1 : 0.45)
+                      text sp.text font="type.mono" color=(sp.masked ? "ink.muted" : tagInk(sp.tone))
+        column width=weave.width flex-shrink=0 aria-hidden=true testId="weave-wires"
+          @media (max-width: 819px)
+            display="none"
+          view height=54 flex-shrink=0
+          svg width=weave.width height=weave.height aria-hidden=true pointer-events="none"
+            for w in weave.wires key=w.id
+              path d=w.d fill="none" stroke=vizColor(w.tone) stroke-width=wireWidth(activeField, w.fieldId) opacity=wireOpacity(activeField, w.fieldId)
+              circle cx=0 cy=w.y1 r=3.5 fill=vizColor(w.tone) opacity=wireOpacity(activeField, w.fieldId)
+              circle cx=weave.width cy=w.y2 r=3.5 fill=vizColor(w.tone) opacity=wireOpacity(activeField, w.fieldId)
+        column flex="1 1 320px" min-width=0 box-sizing="border-box" padding="0 0 12px" testId="weave-fields"
+          row gap=8 height=54 align-items="center" justify-content="space-between" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" padding-inline=4
+            row gap=6 align-items="center" min-width=0
+              image glyph("layers") class=IconSmall color="ink.faint" aria-hidden=true
+              text weave.target font="type.tag" color="ink.primary"
+            StatusPill(label=weave.matchedLabel, tone="indigo", tid="weave-matched")
+          column min-width=0 padding-top=weave.fieldTop
+            for f in weave.fields key=f.id
+              row gap=6 align-items="center" height=weave.fieldHeight min-width=0 box-sizing="border-box" padding="4px 0 4px 4px" testId=`weave-field-${f.id}`
+                button class=WeaveFieldButton press=isolate(f.id) aria-pressed=(activeField == f.id) aria-label=`Trace ${f.id}` border-color=(activeField == f.id ? vizColor(f.tone) : "line.hairline") border-style=(f.matched ? "solid" : "dashed") opacity=(weaveFocus(activeField, f.id) ? 1 : 0.55)
+                  row gap="2px 6px" align-items="center" justify-content="space-between" flex-wrap="wrap" min-width=0
+                    row gap=5 align-items="center" flex-shrink=0
+                      view width=7 height=7 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(f.tone) aria-hidden=true
+                      text f.id font="type.tag" color="ink.primary" white-space="nowrap"
+                    if f.marked
+                      row gap=4 align-items="center" flex-shrink=0 padding="1px 6px" border-radius="radius.pill" background-color=markingFill(f)
+                        image glyph("lock") class=IconMicro color=markingInk(f) aria-hidden=true
+                        text f.marking font="type.meta" color=markingInk(f) white-space="nowrap"
+                  text f.value font="type.strong" color=(f.matched ? "ink.primary" : "ink.amber") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`weave-value-${f.id}`
+                  text `${f.kind} · ${f.transform}` font="type.mono" color="ink.faint" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                if f.canReveal
+                  button class=WeaveReveal press=reveal(f.id) aria-label=`${f.revealLabel} · ${f.id}` testId=`weave-reveal-${f.id}`
+                    image glyph("lock") class=IconMicro aria-hidden=true
+                    text f.revealLabel font="type.meta"
+      for f in weave.fields key=`bar-${f.id}`
+        if f.id == activeField
+          row gap=8 flex-wrap="wrap" align-items="center" padding="10px 12px" border-radius="radius.card" background-color=softColor(f.tone) role="status" testId="weave-propagation"
+            text f.evidence font="type.mono" color="ink.primary" overflow-wrap="anywhere"
+            image glyph("next") class=IconMicro color="ink.faint" aria-hidden=true
+            text f.transform font="type.mono" color=tagInk(f.tone) overflow-wrap="anywhere"
+            image glyph("next") class=IconMicro color="ink.faint" aria-hidden=true
+            text `${weave.target}.${f.id}: ${f.kind}` font="type.tag" color="ink.primary" overflow-wrap="anywhere"
+            view flex=1 min-width=8
+            row gap=5 align-items="center" padding="2px 8px" border-radius="radius.pill" background-color="surface.island"
+              image glyph(f.marked ? "lock" : "checkmark") class=IconMicro color=(f.marked ? markingInk(f) : "ink.emerald") aria-hidden=true
+              text (f.marked ? `${markingState(f)} · taint ${f.taint}` : f.taint) font="type.meta" color=(f.marked ? markingInk(f) : "ink.emerald") overflow-wrap="anywhere"
+      if weave.notice.kind != ""
+        row gap=10 align-items="flex-start" padding="10px 12px" border-radius="radius.card" background-color=softColor(weave.notice.tone) border-width=1 border-style="solid" border-color=vizColor(weave.notice.tone) role=(weave.notice.kind == "refusal" ? "alert" : "status") testId=`weave-${weave.notice.kind}`
+          image glyph(weave.notice.kind == "receipt" ? "checkmark" : "lock") class=IconSmall color=tagInk(weave.notice.tone) aria-hidden=true
+          column gap=3 flex=1 min-width=0
+            text weave.notice.title font="type.mono" color=tagInk(weave.notice.tone) overflow-wrap="anywhere"
+            text weave.notice.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column gap=8 min-width=0
+        row gap=6 align-items="center"
+          image glyph("inbox") class=IconSmall color="ink.faint" aria-hidden=true
+          text "Ingestion & quarantine gate" role="heading" aria-level=3 font="type.strong" color="ink.primary"
+        row gap=10 flex-wrap="wrap" min-width=0
+          for g in weave.gates key=g.id
+            column class=Well gap=6 flex="1 1 220px" min-width=0 box-sizing="border-box" padding="12px 14px" testId=`weave-${g.id}`
+              row gap=8 align-items="center" justify-content="space-between" min-width=0
+                text g.name font="type.strong" color="ink.primary" overflow-wrap="anywhere" min-width=0
+                row gap=5 align-items="center" flex-shrink=0 padding="1px 8px" border-radius="radius.pill" background-color=softColor(g.tone)
+                  view width=6 height=6 border-radius="radius.pill" background-color=vizColor(g.tone) aria-hidden=true
+                  text g.status font="type.meta" color=tagInk(g.tone) white-space="nowrap"
+              text g.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"

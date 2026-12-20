@@ -1,6 +1,7 @@
 import { systemName, type OntologyType } from "./objects.ts"
 import { fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
+import { fieldMarking, projectObjectGovernance } from "./object-governance.ts"
 
 const palette = ["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"] as const
 type Tone = typeof palette[number]
@@ -110,25 +111,26 @@ function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:nu
     return [...groups.values()]
   }
   const left = group(incoming), right = group(outgoing)
-  const rows = Math.min(3,Math.max(left.length,right.length))
-  const height = Math.max(188,rows * 94)
+  const rows = Math.min(6,Math.max(left.length,right.length))
+  const rowStep = 94
+  const height = Math.max(196,rows * rowStep)
   const side = (groups:DirectedLink[][], inbound:boolean) => {
     const shown = groups.slice(0,rows)
     return shown.map((links,i) => {
       const target = links[0]!
-      const y = height / 2 + (i - (shown.length - 1) / 2) * 94
+      const y = height / 2 + (i - (shown.length - 1) / 2) * rowStep
       const center = height / 2 + (y - height / 2) * 0.42
       const d = inbound ? `M148 ${y} C200 ${y} 200 ${center} 252 ${center}`
         : `M428 ${center} C480 ${center} 480 ${y} 532 ${y}`
       const tip = inbound ? {x:252,y:center} : {x:532,y}
       return {id:target.targetType, label:target.name, icon:target.icon, tone:target.tone, fieldCount:target.fieldCount, y, d, labelY:(center + y) / 2,
         arrow:arrow(tip,{x:tip.x-1,y:tip.y}), title:links.map(link => link.statement).join(" · "),
-        roles:links.slice(0,2).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-2)}
+        roles:links.slice(0,3).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-3)}
     })
   }
   const diagram = left.length + right.length + 1 <= limit
   return {height, diagram, incoming:diagram ? side(left,true) : [], outgoing:diagram ? side(right,false) : [],
-    more:left.length > rows || right.length > rows || [...left,...right].some(group => group.length > 2)}
+    more:left.length > rows || right.length > rows || [...left,...right].some(group => group.length > 3)}
 }
 
 type Point = { x:number; y:number }
@@ -373,8 +375,11 @@ export function exploreOntology(source: OntologyType[], limits: Limits, colors: 
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
     const counts = new Map<string,number>()
     for (const m of t.mappings) if (!m.gap) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
-    const fields = t.fields.map(field => ({...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
-      kind:displayName(field.type.split(".").at(-1) || field.type)}))
+    const fields = t.fields.map(field => {
+      const mark = fieldMarking(field.id, field.type)
+      return {...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
+        kind:displayName(field.type.split(".").at(-1) || field.type), marking:mark.label, markingTone:mark.tone}
+    })
     const origins = new Map<string,{id:string; system:string; source:string; count:number}>()
     const mappingOrder = new Map([...t.mappings].sort((a,b) => a.to.localeCompare(b.to)).map((m,i) => [m.id,i]))
     const fieldIndex = new Map(fields.map(field => [field.id,field]))
@@ -397,6 +402,8 @@ export function exploreOntology(source: OntologyType[], limits: Limits, colors: 
       datasets:[...origins.values()].slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:objectTone(t.id,activeColors), incoming, outgoing,
       neighborhood:neighborhood(incoming,outgoing,graphLimit),
+      governance:projectObjectGovernance({id:t.id,label:t.label,description:t.description,fields,
+        incomingCount:incoming.length,outgoingCount:outgoing.length,mappingCount:mappings.length,interfaces:t.interfaces}),
       previewFields:fields.slice(0,limits.preview),
       search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...fields.flatMap(f => [f.label,f.id]), ...incoming.flatMap(e => [e.name,e.label]), ...outgoing.flatMap(e => [e.name,e.label])].join(" ").toLowerCase(),
       neighbors:[t.id, ...incoming.map(e=>e.targetType), ...outgoing.map(e=>e.targetType)]}

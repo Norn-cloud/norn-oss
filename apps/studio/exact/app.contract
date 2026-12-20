@@ -6,6 +6,9 @@ use EntryOption, WorkspacePicker, WorkSpace, WorkApp from "./work.contract"
 use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, labelDirection, vizColor, Well from "./registry.contract"
 
 use ReviewAlert, ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
+use ObjectGovernance, ObjectGovernanceData from "./object-governance.contract"
+use ProvenanceWeave from "./provenance-weave.contract"
+use PipelineShowcase from "./pipeline-showcase.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -1923,6 +1926,8 @@ component Studio
         else if !lake
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
+      if lake or trace
+        ProvenanceWeave()
       if inventory.length == 0
         PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
       else if visible.length == 0
@@ -2332,6 +2337,8 @@ shape TypeField
   id: string
   label: string
   type: string
+  marking: string
+  markingTone: string
 
 shape MappingSource
   id: string
@@ -2372,6 +2379,7 @@ shape ObjectType
   outgoing: TypeLink[]
   neighbors: string[]
   neighborhood: Neighborhood
+  governance: ObjectGovernanceData
   previewFields: TypeField[]
   fields: TypeField[]
   datasets: MappingSource[]
@@ -2634,6 +2642,7 @@ component ObjectSpace
                                     text "View all" font="type.meta"
                                     image "symbol:forward-chevron" font-size=12 aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
+                          ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
                         else if tab == "Fields"
                           text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
                           TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
@@ -2691,6 +2700,10 @@ component TypeFields
           text f.label font="type.row" flex=1 overflow-wrap="anywhere"
           if technical
             text f.id font="type.mono" color="ink.muted" flex=1 overflow-wrap="anywhere" direction="ltr"
+          if f.marking != ""
+            row gap=5 align-items="center" padding="2px 8px" border-radius="radius.pill" background-color=softColor(f.markingTone) flex-shrink=0
+              view width=6 height=6 border-radius=3 background-color=vizColor(f.markingTone) aria-hidden=true
+              text f.marking font="type.meta" color=tagInk(f.markingTone) white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if f.mapped > 0
             button class=RailView press=trace(typeId + "." + f.id) min-height=32 height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
@@ -4057,8 +4070,13 @@ component Automation
         if expected == ""
           button class=PillAction press=selectSection(section == "Flows" ? "Forks" : "Flows") testId="automation-worlds"
             text (section == "Flows" ? "Forks and simulation" : "Workflows")
+        else
+          button class=PillAction press=selectSection(section == "Lab" ? "Flows" : "Lab") testId="automation-lab"
+            text (section == "Lab" ? "Installed flows" : "Pipeline & guard lab")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
+      else if expected != "" and section == "Lab"
+        PipelineShowcase(initialPipeline="")
       else
         if pending(catalog)
           LoadingRows(still=viewport.prefersReducedMotion)
@@ -4068,11 +4086,13 @@ component Automation
           match first(catalog)
             case none
               if expected == ""
+                PipelineShowcase(initialPipeline="")
                 MappingPipeline(datasets=datasets.filter(d => d.kind != "definition"))
               else
                 PageNotice(title=t("No flow definitions are installed in this workspace."), detail="", urgent=false, tid="automation-empty")
                   button class=PillAction press=retryCatalog
                     text t("Refresh")
+                PipelineShowcase(initialPipeline="")
             case some(c)
               if c.pin != expected
                 ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-scope-error", actionTid="automation-scope-retry")

@@ -256,8 +256,8 @@ test("ontology arrows and link properties preserve each authorized declaration",
   expect(quantity.every(m => m.target === "Quantity" && m.kind === "Quantity")).toBe(true)
   expect(owners[0]!.roles.map(role => role.label)).toEqual(["In custody of","Owned by"])
   expect(holding.neighborhood.incoming.map(node => node.id).sort()).toEqual(["canon.Delivery","canon.OrderLine"])
-  expect(party.neighborhood.more).toBe(true)
-  expect(party.neighborhood.incoming).toHaveLength(3)
+  expect(party.neighborhood.more).toBe(false)
+  expect(party.neighborhood.incoming).toHaveLength(5)
   for(const item of catalog.items) {
     for(const node of item.neighborhood.incoming) {
       expect(node.d.startsWith(`M148 ${node.y} `)).toBe(true)
