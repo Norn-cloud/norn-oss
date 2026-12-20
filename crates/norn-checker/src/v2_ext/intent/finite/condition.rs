@@ -1,8 +1,11 @@
+mod optional;
+
+use optional::Operand;
 use std::collections::BTreeMap;
 
 use norn_core::{Abs, AdmittedCore, Totality, admit_core};
 use norn_ir::v2::{
-    core::{BinOp, Block, CoreProgram, Let, Op, Param, UnOp},
+    core::{BinOp, Block, CoreProgram, Let, Literal, Op, Param, UnOp},
     idx::{Idx, IdxVec, ParamId, ValueId},
     ty::CoreType,
 };
@@ -14,21 +17,23 @@ const MAX_BINDINGS: u32 = 192;
 const MAX_DEPTH: usize = 64;
 #[derive(Clone)]
 struct Slot {
-    id: ValueId,
+    value: Operand,
     range: Abs,
 }
 
 impl Slot {
-    fn substitute(&self, ty: &CoreType) -> Result<ValueId> {
-        if !exact_type(ty) || !crate::ifc::v2::admission::within(&self.range, &Abs::of(ty)?) {
+    fn substitute(&self, ty: &CoreType) -> Result<Operand> {
+        if !exact_type(ty.non_optional())
+            || !crate::ifc::v2::admission::within(&self.range, &Abs::of(ty)?)
+        {
             return Err("incompatible writer substitution".into());
         }
-        Ok(self.id)
+        Ok(self.value)
     }
 }
 
 type Slots = BTreeMap<String, Slot>;
-type Scope = BTreeMap<ValueId, ValueId>;
+type Scope<'a> = BTreeMap<ValueId, (Operand, &'a CoreType)>;
 
 pub(super) fn exact_type(ty: &CoreType) -> bool {
     matches!(
@@ -53,6 +58,7 @@ struct Bindings<'a> {
 
 #[derive(Default)]
 struct Formula {
+    options: bool,
     params: IdxVec<ParamId, Param>,
     allocated: u32,
     terms: Vec<Let>,
@@ -74,21 +80,40 @@ impl Formula {
         Ok(id)
     }
 
+    fn parameter(&mut self, ty: &CoreType) -> Result<Op> {
+        let param = self
+            .params
+            .push(Param {
+                name: format!("v{}", self.params.len()),
+                ty: ty.clone(),
+            })
+            .map_err(|why| why.to_string())?;
+        Ok(Op::Param { param })
+    }
+
+    fn input(&mut self, ty: &CoreType) -> Result<ValueId> {
+        let op = self.parameter(ty)?;
+        self.bind(ty.clone(), op)
+    }
+
     fn variables(&mut self, fields: &Shape) -> Result<Slots> {
         let mut slots = Slots::new();
         for (key, ty) in fields {
-            let param = self
-                .params
-                .push(Param {
-                    name: format!("v{}", self.params.len()),
-                    ty: ty.clone(),
-                })
-                .map_err(|why| why.to_string())?;
-            let slot = self.bind(ty.clone(), Op::Param { param })?;
+            let value = if let CoreType::Option { inner } = ty {
+                if !self.options || !exact_type(inner) {
+                    return Err("unsupported optional writer field".into());
+                }
+                Operand::Optional {
+                    present: self.input(&CoreType::Bool)?,
+                    payload: self.input(inner)?,
+                }
+            } else {
+                Operand::Scalar(self.input(ty)?)
+            };
             slots.insert(
                 key.clone(),
                 Slot {
-                    id: slot,
+                    value,
                     range: Abs::of(ty)?,
                 },
             );
@@ -100,16 +125,16 @@ impl Formula {
         &mut self,
         block: &Block,
         bindings: &Bindings<'_>,
-        outer: &Scope,
+        outer: &Scope<'_>,
         depth: usize,
-    ) -> Result<Block> {
+    ) -> Result<(Vec<Let>, Operand)> {
         if depth > MAX_DEPTH {
             return Err("writer condition exceeds the nesting limit".into());
         }
         let mut mapped = outer.clone();
         let mut lets = Vec::new();
         for term in &block.lets {
-            let id = if let Op::Read { path } = &term.op {
+            let value = if let Op::Read { path } = &term.op {
                 if !path.hops.is_empty() {
                     return Err("writer condition needs direct field reads".into());
                 }
@@ -130,6 +155,10 @@ impl Formula {
                     .ok_or("unknown parameter")?;
                 let slot = bindings.input.get(&key.name).ok_or("missing proof input")?;
                 slot.substitute(&term.ty)?
+            } else if self.options
+                && let Some(value) = self.option_op(term, &mapped, &mut lets)?
+            {
+                value
             } else {
                 if !exact_type(&term.ty) {
                     return Err("unsupported binding type in writer condition".into());
@@ -141,27 +170,30 @@ impl Formula {
                     ty: term.ty.clone(),
                     op,
                 });
-                id
+                Operand::Scalar(id)
             };
-            if mapped.insert(term.id, id).is_some() {
+            if mapped.insert(term.id, (value, &term.ty)).is_some() {
                 return Err("duplicate proof binding".into());
             }
         }
         let result = mapped
             .get(&block.result)
-            .copied()
+            .map(|(operand, _)| *operand)
             .ok_or("missing proof result")?;
-        Ok(Block { lets, result })
+        Ok((lets, result))
     }
 
     fn lower_op(
         &mut self,
         op: &Op,
         bindings: &Bindings<'_>,
-        mapped: &Scope,
+        mapped: &Scope<'_>,
         depth: usize,
     ) -> Result<Op> {
-        let resolve = |key: &ValueId| mapped.get(key).copied().ok_or("unbound proof operand");
+        let resolve = |key: &ValueId| -> Result<ValueId> {
+            let (operand, _) = mapped.get(key).ok_or("unbound proof operand")?;
+            operand.scalar()
+        };
         if let Op::Bin { fun, lhs, rhs } = op {
             Ok(Op::Bin {
                 fun: *fun,
@@ -185,8 +217,15 @@ impl Formula {
                 .checked_add(1)
                 .ok_or("writer condition exceeds the nesting limit")?;
             let cond = resolve(cond)?;
-            let then = self.lower_block(then, bindings, mapped, next)?;
-            let otherwise = self.lower_block(otherwise, bindings, mapped, next)?;
+            let mut arm = |source: &Block| -> Result<Block> {
+                let (lets, result) = self.lower_block(source, bindings, mapped, next)?;
+                Ok(Block {
+                    lets,
+                    result: result.scalar()?,
+                })
+            };
+            let then = arm(then)?;
+            let otherwise = arm(otherwise)?;
             Ok(Op::If {
                 cond,
                 then,
@@ -197,7 +236,7 @@ impl Formula {
         }
     }
 
-    fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<ValueId> {
+    fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<Operand> {
         let program = rule.total_program()?;
         let bindings = Bindings {
             rule,
@@ -205,9 +244,9 @@ impl Formula {
             row,
             input,
         };
-        let block = self.lower_block(&program.body, &bindings, &Scope::new(), 0)?;
-        self.terms.extend(block.lets);
-        Ok(block.result)
+        let (lets, result) = self.lower_block(&program.body, &bindings, &Scope::new(), 0)?;
+        self.terms.extend(lets);
+        Ok(result)
     }
 
     fn not(&mut self, arg: ValueId) -> Result<ValueId> {
@@ -254,7 +293,28 @@ pub(super) fn condition<'a>(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    let mut formula = Formula::default();
+    build(Formula::default(), shape, laws, target, action)
+}
+
+pub(super) fn proposal_condition(
+    shape: &Shape,
+    target: &Program,
+    action: &Projection<'_>,
+) -> Result<AdmittedCore> {
+    let formula = Formula {
+        options: true,
+        ..Formula::default()
+    };
+    build(formula, shape, std::iter::once(target), target, action)
+}
+
+fn build<'a>(
+    mut formula: Formula,
+    shape: &Shape,
+    laws: impl Iterator<Item = &'a Program>,
+    target: &Program,
+    action: &Projection<'_>,
+) -> Result<AdmittedCore> {
     let mut hypotheses = Vec::new();
     let empty = Slots::new();
     let before = if action.creates {
@@ -262,29 +322,44 @@ pub(super) fn condition<'a>(
     } else {
         let row = formula.variables(shape)?;
         for law in laws {
-            hypotheses.push(formula.append(law, &row, &empty)?);
+            hypotheses.push(formula.append(law, &row, &empty)?.scalar()?);
         }
         row
     };
     let input = formula.variables(&action.inputs)?;
     for &(_, refusal) in &action.refusals {
-        let guard = formula.append(refusal, &before, &input)?;
+        let guard = formula.append(refusal, &before, &input)?.scalar()?;
         hypotheses.push(formula.not(guard)?);
     }
     let mut after = before.clone();
     for (&field, &rule) in &action.writes {
         let value = formula.append(rule, &before, &input)?;
-        after.insert(
-            field.to_owned(),
+        let range = rule.range().clone();
+        let slot = if formula.options
+            && matches!(shape.get(field), Some(CoreType::Option { .. }))
+            && let Operand::Scalar(payload) = value
+        {
+            let present = formula.bind(
+                CoreType::Bool,
+                Op::Const {
+                    value: Literal::Bool(true),
+                },
+            )?;
             Slot {
-                id: value,
-                range: rule.range().clone(),
-            },
-        );
+                value: Operand::Optional { present, payload },
+                range: Abs::Opt {
+                    may_none: false,
+                    inner: Box::new(range),
+                },
+            }
+        } else {
+            Slot { value, range }
+        };
+        after.insert(field.to_owned(), slot);
     }
     if after.keys().ne(shape.keys()) {
         return Err("constructor leaves a field uninitialized".into());
     }
-    let result = formula.append(target, &after, &empty)?;
+    let result = formula.append(target, &after, &empty)?.scalar()?;
     formula.imply(hypotheses, result)
 }

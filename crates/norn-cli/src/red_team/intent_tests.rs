@@ -286,6 +286,7 @@ mod journal;
 mod lifecycle;
 mod linked_pin;
 mod metadata;
+mod optional_metadata;
 mod peer_pins;
 mod preservation;
 mod refusal_parts;

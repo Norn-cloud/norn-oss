@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::super::{Writer, program::FUEL_ERROR};
 use super::{
     Action, BindingMode, CoreType, EXT, MAX_RULES, Program, ResourceBinding, Result, Shape,
-    Subject, array, at, check_writers, condition::condition, declared_fields, induction,
+    Subject, array, at, check_writers, condition::proposal_condition, declared_fields, induction,
     input_shape, limited, projection, trigger,
 };
 use crate::obligations::{GENERATOR_PROFILE, exact_commitment};
@@ -261,7 +261,7 @@ impl<'a> Context<'a> {
         };
         let projected = projection::Projection::new(&row, &proposal)?;
         projection::check_size(&projected.inputs)?;
-        let core = condition(&row, std::iter::once(target), target, &projected)?;
+        let core = proposal_condition(&row, target, &projected)?;
         let (core, observations) = text::abstract_text(core)?;
         let mut proof =
             induction::certify(law, &core, self.bindings, projected.scale, STEPS, fuel)?;
@@ -306,10 +306,10 @@ fn linear_guard(guard: &Program, scale: Option<u8>) -> bool {
 
 fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
     block.lets.iter().all(|term| {
-        if !super::condition::exact_type(&term.ty)
-            || (matches!(term.ty, CoreType::Int(_)) && scale.is_some_and(|s| s != 0))
-            || term
-                .ty
+        let ty = term.ty.non_optional();
+        if !super::condition::exact_type(ty)
+            || (matches!(ty, CoreType::Int(_)) && scale.is_some_and(|s| s != 0))
+            || ty
                 .decimal_parts()
                 .is_some_and(|(dec, _)| dec.scale > 18 || scale.is_some_and(|s| dec.scale != s))
         {
@@ -339,8 +339,9 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
                         | BinOp::Sub,
                     ..
                 }
+                | Op::Unwrap { .. }
                 | Op::Un {
-                    fun: UnOp::Neg | UnOp::Not | UnOp::Len | UnOp::Trim,
+                    fun: UnOp::Neg | UnOp::Not | UnOp::Len | UnOp::Trim | UnOp::IsSome,
                     ..
                 }
         )

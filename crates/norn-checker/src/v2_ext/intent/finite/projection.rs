@@ -55,6 +55,7 @@ pub(super) fn model(
 
 pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
     for ty in fields.values() {
+        let ty = ty.non_optional();
         let next = if matches!(
             ty,
             CoreType::Bool

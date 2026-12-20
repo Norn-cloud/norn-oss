@@ -336,9 +336,7 @@ fn declared_fields(
         }
     }
     if project {
-        shape.retain(|key, ty| {
-            seen.contains(key.as_str()) && !matches!(ty, CoreType::Option { .. })
-        });
+        shape.retain(|key, _| seen.contains(key.as_str()));
         for parent in &subject.ancestors {
             for field in array(at(parent, "/objectType/properties")) {
                 let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;

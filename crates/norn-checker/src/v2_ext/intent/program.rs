@@ -246,7 +246,7 @@ impl Program {
     }
 
     pub(super) fn for_proposal(
-        rule: RulePayloadV3,
+        mut rule: RulePayloadV3,
         slice: &[SliceDeclaration],
         members: &[ResourceBinding],
         peers: &BTreeMap<&str, &Shape>,
@@ -257,6 +257,20 @@ impl Program {
         if rule.slice != slice {
             return Err(format!("{} needs the action's exact slice", rule.rule_id));
         }
+        let body = &rule.program.body;
+        let expected = if let CoreType::Option { inner } = expected
+            && &rule.output == expected
+            && !matches!(inner.as_ref(), CoreType::Option { .. })
+            && body
+                .lets
+                .iter()
+                .any(|term| term.id == body.result && !matches!(term.ty, CoreType::Option { .. }))
+        {
+            rule.output = (**inner).clone();
+            inner.as_ref()
+        } else {
+            expected
+        };
         let mut site = Self::admit(rule, inputs)?;
         for path in std::mem::take(&mut site.reads) {
             let alias = path.alias.as_str();
