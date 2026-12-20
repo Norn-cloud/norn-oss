@@ -137,9 +137,19 @@ fn replay<X>(
     call: &ActionCallRecord,
     key: &str,
 ) -> Result<Option<ActionOutcome>, ActionRefusal<X>> {
-    match decide_replay(recorded_call(recorded), call) {
+    let stored = recorded_call(recorded);
+    let candidate = match &stored {
+        Recorded::Empty => Recorded::Empty,
+        Recorded::Unreadable => Recorded::Unreadable,
+        Recorded::Record(record) => {
+            Recorded::Record((record, record.call_identity(), record.input == call.input))
+        }
+    };
+    match decide_replay(candidate, &call.call_identity()) {
         ReplayDecision::Fresh => Ok(None),
-        ReplayDecision::Replay(record) => Ok(Some(ActionOutcome::Replayed { record })),
+        ReplayDecision::Replay(record) => Ok(Some(ActionOutcome::Replayed {
+            record: record.clone(),
+        })),
         ReplayDecision::Conflict => Err(ActionRefusal::IdempotencyConflict {
             key: key.to_owned(),
         }),

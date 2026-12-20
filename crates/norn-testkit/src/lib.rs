@@ -24,4 +24,3 @@ pub use runner::{
 };
 
 pub use hegel;
-pub use insta;

@@ -26,7 +26,6 @@ pub enum Evidence {
     Spock(&'static str),
     Property(Row),
     Oracle(Row),
-    Insta(Row, &'static str),
     Lint(&'static str),
     Example(Row),
 }
@@ -67,10 +66,6 @@ impl Evidence {
                 Ok(Some(row))
             }
             Self::Property(row) | Self::Oracle(row) => Ok(Some(row)),
-            Self::Insta(row, path) => {
-                artifact(root, path)?;
-                Ok(Some(row))
-            }
             Self::Verus(path) | Self::Spock(path) => {
                 artifact(root, path)?;
                 Ok(None)

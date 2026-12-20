@@ -17,6 +17,7 @@ use crate::pdp::{DenyReason, Pdp, PdpDecision};
 use crate::request::{
     AccessRequest, AttrValue, CapabilityGrant, Delegation, PrincipalInput, ResourceInput, ScopeKey,
 };
+use crate::scope_core::ScopeDimension as CoreScopeDimension;
 
 pub const HOLDS_ROLE_ACTION: &str = "norn.holds_role";
 pub const PRINCIPAL_ROLE_RESOURCE: &str = "norn.PrincipalRole";
@@ -125,18 +126,33 @@ fn canonical(dimensions: &[ScopeDimension]) -> Vec<ScopeDimension> {
         .collect()
 }
 
+const fn to_core_dimension(dimension: ScopeDimension) -> CoreScopeDimension {
+    match dimension {
+        ScopeDimension::Org => CoreScopeDimension::Org,
+        ScopeDimension::Tenant => CoreScopeDimension::Tenant,
+        ScopeDimension::Workspace => CoreScopeDimension::Workspace,
+        ScopeDimension::Environment => CoreScopeDimension::Environment,
+        ScopeDimension::BusinessUnit => CoreScopeDimension::BusinessUnit,
+    }
+}
+
+const fn from_core_dimension(dimension: CoreScopeDimension) -> ScopeDimension {
+    match dimension {
+        CoreScopeDimension::Org => ScopeDimension::Org,
+        CoreScopeDimension::Tenant => ScopeDimension::Tenant,
+        CoreScopeDimension::Workspace => ScopeDimension::Workspace,
+        CoreScopeDimension::Environment => ScopeDimension::Environment,
+        CoreScopeDimension::BusinessUnit => ScopeDimension::BusinessUnit,
+    }
+}
+
 #[must_use]
 pub fn scope_dimensions(scope: &ScopeKey) -> Vec<ScopeDimension> {
-    [
-        (Some(scope.org.as_str()), ScopeDimension::Org),
-        (scope.tenant.as_deref(), ScopeDimension::Tenant),
-        (scope.workspace.as_deref(), ScopeDimension::Workspace),
-        (scope.environment.as_deref(), ScopeDimension::Environment),
-        (scope.business_unit.as_deref(), ScopeDimension::BusinessUnit),
-    ]
-    .into_iter()
-    .filter_map(|(value, dimension)| value.map(|_| dimension))
-    .collect()
+    scope
+        .core_dimensions()
+        .into_iter()
+        .map(|(dimension, _)| from_core_dimension(dimension))
+        .collect()
 }
 
 fn held_at(dimensions: &[ScopeDimension]) -> String {
@@ -145,13 +161,7 @@ fn held_at(dimensions: &[ScopeDimension]) -> String {
         if index > 0 {
             out.push(',');
         }
-        out.push_str(match dimension {
-            ScopeDimension::Org => "org",
-            ScopeDimension::Tenant => "tenant",
-            ScopeDimension::Workspace => "workspace",
-            ScopeDimension::Environment => "environment",
-            ScopeDimension::BusinessUnit => "businessUnit",
-        });
+        out.push_str(CoreScopeDimension::label(to_core_dimension(*dimension)));
     }
     out
 }
