@@ -1,6 +1,7 @@
 use crate::actor::{CELL_ACTOR, cell_key, now_ms};
 use crate::blob_store::{collect_body, json_refusal_rivet_response};
 use crate::router::{RouteTarget, parse_route_target, scope_part};
+use crate::services::{ActorKind, StorageServices};
 use anyhow::{Result, anyhow};
 use http::{HeaderMap, Method, StatusCode, Uri};
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
@@ -15,18 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client, bool)> = OnceLock::new();
+static ACCESS: OnceLock<(Arc<PrincipalResolver>, Client, StorageServices)> = OnceLock::new();
 
-#[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-pub fn install(resolver: Arc<PrincipalResolver>, client: Client) -> Result<()> {
-    install_with_git_hosting(resolver, client, false)
-}
-
-#[doc = "`pub fn install_with_git_hosting(resolver: Arc<PrincipalResolver>, client: Client, enabled: bool) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-pub fn install_with_git_hosting(
+#[doc = "`pub fn install(resolver: Arc<PrincipalResolver>, client: Client, services: StorageServices) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
+pub fn install(
     resolver: Arc<PrincipalResolver>,
     client: Client,
-    enabled: bool,
+    services: StorageServices,
 ) -> Result<()> {
     if resolver.dev_token.is_some() || resolver.jwks.is_none() {
         return Err(anyhow!(
@@ -34,7 +30,7 @@ pub fn install_with_git_hosting(
         ));
     }
     ACCESS
-        .set((resolver, client, enabled))
+        .set((resolver, client, services))
         .map_err(|_existing| anyhow!("storage access already installed"))
 }
 
@@ -45,11 +41,11 @@ pub async fn authorize(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Option<LocalActor> {
-    let (resolver, _, git_hosting_enabled) = ACCESS.get()?;
-    if matches!(target, RouteTarget::GitRepo { .. }) && !git_hosting_enabled {
+    let (resolver, _, services) = ACCESS.get()?;
+    let path = uri.path();
+    if !services.enabled(ActorKind::for_path(path)) {
         return None;
     }
-    let path = uri.path();
     let query = uri.query().unwrap_or_default();
     let route = lookup(method.as_str(), path)?;
     if route.authz != AuthzPolicy::CellAuthz || &parse_route_target(path, query).ok()? != target {

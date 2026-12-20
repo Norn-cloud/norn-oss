@@ -566,10 +566,12 @@ pub fn install_blob_store(store: Arc<dyn DisaggregatedBlobStore>) -> Result<(), 
         .map_err(|_existing| BlobError::Internal("blob store already selected".to_owned()))
 }
 
-#[must_use]
-#[doc = "`pub fn blob_store() -> Arc<dyn DisaggregatedBlobStore>`"]
-pub fn blob_store() -> Arc<dyn DisaggregatedBlobStore> {
-    Arc::clone(BLOB_STORE.get_or_init(|| Arc::new(InMemoryBlobStore::new())))
+#[doc = "`pub fn blob_store() -> Result<Arc<dyn DisaggregatedBlobStore>, BlobError>`\n\n# Errors\n\n`Result<Arc<dyn DisaggregatedBlobStore>, BlobError>`"]
+pub fn blob_store() -> Result<Arc<dyn DisaggregatedBlobStore>, BlobError> {
+    BLOB_STORE
+        .get()
+        .cloned()
+        .ok_or_else(|| BlobError::Internal("blob store unavailable".to_owned()))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
