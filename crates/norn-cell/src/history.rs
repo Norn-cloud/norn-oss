@@ -5,7 +5,7 @@ use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{DecodeContext, ValueOwner, decode_stored_value, hash_json};
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
@@ -62,7 +62,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<String, CellError> {
         let snapshot = FactSnapshot {
             world,
-            root_type: self.root_type_or_self(&record.object_type)?,
+            root_type: self.root_type(&record.object_type)?,
             object_type: record.object_type.as_str(),
             lineage: self.model.chain(&record.object_type)?,
             model_hash: self.model.model_hash(),
@@ -207,12 +207,20 @@ fn unwrap_observed(value: &Value) -> Result<&Value, CellError> {
     }
 }
 
+struct SnapshotQuery<'a> {
+    world: &'a str,
+    root: &'a str,
+    object_type: &'a str,
+    key: &'a str,
+    version: u64,
+}
+
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn root_type_or_self<'a>(&'a self, object_type: &'a str) -> Result<&'a str, CellError> {
+    fn known_root_type(&self, object_type: &str) -> Result<Option<&str>, CellError> {
         self.check_live()?;
         match self.root_type(object_type) {
-            Ok(root) => Ok(root),
-            Err(CellError::UnknownObjectType(_)) => Ok(object_type),
+            Ok(root) => Ok(Some(root)),
+            Err(CellError::UnknownObjectType(_)) => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -285,42 +293,34 @@ impl<E: SqlEngine> HostReader<'_, E> {
         Ok(Some(receipt))
     }
 
-    fn proven_snapshot(
+    fn verify_snapshot(
         &self,
-        world: &str,
-        object_type: &str,
-        key: &str,
-        version: u64,
+        query: &SnapshotQuery<'_>,
+        commit_seq: i64,
+        snapshot: FactSnapshot,
+        hash: &str,
     ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
-        let root = self.root_type_or_self(object_type)?;
-        let (commit_seq, encoded, hash): (i64, String, String) = self
-            .conn
-            .query_optional(
-                &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
-                params![world, root, key, to_i64(version, "fact version")?],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        crate::compression::decode_payload(self.conn, r.get_ref(1)?)?,
-                        r.get(2)?,
-                    ))
-                },
-            )?
-            .ok_or_else(unproven_snapshot)?;
         let commit = to_u64(commit_seq, "fact commit")?;
-        let snapshot: FactSnapshot =
-            serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
-        if snapshot.world != world
-            || !snapshot.lineage.iter().any(|n| n == object_type)
-            || snapshot.key != key
-            || snapshot.version != version
+        if snapshot.world != query.world
+            || snapshot.root_type != query.root
+            || crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
+                != Some(query.root)
+            || !snapshot.lineage.iter().any(|n| n == query.object_type)
+            || snapshot.key != query.key
+            || snapshot.version != query.version
             || hash_json(&snapshot)? != hash
         {
             return Err(unproven_snapshot());
         }
         if let Some(pending) = self.pending_digests.and_then(|(seq, digests)| {
             (seq == commit)
-                .then(|| digests.get(&(snapshot.root_type.clone(), key.to_owned(), version)))
+                .then(|| {
+                    digests.get(&(
+                        snapshot.root_type.clone(),
+                        query.key.to_owned(),
+                        query.version,
+                    ))
+                })
                 .flatten()
                 .map(String::as_str)
         }) {
@@ -338,7 +338,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 row.object_type == snapshot.object_type
                     && row.key == snapshot.key
                     && row.version == snapshot.version
-                    && row.snapshot_sha256.as_deref() == Some(hash.as_str())
+                    && row.snapshot_sha256.as_deref() == Some(hash)
             })
         {
             return Err(unproven_snapshot());
@@ -346,6 +346,117 @@ impl<E: SqlEngine> HostReader<'_, E> {
         #[cfg(test)]
         PROVEN_SNAPSHOT_COUNT.with(|c| c.set(c.get().saturating_add(1)));
         Ok((snapshot, Some(receipt)))
+    }
+
+    fn load_snapshot_row(
+        &self,
+        query: &SnapshotQuery<'_>,
+    ) -> Result<(i64, FactSnapshot, String), CellError> {
+        let (commit_seq, encoded, hash): (i64, String, String) = self
+            .conn
+            .query_optional(
+                &format!("SELECT \"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"version\"=?4"),
+                params![
+                    query.world,
+                    query.root,
+                    query.key,
+                    to_i64(query.version, "fact version")?
+                ],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        crate::compression::decode_payload(self.conn, r.get_ref(1)?)?,
+                        r.get(2)?,
+                    ))
+                },
+            )?
+            .ok_or_else(unproven_snapshot)?;
+        let snapshot: FactSnapshot =
+            serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+        if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
+            != Some(query.root)
+        {
+            return Err(unproven_snapshot());
+        }
+        Ok((commit_seq, snapshot, hash))
+    }
+
+    fn proven_snapshot_for_root(
+        &self,
+        query: &SnapshotQuery<'_>,
+    ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
+        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        self.verify_snapshot(query, commit_seq, snapshot, &hash)
+    }
+
+    fn proven_snapshot_for_root_if_lineage(
+        &self,
+        query: &SnapshotQuery<'_>,
+    ) -> Result<Option<(FactSnapshot, Option<Arc<Receipt>>)>, CellError> {
+        let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
+        if !snapshot.lineage.iter().any(|n| n == query.object_type) {
+            return Ok(None);
+        }
+        self.verify_snapshot(query, commit_seq, snapshot, &hash)
+            .map(Some)
+    }
+
+    fn proven_snapshot(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        version: u64,
+    ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
+        if let Some(root) = self.known_root_type(object_type)? {
+            return self.proven_snapshot_for_root(&SnapshotQuery {
+                world,
+                root,
+                object_type,
+                key,
+                version,
+            });
+        }
+        let rows = self.conn.query(
+            &format!("SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"version\"=?3"),
+            params![world, key, to_i64(version, "fact version")?],
+        )?;
+        let mut found = None;
+        for raw in rows {
+            let r = SqlRow(raw);
+            let (row_root, commit_seq, encoded, hash): (String, i64, String, String) = (
+                r.get(0)?,
+                r.get(1)?,
+                crate::compression::decode_payload(self.conn, r.get_ref(2)?)?,
+                r.get(3)?,
+            );
+            let snapshot: FactSnapshot =
+                serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+            if crate::history_selection::storage_root(&snapshot.object_type, &snapshot.lineage)
+                != Some(row_root.as_str())
+            {
+                return Err(unproven_snapshot());
+            }
+            if !snapshot.lineage.iter().any(|n| n == object_type) {
+                continue;
+            }
+            let verified = self.verify_snapshot(
+                &SnapshotQuery {
+                    world,
+                    root: &row_root,
+                    object_type,
+                    key,
+                    version,
+                },
+                commit_seq,
+                snapshot,
+                &hash,
+            )?;
+            if found.replace(verified).is_some() {
+                return Err(unproven_snapshot());
+            }
+        }
+        found.ok_or_else(unproven_snapshot)
     }
 
     pub fn receipt_for_fact_version(
@@ -378,6 +489,37 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }))
     }
 
+    fn fact_evidence_query(
+        world: &str,
+        known_root: Option<&str>,
+        key: &str,
+        frontier: i64,
+    ) -> (String, Vec<SqlValue>) {
+        match known_root {
+            Some(root) => (
+                format!(
+                    "SELECT \"root_type\",\"version\",\"commit_seq\",octet_length(\"snapshot\")+octet_length(\"hash\")+128 FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"commit_seq\"<=?4 ORDER BY \"commit_seq\" DESC,\"version\" DESC"
+                ),
+                vec![
+                    SqlValue::from(world),
+                    SqlValue::from(root),
+                    SqlValue::from(key),
+                    SqlValue::from(frontier),
+                ],
+            ),
+            None => (
+                format!(
+                    "SELECT \"root_type\",\"version\",\"commit_seq\",octet_length(\"snapshot\")+octet_length(\"hash\")+128 FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"commit_seq\"<=?3 ORDER BY \"commit_seq\" DESC,\"version\" DESC,\"root_type\" ASC"
+                ),
+                vec![
+                    SqlValue::from(world),
+                    SqlValue::from(key),
+                    SqlValue::from(frontier),
+                ],
+            ),
+        }
+    }
+
     pub fn fact_evidence_known_at_with_budget(
         &self,
         world: &str,
@@ -390,17 +532,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if cutoff.frontier == 0 {
             return Ok(HistoricalEvidence::Missing);
         }
-        let root = self.root_type_or_self(object_type)?;
-        let rows = self.conn.query(
-            &format!("SELECT \"version\",\"commit_seq\",octet_length(\"snapshot\")+octet_length(\"hash\")+128 FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"root_type\"=?2 AND \"id\"=?3 AND \"commit_seq\"<=?4 ORDER BY \"commit_seq\" DESC,\"version\" DESC"),
-            params![world, root, key, to_i64(cutoff.frontier, "knowledge frontier")?],
-        )?;
+        let known_root = self.known_root_type(object_type)?;
+        let frontier = to_i64(cutoff.frontier, "knowledge frontier")?;
+        let (sql, args) = Self::fact_evidence_query(world, known_root, key, frontier);
+        let rows = self.conn.query(&sql, &args)?;
         for raw in rows {
             let r = SqlRow(raw);
-            let (version, commit, bytes) = (
-                to_u64(r.get(0)?, "fact version")?,
-                to_u64(r.get(1)?, "fact commit")?,
-                to_u64(r.get(2)?, "snapshot bytes")?,
+            let (row_root, version, commit, bytes): (String, u64, u64, u64) = (
+                r.get(0)?,
+                to_u64(r.get(1)?, "fact version")?,
+                to_u64(r.get(2)?, "fact commit")?,
+                to_u64(r.get(3)?, "snapshot bytes")?,
             );
             if !budget.charge_rows(1) || !budget.charge(bytes) {
                 return Ok(HistoricalEvidence::Exhausted);
@@ -418,7 +560,28 @@ impl<E: SqlEngine> HostReader<'_, E> {
             {
                 return Ok(HistoricalEvidence::Exhausted);
             }
-            let (snapshot, receipt) = self.proven_snapshot(world, object_type, key, version)?;
+            let (snapshot, receipt) = match known_root {
+                Some(root) => self.proven_snapshot_for_root(&SnapshotQuery {
+                    world,
+                    root,
+                    object_type,
+                    key,
+                    version,
+                })?,
+                None => {
+                    let Some(found) = self.proven_snapshot_for_root_if_lineage(&SnapshotQuery {
+                        world,
+                        root: &row_root,
+                        object_type,
+                        key,
+                        version,
+                    })?
+                    else {
+                        continue;
+                    };
+                    found
+                }
+            };
             let receipt = receipt.ok_or_else(unproven_snapshot)?;
             if receipt.body.logical_time <= cutoff.recorded_at.as_millis()
                 && snapshot.lineage.iter().any(|n| n == object_type)
@@ -453,28 +616,70 @@ impl<E: SqlEngine> HostReader<'_, E> {
         commit_seq: u64,
         key: &norn_kernel::FactKey,
     ) -> Result<Vec<FactSnapshot>, CellError> {
-        let root = self
-            .root_type(key.object_type.as_str())
-            .unwrap_or(key.object_type.as_str());
-        let rows = self.conn.query(
-            &format!("SELECT \"version\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"commit_seq\"=?2 AND \"root_type\"=?3 AND \"id\"=?4 ORDER BY \"version\" LIMIT 4097"),
-            params![world, to_i64(commit_seq, "commit seq")?, root, &key.key],
-        )?;
+        let known_root = self.known_root_type(key.object_type.as_str())?;
+        let commit_sql = to_i64(commit_seq, "commit seq")?;
+        let (sql, args) = match known_root {
+            Some(root) => (
+                format!(
+                    "SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\",\"version\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"commit_seq\"=?2 AND \"root_type\"=?3 AND \"id\"=?4 ORDER BY \"version\" LIMIT 4097"
+                ),
+                vec![
+                    SqlValue::from(world),
+                    SqlValue::from(commit_sql),
+                    SqlValue::from(root),
+                    SqlValue::from(key.key.as_str()),
+                ],
+            ),
+            None => (
+                format!(
+                    "SELECT \"root_type\",\"commit_seq\",\"snapshot\",\"hash\",\"version\" FROM \"{FACT_VALUES}\" WHERE \"world\"=?1 AND \"id\"=?2 AND \"commit_seq\"=?3 ORDER BY \"version\",\"root_type\" LIMIT 4097"
+                ),
+                vec![
+                    SqlValue::from(world),
+                    SqlValue::from(key.key.as_str()),
+                    SqlValue::from(commit_sql),
+                ],
+            ),
+        };
+        let rows = self.conn.query(&sql, &args)?;
         if rows.len() > 4096 {
             return Err(unproven_event());
         }
-        rows.into_iter()
-            .map(|r| {
-                Ok(self
-                    .proven_snapshot(
-                        world,
-                        key.object_type.as_str(),
-                        &key.key,
-                        to_u64(SqlRow(r).get(0)?, "fact version")?,
-                    )?
-                    .0)
-            })
-            .collect()
+        let mut out = Vec::new();
+        for raw in rows {
+            let r = SqlRow(raw);
+            let (row_root, row_commit, encoded, hash, version): (String, i64, String, String, u64) = (
+                r.get(0)?,
+                r.get(1)?,
+                crate::compression::decode_payload(self.conn, r.get_ref(2)?)?,
+                r.get(3)?,
+                to_u64(r.get(4)?, "fact version")?,
+            );
+            let snapshot: FactSnapshot =
+                serde_json::from_str(&encoded).map_err(|_err| unproven_snapshot())?;
+            if known_root.is_none()
+                && !snapshot
+                    .lineage
+                    .iter()
+                    .any(|n| n == key.object_type.as_str())
+            {
+                continue;
+            }
+            let (verified, _) = self.verify_snapshot(
+                &SnapshotQuery {
+                    world,
+                    root: known_root.unwrap_or(&row_root),
+                    object_type: key.object_type.as_str(),
+                    key: &key.key,
+                    version,
+                },
+                row_commit,
+                snapshot,
+                &hash,
+            )?;
+            out.push(verified);
+        }
+        Ok(out)
     }
 
     fn created_values_proven(
@@ -602,12 +807,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 }
                 let snap = found.ok_or_else(unproven_event)?;
                 if snap.version > 1 {
-                    let (prior, _) = self.proven_snapshot(
-                        &snap.world,
-                        &snap.root_type,
-                        &snap.key,
-                        snap.version.saturating_sub(1),
-                    )?;
+                    let (prior, _) = self.proven_snapshot_for_root(&SnapshotQuery {
+                        world: &snap.world,
+                        root: &snap.root_type,
+                        object_type: &snap.root_type,
+                        key: &snap.key,
+                        version: snap.version.saturating_sub(1),
+                    })?;
                     if prior.values.is_some() || prior.scope != snap.scope {
                         return Err(unproven_event());
                     }
@@ -678,9 +884,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
             let key: norn_kernel::FactKey =
                 norn_ir::runtime::decode(event.get("key").ok_or_else(unproven_event)?)
                     .map_err(|_err| unproven_event())?;
-            let root = self
-                .root_type(key.object_type.as_str())
-                .unwrap_or(key.object_type.as_str());
             let mut candidates = Vec::new();
             for snap in self.event_emissions(world, commit_seq, &key)? {
                 let matched = match op {
@@ -704,12 +907,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
                                 == event.get("value")
                     }
                     "deleted" | "transitioned" if snap.version > 1 => {
-                        let (prior, _) = self.proven_snapshot(
-                            &snap.world,
-                            &snap.root_type,
-                            &snap.key,
-                            snap.version.saturating_sub(1),
-                        )?;
+                        let (prior, _) = self.proven_snapshot_for_root(&SnapshotQuery {
+                            world: &snap.world,
+                            root: &snap.root_type,
+                            object_type: &snap.root_type,
+                            key: &snap.key,
+                            version: snap.version.saturating_sub(1),
+                        })?;
                         if op == "deleted" {
                             snap.values.is_none() && prior.values.is_some()
                         } else {
@@ -737,7 +941,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                         .to_owned();
                     candidates.push((
                         op.to_owned(),
-                        root.to_owned(),
+                        snap.root_type,
                         key.key.clone(),
                         snap.version,
                         prop,

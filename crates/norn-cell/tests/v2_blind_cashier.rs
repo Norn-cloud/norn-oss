@@ -566,3 +566,661 @@ fn inherited_source_uses_the_same_counter_at_publication_and_commit()
     )?;
     Ok(())
 }
+
+struct HierarchyFixtures {
+    shift: Value,
+    branch: Value,
+    desk: Value,
+    other: Value,
+    code: Value,
+    note: Value,
+}
+
+impl HierarchyFixtures {
+    fn new() -> Self {
+        let status = json!({"id": "status", "type": {"kind": "text"}});
+        let code = json!({"id": "code", "type": {"kind": "text"}});
+        let note =
+            json!({"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}});
+        Self {
+            shift: json!({"name": SHIFT, "properties": [status]}),
+            branch: json!({"name": BRANCH, "extends": SHIFT}),
+            desk: json!({"name": DESK, "extends": BRANCH}),
+            other: json!({"name": OTHER, "properties": [code]}),
+            code,
+            note,
+        }
+    }
+
+    fn base(&self) -> [Value; 4] {
+        [
+            self.shift.clone(),
+            self.branch.clone(),
+            self.desk.clone(),
+            self.other.clone(),
+        ]
+    }
+
+    fn dropped(&self) -> [Value; 3] {
+        [self.shift.clone(), self.branch.clone(), self.other.clone()]
+    }
+
+    fn additive(&self) -> [Value; 4] {
+        [
+            self.shift.clone(),
+            self.branch.clone(),
+            json!({"name": DESK, "extends": BRANCH, "properties": [self.note]}),
+            self.other.clone(),
+        ]
+    }
+
+    fn reparent_candidates(&self) -> [(&'static str, [Value; 4]); 5] {
+        [
+            (
+                "reparent-cross-root",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    json!({"name": DESK, "extends": OTHER}),
+                    self.other.clone(),
+                ],
+            ),
+            (
+                "reparent-same-root",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    json!({"name": DESK, "extends": SHIFT}),
+                    self.other.clone(),
+                ],
+            ),
+            (
+                "promote-to-root",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    json!({"name": DESK}),
+                    self.other.clone(),
+                ],
+            ),
+            (
+                "demote-to-child",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    self.desk.clone(),
+                    json!({"name": OTHER, "extends": SHIFT, "properties": [self.code]}),
+                ],
+            ),
+            (
+                "reparent-ancestor-indirect",
+                [
+                    self.shift.clone(),
+                    json!({"name": BRANCH, "extends": OTHER}),
+                    self.desk.clone(),
+                    self.other.clone(),
+                ],
+            ),
+        ]
+    }
+
+    fn readd_refused_candidates(&self) -> [(&'static str, [Value; 4]); 2] {
+        [
+            (
+                "readd-under-other-root",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    json!({"name": DESK, "extends": OTHER}),
+                    self.other.clone(),
+                ],
+            ),
+            (
+                "readd-as-own-root",
+                [
+                    self.shift.clone(),
+                    self.branch.clone(),
+                    json!({"name": DESK}),
+                    self.other.clone(),
+                ],
+            ),
+        ]
+    }
+}
+
+fn entity_bundle(
+    defs_json: &[Value],
+    receipt: &str,
+    at: u64,
+) -> Result<(Model, norn_cell::InstalledDefinitionInput), Box<dyn std::error::Error>> {
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    let mut artifacts = Vec::with_capacity(defs_json.len());
+    for raw in defs_json {
+        let def: ObjectTypeDef = from_value(raw.clone())?;
+        let name = def.name.as_str();
+        artifacts.push(json!({
+            "irVersion": "0.1",
+            "artifactId": format!("{name}.entity"),
+            "kind": "entity",
+            "namespace": "till",
+            "name": name,
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "scope": {},
+            "dependencies": [],
+            "provenance": {"source": "system"},
+            "payload": {"entityVersion": "2.0", "objectType": def},
+        }));
+        defs.push(def);
+    }
+    let canonical =
+        String::from_utf8(RuntimeValue::from_json(Value::Array(artifacts))?.canonical_json()?)?;
+    Ok((
+        Model::from_definitions(&defs, &[])?,
+        install_input(canonical, receipt.to_owned(), json!({}), at),
+    ))
+}
+
+fn is_storage_key_migration_refusal(err: &CellError) -> bool {
+    matches!(
+        err,
+        CellError::DefinitionMigrationRefused(reason)
+            if !reason.contains("cannot remove property")
+                && !reason.contains("cannot remove object type")
+                && !reason.contains("cannot remove link")
+                && !reason.contains("incompatible column change")
+                && !reason.contains("removes effective marking")
+                && !reason.contains("effective contract")
+                && !reason.contains("pack seal")
+                && !reason.contains("cell scope")
+    )
+}
+
+fn assert_migration_refused(
+    cell: &mut Cell,
+    defs_json: &[Value],
+    receipt: &str,
+    expected: u64,
+    at: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let before = cell.owner().image()?;
+    let (candidate, input) = entity_bundle(defs_json, receipt, at)?;
+    let preflight = cell.check_definitions(&candidate, &input, Some(expected));
+    assert!(
+        matches!(&preflight, Err(err) if is_storage_key_migration_refusal(err)),
+        "{receipt} preflight: {preflight:?}"
+    );
+    let installed = cell.install_definitions(candidate, input, Some(expected));
+    assert!(
+        matches!(&installed, Err(err) if is_storage_key_migration_refusal(err)),
+        "{receipt} install: {installed:?}"
+    );
+    assert_eq!(cell.owner().image()?, before);
+    assert_eq!(
+        cell.owner().read().active_definitions_version()?,
+        Some(expected)
+    );
+    Ok(())
+}
+
+fn put_field(ty: &str, id: &str, expected: u64, prop: &str, val: &str) -> FactWrite {
+    FactWrite {
+        key: FactKey::new(ty, id),
+        expected: FactVersion(expected),
+        mutation: FactMutation::Put {
+            values: BTreeMap::from([(prop.to_owned(), RuntimeValue::String(val.to_owned()))]),
+        },
+    }
+}
+
+fn assert_action_receipt(
+    cell: &Cell,
+    expected: &ActionCallRecord,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let slot = FactKey::new(
+        ACTION_CALL_TYPE,
+        format!("till.reconcile/{}", expected.turn),
+    );
+    let loaded = cell.load(&slot)?;
+    assert_eq!(loaded.version, FactVersion(1));
+    let values = loaded.values.ok_or("missing action receipt values")?;
+    let decoded = ActionCallRecord::from_values(&values).ok_or("invalid action receipt")?;
+    assert_eq!(decoded.action_id, expected.action_id);
+    assert_eq!(decoded.object, expected.object);
+    assert_eq!(decoded.turn, expected.turn);
+    assert_eq!(decoded.actor, expected.actor);
+    assert_eq!(decoded.claim_binding, expected.claim_binding);
+    Ok(())
+}
+
+fn assert_catalog_hierarchy(cell: &Cell, desk_present: bool) {
+    let catalog = cell.owner().model().action_catalog();
+    assert_eq!(
+        catalog.storage_chain(&ObjectTypeName(SHIFT.into())),
+        Some(vec![SHIFT.to_owned()])
+    );
+    assert_eq!(
+        catalog.storage_chain(&ObjectTypeName(BRANCH.into())),
+        Some(vec![SHIFT.to_owned(), BRANCH.to_owned()])
+    );
+    assert_eq!(
+        catalog.storage_chain(&ObjectTypeName(OTHER.into())),
+        Some(vec![OTHER.to_owned()])
+    );
+    let expected_desk =
+        desk_present.then(|| vec![SHIFT.to_owned(), BRANCH.to_owned(), DESK.to_owned()]);
+    assert_eq!(
+        catalog.storage_chain(&ObjectTypeName(DESK.into())),
+        expected_desk
+    );
+}
+
+fn assert_live_state(
+    cell: &Cell,
+    expected_def_version: u64,
+    receipt_call: &ActionCallRecord,
+    desk_version: u64,
+    expected_status: &str,
+    expected_note: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_catalog_hierarchy(cell, true);
+    {
+        let reader = cell.owner().read();
+        assert_eq!(
+            reader.active_definitions_version()?,
+            Some(expected_def_version)
+        );
+        for ty in [DESK, BRANCH, SHIFT] {
+            assert_eq!(
+                reader.version(norn_cell::MAIN_WORLD, ty, "s1")?,
+                desk_version
+            );
+        }
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, OTHER, "r1")?, 1);
+        let live_desk = reader
+            .object(norn_cell::MAIN_WORLD, DESK, "s1")?
+            .ok_or("live desk row")?;
+        assert_eq!(live_desk.object_type, DESK);
+        assert_eq!(live_desk.version, desk_version);
+        assert_eq!(
+            live_desk
+                .values
+                .get("status")
+                .and_then(RuntimeValue::as_str),
+            Some(expected_status)
+        );
+        if let Some(note) = expected_note {
+            assert_eq!(
+                live_desk.values.get("note").and_then(RuntimeValue::as_str),
+                Some(note)
+            );
+        }
+        let live_other = reader
+            .object(norn_cell::MAIN_WORLD, OTHER, "r1")?
+            .ok_or("live other row")?;
+        assert_eq!(live_other.object_type, OTHER);
+        assert_eq!(
+            live_other.values.get("code").and_then(RuntimeValue::as_str),
+            Some("reg-1")
+        );
+        let hist_v1 = reader
+            .object_at_version(norn_cell::MAIN_WORLD, DESK, "s1", 1)?
+            .ok_or("historical desk v1")?;
+        assert_eq!(hist_v1.object_type, DESK);
+        assert_eq!(
+            hist_v1.values.get("status").and_then(RuntimeValue::as_str),
+            Some("open")
+        );
+        if desk_version >= 2 {
+            let hist_v2 = reader
+                .object_at_version(norn_cell::MAIN_WORLD, DESK, "s1", 2)?
+                .ok_or("historical desk v2")?;
+            assert_eq!(hist_v2.object_type, DESK);
+            assert_eq!(
+                hist_v2.values.get("status").and_then(RuntimeValue::as_str),
+                Some(expected_status)
+            );
+            if let Some(note) = expected_note {
+                assert_eq!(
+                    hist_v2.values.get("note").and_then(RuntimeValue::as_str),
+                    Some(note)
+                );
+            }
+        }
+    }
+    assert_action_receipt(cell, receipt_call)?;
+    Ok(())
+}
+
+fn assert_deleted_state(
+    cell: &Cell,
+    expected_def_version: u64,
+    desk_present: bool,
+    receipt_call: &ActionCallRecord,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_catalog_hierarchy(cell, desk_present);
+    {
+        let reader = cell.owner().read();
+        assert_eq!(
+            reader.active_definitions_version()?,
+            Some(expected_def_version)
+        );
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, SHIFT, "s1")?, 2);
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, BRANCH, "s1")?, 2);
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, OTHER, "s1")?, 1);
+        assert!(reader.object(norn_cell::MAIN_WORLD, SHIFT, "s1")?.is_none());
+        assert!(
+            reader
+                .object(norn_cell::MAIN_WORLD, BRANCH, "s1")?
+                .is_none()
+        );
+        let live_other = reader
+            .object(norn_cell::MAIN_WORLD, OTHER, "s1")?
+            .ok_or("live other row")?;
+        assert_eq!(
+            live_other.values.get("code").and_then(RuntimeValue::as_str),
+            Some("reg-1")
+        );
+        let history_type = if desk_present {
+            assert_eq!(reader.version(norn_cell::MAIN_WORLD, DESK, "s1")?, 2);
+            assert!(reader.object(norn_cell::MAIN_WORLD, DESK, "s1")?.is_none());
+            DESK
+        } else {
+            SHIFT
+        };
+        let hist_v1 = reader
+            .object_at_version(norn_cell::MAIN_WORLD, history_type, "s1", 1)?
+            .ok_or("historical desk v1")?;
+        assert_eq!(hist_v1.object_type, DESK);
+        assert_eq!(
+            hist_v1.values.get("status").and_then(RuntimeValue::as_str),
+            Some("open")
+        );
+        assert!(
+            reader
+                .object_at_version(norn_cell::MAIN_WORLD, history_type, "s1", 2)?
+                .is_none()
+        );
+    }
+    assert_action_receipt(cell, receipt_call)?;
+    Ok(())
+}
+
+fn assert_drop_while_live_refused(
+    cell: &mut Cell,
+    dropped_defs: &[Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let before = cell.owner().image()?;
+    let (model, input) = entity_bundle(dropped_defs, "drop-while-live", 2)?;
+    let expected = "cannot remove object type `till.DeskShift` while rows exist";
+    let checked = cell.check_definitions(&model, &input, Some(1));
+    assert!(
+        matches!(
+            &checked,
+            Err(CellError::DefinitionMigrationRefused(reason)) if reason == expected
+        ),
+        "live drop preflight: {checked:?}"
+    );
+    let installed = cell.install_definitions(model, input, Some(1));
+    assert!(
+        matches!(
+            &installed,
+            Err(CellError::DefinitionMigrationRefused(reason)) if reason == expected
+        ),
+        "live drop install: {installed:?}"
+    );
+    assert_eq!(cell.owner().image()?, before);
+    assert_eq!(cell.owner().read().active_definitions_version()?, Some(1));
+    Ok(())
+}
+
+fn verify_same_root_reintroduction(
+    path: &std::path::Path,
+    readd_model: &Model,
+    receipt_call: &ActionCallRecord,
+    fence_call: &ActionCallRecord,
+    stale_desk: &V2Admitted,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut cell = Cell::open(
+        path,
+        readd_model.clone(),
+        StoreOptions::default(),
+        SCOPE,
+        |_| (),
+    )?;
+    assert_deleted_state(&cell, 3, true, receipt_call)?;
+
+    let delta = ClaimDelta::default();
+    let after_readd = cell.owner().image()?;
+    let rebirth = cell.commit(CellCommit {
+        writes: vec![put_field(DESK, "s1", 0, "status", "reborn")],
+        ..CellCommit::empty()
+    });
+    assert!(matches!(rebirth, Err(CommitError::IdentityReuse)));
+    let stale_v2 = cell.commit_v2(
+        commit(fence_call, &delta, None),
+        stale_desk,
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(
+        stale_v2,
+        Err(CommitError::Conflict {
+            key,
+            expected: FactVersion(1),
+            current: FactVersion(2),
+        }) if key == FactKey::new(DESK, "s1")
+    ));
+    assert_eq!(cell.owner().image()?, after_readd);
+
+    let fresh_desk = capture_counter(&cell, fence_call, DESK, "s1", 2)?;
+    cell.commit_v2(
+        commit(fence_call, &delta, None),
+        &fresh_desk,
+        None,
+        None,
+        None,
+    )?;
+    cell.commit(CellCommit {
+        writes: vec![put_field(DESK, "s2", 0, "status", "fresh")],
+        ..CellCommit::empty()
+    })?;
+    drop(cell);
+
+    let reopened = Cell::open(
+        path,
+        readd_model.clone(),
+        StoreOptions::default(),
+        SCOPE,
+        |_| (),
+    )?;
+    assert_deleted_state(&reopened, 3, true, receipt_call)?;
+    assert_action_receipt(&reopened, fence_call)?;
+    let reader = reopened.owner().read();
+    for ty in [DESK, BRANCH, SHIFT] {
+        assert_eq!(reader.version(norn_cell::MAIN_WORLD, ty, "s2")?, 1);
+    }
+    let fresh_row = reader
+        .object(norn_cell::MAIN_WORLD, DESK, "s2")?
+        .ok_or("fresh desk s2 row")?;
+    assert_eq!(fresh_row.object_type, DESK);
+    assert_eq!(
+        fresh_row
+            .values
+            .get("status")
+            .and_then(RuntimeValue::as_str),
+        Some("fresh")
+    );
+    Ok(())
+}
+
+#[test]
+fn parent_changes_are_refused_across_reopen_and_additive_upgrade_succeeds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("parent-changes.sqlite");
+    let fixtures = HierarchyFixtures::new();
+    let (v1_model, v1_input) = entity_bundle(&fixtures.base(), "parent-v1", 1)?;
+    let store = HostStore::open(&path, v1_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(v1_model.clone(), v1_input, Some(0))?;
+
+    let candidates = fixtures.reparent_candidates();
+    for (label, defs) in &candidates {
+        assert_migration_refused(&mut cell, defs, &format!("{label}-empty"), 1, 2)?;
+    }
+
+    cell.commit(CellCommit {
+        writes: vec![
+            put_field(DESK, "s1", 0, "status", "open"),
+            put_field(OTHER, "r1", 0, "code", "reg-1"),
+        ],
+        ..CellCommit::empty()
+    })?;
+    let delta = ClaimDelta::default();
+    let receipt_call = record("parent-live-receipt", &delta);
+    let admitted = capture_counter(&cell, &receipt_call, DESK, "s1", 1)?;
+    cell.commit_v2(
+        commit(&receipt_call, &delta, None),
+        &admitted,
+        None,
+        None,
+        None,
+    )?;
+    assert_live_state(&cell, 1, &receipt_call, 1, "open", None)?;
+
+    for (label, defs) in &candidates {
+        assert_migration_refused(&mut cell, defs, &format!("{label}-live"), 1, 3)?;
+        assert_live_state(&cell, 1, &receipt_call, 1, "open", None)?;
+    }
+
+    drop(cell);
+    let mut cell = Cell::open(&path, v1_model, StoreOptions::default(), SCOPE, |_| ())?;
+    assert_live_state(&cell, 1, &receipt_call, 1, "open", None)?;
+
+    let (v2_model, v2_input) = entity_bundle(&fixtures.additive(), "parent-additive-v2", 4)?;
+    let checked = cell.check_definitions(&v2_model, &v2_input, Some(1))?;
+    assert_eq!(checked.version, 2);
+    let installed = cell.install_definitions(v2_model.clone(), v2_input, Some(1))?;
+    assert_eq!(installed.version, 2);
+    drop(cell);
+
+    let mut cell = Cell::open(
+        &path,
+        v2_model.clone(),
+        StoreOptions::default(),
+        SCOPE,
+        |_| (),
+    )?;
+    assert_live_state(&cell, 2, &receipt_call, 1, "open", None)?;
+
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(DESK, "s1"),
+            expected: FactVersion(1),
+            mutation: FactMutation::Put {
+                values: BTreeMap::from([
+                    (
+                        "status".to_owned(),
+                        RuntimeValue::String("closed".to_owned()),
+                    ),
+                    ("note".to_owned(), RuntimeValue::String("ok".to_owned())),
+                ]),
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    drop(cell);
+
+    let reopened = Cell::open(&path, v2_model, StoreOptions::default(), SCOPE, |_| ())?;
+    assert_live_state(&reopened, 2, &receipt_call, 2, "closed", Some("ok"))?;
+    Ok(())
+}
+
+#[test]
+fn deleted_rows_refuse_parent_changes_and_drop_readd_under_new_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("drop-readd.sqlite");
+    let fixtures = HierarchyFixtures::new();
+    let (base_model, v1_input) = entity_bundle(&fixtures.base(), "drop-v1", 1)?;
+    let store = HostStore::open(&path, base_model.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(base_model.clone(), v1_input, Some(0))?;
+
+    cell.commit(CellCommit {
+        writes: vec![
+            put_field(DESK, "s1", 0, "status", "open"),
+            put_field(OTHER, "s1", 0, "code", "reg-1"),
+        ],
+        ..CellCommit::empty()
+    })?;
+    let delta = ClaimDelta::default();
+    let receipt_call = record("drop-live-receipt", &delta);
+    let receipt_admitted = capture_counter(&cell, &receipt_call, DESK, "s1", 1)?;
+    cell.commit_v2(
+        commit(&receipt_call, &delta, None),
+        &receipt_admitted,
+        None,
+        None,
+        None,
+    )?;
+    let fence_call = record("drop-readd-fence", &delta);
+    let stale_desk = capture_counter(&cell, &fence_call, DESK, "s1", 1)?;
+
+    let dropped_defs = fixtures.dropped();
+    assert_drop_while_live_refused(&mut cell, &dropped_defs)?;
+
+    cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(DESK, "s1"),
+            expected: FactVersion(1),
+            mutation: FactMutation::Delete,
+        }],
+        ..CellCommit::empty()
+    })?;
+    assert_deleted_state(&cell, 1, true, &receipt_call)?;
+
+    for (label, defs) in &fixtures.reparent_candidates() {
+        assert_migration_refused(&mut cell, defs, &format!("{label}-deleted"), 1, 3)?;
+        assert_deleted_state(&cell, 1, true, &receipt_call)?;
+    }
+    drop(cell);
+    let mut cell = Cell::open(&path, base_model, StoreOptions::default(), SCOPE, |_| ())?;
+    assert_deleted_state(&cell, 1, true, &receipt_call)?;
+
+    let (drop_model, drop_input) = entity_bundle(&dropped_defs, "drop-after-delete", 4)?;
+    let checked_drop = cell.check_definitions(&drop_model, &drop_input, Some(1))?;
+    assert_eq!(checked_drop.version, 2);
+    let installed_drop = cell.install_definitions(drop_model.clone(), drop_input, Some(1))?;
+    assert_eq!(installed_drop.version, 2);
+    drop(cell);
+
+    let mut cell = Cell::open(
+        &path,
+        drop_model.clone(),
+        StoreOptions::default(),
+        SCOPE,
+        |_| (),
+    )?;
+    assert_deleted_state(&cell, 2, false, &receipt_call)?;
+
+    for (label, defs) in &fixtures.readd_refused_candidates() {
+        assert_migration_refused(&mut cell, defs, label, 2, 5)?;
+        assert_deleted_state(&cell, 2, false, &receipt_call)?;
+    }
+    drop(cell);
+
+    let mut cell = Cell::open(&path, drop_model, StoreOptions::default(), SCOPE, |_| ())?;
+    assert_deleted_state(&cell, 2, false, &receipt_call)?;
+
+    let (readd_model, readd_input) = entity_bundle(&fixtures.base(), "readd-same-root", 6)?;
+    let checked_readd = cell.check_definitions(&readd_model, &readd_input, Some(2))?;
+    assert_eq!(checked_readd.version, 3);
+    let installed_readd = cell.install_definitions(readd_model.clone(), readd_input, Some(2))?;
+    assert_eq!(installed_readd.version, 3);
+    drop(cell);
+
+    verify_same_root_reintroduction(&path, &readd_model, &receipt_call, &fence_call, &stale_desk)
+}
