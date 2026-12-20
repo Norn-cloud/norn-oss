@@ -4,10 +4,10 @@ use norn_ir::v2::core::CoreProgram;
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
+use super::catalog_proof::{ENTRY_LAWS, assert_catalog_entry_partial, assert_catalog_entry_proved};
 use super::customization::{
-    CATALOG_ENTRY, CLASSIFICATION, CLASSIFICATION_WRITERS, CODE_PRESENT, ENTRY_WRITERS,
-    IDENTITY_PRESENT, INVENTORY_MATCHES_KIND, assert_not_full_grade, check_report,
-    object_preservation, replace_once,
+    CLASSIFICATION, CLASSIFICATION_WRITERS, CODE_PRESENT, ENTRY_WRITERS, IDENTITY_PRESENT,
+    INVENTORY_MATCHES_KIND, assert_not_full_grade, check_report, object_preservation, replace_once,
 };
 use super::{CATALOG_TS, TempWorkspace};
 use crate::authoring::base_packs::foundation_artifacts_json;
@@ -22,15 +22,15 @@ const REKEY_WRITERS: [&str; 3] = [
     "catalog.set_category_active",
 ];
 
-fn str_at<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
+pub(super) fn str_at<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
     value.pointer(path).and_then(Value::as_str)
 }
 
-fn u64_at(value: &Value, path: &str) -> Option<u64> {
+pub(super) fn u64_at(value: &Value, path: &str) -> Option<u64> {
     value.pointer(path).and_then(Value::as_u64)
 }
 
-fn arr_at<'a>(value: &'a Value, path: &str) -> Result<&'a [Value]> {
+pub(super) fn arr_at<'a>(value: &'a Value, path: &str) -> Result<&'a [Value]> {
     value
         .pointer(path)
         .and_then(Value::as_array)
@@ -81,14 +81,14 @@ fn check_report_with_parent(
     Ok(serde_json::from_str(&out.stdout)?)
 }
 
-fn object_row<'a>(report: &'a Value, object_type: &str) -> Result<&'a Value> {
+pub(super) fn object_row<'a>(report: &'a Value, object_type: &str) -> Result<&'a Value> {
     arr_at(report, "/obligations/intent/objects")?
         .iter()
         .find(|row| str_at(row, "/objectType") == Some(object_type))
         .ok_or_else(|| format!("missing {object_type} row").into())
 }
 
-fn assert_sha256(digest: &str) {
+pub(super) fn assert_sha256(digest: &str) {
     let hex = digest.strip_prefix("sha256:").unwrap_or("");
     assert!(
         hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
@@ -96,14 +96,12 @@ fn assert_sha256(digest: &str) {
     );
 }
 
-fn assert_catalog_entry_conditional(report: &Value) -> Result<()> {
-    let rules = object_preservation(report, CATALOG_ENTRY)?;
-    for law in [CODE_PRESENT, INVENTORY_MATCHES_KIND] {
-        let entry = rules.get(law).ok_or_else(|| format!("missing {law}"))?;
-        assert!(check_entry(entry, &ENTRY_WRITERS, true)?.is_some());
-        assert_not_full_grade(report, law)?;
-    }
-    Ok(())
+fn assert_catalog_entry_partial_default(report: &Value) -> Result<()> {
+    assert_catalog_entry_partial(
+        report,
+        &ENTRY_WRITERS,
+        &[(CODE_PRESENT, true), (INVENTORY_MATCHES_KIND, true)],
+    )
 }
 
 pub(super) fn assert_classification_proved(report: &Value, writers: &[&str]) -> Result<String> {
@@ -181,21 +179,30 @@ pub(super) fn assert_classification_proved(report: &Value, writers: &[&str]) -> 
 }
 
 #[test]
-fn classification_identity_proves_with_checked_proof_while_catalog_entry_stays_conditional()
--> Result<()> {
+fn classification_and_catalog_entry_prove_with_checked_proof() -> Result<()> {
     let report = check_report(CATALOG_TS)?;
     assert_classification_proved(&report, &CLASSIFICATION_WRITERS)?;
-    assert_catalog_entry_conditional(&report)
+    assert_catalog_entry_proved(&report, &ENTRY_WRITERS, &ENTRY_LAWS)?;
+    Ok(())
 }
 
 #[test]
 fn editable_rekey_writer_preserves_or_revokes_classification_full_proof() -> Result<()> {
-    let base_digest =
-        assert_classification_proved(&check_report(CATALOG_TS)?, &CLASSIFICATION_WRITERS)?;
+    let base = check_report(CATALOG_TS)?;
+    let base_digest = assert_classification_proved(&base, &CLASSIFICATION_WRITERS)?;
+    let base_entry = assert_catalog_entry_proved(&base, &ENTRY_WRITERS, &ENTRY_LAWS)?;
     let guarded = check_report(&with_rekey(true))?;
     let rekey_digest = assert_classification_proved(&guarded, &REKEY_WRITERS)?;
     assert_ne!(rekey_digest, base_digest);
-    assert_catalog_entry_conditional(&guarded)?;
+    let rekey_entry = assert_catalog_entry_proved(&guarded, &ENTRY_WRITERS, &ENTRY_LAWS)?;
+    assert_ne!(rekey_entry.binding_digest, base_entry.binding_digest);
+    for law in ENTRY_LAWS {
+        assert_ne!(
+            rekey_entry.model_digests.get(law),
+            base_entry.model_digests.get(law),
+            "{law}"
+        );
+    }
 
     let unguarded = check_report(&with_rekey(false))?;
     assert_eq!(
@@ -206,7 +213,7 @@ fn editable_rekey_writer_preserves_or_revokes_classification_full_proof() -> Res
     let entry = rules.get(IDENTITY_PRESENT).ok_or(IDENTITY_PRESENT)?;
     assert!(check_entry(entry, &REKEY_WRITERS, false)?.is_none());
     assert_not_full_grade(&unguarded, IDENTITY_PRESENT)?;
-    assert_catalog_entry_conditional(&unguarded)
+    assert_catalog_entry_partial_default(&unguarded)
 }
 
 #[test]
@@ -257,7 +264,7 @@ fn invalid_parent_metadata_prevents_classification_full_proof() -> Result<()> {
             "{row}"
         );
         assert_not_full_grade(&report, IDENTITY_PRESENT)?;
-        assert_catalog_entry_conditional(&report)?;
+        assert_catalog_entry_partial_default(&report)?;
     }
     Ok(())
 }

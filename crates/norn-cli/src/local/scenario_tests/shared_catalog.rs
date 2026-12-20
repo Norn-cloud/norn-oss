@@ -1,3 +1,4 @@
+mod catalog_proof;
 mod classification;
 mod customization;
 mod foundation;

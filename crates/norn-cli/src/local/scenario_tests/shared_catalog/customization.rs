@@ -2,6 +2,8 @@ use std::error::Error;
 
 use serde_json::{Value, json};
 
+use super::catalog_proof::{ENTRY_LAWS, assert_catalog_entry_partial, assert_catalog_entry_proved};
+use super::classification::assert_classification_proved;
 use super::{CATALOG_TS, TempWorkspace, call, get, run_catalog, seed_steps};
 use crate::red_team::intent_tests::check_entry;
 use crate::{CheckArgs, run_check_args_with_boundary};
@@ -13,9 +15,17 @@ pub(super) const CATALOG_ENTRY: &str = "catalog.CatalogEntry";
 pub(super) const IDENTITY_PRESENT: &str = "catalog.classification.identity_present";
 pub(super) const CODE_PRESENT: &str = "catalog.catalog_entry.code_present";
 pub(super) const INVENTORY_MATCHES_KIND: &str = "catalog.catalog_entry.inventory_matches_kind";
+const DIGITAL_DELIVERY: &str = "catalog.catalog_entry.digital_delivery";
+const ENTRY_LAWS_WITH_DELIVERY: [&str; 3] =
+    [CODE_PRESENT, DIGITAL_DELIVERY, INVENTORY_MATCHES_KIND];
 pub(super) const CLASSIFICATION_WRITERS: [&str; 2] =
     ["catalog.create_category", "catalog.set_category_active"];
 pub(super) const ENTRY_WRITERS: [&str; 2] = ["catalog.activate_entry", "catalog.create_entry"];
+const ENTRY_WRITERS_WITH_SCHEDULE: [&str; 3] = [
+    "catalog.activate_entry",
+    "catalog.create_entry",
+    "catalog.schedule",
+];
 const ENTRY_WRITERS_WITH_CLEAR: [&str; 3] = [
     "catalog.activate_entry",
     "catalog.clear_code",
@@ -75,11 +85,6 @@ pub(super) fn object_preservation<'a>(report: &'a Value, object_type: &str) -> R
     assert_eq!(row.get("modelDigests"), Some(&json!({})));
     row.get("preservation")
         .ok_or_else(|| format!("no preservation analysis for {object_type}").into())
-}
-
-fn evidence(source: &str) -> Result<Value> {
-    let report = check_report(source)?;
-    Ok(object_preservation(&report, CATALOG_ENTRY)?.clone())
 }
 
 pub(super) fn replace_once(source: &str, from: &str, to: &str) -> String {
@@ -146,40 +151,26 @@ pub(super) fn assert_not_full_grade(report: &Value, law: &str) -> Result<()> {
 
 fn identities(source: &str, writers: &[&str], category_ok: bool, code_ok: bool) -> Result<()> {
     let report = check_report(source)?;
-    for (row, law, actions, proved) in [
-        (
-            CLASSIFICATION,
-            IDENTITY_PRESENT,
-            CLASSIFICATION_WRITERS.as_slice(),
-            category_ok,
-        ),
-        (CATALOG_ENTRY, CODE_PRESENT, writers, code_ok),
-        (CATALOG_ENTRY, INVENTORY_MATCHES_KIND, writers, true),
-    ] {
-        if row == CLASSIFICATION && proved {
-            super::classification::assert_classification_proved(&report, actions)?;
-            continue;
-        }
-        let rules = object_preservation(&report, row)?;
+    if category_ok {
+        assert_classification_proved(&report, &CLASSIFICATION_WRITERS)?;
+    } else {
+        let rules = object_preservation(&report, CLASSIFICATION)?;
         let entry = rules
-            .get(law)
-            .ok_or_else(|| format!("no {law} in {rules}"))?;
-        check_entry(entry, actions, proved)?;
-        assert_not_full_grade(&report, law)?;
+            .get(IDENTITY_PRESENT)
+            .ok_or_else(|| format!("no {IDENTITY_PRESENT} in {rules}"))?;
+        assert!(check_entry(entry, &CLASSIFICATION_WRITERS, false)?.is_none());
+        assert_not_full_grade(&report, IDENTITY_PRESENT)?;
+    }
+    if category_ok && code_ok {
+        assert_catalog_entry_proved(&report, writers, &ENTRY_LAWS)?;
+    } else {
+        assert_catalog_entry_partial(
+            &report,
+            writers,
+            &[(CODE_PRESENT, code_ok), (INVENTORY_MATCHES_KIND, true)],
+        )?;
     }
     Ok(())
-}
-
-fn digest(rules: &Value, rule: &str, count: usize) -> Result<String> {
-    let entry = rules
-        .get(format!("catalog.catalog_entry.{rule}"))
-        .ok_or_else(|| format!("no {rule} in {rules}"))?;
-    let mut writers = ENTRY_WRITERS.to_vec();
-    if count == 3 {
-        writers.push("catalog.schedule");
-    }
-    assert_eq!(writers.len(), count);
-    check_entry(entry, &writers, true)?.ok_or_else(|| "no evidence digest".into())
 }
 
 const GUARDED: &str = r#"ctx.entry.entry_kind === "digital" ? 0 : ctx.input.days"#;
@@ -187,20 +178,36 @@ const UNGUARDED: &str = "ctx.input.days";
 
 #[test]
 fn editable_catalog_rechecks_every_writer_when_a_local_workflow_changes() -> Result<()> {
-    let original = evidence(CATALOG_TS)?;
-    let baseline = digest(&original, "inventory_matches_kind", 2)?;
-    let changed = evidence(&with_delivery(GUARDED))?;
-    assert_ne!(baseline, digest(&changed, "inventory_matches_kind", 3)?);
-    digest(&changed, "digital_delivery", 3)?;
-    let broken = evidence(&with_delivery(UNGUARDED))?;
-    digest(&broken, "inventory_matches_kind", 3)?;
-    let failed = broken
-        .get("catalog.catalog_entry.digital_delivery")
-        .ok_or("delivery rule")?;
-    assert_eq!(failed.get("status"), Some(&json!("unknown")));
-    assert!(failed.get("digest").is_none());
-    assert!(failed.get("writerCertificates").is_none());
-    Ok(())
+    let original = check_report(CATALOG_TS)?;
+    assert_classification_proved(&original, &CLASSIFICATION_WRITERS)?;
+    let baseline = assert_catalog_entry_proved(&original, &ENTRY_WRITERS, &ENTRY_LAWS)?;
+
+    let changed = check_report(&with_delivery(GUARDED))?;
+    assert_classification_proved(&changed, &CLASSIFICATION_WRITERS)?;
+    let guarded = assert_catalog_entry_proved(
+        &changed,
+        &ENTRY_WRITERS_WITH_SCHEDULE,
+        &ENTRY_LAWS_WITH_DELIVERY,
+    )?;
+    for law in ENTRY_LAWS {
+        assert_ne!(
+            guarded.model_digests.get(law),
+            baseline.model_digests.get(law),
+            "{law}"
+        );
+    }
+
+    let broken = check_report(&with_delivery(UNGUARDED))?;
+    assert_classification_proved(&broken, &CLASSIFICATION_WRITERS)?;
+    assert_catalog_entry_partial(
+        &broken,
+        &ENTRY_WRITERS_WITH_SCHEDULE,
+        &[
+            (CODE_PRESENT, true),
+            (DIGITAL_DELIVERY, false),
+            (INVENTORY_MATCHES_KIND, true),
+        ],
+    )
 }
 
 #[test]
@@ -263,7 +270,7 @@ fn delivery_changes_share_catalog_identity_and_refuse_invalid_proposals() -> Res
 }
 
 #[test]
-fn inherited_identity_checks_distinguish_complete_and_conditional_writers() -> Result<()> {
+fn inherited_identity_checks_prove_classification_and_entry_writers() -> Result<()> {
     identities(CATALOG_TS, &ENTRY_WRITERS, true, true)
 }
 
