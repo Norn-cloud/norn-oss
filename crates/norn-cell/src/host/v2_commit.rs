@@ -6,7 +6,8 @@ use norn_ir::v2::claims::{BindingMode, ClaimRef};
 use norn_kernel::action_commit::v2_claims::ClaimFence;
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, FactEvent, FactKey, FactMutation, FactVersion, FactWrite,
+    CellCommit, CellHost, CommitError, CommitModel, FactEvent, FactKey, FactMutation, FactVersion,
+    FactWrite,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -63,14 +64,24 @@ where
     }
 
     pub fn consumed_claims(&self, keys: &[FactKey]) -> Result<BTreeSet<ClaimRef>, CellError> {
+        let catalog = self.owner().model().action_catalog();
+        let model = CommitModel::new(&catalog);
         let mut consumed = BTreeSet::new();
         for key in keys {
+            let canonical = model.canonical(key);
             let claim = ClaimRef {
-                object_type: key.object_type.clone(),
-                object_id: key.key.clone(),
+                object_type: canonical.object_type,
+                object_id: canonical.key,
             };
-            if self.load(&claim_key(&claim))?.exists() {
-                consumed.insert(claim);
+            for member in catalog.storage_family(&key.object_type) {
+                let candidate = ClaimRef {
+                    object_type: member,
+                    object_id: claim.object_id.clone(),
+                };
+                if self.load(&claim_key(&candidate))?.exists() {
+                    consumed.insert(claim);
+                    break;
+                }
             }
         }
         Ok(consumed)
@@ -89,17 +100,19 @@ pub(crate) fn hold_claim_fences<S: SqlEngine, E, C, I>(
     commit: &CellCommit<E, C, I>,
     fences: &[ClaimFence],
 ) -> Result<(), CommitError<CellError>> {
-    let written: BTreeMap<&FactKey, FactVersion> = commit
+    let catalog = reader.model().action_catalog();
+    let model = CommitModel::new(&catalog);
+    let written: BTreeMap<FactKey, FactVersion> = commit
         .writes
         .iter()
         .rev()
-        .map(|write| (&write.key, write.expected))
+        .map(|write| (model.canonical(&write.key), write.expected))
         .collect();
     for fence in fences {
-        let key = FactKey {
+        let key = model.canonical(&FactKey {
             object_type: fence.claim.object_type.clone(),
             key: fence.claim.object_id.clone(),
-        };
+        });
         let expected = FactVersion(fence.expected_version);
         let current = version_of(reader, &key).map_err(CommitError::Host)?;
         let held = match fence.mode {
