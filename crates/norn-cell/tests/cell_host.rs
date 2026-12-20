@@ -24,15 +24,16 @@ use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed,
     DueTimer, Effect, FactEvent, FactExpectation, FactKey, FactMutation, FactState, FactVersion,
     FactWrite, Generation, LinkKey, LinkMutation, LinkReadExpectation, LinkReadTarget, LinkState,
-    LinkWrite, LogicalTime, Observed, OwnedRowsCommitProof, Performed, PredicateActionRead,
-    PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Timer,
+    LinkWrite, LogicalTime, ObservationId, Observed, OwnedRowsCommitProof, Performed,
+    PredicateActionRead, PredicateObject, PredicateQuery, PredicateReadExpectation,
+    PredicateReadMember, Timer, TimerId,
 };
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CELL_READ_PIN_LABELS, CellOp,
     Delivery, Dispatching, FaultKind, FaultPlan, FaultTarget, Faulted, LAW_CHILD, LAW_LINK,
-    LAW_OWNER, LawCommand, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host,
-    law_alias, law_command, law_key, law_link_key, law_observed, law_responder, law_values,
-    run_cell_host, run_cell_host_sequence,
+    LAW_OWNER, LawCommand, LawCommit, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell,
+    check_cell_host, law_alias, law_command, law_key, law_link_key, law_observed, law_responder,
+    law_values, run_cell_host, run_cell_host_sequence,
 };
 use norn_testkit::hegel::TestCase;
 use norn_testkit::{Coverage, Failure, Settings};
@@ -1042,18 +1043,105 @@ fn assert_tombstone_refusal(id: u8) {
     }
 }
 
+fn interrupted_perform(
+    kind: FaultKind,
+    transaction: u8,
+    at_statement: u8,
+    prepare: Option<LawCommit>,
+) -> CellOp {
+    CellOp::Faulted(Box::new(Faulted {
+        plan: FaultPlan {
+            kind,
+            transaction,
+            at_statement,
+        },
+        prepare,
+        target: FaultTarget::Perform,
+    }))
+}
+
+fn interrupted_claim_history() -> [CellOp; 12] {
+    let put = |n, version, value| fw_put(law_key(n), FactVersion(version), law_values(value));
+    let owner = |source, target| {
+        lk(
+            LinkKey::new(law_key(source), LAW_OWNER, law_key(target)),
+            0,
+            true,
+            json!({}),
+        )
+    };
+    [
+        CellOp::Commit(CellCommit {
+            writes: vec![put(0, 0, 82), put(2, 0, 82)],
+            links: vec![owner(0, 2), owner(0, 0)],
+            ..CellCommit::empty()
+        }),
+        CellOp::Advance(1),
+        CellOp::Commit(CellCommit {
+            consumes: Some(Consumed::Result {
+                command: CommandId("c-unknown".to_owned()),
+                generation: Generation(0),
+            }),
+            writes: vec![put(2, 0, 178), put(2, 1, 19)],
+            events: vec![147],
+            effects: ["t0", "t1"]
+                .map(|id| Effect::CancelTimer(TimerId(id.to_owned())))
+                .to_vec(),
+            ..CellCommit::empty()
+        }),
+        CellOp::Perform,
+        CellOp::Commit(CellCommit {
+            consumes: Some(Consumed::Observation {
+                id: ObservationId("o-unknown".to_owned()),
+            }),
+            reads: vec![FactExpectation {
+                key: law_key(1),
+                expected: FactVersion(1),
+            }],
+            ..CellCommit::empty()
+        }),
+        CellOp::Inject {
+            id: 0,
+            payload: 249,
+        },
+        CellOp::Perform,
+        CellOp::Inject { id: 2, payload: 43 },
+        CellOp::Perform,
+        interrupted_perform(FaultKind::Crash, 0, 14, Some(enqueue(1, 0, 16))),
+        CellOp::Commit(CellCommit {
+            writes: vec![put(1, 0, 129), put(2, 0, 129)],
+            links: vec![owner(1, 2)],
+            ..CellCommit::empty()
+        }),
+        interrupted_perform(FaultKind::IoError, 0, 15, None),
+    ]
+}
+
+fn assert_leak_at_claim<H: SimulatedCell>(history: &[CellOp; 12]) {
+    let (prefix, _) = history.split_at(9);
+    run_cell_host_sequence::<H>(prefix.to_vec()).expect("clean prefix before claim");
+    let (through_claim, _) = history.split_at(10);
+    let first = run_cell_host_sequence::<H>(through_claim.to_vec())
+        .expect_err("the interrupted claim must already be visible");
+    assert!(
+        first.contains("host state does not refine the cell model: unresolved claim"),
+        "{first}"
+    );
+    let full =
+        run_cell_host_sequence::<H>(history.to_vec()).expect_err("claim leaked before retry");
+    assert_eq!(full, first);
+}
+
 #[test]
 fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
+    let history = interrupted_claim_history();
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(history.to_vec()).expect("native history");
+    run_cell_host_sequence::<FaultHost<CallbackLawEngine>>(history.to_vec())
+        .expect("callback history");
+    assert_leak_at_claim::<FaultHost<CommitsAfterFault<NativeEngine>>>(&history);
+    assert_leak_at_claim::<FaultHost<CallbackLawEngine<RollbackMutant<SWALLOW>>>>(&history);
     let attempt = |kind, transaction, at_statement| {
-        CellOp::Faulted(Box::new(Faulted {
-            plan: FaultPlan {
-                kind,
-                transaction,
-                at_statement,
-            },
-            prepare: None,
-            target: FaultTarget::Perform,
-        }))
+        interrupted_perform(kind, transaction, at_statement, None)
     };
     let mut trace = vec![
         CellOp::Commit(enqueue(1, 0, 16)),

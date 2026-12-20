@@ -2670,6 +2670,10 @@ impl<H: SimulatedCell> MachineTest for CellHostMachine<H> {
         let actual = snapshot(host);
         let expected = reference.model.snapshot();
         assert_eq!(
+            actual.unresolved_claim, expected.unresolved_claim,
+            "host state does not refine the cell model: unresolved claim"
+        );
+        assert_eq!(
             actual, expected,
             "host state does not refine the cell model"
         );
