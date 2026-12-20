@@ -26,6 +26,7 @@ export type {
   CollaborativeOptions,
   Command,
   Consumption,
+  CountEligibility,
   Decision,
   DomainDef,
   DomainLaw,
