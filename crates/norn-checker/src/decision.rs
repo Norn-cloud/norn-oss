@@ -7,22 +7,34 @@ use norn_ir::v2::view::{AggFn, SortDirection, ViewIrV2, ViewValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-fn dominates(candidate: &Alternative, other: &Alternative) -> bool {
-    let a = [
-        candidate.cost,
-        candidate.changes,
-        candidate.uncovered,
-        candidate.worst_shortfall,
-    ];
-    let b = [
-        other.cost,
-        other.changes,
-        other.uncovered,
-        other.worst_shortfall,
-    ];
-    candidate.covered_paths >= other.covered_paths
-        && a.iter().zip(b).all(|(x, y)| *x <= y)
-        && (a != b || candidate.covered_paths > other.covered_paths)
+mod frontier_core;
+
+use frontier_core::Objective;
+
+impl From<Alternative> for Objective {
+    fn from(alternative: Alternative) -> Self {
+        Self {
+            index: alternative.index,
+            cost: alternative.cost,
+            changes: alternative.changes,
+            uncovered: alternative.uncovered,
+            worst_shortfall: alternative.worst_shortfall,
+            covered_paths: alternative.covered_paths,
+        }
+    }
+}
+
+impl From<Objective> for Alternative {
+    fn from(objective: Objective) -> Self {
+        Self {
+            index: objective.index,
+            cost: objective.cost,
+            changes: objective.changes,
+            uncovered: objective.uncovered,
+            worst_shortfall: objective.worst_shortfall,
+            covered_paths: objective.covered_paths,
+        }
+    }
 }
 
 fn bands(values: &[u32]) -> Result<[u32; 3], Blocker> {
@@ -382,17 +394,19 @@ impl DecisionCache {
                     .ok_or(Blocker::InvalidObservation)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let feasible = goal
+        let objectives = goal
             .alternatives
             .iter()
             .enumerate()
-            .filter_map(|(i, a)| score(goal, &scores, i, a))
+            .filter_map(|(i, alternative)| score(goal, &scores, i, alternative))
+            .map(Objective::from)
             .collect::<Vec<_>>();
-        result.feasible = u16::try_from(feasible.len()).map_err(|_error| Blocker::InvalidGoal)?;
-        result.frontier = feasible
+        result.feasible = u16::try_from(objectives.len()).map_err(|_error| Blocker::InvalidGoal)?;
+        result.frontier = objectives
             .iter()
-            .filter(|a| !feasible.iter().any(|b| dominates(b, a)))
-            .cloned()
+            .enumerate()
+            .filter(|(index, _)| frontier_core::is_nondominated(&objectives, *index))
+            .map(|(_, objective)| (*objective).into())
             .collect();
         if result.feasible == 0 {
             result.blocker = Some(Blocker::NoFeasiblePlan);

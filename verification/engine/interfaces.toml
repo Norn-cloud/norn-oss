@@ -1,0 +1,260 @@
+version = 1
+
+[proof_inputs]
+authority = [
+  "verification/engine/catalogue_bits.rs",
+  "verification/engine/catalogue_overflow.rs",
+]
+durable = ["verification/assurance/Checkpoint.lean"]
+simulation = ["verification/assurance/Frontier.lean"]
+checker = [
+  "verification/assurance/RankBridge.lean",
+  "verification/assurance/Reachability.lean",
+  "verification/assurance/Shortest.lean",
+]
+commit = [
+  "verification/assurance/Booking.lean",
+  "verification/assurance/Probes.lean",
+  "verification/assurance/VersionScan.lean",
+  "verification/assurance/version_scan.py",
+]
+"authority->commit" = [
+  "verification/assurance/CashShift.lean",
+  "verification/assurance/CashFlow.lean",
+  "verification/assurance/CashProof.lean",
+  "verification/assurance/cash_controls.py",
+  "verification/assurance/treasury-release.json",
+  "verification/assurance/treasury.py",
+]
+"commit->durable" = [
+  "verification/assurance/CashShift.lean",
+  "verification/assurance/CashProof.lean",
+]
+"durable->authority" = [
+  "verification/engine/grid_to_fields.rs",
+  "verification/assurance/CheckpointSwap.lean",
+  "verification/assurance/StorageLink.lean",
+  "verification/engine/marking_to_grid.rs",
+]
+"authority->derived" = [
+  "verification/engine/marking_to_grid.rs",
+  "verification/engine/marking_to_search.rs",
+]
+"authority->delivery" = [
+  "verification/assurance/CashShift.lean",
+  "verification/assurance/CashFlow.lean",
+  "verification/assurance/CashProof.lean",
+  "verification/assurance/StorageLink.lean",
+  "verification/assurance/Subscription.lean",
+  "verification/assurance/Delivery.lean",
+]
+"external->delivery" = [
+  "verification/assurance/CashShift.lean",
+  "verification/assurance/CashWork.lean",
+  "verification/assurance/CashProof.lean",
+]
+
+[owners]
+"crates/norn-api/foundation.rs" = "source"
+"crates/norn-api/src" = "delivery"
+"crates/norn-api/src/actions/v2/native/capacity.rs" = "simulation"
+"crates/norn-api/src/authz.rs" = "authority"
+"crates/norn-api/src/policy.rs" = "authority"
+"crates/norn-api/src/principal.rs" = "authority"
+"crates/norn-api/src/privacy" = "authority"
+"crates/norn-api/src/privacy.rs" = "authority"
+"crates/norn-api/src/refusal_disclosure.rs" = "authority"
+"crates/norn-api/src/object_routes" = "authority"
+"crates/norn-api/src/object_routes.rs" = "authority"
+"crates/norn-api/src/view_routes.rs" = "authority"
+"crates/norn-api/src/actions/timers.rs" = "external"
+"crates/norn-authoring/src" = "source"
+"crates/norn-authz/src" = "authority"
+"crates/norn-builtins/src" = "execution"
+"crates/norn-canonical/src" = "source"
+"crates/norn-cell/src" = "durable"
+"crates/norn-cell/src/analytics" = "derived"
+"crates/norn-cell/src/analytics.rs" = "derived"
+"crates/norn-cell/src/compute" = "simulation"
+"crates/norn-cell/src/compute.rs" = "simulation"
+"crates/norn-cell/src/disclosure" = "authority"
+"crates/norn-cell/src/due_retry.rs" = "external"
+"crates/norn-cell/src/engine_release.rs" = "evolution"
+"crates/norn-cell/src/export" = "derived"
+"crates/norn-cell/src/export.rs" = "derived"
+"crates/norn-cell/src/fork_evidence.rs" = "simulation"
+"crates/norn-cell/src/function_receipt.rs" = "simulation"
+"crates/norn-cell/src/lake_store" = "derived"
+"crates/norn-cell/src/outbox_generations.rs" = "external"
+"crates/norn-cell/src/outbox_ledger.rs" = "external"
+"crates/norn-cell/src/quantity" = "commit"
+"crates/norn-cell/src/quantity.rs" = "commit"
+"crates/norn-cell/src/search" = "derived"
+"crates/norn-cell-rivet/build.rs" = "source"
+"crates/norn-cell-rivet/src" = "external"
+"crates/norn-cell-rivet/src/router.rs" = "delivery"
+"crates/norn-cell-rivet/src/access.rs" = "authority"
+"crates/norn-cell-rivet/src/analytics_actor.rs" = "derived"
+"crates/norn-cell-rivet/src/search_actor.rs" = "derived"
+"crates/norn-cell-wasm/src" = "ui"
+"crates/norn-cert/src" = "checker"
+"crates/norn-checker/src" = "checker"
+"crates/norn-checker/src/ifc" = "authority"
+"crates/norn-checker/src/decision" = "simulation"
+"crates/norn-checker/src/decision.rs" = "simulation"
+"crates/norn-checker/src/engine_release.rs" = "evolution"
+"crates/norn-checker-wasm/src" = "checker"
+"crates/norn-cli/build.rs" = "source"
+"crates/norn-cli/src" = "delivery"
+"crates/norn-cli/src/authoring" = "source"
+"crates/norn-cli/src/pack_lock" = "source"
+"crates/norn-core/src" = "execution"
+"crates/norn-datalog/src" = "derived"
+"crates/norn-expr/src" = "execution"
+"crates/norn-ir/src" = "source"
+"crates/norn-kernel/src" = "commit"
+"crates/norn-kernel/src/action_commit/ifc_core.rs" = "authority"
+"crates/norn-kernel/src/action_commit/record_codec.rs" = "evolution"
+"crates/norn-kernel/src/action_commit/v2_labels.rs" = "authority"
+"crates/norn-kernel/src/action_commit/v2_confidential.rs" = "authority"
+"crates/norn-kernel/src/authz.rs" = "authority"
+"crates/norn-kernel/src/connector_function.rs" = "simulation"
+"crates/norn-kernel/src/limits_core.rs" = "evolution"
+"crates/norn-kernel/src/limits.rs" = "evolution"
+"crates/norn-kernel/src/timer_schedule.rs" = "external"
+"crates/norn-kernel/src/world" = "external"
+"crates/norn-match/src" = "execution"
+"crates/norn-mc/src" = "simulation"
+"crates/norn-olap-datafusion/src" = "derived"
+"crates/norn-projections/src" = "derived"
+"crates/norn-ui-checker/src" = "ui"
+"tools/norn-ts/src" = "source"
+"tools/norn-ts/src/client" = "delivery"
+"apps/studio/exact" = "ui"
+"apps/studio/scripts" = "ui"
+"apps/studio/src" = "ui"
+"apps/studio/worker" = "ui"
+"packages/norn-sdk/src" = "delivery"
+"packages/norn-sdk/src/perform.ts" = "external"
+"packages/norn-sdk/src/session.ts" = "ui"
+"packages/norn-reconcile/src" = "ui"
+"packages/norn-reconcile/src/retry.ts" = "external"
+"registry/catalog.json" = "source"
+"registry/core/artifacts" = "source"
+"registry/packs/agreements/artifacts" = "source"
+"registry/packs/analytics/artifacts" = "source"
+"registry/packs/canon/artifacts" = "source"
+"registry/packs/data/artifacts" = "source"
+"registry/packs/goals/artifacts" = "source"
+"registry/packs/governance/artifacts" = "source"
+"registry/packs/org/artifacts" = "source"
+"registry/packs/place/artifacts" = "source"
+"registry/packs/quantity-units/artifacts" = "source"
+"registry/packs/rea/artifacts" = "source"
+"registry/packs/sources/artifacts" = "source"
+"registry/packs/time/artifacts" = "source"
+"registry/privacy/artifacts/privacy.markings.entity.json" = "source"
+"sdks/openapi/norn-api.openapi.json" = "delivery"
+"sdks/openapi/norn-api.legacy.openapi.json" = "evolution"
+"packages/norn-sdk/src/legacy" = "evolution"
+"sdks/python" = "delivery"
+
+[links."source->checker"]
+provides = ["canonical-roundtrip", "pack-composition", "scope-and-identity"]
+consumed_by = ["admission-soundness", "certificate-checking"]
+handoff = "The checker sees exactly the extracted candidate and pinned base in the intended scope. Changing either invalidates its receipt. A bundled base must match the ordered artifact inputs used at first open."
+
+[links."checker->execution"]
+provides = ["admission-soundness", "coverage", "influence-and-dependency-soundness"]
+consumed_by = ["fuel-and-traps", "ordered-footprints", "tree-vm-equivalence"]
+handoff = "An executable is derived from the admitted artifact set, its limits and dependencies. Unsupported operations and traps cannot produce a successful result."
+
+[links."execution->authority"]
+provides = ["ordered-footprints", "temporal-semantics"]
+consumed_by = ["explicit-declassification", "implicit-flows", "purpose-limitation"]
+handoff = "The policy decision receives data and control dependencies, observation time, origin and requested release even when a branch emits no value."
+
+[links."authority->commit"]
+provides = ["default-denial", "identity-binding", "purpose-limitation", "revocation"]
+consumed_by = ["affine-consumption", "atomic-publication", "refusal-frame"]
+handoff = "The authorization binds the same actor, world, effect, purpose, observed versions and policy epoch that the committing step validates."
+
+[links."commit->durable"]
+provides = ["atomic-publication", "conservation", "replay-idempotence", "version-conflicts"]
+consumed_by = ["acknowledged-durability", "classification-version", "recovery", "strict-serializability"]
+handoff = "Facts, links, classifications, reservations, pending work and their receipt persist at one revision or remain wholly absent after crash and replay."
+
+[links."durable->authority"]
+provides = ["classification-version", "recovery", "restore", "retention"]
+consumed_by = ["default-denial", "explicit-declassification", "relational-ifc"]
+handoff = "A stored value is accompanied by classification evidence for its exact scope and version, including historical reads after recovery. Missing evidence cannot grant access."
+
+[links."durable->external"]
+provides = ["acknowledged-durability", "recovery", "restore"]
+consumed_by = ["deduplication", "fencing", "outbox-order", "timers"]
+handoff = "A pending command, timer or observation keeps its identity, generation, position, outcome and consumption state across recovery and actor handoff."
+
+[links."durable->derived"]
+provides = ["classification-version", "fork-isolation", "retention", "strict-serializability"]
+consumed_by = ["authorized-snapshot", "cache-invalidation", "provenance"]
+handoff = "An index, projection, export or cache names the source world and revision, retains labels and cannot reintroduce a deleted or superseded value."
+
+[links."authority->derived"]
+provides = ["default-denial", "implicit-flows", "relational-ifc", "revocation"]
+consumed_by = ["authorized-snapshot", "hidden-counts-and-rank", "quarantine"]
+handoff = "Authorization limits documents, fields and predicates before scoring or aggregation. A stale grant cannot be reused for a fresh observation."
+
+[links."authority->delivery"]
+provides = ["identity-binding", "purpose-limitation", "relational-ifc", "revocation"]
+consumed_by = ["complete-mediation", "diagnostic-redaction", "reconnect", "response-redaction"]
+handoff = "Every response, error, subscription and resubscription is checked for its actual recipient, current grant and permitted purpose."
+
+[links."durable->delivery"]
+provides = ["classification-version", "fork-isolation", "migration", "restore"]
+consumed_by = ["complete-mediation", "protocol-fidelity", "response-redaction"]
+handoff = "An object, history or backup read cannot bypass disclosure or mix a value with another revision's metadata during serialization."
+
+[links."derived->delivery"]
+provides = ["authorized-snapshot", "export-confinement", "hidden-counts-and-rank"]
+consumed_by = ["protocol-fidelity", "response-redaction", "scoped-discovery"]
+handoff = "Scores, totals, pagination, cursors and exported rows expose only the authorized projection and remain bound to its revision."
+
+[links."external->delivery"]
+provides = ["deduplication", "fencing", "lost-ack-reconciliation"]
+consumed_by = ["client-correspondence", "protocol-fidelity", "reconnect"]
+handoff = "A retry or lost reply cannot present another generation's result, double-confirm a side effect or expose unapproved provider data."
+
+[links."delivery->ui"]
+provides = ["client-correspondence", "reconnect", "response-redaction"]
+consumed_by = ["control-dispatch", "observable-result", "offline-isolation", "server-revalidation"]
+handoff = "A visible action dispatches its declared operation and reports its actual outcome. Reconnect and offline data respect recipient changes."
+
+[links."execution->simulation"]
+provides = ["exact-arithmetic", "fuel-and-traps", "temporal-semantics"]
+consumed_by = ["branch-isolation", "objective-recomputation", "pinned-replay"]
+handoff = "Replay pins the semantics, inputs, time and arithmetic of a branch. A prediction or timed-out solver is never a committed fact."
+
+[links."simulation->authority"]
+provides = ["branch-isolation", "proposal-revalidation"]
+consumed_by = ["default-denial", "identity-binding", "revocation"]
+handoff = "A simulated proposal submitted for execution re-enters live policy checks with its current actor, source world and versions."
+
+[links."simulation->delivery"]
+provides = ["objective-recomputation", "optimality-certificate", "pinned-replay"]
+consumed_by = ["diagnostic-redaction", "protocol-fidelity"]
+handoff = "The client distinguishes a feasible candidate from a proven optimum for the same constraints, objective, evidence and pinned input."
+
+[links."evolution->source"]
+provides = ["compatibility", "evidence-freshness"]
+consumed_by = ["canonical-roundtrip", "pack-composition"]
+handoff = "The active schema and dependency versions agree with the receipt. An upgrade invalidates incompatible evidence."
+
+[links."evolution->durable"]
+provides = ["audit-continuity", "compatibility", "tenant-isolation"]
+consumed_by = ["classification-version", "migration", "restore"]
+handoff = "An upgraded store preserves tenant identity, label history and audit continuity or refuses to open."
+
+[links."evolution->execution"]
+provides = ["compatibility", "overload", "resource-bounds"]
+consumed_by = ["exact-arithmetic", "fuel-and-traps"]
+handoff = "The running binary and its resource limits implement the admitted semantics, including refusal on exhaustion."

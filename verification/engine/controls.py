@@ -1,0 +1,744 @@
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import traceback
+from typing import NamedTuple
+
+
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = ROOT / "crates/norn-checker/src/proof_policy.json"
+FLAGS = ["--crate-type=lib", "--edition=2024", "--no-cheating", "--num-threads", "1",
+         "-Zcrate-attr=verus::untrusted"]
+CHECKER = "crates/norn-cert/src/cert_core.rs"
+FRONTIER = "crates/norn-checker/src/decision/frontier_core.rs"
+RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
+FLOW = "crates/norn-checker/src/ifc/flow_core.rs"
+BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
+RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
+CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
+CAS = "crates/norn-kernel/src/commit_versions.rs"
+HISTORY = "crates/norn-cell/src/history_selection.rs"
+REPLAY = "crates/norn-kernel/src/action_commit/v2_replay_core.rs"
+REVISION = "crates/norn-cell/src/search/revision_core.rs"
+SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
+CALLER = "crates/norn-api/src/privacy/read_binding.rs"
+VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
+PROJECTION = "crates/norn-api/src/privacy/projection_core.rs"
+STORE = "crates/norn-cell/src/marking_evidence.rs"
+SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
+FUEL = "crates/norn-core/src/fuel_core.rs"
+BRIDGE = "verification/engine/marking_to_grid.rs"
+SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
+FIELDS_BRIDGE = "verification/engine/grid_to_fields.rs"
+CATALOGUE = "verification/engine/catalogue_bits.rs"
+OVERFLOW = "verification/engine/catalogue_overflow.rs"
+SEARCH_FAULTS = {
+    "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
+    "search-quarantined-row": ("_ => Access::Denied,", "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"),
+    "search-stale-index": ("visibility_core::projected_fields_valid(&row.field_evidence)", "true"),
+    "search-hidden-predicate": ("include_bound_document(access, row.predicate_visible,", "include_bound_document(access, true,"),
+    "search-substitute-type": ("row.candidate_type == row.binding.requested.object_type", "true"),
+    "search-substitute-id": ("row.candidate_id == row.binding.requested.id", "true"),
+    "search-substitute-version": ("version: row.binding.requested.version as u64,", "version: row.candidate.version,"),
+    "search-substitute-segment": ("segment_idx: row.authorized_segment,", "segment_idx: row.candidate.segment_idx,"),
+    "search-substitute-document": ("doc_id: row.authorized_document,", "doc_id: row.candidate.doc_id,"),
+    "search-restricted-document": ("if row.restricted { Access::Limited }", "if false { Access::Limited }"),
+}
+REQUEST_FAULTS = {
+    "substitute-host-actor": ("actor: binding.actor,", "actor: evidence.subject_id,"),
+    "substitute-active-principal": ("binding.active_subject,", "evidence.subject_id,"),
+    "substitute-requested-id": ("id: binding.requested.id,", "id: evidence.resource_id,"),
+    "substitute-physical-scope": ("physical_scope: binding.host_scope,", "physical_scope: binding.scope,"),
+    "substitute-policy-scope": ("evidence.resource_scope,", "binding.authz_scope,"),
+    "invent-request-scope": ("evidence.request_scope,", "Some(binding.authz_scope),"),
+    "substitute-capability-name": ("evidence.policy_capability,", "read_binding::read_capability_name(capability),"),
+}
+LABEL_FLOW_FAULTS = {
+    "permit-unknown-label": ("None => false,", "None => true,"),
+    "grant-unknown-lineage": ('entry.id.as_str() != "norn.unknown-lineage"', "true"),
+    "substitute-catalog-entry": ("entry.catalog_id.as_str() == entry.id.as_str()", "true"),
+    "use-hierarchy-without-reveal": ("review_subjects::contains_exact(reveals, entry.id.as_str())", "true"),
+    "check-label-against-self": (
+        "clearance.level,\n                    clearance.local_only,\n                    &clearance.compartments,",
+        "entry.label.level,\n                    entry.label.local_only,\n                    &entry.label.compartments,",
+    ),
+}
+LABEL_SEQ_FAULTS = {
+    "accept-denied-required-label": ("return false;", "return true;"),
+    "deny-all-required-labels": ("\n        true", "\n        false"),
+}
+OCCURRENCE_FAULTS = {
+    "substitute-occurrence-scope": ("binding.stored_scope == binding.host_scope", "binding.scope == binding.host_scope"),
+    "ignore-occurrence-host-scope": ("binding.stored_scope == binding.host_scope", "true"),
+    "use-wrong-clearance": (
+        "all_labels_flow(&binding.occurrence_labels, &binding.clearance, &binding.reveals)",
+        "all_labels_flow(&binding.occurrence_labels, &ClassificationLabel { level: 4u8, local_only: true, compartments: Vec::new() }, &binding.reveals)",
+    ),
+    "omit-occurrence-labels": ("all_labels_flow(&binding.occurrence_labels, &binding.clearance, &binding.reveals)", "true"),
+    "omit-identity-labels": ("all_labels_flow(&binding.identity_labels, &binding.clearance, &binding.reveals)", "true"),
+    "omit-action-field-labels": ("all_labels_flow(&binding.action_field_labels, &binding.clearance, &binding.reveals)", "true"),
+    "deny-all-occurrence": ("binding.stored_scope == binding.host_scope", "false"),
+}
+HANDOFF_FAULTS = {
+    "use-other-review-type": ("binding.requested.object_type, &binding.chain,", "binding.requested.id, &binding.chain,"),
+    "replace-review-subjects": ("&binding.aliases, &binding.review_subjects,", "&binding.aliases, &binding.chain,"),
+    "replace-ancestor-chain": ("binding.requested.object_type, &binding.chain,", "binding.requested.object_type, &binding.review_subjects,"),
+    "reuse-population-for-values": ("&binding.values_binding, ReadCapability::Values", "&binding.population_binding, ReadCapability::Values"),
+    "ignore-bound-population": ("row_population && request_binding_matches(binding, &binding.population_binding, ReadCapability::Population)", "row_population"),
+    "ignore-bound-values": ("row_values\n            && request_binding_matches(binding, &binding.values_binding, ReadCapability::Values)", "row_values"),
+    "replace-released-identity": ("binding.requested.id, binding.scope", "binding.requested.object_type, binding.scope"),
+    "drop-slot-evidence": ("let evidence = read_all(binding, count, slots);", "let evidence = true;"),
+    "project-after-revocation": ("grant(occurrence, values)", "grant(occurrence, true)"),
+    "skip-disclosure": ("grant(occurrence, values)", "grant(true, values)"),
+    "skip-source-population": ("grant(source_population, source_values)", "grant(true, source_values)"),
+    "skip-source-values": ("grant(source_population, source_values)", "grant(source_population, true)"),
+}
+
+CONTROLS = [
+    ("accept-wrong-certificate", "admission-soundness", CHECKER, "admit",
+     "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
+    ("admit-out-of-range-edge", "admission-soundness", RANK, "build_rank_targets",
+     "return None;", "return Some(targets);"),
+    ("erase-declared-nodes", "feature-completeness", RANK, "build_rank_targets",
+     "\n    Some(targets)", "\n    Some(Vec::new())"),
+    ("accept-all-lifecycle-ranks", "admission-soundness", RANK, "validate_rank_targets",
+     "Some((targets, valid))", "Some((targets, true))"),
+    ("deny-all-lifecycle-ranks", "feature-completeness", RANK, "validate_rank_targets",
+     "Some((targets, valid))", "Some((targets, false))"),
+    ("accept-unrooted-rank", "feature-completeness", RANK, "validate_target",
+     "Some(rank) => rank > 0 && has_predecessor", "Some(rank) => rank > 0"),
+    ("trust-initial-edge", "feature-completeness", RANK, "validate_target",
+     "if source.initial { Some(0) } else { source.rank }", "if source.initial { return true; } else { source.rank }"),
+    ("accept-invalid-rank-list", "feature-completeness", RANK, "validate_targets",
+     "if !validate_target(targets, index) {\n            return false;",
+     "if !validate_target(targets, index) {\n            return true;"),
+    ("ignore-path-coverage", "execution-refinement", FRONTIER, "dominates",
+     "&& candidate.covered_paths >= other.covered_paths", "&& true"),
+    ("discard-efficient-plan", "feature-completeness", FRONTIER, "is_nondominated",
+     "\n    true", "\n    false"),
+    ("advance-closed-receipt-past-end", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "first.checked_sub(1_u64)", "first.checked_sub(0_u64)"),
+    ("admit-zero-receipt-origin", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "None => None", "None => Some(count)"),
+    ("ignore-receipt-events", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "prior.checked_add(count)", "Some(prior)"),
+    ("accept-stale-commit", "execution-refinement", CAS, "compare_version",
+     "current != expected", "current < expected"),
+    ("reject-current-commit", "feature-completeness", CAS, "compare_version",
+     "current != expected", "current == expected"),
+    ("lose-commit-read-error", "execution-refinement", CAS, "compare_version",
+     "Err(error) => Err(error)", "Err(_) => Ok(None)"),
+    ("swap-commit-versions", "execution-refinement", CAS, "compare_version",
+     "Ok(Some((key, expected, current)))", "Ok(Some((key, current, expected)))"),
+    ("publish-other-slot", "execution-refinement", REPLAY, "same_authorized_call",
+     "approved.slot == submitted.slot", "true"),
+    ("publish-other-turn", "execution-refinement", REPLAY, "same_authorized_call",
+     "approved.turn == submitted.turn", "true"),
+    ("publish-other-artifact", "admission-soundness", REPLAY, "same_authorized_call",
+     "same_optional_text(approved.artifact, submitted.artifact)", "true"),
+    ("publish-other-version", "admission-soundness", REPLAY, "same_authorized_call",
+     "same_optional_text(approved.version, submitted.version)", "true"),
+    ("publish-other-input", "execution-refinement", REPLAY, "same_authorized_call",
+     "&submitted.identity, &approved.identity, same_inputs", "&submitted.identity, &approved.identity, true"),
+    ("publish-other-actor", "information-flow", REPLAY, "same_authorized_call",
+     "&submitted.identity, &approved.identity, same_inputs", "&approved.identity, &approved.identity, same_inputs"),
+    ("publish-incomplete-source-set", "execution-refinement", REPLAY, "check_publication_sources",
+     "if sources.len() != live.len() {\n        return SourceCheck::Incomplete;",
+     "if sources.len() != live.len() {\n        return SourceCheck::Current;"),
+    ("publish-stale-source", "execution-refinement", REPLAY, "check_publication_sources",
+     "return SourceCheck::Changed(i, *expected, *actual);", "return SourceCheck::Current;"),
+    ("publish-wrong-conflict", "execution-refinement", REPLAY, "check_publication_sources",
+     "return SourceCheck::Changed(i, *expected, *actual);", "return SourceCheck::Changed(i, *actual, *expected);"),
+    ("refuse-current-sources", "feature-completeness", REPLAY, "check_publication_sources",
+     "\n    SourceCheck::Current", "\n    SourceCheck::Incomplete"),
+    ("replay-ignore-consume", "execution-refinement", REPLAY, "is_empty_delta", "delta.consume == 0", "true"),
+    ("replay-ignore-produce", "execution-refinement", REPLAY, "is_empty_delta", "delta.produce == 0", "true"),
+    ("replay-ignore-pin", "execution-refinement", REPLAY, "is_empty_delta", "delta.pin == 0", "true"),
+    ("replay-unclaimed-delta", "execution-refinement", REPLAY, "claim_delta_bound", "is_empty_delta(delta)", "true"),
+    ("replay-wrong-digest", "execution-refinement", REPLAY, "claim_delta_bound", "expected == actual", "true"),
+    ("replay-missing-digest", "execution-refinement", REPLAY, "claim_delta_bound", "ComputedDigest::Unavailable => false", "ComputedDigest::Unavailable => true"),
+    ("replay-missing-binding", "execution-refinement", REPLAY, "same_optional_text", "=> false", "=> true"),
+    ("replay-changed-claim", "execution-refinement", REPLAY, "same_claim_digest", "=> a == b", "=> true"),
+    ("replay-changed-trace", "execution-refinement", REPLAY, "same_trace", "a.trace_id == b.trace_id", "true"),
+    ("replay-changed-intent", "execution-refinement", REPLAY, "same_trace", "same_optional_text(a.intent_ref, b.intent_ref)", "true"),
+    ("replay-changed-session", "execution-refinement", REPLAY, "same_trace", "same_optional_text(a.session_digest, b.session_digest)", "true"),
+    ("replay-changed-action", "execution-refinement", REPLAY, "same_call_identity", "recorded.action_id == call.action_id", "true"),
+    ("replay-changed-type", "execution-refinement", REPLAY, "same_call_identity", "recorded.object_type == call.object_type", "true"),
+    ("replay-changed-key", "execution-refinement", REPLAY, "same_call_identity", "recorded.object_key == call.object_key", "true"),
+    ("replay-changed-actor", "information-flow", REPLAY, "same_call_identity", "recorded.actor == call.actor", "true"),
+    ("replay-changed-rule", "execution-refinement", REPLAY, "same_call_identity", "same_optional_text(recorded.rule_binding, call.rule_binding)", "true"),
+    ("replay-ignore-trace", "execution-refinement", REPLAY, "same_call_identity", "same_trace(recorded.trace, call.trace)", "true"),
+    ("replay-ignore-claim", "execution-refinement", REPLAY, "same_call_identity", "same_claim_digest(recorded.claim_binding, call.claim_binding)", "true"),
+    ("replay-changed-payload", "execution-refinement", REPLAY, "same_call_identity", "&& same_payload", "&& true"),
+    ("replay-unbound", "execution-refinement", REPLAY, "decide_v2_replay", "if !claim_delta_bound(call.claim_binding, computed, delta)", "if false"),
+    ("replay-mismatch", "execution-refinement", REPLAY, "decide_v2_replay", "if same_call_identity(&identity, call, same_payload)", "if true"),
+    ("replay-mismatch-as-fresh", "execution-refinement", REPLAY, "decide_v2_replay", "V2ReplayDecision::ReplayMismatch", "V2ReplayDecision::Fresh"),
+    ("reject-new-bound-call", "feature-completeness", REPLAY, "decide_v2_replay", "StoredCall::Empty => V2ReplayDecision::Fresh", "StoredCall::Empty => V2ReplayDecision::ReplayMismatch"),
+    ("consume-twice", "execution-refinement", CLAIMS, "decide",
+     "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
+     "KeyState::Consumed) => {\n            Ok(version)"),
+    ("reopen-terminal-reservation", "execution-refinement", RESOLUTION, "decide",
+     "if !matches!(status, ReservationStatus::Open) {", "if false {"),
+    ("post-at-expiry", "execution-refinement", RESOLUTION, "decide",
+     "let expired = now >= deadline;", "let expired = now > deadline;"),
+    ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
+     "if complete {", "if true {"),
+    ("skip-required-compiled-labels", "information-flow", BITS, "covers_bits",
+     "required & !covered == 0", "true"),
+    ("substitute-grants-for-required-bits", "information-flow", BITS, "covers_bits",
+     "required & !covered == 0", "grants & !covered == 0"),
+    ("reject-all-compiled-labels", "feature-completeness", BITS, "covers_bits",
+     "required & !covered == 0", "false"),
+    ("approve-ungranted-name", "information-flow", SUBJECTS, "contains_exact",
+     "\n    false", "\n    true"),
+    ("ignore-explicit-name", "feature-completeness", SUBJECTS, "contains_exact",
+     "return true;", "return false;"),
+    ("grant-unused-compartment", "information-flow", FLOW, "closure_row",
+     "\n    mask", "\n    mask | (1_u64 << 63)"),
+    ("discard-compiled-grants", "feature-completeness", FLOW, "closure_row",
+     "\n    mask", "\n    0_u64"),
+    ("omit-compiled-grant-table", "feature-completeness", FLOW, "closure_rows",
+     "\n    rows", "\n    Vec::new()"),
+    ("drop-review-supertype", "information-flow", SUBJECTS, "model_is_a",
+     "contains_exact(chain, ancestor)", "false"),
+    ("ignore-review-interface", "information-flow", SUBJECTS, "model_is_a",
+     "alias_contains(aliases, ancestor)", "false"),
+    ("release-reviewed-record", "information-flow", SUBJECTS, "quarantined_for_subjects",
+     "return true;", "return false;"),
+    ("quarantine-every-record", "feature-completeness", SUBJECTS, "quarantined_for_subjects",
+     "\n    false", "\n    true"),
+    ("prefix-without-compartment-boundary", "information-flow", FLOW, "covers",
+     "Some(byte) => *byte == b'.',", "Some(_) => true,"),
+    ("reject-exact-compartment", "feature-completeness", FLOW, "covers",
+     "return true;", "return false;"),
+    ("discard-matching-grant", "feature-completeness", FLOW, "has_grant",
+     "return true;", "return false;"),
+    ("accept-unsatisfied-compartment", "information-flow", FLOW, "paths_flow",
+     "assert(!all_covered(required@, grants@));\n            }\n            return false;",
+     "assert(!all_covered(required@, grants@));\n            }\n            return true;"),
+    ("ignore-local-classification", "information-flow", FLOW, "flows",
+     "(!source_local || destination_local)", "true"),
+    ("ignore-classification-level", "information-flow", FLOW, "flows",
+     "source_level <= destination_level", "true"),
+    ("bypass-compartments", "information-flow", FLOW, "flows",
+     "paths_flow(required, grants)", "true"),
+    ("reject-all-flow", "feature-completeness", FLOW, "flows",
+     "paths_flow(required, grants)", "false"),
+    ("alias-population-and-values", "information-flow", CALLER, "read_capability_name",
+     'ReadCapability::Values => "norn.read.values"', 'ReadCapability::Values => "norn.read.population"'),
+    ("accept-unspecified-scope", "information-flow", CALLER, "same_optional_text",
+     "_ => false,", "_ => true,"),
+    ("ignore-organization", "information-flow", CALLER, "same_scope_fields",
+     "left.org == right.org", "true"),
+    ("ignore-tenant", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.tenant, right.tenant)", "true"),
+    ("ignore-workspace", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.workspace, right.workspace)", "true"),
+    ("ignore-environment", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.environment, right.environment)", "true"),
+    ("ignore-business-unit", "information-flow", CALLER, "same_scope_fields",
+     "same_optional_text(left.business_unit, right.business_unit)", "true"),
+    ("ignore-actor-mapping", "information-flow", CALLER, "mapped_read_matches",
+     "input.subject_id != input.actor", "false"),
+    ("deny-all-actor-mappings", "feature-completeness", CALLER, "mapped_read_matches",
+     "input.subject_id != input.actor", "true"),
+    ("reuse-another-collection", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_id == input.requested_type", "true"),
+    ("reuse-another-row", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_id == row.id", "true"),
+    ("reuse-another-type", "information-flow", CALLER, "mapped_read_matches",
+     "input.resource_type == row.object_type", "true"),
+    ("reuse-another-cell", "information-flow", CALLER, "mapped_read_matches",
+     "row.scope == input.physical_scope", "true"),
+    ("ignore-request-scope", "information-flow", CALLER, "scoped_read_matches",
+     "same_scope_fields(scope, physical)", "true"),
+    ("ignore-resource-scope", "information-flow", CALLER, "scoped_read_matches",
+     "same_scope_fields(resource, physical)", "true"),
+    ("assume-ambient-scope", "information-flow", CALLER, "scoped_read_matches",
+     "return false;", "return true;"),
+    ("ignore-population-action", "information-flow", CALLER, "scoped_read_matches",
+     'action_id == "norn.read"', "true"),
+    ("ignore-policy-subject", "information-flow", CALLER, "policy_read_matches",
+     "active_subject == subject", "true"),
+    ("ignore-policy-capability", "information-flow", CALLER, "policy_read_matches",
+     "requested == read_capability_name(capability)", "true"),
+    ("ignore-policy-action", "information-flow", CALLER, "policy_read_matches",
+     'action == "norn.read"', "true"),
+    ("deny-every-policy-request", "feature-completeness", CALLER, "policy_read_matches",
+     "active_subject == subject", "false"),
+    ("accept-missing-policy-identity", "information-flow", CALLER, "retained_authority_matches",
+     "None => !required", "None => true"),
+    ("accept-stale-policy-version", "information-flow", CALLER, "retained_authority_matches",
+     "revision == installed_version", "true"),
+    ("accept-stale-policy-epoch", "information-flow", CALLER, "retained_authority_matches",
+     "active == installed_version", "true"),
+    ("accept-unrelated-policy-receipt", "information-flow", CALLER, "retained_authority_matches",
+     "receipt == installed_receipt", "true"),
+    ("deny-current-policy", "feature-completeness", CALLER, "retained_authority_matches",
+     "active == installed_version", "false"),
+    ("weaken-refuse-strength", "information-flow", PROJECTION, "mask_strength",
+     "MaskKind::Refuse => 4_u8,", "MaskKind::Refuse => 1_u8,"),
+    ("prefer-weaker-last-n", "information-flow", PROJECTION, "is_stronger",
+     "count < old", "count > old"),
+    ("override-equal-strength-tie", "execution-refinement", PROJECTION, "is_stronger",
+     "mask_strength(candidate) > mask_strength(current)", "mask_strength(candidate) >= mask_strength(current)"),
+    ("accept-unknown-marking-selection", "information-flow", PROJECTION, "select_strongest",
+     "select_strongest_none_iff(entries@);\n            }\n            return None;", "select_strongest_none_iff(entries@);\n            }\n            return chosen;"),
+    ("drop-strongest-selection", "feature-completeness", PROJECTION, "select_strongest",
+     "\n    chosen", "\n    None"),
+    ("permit-reveal-on-empty-markings", "information-flow", PROJECTION, "reveal_permitted",
+     "if entries.is_empty() {\n        return false;", "if entries.is_empty() {\n        return true;"),
+    ("permit-ungranted-or-unknown-reveal", "information-flow", PROJECTION, "reveal_permitted",
+     "assert(!reveal_permitted_spec(entries@));\n            }\n            return false;", "assert(!reveal_permitted_spec(entries@));\n            }\n            return true;"),
+    ("deny-all-reveals", "feature-completeness", PROJECTION, "reveal_permitted",
+     "\n    true", "\n    false"),
+    ("emit-pseudonym-without-key", "information-flow", PROJECTION, "apply_mask",
+     "else if has_pseudonym_key {", "else if true {"),
+    ("keep-refused-value", "information-flow", PROJECTION, "apply_mask",
+     "MaskKind::Refuse => (MaskMode::Refuse, MaskedValue::Removed),", "MaskKind::Refuse => (MaskMode::Refuse, MaskedValue::KeepNull),"),
+    ("expose-short-last-n-full-value", "information-flow", PROJECTION, "last_n_tail_start",
+     "if char_len > keep {", "if char_len >= keep {"),
+    ("release-marked-field-raw", "information-flow", PROJECTION, "project_field",
+     "if entries.is_empty() {", "if true {"),
+    ("allow-reveal-on-unknown-marking", "information-flow", PROJECTION, "project_field",
+     "revealable: false,", "revealable: true,"),
+    ("unwithhold-unknown-marking", "information-flow", PROJECTION, "project_field",
+     "withheld: true,", "withheld: false,"),
+    ("fail-open-unknown-marking", "information-flow", PROJECTION, "project_field",
+     "mode: MaskMode::Refuse,\n            value: MaskedValue::Removed,", "mode: MaskMode::Redacted,\n            value: MaskedValue::Redacted,"),
+    ("unwithhold-refused-field", "information-flow", PROJECTION, "project_field",
+     "let withheld = matches!(mode, MaskMode::Refuse);", "let withheld = false;"),
+    ("grant-all-projected-reveals", "information-flow", PROJECTION, "project_field",
+     "let revealable = reveal_permitted(entries);", "let revealable = true;"),
+    ("drop-all-projected-fields", "feature-completeness", PROJECTION, "project_reversed_fields",
+     "\n    result", "\n    Vec::new()"),
+    ("drop-row-projection-output", "feature-completeness", PROJECTION, "project_fields",
+     "project_reversed_fields(reversed, has_pseudonym_key)", "Vec::new()"),
+    ("ignore-source-population", "information-flow", VISIBILITY, "compose",
+     "if matches!(row, Grant::Hidden) || matches!(source, Grant::Hidden) {", "if matches!(row, Grant::Hidden) {"),
+    ("ignore-source-values", "information-flow", VISIBILITY, "compose",
+     "else if matches!(row, Grant::Values) && matches!(source, Grant::Values) {", "else if matches!(row, Grant::Values) {"),
+    ("ignore-missing-markings", "information-flow", VISIBILITY, "decide",
+     "if !evidence {", "if false {"),
+    ("return-revoked-value", "information-flow", VISIBILITY, "decide",
+     "(Grant::Population, false) => Presentation::Withhold",
+     "(Grant::Population, false) => Presentation::Project"),
+    ("wrong-object-grant", "information-flow", VISIBILITY, "bind_row",
+     "identity.id == evidence.id", "true"),
+    ("wrong-type-grant", "information-flow", VISIBILITY, "bind_row",
+     "identity.object_type == evidence.object_type", "true"),
+    ("wrong-scope-grant", "information-flow", VISIBILITY, "bind_row",
+     "identity.scope == evidence.scope", "true"),
+    ("grant-zero-revision", "information-flow", VISIBILITY, "bind_row",
+     "payload.version > 0", "true"),
+    ("wrong-revision-grant", "information-flow", VISIBILITY, "bind_row",
+     "payload.version == evidence.version", "true"),
+    ("ignore-row-occurrence", "information-flow", VISIBILITY, "bind_row",
+     "grant(evidence.occurrence, values)", "grant(true, values)"),
+    ("replace-quarantine-state", "information-flow", VISIBILITY, "bind_row",
+     "evidence.held,", "false,"),
+    ("erase-aligned-rows", "feature-completeness", VISIBILITY, "disclose_matching_rows",
+     "Some(disclose_reversed_rows(prepared))", "Some(Vec::new())"),
+    ("accept-truncated-evidence", "information-flow", VISIBILITY, "disclose_matching_rows",
+     "if rows.len() != evidence.len() {\n        return None;", "if rows.len() != evidence.len() {\n        return Some(Vec::new());"),
+    ("drop-all-authorized-rows", "feature-completeness", VISIBILITY, "disclose_reversed_rows",
+     "\n    result", "\n    Vec::new()"),
+    ("return-payload-to-population", "information-flow", VISIBILITY, "disclose",
+     "(Presentation::Withhold, _) => Some(Disclosure::Withheld(identity)),",
+     "(Presentation::Withhold, Some(m)) => Some(Disclosure::Projected(identity, value, m)),"),
+    ("erase-authorized-payload", "feature-completeness", VISIBILITY, "disclose",
+     "Some(Disclosure::Projected(identity, value, m))", "Some(Disclosure::Withheld(identity))"),
+    ("expose-held-identity", "information-flow", VISIBILITY, "disclose",
+     "Some(Disclosure::Quarantined)", "Some(Disclosure::Withheld(identity))"),
+    ("replace-without-increment", "information-flow", STORE, "slot_count_after",
+     "count.checked_add(1_i64)", "Some(count)"),
+    ("count-twice-on-replacement", "information-flow", STORE, "slot_count_after",
+     "(true, true) | (false, false) => Some(count)", "(true, true) | (false, false) => count.checked_add(1_i64)"),
+    ("keep-last-removed-label", "information-flow", STORE, "slot_count_after",
+     "count.checked_sub(1_i64)", "Some(count)"),
+    ("ignore-slot-revision", "information-flow", STORE, "slot_count_after",
+     "recorded != expected", "false"),
+    ("allow-slot-underflow", "information-flow", STORE, "slot_count_after",
+     "(was_present && count == 0)", "false"),
+    ("accept-new-sparse-row", "information-flow", STORE, "legacy_sparse_allowed",
+     "&& commit_seq <= adopted_through", "&& commit_seq <= current_seq"),
+    ("substitute-snapshot", "information-flow", STORE, "bind_snapshot",
+     "same_fact(requested, marked)", "true"),
+    ("ignore-fact-commitment", "information-flow", STORE, "bind_snapshot",
+     "same_fact(requested, fact)", "true"),
+    ("swap-marking-world", "information-flow", STORE, "same_fact",
+     "requested.world == stored.world", "true"),
+    ("swap-marking-type", "information-flow", STORE, "same_fact",
+     "requested.object_type == stored.object_type", "true"),
+    ("swap-marking-id", "information-flow", STORE, "same_fact",
+     "requested.id == stored.id", "true"),
+    ("swap-marking-revision", "information-flow", STORE, "same_fact",
+     "requested.version == stored.version", "true"),
+    ("deny-matching-facts", "feature-completeness", STORE, "same_fact",
+     "requested.version > 0", "false"),
+    ("substitute-migration-table", "information-flow", STORE, "same_migrated_column",
+     "table == stored_table", "true"),
+    ("substitute-migration-column", "information-flow", STORE, "same_migrated_column",
+     "column == stored_column", "true"),
+    ("reverse-migration-types", "execution-refinement", STORE, "same_migrated_column",
+     "if numeric", "if !numeric"),
+    ("ignore-live-scope", "information-flow", STORE, "same_live_record",
+     "scope == stored_scope", "true"),
+    ("ignore-marking-subject", "information-flow", STORE, "same_slot",
+     "subject == slot_subject", "true"),
+    ("accept-another-version", "information-flow", STORE, "accept_slot",
+     "if version != self.version", "if false"),
+    ("accept-excess-slots", "information-flow", STORE, "accept_slot",
+     "None => None,", "None => Some(self),"),
+    ("accept-missing-slots", "information-flow", STORE, "is_complete",
+     "self.remaining == 0", "true"),
+    ("accept-masked-index-field", "information-flow", SEARCH, "decide_field",
+     "if restricted {", "if false {"),
+    ("accept-stale-index-field", "information-flow", SEARCH, "decide_field",
+     "else if matches_current {", "else if true {"),
+    ("discard-visible-index-field", "feature-completeness", SEARCH, "decide_field",
+     "else if matches_current {", "else if false {"),
+    ("accept-stale-projection", "information-flow", SEARCH, "projected_fields_valid",
+     "FieldDecision::RejectDocument => return false,", "FieldDecision::RejectDocument => return true,"),
+    ("accept-empty-projection", "feature-completeness", SEARCH, "projected_fields_valid",
+     "\n    has_visible_text", "\n    true"),
+    ("revive-deleted-version", "execution-refinement", REVISION, "selects_live_revision", "candidate.version <= deleted", "candidate.version < deleted"),
+    ("ignore-deletion", "execution-refinement", REVISION, "selects_live_revision", "candidate.version <= deleted", "false"),
+    ("lose-first-live-entry", "feature-completeness", REVISION, "selects_live_revision", "return true;", "return false;"),
+    ("prefer-stale-document", "execution-refinement", REVISION, "selects_live_revision", "candidate.version > old.version", "candidate.version < old.version"),
+    ("prefer-stale-commit", "execution-refinement", REVISION, "selects_live_revision", "candidate.commit_seq > old.commit_seq", "candidate.commit_seq < old.commit_seq"),
+    ("prefer-earlier-segment", "execution-refinement", REVISION, "selects_live_revision", "candidate.segment_idx > old.segment_idx", "candidate.segment_idx < old.segment_idx"),
+    ("prefer-earlier-document", "execution-refinement", REVISION, "selects_live_revision", "candidate.doc_id > old.doc_id", "candidate.doc_id < old.doc_id"),
+    ("authorize-other-segment", "information-flow", SEARCH, "matches_document_binding", "bound.segment_idx == actual.segment_idx", "true"),
+    ("authorize-other-document", "information-flow", SEARCH, "matches_document_binding", "bound.doc_id == actual.doc_id", "true"),
+    ("authorize-other-version", "information-flow", SEARCH, "matches_document_binding", "bound.version == actual.version", "true"),
+    ("refuse-unbound-raw-search", "feature-completeness", SEARCH, "matches_document_binding", "None => true", "None => false"),
+    ("omit-index-version-check", "information-flow", SEARCH, "include_bound_document", "&& matches_document_binding(expected, actual)", "&& true"),
+    ("omit-search-disclosure", "information-flow", SEARCH, "include_bound_document", "include_document(access, predicate_visible, fieldwise)", "true"),
+    ("ignore-hidden-filter", "information-flow", SEARCH, "include_document",
+     "if !predicate_visible {", "if false {"),
+    ("rank-hidden-field", "information-flow", SEARCH, "include_document",
+     "Access::Limited => fieldwise", "Access::Limited => true"),
+    ("deny-every-read", "feature-completeness", VISIBILITY, "decide",
+     "(Grant::Values, false) => Presentation::Project", "(Grant::Values, false) => Presentation::Omit"),
+    ("reuse-exhausted-fuel", "progress", FUEL, "charge",
+     "if !self.exhausted && needed <= self.limit", "if needed <= self.limit"),
+]
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def mutate(source, function, before, after):
+    matches = list(re.finditer(rf"\bfn {re.escape(function)}(?:<[^>\n]+>)?\(", source))
+    if len(matches) != 1 or before == after:
+        raise ValueError(f"{function}: expected one executable function and a nontrivial change")
+    start = matches[0].start()
+    indent = re.match(r"[ \t]*", source[source.rfind("\n", 0, start) + 1:start]).group()
+    end = source.index("\n" + indent + "}", start)
+    body = source[start:end]
+    if body.count(before) != 1:
+        raise ValueError(f"{function}: mutation site changed")
+    result = source[:start] + body.replace(before, after) + source[end:]
+    contract = source.rindex("#[cfg_attr(verus_keep_ghost, verus_spec(", 0, start)
+    lines = range(source.count("\n", 0, contract) + 1, source.count("\n", 0, start) + 2)
+    return result, lines
+
+
+def verify(file, work):
+    result = subprocess.run(["verus", *FLAGS, str(file)], cwd=work, text=True,
+                            capture_output=True, timeout=120)
+    output = result.stdout + "\n" + result.stderr
+    summaries = re.findall(r"(?m)^verification results:: (\d+) verified, (\d+) errors?$", output)
+    return result.returncode, summaries, output
+
+
+def fails_postcondition(output, file, lines):
+    errors = re.findall(r"(?ms)^error(?:\[[^\]\n]*\])?: (.*?)(?=^(?:note|warning|error)(?:\[[^\]\n]*\])?: |\Z)", output)
+    errors = [error for error in errors if not error.startswith("aborting due to ")]
+    if not errors:
+        return False
+    for error in errors:
+        if not error.startswith("postcondition not satisfied\n"):
+            return False
+        location = re.search(rf"(?m)^\s*-->\s+(?:.*[/\\])?{re.escape(file.name)}:(\d+):\d+", error)
+        if not location or int(location[1]) not in lines:
+            return False
+    return True
+
+
+def require_rejection(work, name, file, lines):
+    status, summaries, output = verify(file, work)
+    if (status != 1 or len(summaries) != 1 or int(summaries[0][1]) == 0
+            or not fails_postcondition(output, file, lines)):
+        raise ValueError(f"{name}: expected the named contract to reject this change\n{output}")
+    print(f"rejected {name} in {file.name}", file=sys.stderr)
+
+
+class Bridge(NamedTuple):
+    path: str
+    link: str
+    files: tuple
+    scope: str
+    queries: dict
+    assumptions: tuple
+    open_steps: tuple
+
+
+BRIDGES = {
+    "grid": Bridge(
+        BRIDGE, "durable->authority", (STORE, SUBJECTS, FLOW, CALLER, VISIBILITY, BRIDGE),
+        "same-caller population and value requests with scoped authority, exact reveal grants and typed label-flow occurrence disclosure, inherited review holds and versioned snapshots to typed disclosure for arbitrary slot, required-label and review subject sequences",
+        {"request_binding_matches": ("exec", REQUEST_FAULTS),
+         "label_flows": ("exec", LABEL_FLOW_FAULTS),
+         "all_labels_flow": ("exec", LABEL_SEQ_FAULTS),
+         "occurrence_permitted": ("exec", OCCURRENCE_FAULTS),
+         "consume_slots": ("exec", {"ignore-unfilled-slots": ("snapshot.is_complete()", "true")}),
+         "read_all": ("exec", {
+            "reuse-another-revision": ("binding.fact, binding.marked, count", "binding.fact, binding.requested, count"),
+            "echo-request-as-fact": ("binding.requested, binding.fact, binding.marked, count", "binding.requested, binding.requested, binding.marked, count"),
+            "echo-request-as-live-row": ("binding.live, binding.scope, binding.stored_scope", "binding.requested, binding.scope, binding.scope"),
+        }),
+         "exact_grid_observations": ("exec", HANDOFF_FAULTS)},
+        ("the slots and count describe this object and revision",
+         "the supplied permissions, review subjects and type hierarchy are current",
+         "the supplied exact reveal grants, clearance and required label sequences match the active catalog, identity properties, normalization and read role for this row"),
+        ("read the right object and scope from storage", "preserve classifications through recovery and migration",
+         "derive permission, active review subjects and the model hierarchy for this revision",
+         "extract required occurrence, identity and action-call labels, issue caller clearance and verify catalog, role and compartment normalization",
+         "bind the production caller to this composition")),
+    "fields": Bridge(
+        FIELDS_BRIDGE, "durable->authority", (STORE, SUBJECTS, FLOW, CALLER, VISIBILITY, BRIDGE, PROJECTION, FIELDS_BRIDGE),
+        "current row evidence to typed field decisions, including insertion of hidden rows and changes to concealed values across arbitrary histories",
+        {"exact_grid_field_release": ("exec", {
+            "assume-row-values": (", row_population, row_values, source_population, source_values, fields, (),",
+                                  ", row_population, true, source_population, source_values, fields, (),"),
+            "assume-source-population": (", row_values, source_population, source_values, fields, (),",
+                                         ", row_values, true, source_values, fields, (),"),
+            "count-omitted-row": ("None => None,", "None => Some(RowFieldsRelease::Quarantined),"),
+            "drop-approved-quarantine": ("Some(Disclosure::Quarantined) => Some(RowFieldsRelease::Quarantined),",
+                                         "Some(Disclosure::Quarantined) => None,"),
+            "project-withheld": ("Some(RowFieldsRelease::Withheld(identity)),",
+                                 "Some(RowFieldsRelease::Projected(identity, Vec::new())),"),
+            "fake-pseudonym-key": ("project_fields(raw_fields, has_pseudonym_key)", "project_fields(raw_fields, true)"),
+            "discard-all-fields": ("project_fields(raw_fields, has_pseudonym_key)", "project_fields(Vec::new(), has_pseudonym_key)"),
+            "withhold-all-projections": ("Some(RowFieldsRelease::Projected(identity, projected))",
+                                         "Some(RowFieldsRelease::Withheld(identity))"),
+        }),
+         "exact_grid_fields_release_reversed": ("exec", {
+            "drop-reversed-grid-field-rows": ("\n        result", "\n        Vec::new()"),
+         }),
+         "exact_grid_fields_release": ("exec", {
+            "drop-grid-field-batch": ("exact_grid_fields_release_reversed(reversed, has_pseudonym_key)", "Vec::new()"),
+            "fake-batch-pseudonym-key": ("exact_grid_fields_release_reversed(reversed, has_pseudonym_key)",
+                                          "exact_grid_fields_release_reversed(reversed, true)"),
+         }),
+         "permission_collapse_noninterference": ("proof", {}),
+         "hidden_row_is_inert_at_every_position": ("proof", {}),
+         "concealed_changes_preserve_grid_release": ("proof", {})},
+        ("the pending fields and mask policies describe the same classified row, caller and revision supplied to grid disclosure",),
+        ("discharge the grid classification, authority and clearance assumptions",
+         "derive property markings, null tests, policy resolution, reveal grants and key availability from the pinned input",
+         "bind iteration, mask rendering, result assembly and serialization to the typed decisions")),
+    "search": Bridge(
+        SEARCH_BRIDGE, "authority->derived", (STORE, SUBJECTS, FLOW, CALLER, VISIBILITY, BRIDGE, SEARCH, SEARCH_BRIDGE),
+        "grid disclosure and authorized search eligibility for arbitrary row sequences with exact object, revision, segment and document matching",
+        {"include_row": ("exec", SEARCH_FAULTS),
+         "excluded_row_is_inert_at_every_position": ("proof", {}),
+         "selected_identities": ("exec", {"drop-visible-search-rows": ("\n        identities", "\n        Vec::new()")})},
+        ("the supplied row and field evidence is current", "the predicate and restricted-field flags match the query"),
+        ("build evidence from the indexed and current fields", "bind the actual corpus to the selected rows",
+         "preserve authorization through ranking, pagination and aggregation", "account for counts, errors and timing")),
+}
+
+
+CATALOGUE_DECISION = "covers_bits(required, grants, &closure)"
+LOCAL_COMPOSITIONS = {
+    "catalogue": Bridge(
+        CATALOGUE, "authority", (FLOW, BITS, CATALOGUE),
+        "the compiled mask decision agrees with dotted path coverage for all masks, including unknown bits",
+        {"catalogue_covers_bits": ("exec", {
+            "invert-grant-direction": (CATALOGUE_DECISION, "covers_bits(grants, required, &closure)"),
+            "bypass-hierarchy": (CATALOGUE_DECISION, "required & !grants == 0"),
+            "implicit-grant": (CATALOGUE_DECISION, "covers_bits(required, grants | required, &closure)"),
+            "reject-all-catalogue": (CATALOGUE_DECISION, "false"),
+            "accept-all-catalogue": (CATALOGUE_DECISION, "true"),
+        }),
+         "closure_covers_bits_iff_catalogue_paths": ("proof", {}),
+         "unknown_required_bit_is_never_covered": ("proof", {}),
+         "unknown_grant_bits_are_inert": ("proof", {}),
+         "catalogue_coverage_is_transitive": ("proof", {})},
+        (),
+        ("bind the path sequence and both masks to the live catalog",)),
+    "overflow": Bridge(
+        OVERFLOW, "authority", (FLOW, BITS, CATALOGUE, OVERFLOW),
+        "mask coverage followed by unbounded overflow coverage agrees with coverage of every encoded path",
+        {"overflow_parent_cannot_cover_bit_child": ("proof", {}),
+         "compiled_closure_and_overflow_iff_all_encoded_paths_covered": ("proof", {}),
+         "split_catalogue_flows_reflexive": ("proof", {}),
+         "split_catalogue_flows_transitive": ("proof", {})},
+        ("the catalogue is strictly ordered by UTF-8 bytes and labels encode its trusted entries",
+         "the closure was computed for the leading bit paths of that catalogue"),
+        ("prove ordered catalogue extraction, label construction and normalization",
+         "bind the overflow traversal, integrity, local-only and severity checks")),
+}
+COMPOSITIONS = BRIDGES | LOCAL_COMPOSITIONS
+
+
+def bridge_function(source, symbol):
+    declaration, = re.finditer(rf"\bfn {re.escape(symbol)}(?:<[^>\n]+>)?\(", source)
+    start = source.index("\n    {", declaration.end())
+    end = source.index("\n    }", start)
+    return declaration.start(), start, end
+
+
+def bridge_material(key):
+    bridge = COMPOSITIONS[key]
+    source = (ROOT / bridge.path).read_text()
+    inputs = {file: sha((ROOT / file).read_bytes()) for file in bridge.files}
+    queries, mutants, rejected = {}, {}, {}
+    for symbol, (mode, faults) in bridge.queries.items():
+        declaration, start, end = bridge_function(source, symbol)
+        statement, implementation = source[declaration:start], source[start:end]
+        if "ensures" not in statement or (mode == "exec" and not faults):
+            raise ValueError(f"{key}: no contract or mutations for {symbol}")
+        queries[symbol] = {"mode": mode, "statement_sha256": sha(statement.encode())}
+        for name, (old, new) in faults.items():
+            if implementation.count(old) != 1 or old == new or name in mutants:
+                raise ValueError(f"{name}: missing, inert or ambiguous handoff control")
+            changed = source[:start] + implementation.replace(old, new) + source[end:]
+            mutants[name] = changed
+            rejected[name] = {"function": symbol, "mutant_sha256": sha(changed.encode())}
+    return {
+        "link": bridge.link, "scope": bridge.scope, "inputs_sha256": inputs,
+        "queries": queries, "rejected_mutants": rejected,
+        "assumptions": list(bridge.assumptions), "open_steps": list(bridge.open_steps),
+        "implementation_correspondence": "structural",
+    }, mutants
+
+
+def check_bridge_queries(file, response, expected):
+    result = response["verification-results"]
+    if (result["success"] is not True or result["is-verifying-entire-crate"] is not True
+            or result["encountered-error"] is not False or result["encountered-vir-error"] is not False
+            or result["errors"] != 0 or result["verified"] < 1 or not expected):
+        raise ValueError(f"{file.name}: incomplete handoff proof")
+    modes = {}
+    for module in response["times-ms"]["smt"]["smt-run-module-times"]:
+        for query in module["function-breakdown"]:
+            name = query["function"].removeprefix(file.stem + "::")
+            if query["success"] is not True or name in modes:
+                raise ValueError(f"{file.name}: failed or ambiguous verification for {name}")
+            if name in expected:
+                modes[name] = query["mode:"]
+    if modes != {name: item["mode"] for name, item in expected.items()}:
+        raise ValueError(f"{file.name}: incorrect or missing handoff queries {modes}")
+
+
+def check_bridge(work, key):
+    material, mutants = bridge_material(key)
+    for path, digest in material["inputs_sha256"].items():
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = (ROOT / path).read_bytes()
+        if sha(data) != digest:
+            raise ValueError(f"changed handoff input {path}")
+        target.write_bytes(data)
+    file = work / COMPOSITIONS[key].path
+    clean = subprocess.run(["verus", "--time", "--output-json", *FLAGS, str(file)], cwd=work, text=True,
+                           capture_output=True, timeout=120)
+    if clean.returncode:
+        raise ValueError(f"{key}: clean handoff did not prove\n{clean.stderr}")
+    check_bridge_queries(file, json.loads(clean.stdout), material["queries"])
+    for name, changed in mutants.items():
+        file.write_text(changed)
+        symbol = material["rejected_mutants"][name]["function"]
+        start, end, _ = bridge_function(changed, symbol)
+        lines = range(changed.count("\n", 0, start) + 1, changed.count("\n", 0, end) + 2)
+        require_rejection(work, name, file, lines)
+    return material
+
+
+def check_module(work, unit, cases):
+    work.mkdir(parents=True)
+    original = ROOT / unit
+    data = original.read_bytes()
+    status, summaries, output = verify(original, work)
+    if status or len(summaries) != 1 or int(summaries[0][0]) == 0 or int(summaries[0][1]):
+        raise ValueError(f"{unit}: clean program did not prove\n{output}")
+    controls = {}
+    file = work / original.name
+    for name, law, function, before, after in cases:
+        changed, lines = mutate(data.decode(), function, before, after)
+        file.write_text(changed)
+        require_rejection(work, name, file, lines)
+        controls[name] = {"law": law, "module": unit, "function": function,
+                          "mutant_sha256": sha(file.read_bytes()), "failure": "postcondition"}
+    return sha(data), controls
+
+
+class ControlFailures(RuntimeError):
+    def __init__(self, failures):
+        self.failures = failures
+        details = "\n".join(
+            f"{name}\n{detail.rstrip()}" for name, detail in failures
+        )
+        super().__init__(f"{len(failures)} independent engine proof control job(s) failed\n{details}")
+
+
+def run(work):
+    policy = json.loads(POLICY.read_bytes())
+    if {law for _, law, *_ in CONTROLS} != set(policy["laws"]):
+        raise ValueError("each required law needs a negative control")
+    modules = json.loads((ROOT / "crates/norn-skeleton-guard/verus-manifest.json").read_bytes())["modules"]
+    grouped, names = {}, set()
+    for name, law, unit, function, before, after in CONTROLS:
+        if unit not in modules or name in names:
+            raise ValueError(f"{name}: unregistered module or duplicate control")
+        names.add(name)
+        grouped.setdefault(unit, []).append((name, law, function, before, after))
+    audited, controls, handoffs, local = {}, {}, {}, {}
+    if set(BRIDGES) & set(LOCAL_COMPOSITIONS):
+        raise ValueError("ambiguous composition identity")
+    failures = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        links = {key: pool.submit(check_bridge, work / key, key) for key in COMPOSITIONS}
+        jobs = {unit: pool.submit(check_module, work / str(i), unit, cases)
+                for i, (unit, cases) in enumerate(grouped.items())}
+        for unit, job in jobs.items():
+            try:
+                audited[unit], results = job.result()
+                controls.update(results)
+            except Exception:
+                failures.append((f"Verus module {unit}", traceback.format_exc()))
+        for key, job in links.items():
+            try:
+                group = handoffs if key in BRIDGES else local
+                group[key] = job.result()
+            except Exception:
+                failures.append((f"Verus composition {key}", traceback.format_exc()))
+    if failures:
+        raise ControlFailures(failures)
+    return {"scope": "sampled implementation mutations", "policy_sha256": sha(POLICY.read_bytes()),
+            "modules": audited, "controls": controls, "handoffs": handoffs, "local_compositions": local}
+
+
+def main():
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = run(Path(tmp))
+    except ControlFailures as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

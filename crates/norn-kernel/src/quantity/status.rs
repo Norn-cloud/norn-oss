@@ -1,15 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use super::{QuantityError, QuantityPosting};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReservationStatus {
-    Open,
-    Posted,
-    Void,
-    Expired,
-}
+use super::{QuantityError, QuantityPosting, ReservationStatus};
 
 impl ReservationStatus {
     #[must_use]

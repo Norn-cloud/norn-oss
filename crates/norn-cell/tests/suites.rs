@@ -15,6 +15,13 @@ mod quantity_support;
 
 #[path = "cell_host.rs"]
 mod cell_host;
+
+#[cfg(feature = "native")]
+#[test]
+fn deleted_row_reads_refuse_link_mutations() {
+    cell_host::deleted_row_link_refusal_regression();
+}
+
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
 #[cfg(feature = "native")]

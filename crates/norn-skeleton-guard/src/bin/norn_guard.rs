@@ -20,13 +20,16 @@ const HELP: &str = "norn-gate [COMMAND] [OPTIONS]
   check [PATHS...]       Full CI-confidence check (default): guards + rustfmt/locks/name-gate + Verus/Spock proofs + cargo
                          Opt out: --no-proofs, --no-locks, --no-fmt, --no-cargo; narrow: --verus, --spock, --only; lint: --clippy
   lint | local           Run guards/lints, rustfmt, optional --proofs/--check/--clippy/--test (aliases: pre-push, preflight)
-  prove                  Verify Verus modules and Spock models
+  prove                  Verify Verus modules and Spock models. --json --bind includes the source identity
+  assurance              Reconcile feature contracts with sources and print the open obligations
+                         --json, --require-complete, --verus, --spock, --cold, --cached-only
+                         --entry ENTRY --profile ID --observer ID selects one declared journey
   runnable-status        Check registered release evidence (--junit PATH)
   rivetkit-channel       Verify RivetKit lockfile/channel (--base REF --require-lock)
   zen-dependency-tree    Verify vendored zen tree/profile (--pin PATH --fixture PATH)
   public-api-boundary    Verify norn-expr public API (--toolchain NAME)
   size-budget            Check artifact/fixture size budgets (--check PATH)
-  registry NAME          Print boundaries or laws as JSON
+  registry NAME          Print boundaries, laws or verus-specs as JSON
   local --merge --base REF [--with REF ...] | local --ci --base REF
   0=ok 1=violations 2=usage or execution error";
 
@@ -48,15 +51,20 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "prove",
-        "--verus --spock --cold --cached-only --print-key --no-cache --json",
+        "--verus --spock --cold --cached-only --print-key --no-cache --json --bind",
         "--root --spock-bin --cache-dir --jobs",
+    ),
+    (
+        "assurance",
+        "--json --require-complete --verus --spock --cold --cached-only --no-cache",
+        "--root --base --cache-dir --jobs --spock-bin --entry --profile --observer",
     ),
     ("runnable-status", "", "--root --junit"),
     ("rivetkit-channel", "--require-lock", "--root --base"),
     ("zen-dependency-tree", "", "--root --pin --fixture"),
     ("public-api-boundary", "", "--root --toolchain"),
     ("size-budget", "", "--root --check"),
-    ("registry", "", ""),
+    ("registry", "", "--root"),
 ];
 
 pub(crate) struct Parsed {
@@ -552,7 +560,21 @@ fn run_check(
     Ok(ok)
 }
 
+#[derive(Serialize)]
+struct BoundProofReport<'a> {
+    binding: norn_skeleton_guard::assurance::Binding,
+    #[serde(flatten)]
+    replay: &'a proofs::Report,
+}
+
 fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
+    if p.has("--bind") && (!p.has("--json") || p.has("--print-key")) {
+        return Err("--bind requires a JSON replay report".to_owned());
+    }
+    let initial = p
+        .has("--bind")
+        .then(|| norn_skeleton_guard::assurance::binding(root))
+        .transpose()?;
     let mode = if p.has("--print-key") {
         proofs::Mode::PrintKey
     } else if p.has("--cached-only") {
@@ -567,7 +589,11 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
             ..workspace::Options::default()
         };
         let rep = workspace::run(root, &opts)?;
-        write_report(&rep, false, |v, out| render_human(v, false, 20, out))?;
+        if !p.has("--json") || !rep.ok {
+            write_report(&rep, p.has("--json"), |v, out| {
+                render_human(v, false, 20, out)
+            })?;
+        }
         if !rep.ok {
             return Ok(false);
         }
@@ -584,7 +610,18 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     let report = proofs::run(root, &opts)?;
     let mut out = io::stdout().lock();
     if p.has("--json") {
-        let line = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        let line = if let Some(binding) = initial {
+            if binding != norn_skeleton_guard::assurance::binding(root)? {
+                return Err("engine sources changed during proof replay".to_owned());
+            }
+            serde_json::to_string_pretty(&BoundProofReport {
+                binding,
+                replay: &report,
+            })
+        } else {
+            serde_json::to_string_pretty(&report)
+        }
+        .map_err(|e| e.to_string())?;
         writeln!(out, "{line}").map_err(|e| e.to_string())?;
     } else if matches!(mode, proofs::Mode::PrintKey) {
         writeln!(out, "{}", report.key).map_err(|e| e.to_string())?;
@@ -598,12 +635,68 @@ fn run_prove(root: &Path, p: &Parsed) -> Result<bool, String> {
     Ok(report.ok)
 }
 
+fn run_assurance(
+    root: &Path,
+    p: &Parsed,
+    cache: Option<&Path>,
+    base: Option<&str>,
+) -> Result<bool, String> {
+    let requested = p.has("--verus") || p.has("--spock");
+    if !requested && (p.has("--cached-only") || p.has("--cold") || p.path("--spock-bin").is_some())
+    {
+        return Err("select --verus or --spock to replay evidence".to_owned());
+    }
+    let proof_options = proofs::Options {
+        cache,
+        cold: p.has("--cold"),
+        stages: proof_stages(p),
+        mode: if p.has("--cached-only") {
+            proofs::Mode::CachedOnly
+        } else {
+            proofs::Mode::Run
+        },
+        jobs: p.jobs()?,
+        spock: p.path("--spock-bin"),
+    };
+    let selectors = [p.opt("--entry"), p.opt("--profile"), p.opt("--observer")];
+    let selection = match selectors {
+        [Some(entry), Some(profile), Some(observer)] => {
+            Some(norn_skeleton_guard::assurance::JourneySelection {
+                entry,
+                profile,
+                observer,
+            })
+        }
+        [None, None, None] => None,
+        _ => return Err("--entry, --profile and --observer must be provided together".into()),
+    };
+    norn_skeleton_guard::assurance::run(
+        root,
+        &workspace::Options {
+            base,
+            cache,
+            jobs: p.jobs()?,
+            ..workspace::Options::default()
+        },
+        requested.then_some(&proof_options),
+        p.has("--require-complete"),
+        p.has("--json"),
+        selection.as_ref(),
+    )
+}
+
 fn run(p: &Parsed) -> Result<bool, String> {
     if p.cmd == "registry" {
         let name = p
             .registry
             .as_deref()
-            .ok_or("registry requires boundaries or laws")?;
+            .ok_or("registry requires boundaries, laws or verus-specs")?;
+        if name == "verus-specs" {
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            let (root, _) = workspace_paths(p.path("--root"), &cwd)?;
+            write_report(&proofs::specification_digests(&root)?, true, |_, _| Ok(()))?;
+            return Ok(true);
+        }
         return norn_skeleton_guard::print_registry(name);
     }
     let cwd = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
@@ -640,6 +733,12 @@ fn run(p: &Parsed) -> Result<bool, String> {
     };
     match p.cmd {
         "prove" => run_prove(&root, p),
+        "assurance" => run_assurance(
+            &root,
+            p,
+            resolve_cache().as_deref(),
+            resolve_base().as_deref(),
+        ),
         "runnable-status" => runnable_status::run(&root, p.path("--junit")),
         "rivetkit-channel" => norn_skeleton_guard::ci::rivetkit_channel::run(
             &root,

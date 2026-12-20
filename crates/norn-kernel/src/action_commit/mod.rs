@@ -23,7 +23,6 @@ pub mod v2_exec;
 pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
-#[allow(dead_code, reason = "preserve untouched v2_live.rs across Wave C2b")]
 mod v2_live;
 pub mod v2_row_laws;
 pub mod v2_witness;

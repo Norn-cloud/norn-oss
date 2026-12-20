@@ -1,0 +1,418 @@
+use super::{body, fail, parse};
+use crate::Violation;
+use std::path::Path;
+use syn::visit::{self, Visit};
+
+const ACCESS: &str = "crates/norn-cell-rivet/src/access.rs";
+const ACTOR: &str = "crates/norn-cell-rivet/src/search_actor.rs";
+const FIELDS: &str = "crates/norn-cell/src/search/types.rs";
+
+fn exact(file: &syn::File, name: &'static str, template: &str) -> bool {
+    body(file, name).is_some_and(|block| {
+        syn::parse_str::<syn::Block>(template).is_ok_and(|wanted| wanted == *block)
+    })
+}
+
+fn ends_with(block: &syn::Block, template: &str) -> bool {
+    syn::parse_str::<syn::Block>(template).is_ok_and(|wanted| block.stmts.ends_with(&wanted.stmts))
+}
+
+fn binds_disclosed_record(file: &syn::File) -> bool {
+    body(file, "read_projection").is_some_and(|block| ends_with(block, "{
+        match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => return Ok(None),
+            StatusCode::OK => {}
+            _ => return Err(()),
+        }
+        let bytes = response.bytes().await.map_err(|_err| ())?;
+        let row: NornQueriedRecord = serde_json::from_slice(&bytes).map_err(|_err| ())?;
+        Ok((row.object_type == ty && row.id == id && row.scope == scope.key()
+            && row.version.is_some() && !row.withheld).then_some(row))
+    }")) && exact(file, "read_object", "{
+        Ok(read_projection(scope, headers, ty, id).await?
+            .filter(|row| row.withheld_properties.is_empty() && row.masked.is_empty()))
+    }") && exact(file, "search_disclosure", "{
+        let Some(row) = read_projection(scope, headers, ty, id).await? else { return Ok(None); };
+        if row.version != Some(version) || row.values.is_none() { return Ok(None); }
+        let restricted: BTreeSet<_> = row.withheld_properties.iter().chain(row.masked.keys()).cloned().collect();
+        if !restricted.is_empty() && (query.mode != SearchMode::Trigram
+            || query.filters.iter().any(|predicate| restricted.contains(predicate.field())))
+        { return Ok(None); }
+        Ok(Some(SearchDisclosure { row, restricted, version, location, }))
+    }") && binds_exact_document_location(file)
+}
+
+fn binds_exact_document_location(file: &syn::File) -> bool {
+    exact(
+        file,
+        "bind",
+        "{
+        let candidate = (self.row.object_type, self.row.id);
+        let Some(indexed) = docs.get(&self.location) else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        let Some(values) = self.row.values.as_ref() else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        if self.row.version != Some(self.version) || indexed.doc_id != self.location.1 {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        }
+        visibility.bind_projection(
+            candidate,
+            self.location,
+            self.version,
+            indexed,
+            values,
+            &self.restricted,
+        );
+    }",
+    )
+}
+
+fn has_private_bound_docs(file: &syn::File) -> bool {
+    file.items.iter().any(|item| {
+        let syn::Item::Struct(record) = item else {
+            return false;
+        };
+        if record.ident != "VisibilitySet" {
+            return false;
+        }
+        let syn::Fields::Named(fields) = &record.fields else {
+            return false;
+        };
+        fields.named.iter().any(|field| {
+            field
+                .ident
+                .as_ref()
+                .is_some_and(|name| name == "bound_docs")
+                && matches!(field.vis, syn::Visibility::Inherited)
+        })
+    })
+}
+
+fn binds_fields(file: &syn::File) -> bool {
+    has_private_bound_docs(file)
+        && exact(
+            file,
+            "bind_projection",
+            "{
+        self.allowed_docs.remove(&key);
+        self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
+        if indexed.doc_id != location.1 {
+            return;
+        }
+        let mut permitted = BTreeSet::new();
+        let mut evidence = Vec::new();
+        for (fields, text) in [(&indexed.text_fields, true), (&indexed.filter_fields, false),] {
+            for (field, stored) in fields {
+                let hidden = restricted.contains(field);
+                let current = !hidden
+                    && values
+                        .get(field)
+                        .is_some_and(|value| value.as_str() == Some(stored.as_str()));
+                evidence.push((hidden, current, text));
+                if !hidden && !restricted.is_empty() {
+                    permitted.insert(field.clone());
+                }
+            }
+        }
+        if !projected_fields_valid(&evidence) {
+            return;
+        }
+        if !restricted.is_empty() { self.allowed_fields.insert(key.clone(), permitted); }
+        self.bound_docs.insert(
+            key.clone(),
+            DocumentBinding {
+                segment_idx: location.0,
+                doc_id: location.1,
+                version,
+            },
+        );
+        self.allowed_docs.insert(key);
+    }",
+        )
+        && exact(
+            file,
+            "revoke_doc",
+            "{
+        let key = (object_type.to_owned(), object_id.to_owned());
+        self.allowed_docs.remove(&key);
+        self.allowed_fields.remove(&key);
+        self.bound_docs.remove(&key);
+    }",
+        )
+        && exact(
+            file,
+            "allow_doc",
+            "{
+        let key = (object_type.into(), object_id.into());
+        self.bound_docs.remove(&key);
+        self.allowed_docs.insert(key);
+    }",
+        )
+        && exact(
+            file,
+            "bound_document",
+            "{
+        self.bound_docs.get(key).copied()
+    }",
+        )
+}
+
+fn is_query_vector_rejection(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::If(branch), None) = stmt else {
+        return false;
+    };
+    let syn::Expr::Binary(condition) = branch.cond.as_ref() else {
+        return false;
+    };
+    if !matches!(condition.op, syn::BinOp::And(_)) {
+        return false;
+    }
+    let matches_query_mode = matches!(condition.left.as_ref(), syn::Expr::Macro(macro_call)
+        if macro_call.mac.path.is_ident("matches")
+            && macro_call.mac.tokens.to_string().replace(' ', "")
+                == "query.mode,SearchMode::Vector|SearchMode::HybridRrf");
+    let vector_present = matches!(condition.right.as_ref(), syn::Expr::MethodCall(check)
+        if check.method == "is_some" && check.args.is_empty()
+            && matches!(check.receiver.as_ref(), syn::Expr::Field(field)
+                if matches!(field.base.as_ref(), syn::Expr::Path(path) if path.path.is_ident("query"))
+                    && matches!(&field.member, syn::Member::Named(name) if name == "vector")));
+    let refusal = matches!(branch.then_branch.stmts.as_slice(), [syn::Stmt::Expr(
+        syn::Expr::Return(result), _)]
+        if matches!(result.expr.as_deref(), Some(syn::Expr::Call(error))
+            if matches!(error.func.as_ref(), syn::Expr::Path(path)
+                if path.path.segments.last().is_some_and(|segment| segment.ident == "Err"))
+                && error.args.len() == 1
+                && matches!(error.args.first(), Some(syn::Expr::Call(mismatch))
+                    if mismatch.args.len() == 1
+                        && matches!(mismatch.func.as_ref(), syn::Expr::Path(path)
+                            if path.path.segments.iter().map(|segment| &segment.ident)
+                                .eq(["SearchError", "PinMismatch"])))))
+        && branch.else_branch.is_none();
+    matches_query_mode && vector_present && refusal
+}
+
+struct ManifestLoads {
+    count: usize,
+}
+
+impl<'ast> Visit<'ast> for ManifestLoads {
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if node.method == "load_manifest" && node.args.is_empty() {
+            self.count = self.count.saturating_add(1);
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+}
+
+fn query_vector_refusal_precedes_manifest(block: &syn::Block) -> bool {
+    let mut loads = ManifestLoads { count: 0 };
+    let mut refusal = None;
+    for (index, stmt) in block.stmts.iter().enumerate() {
+        loads.visit_stmt(stmt);
+        if is_query_vector_rejection(stmt) {
+            refusal = Some(index);
+        }
+        if loads.count > 0 {
+            return refusal.is_some_and(|position| position < index);
+        }
+    }
+    false
+}
+
+fn binds_disclosed_locations(file: &syn::File) -> bool {
+    body(file, "governed_query").is_some_and(|block| {
+        query_vector_refusal_precedes_manifest(block) && ends_with(block, r#"{
+            let segments = self.load_segment_headers(manifest).await?;
+            let latest = resolve_live_doc_refs(&segments, manifest);
+            let mut readable = BTreeMap::new();
+            for ((ty, id), live) in latest {
+                if let Some(disclosure) = crate::access::search_disclosure(
+                    &self.scope, headers, &ty, &id, live.version, (live.segment_idx, live.doc_id), query,
+                ).await.map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))? {
+                    readable.insert((live.segment_idx, live.doc_id), disclosure);
+                }
+            }
+            let locations: Vec<_> = readable.keys().copied().collect();
+            let docs = self.load_doc_store_for_locations(&segments, &locations).await?;
+            let mut visibility = VisibilitySet::empty();
+            for disclosure in readable.into_values() {
+                disclosure.bind(&docs, &mut visibility);
+            }
+            self.query_against_manifest(manifest, &visibility, query).await
+        }"#)
+    })
+}
+
+pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    if !binds_disclosed_record(&parse(root, ACCESS)?) {
+        fail(
+            findings,
+            "actor authorized record",
+            "bind the source world, identity, record version, unreadable properties and requested predicates before opening indexed fields",
+        );
+    }
+    if !binds_fields(&parse(root, FIELDS)?) {
+        fail(
+            findings,
+            "actor projected fields",
+            "discard any previous decision and authenticate each accessible indexed field before accepting a document",
+        );
+    }
+    if !binds_disclosed_locations(&parse(root, ACTOR)?) {
+        fail(
+            findings,
+            "actor governed search",
+            "read only authorized document locations, check their disclosed fields and pass that exact visibility into scoring",
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parsed;
+    use super::{binds_disclosed_locations, binds_disclosed_record, binds_fields};
+
+    fn rejects(source: &str, check: fn(&syn::File) -> bool, changes: &[(&str, &str)]) {
+        assert!(check(&parsed(source)));
+        for &(from, to) in changes {
+            let mutant = source.replacen(from, to, 1);
+            assert_ne!(source, mutant, "missing mutation site {from}");
+            assert!(!check(&parsed(&mutant)), "accepted substitution {from}");
+        }
+    }
+
+    #[test]
+    fn governed_reads_require_disclosed_values_and_exact_identity() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        rejects(
+            source,
+            binds_disclosed_record,
+            &[
+                ("row.object_type == ty", "row.object_type != ty"),
+                ("row.id == id", "row.id == other"),
+                ("row.scope == scope.key()", "row.scope != scope.key()"),
+                ("row.version.is_some()", "row.version.is_none()"),
+                ("!row.withheld", "row.withheld"),
+                ("row.withheld_properties.is_empty()", "true"),
+                ("row.masked.is_empty()", "true"),
+                ("row.version != Some(version)", "false"),
+                ("chain(row.masked.keys())", "chain(std::iter::empty())"),
+                ("query.mode != SearchMode::Trigram", "false"),
+                ("restricted.contains(predicate.field())", "false"),
+                ("&self.restricted,", "&BTreeSet::new(),"),
+            ],
+        );
+    }
+
+    #[test]
+    fn every_searchable_field_needs_a_current_match_and_no_restriction() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/search/types.rs");
+        rejects(
+            source,
+            binds_fields,
+            &[
+                (
+                    "(&indexed.filter_fields, false)",
+                    "(&indexed.text_fields, true)",
+                ),
+                ("value.as_str() == Some(stored.as_str())", "true"),
+                (
+                    "evidence.push((hidden, current, text))",
+                    "evidence.push((false, current, text))",
+                ),
+                ("!projected_fields_valid(&evidence)", "false"),
+                (
+                    "self.allowed_fields.insert(key.clone(), permitted)",
+                    "self.allowed_fields.remove(&key)",
+                ),
+                (
+                    "bound_docs: BTreeMap<(String, String), DocumentBinding>,",
+                    "pub bound_docs: BTreeMap<(String, String), DocumentBinding>,",
+                ),
+                (
+                    "self.bound_docs.remove(&key);\n        if indexed.doc_id != location.1",
+                    "if indexed.doc_id != location.1",
+                ),
+                ("if indexed.doc_id != location.1 {", "if false {"),
+                ("segment_idx: location.0,", "segment_idx: 0,"),
+                ("doc_id: location.1,", "doc_id: 0,"),
+                ("version,\n            },", "version: 0,\n            },"),
+                ("self.bound_docs.get(key).copied()", "None"),
+                (
+                    "self.allowed_fields.remove(&key);\n        self.bound_docs.remove(&key);\n    }",
+                    "self.allowed_fields.remove(&key);\n    }",
+                ),
+                (
+                    "self.bound_docs.remove(&key);\n        self.allowed_docs.insert(key);",
+                    "self.allowed_docs.insert(key);",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn search_disclosure_must_use_the_stored_segment_and_document_location() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/access.rs");
+        rejects(
+            source,
+            binds_disclosed_record,
+            &[
+                (
+                    "docs.get(&self.location)",
+                    "docs.get(&(0, self.location.1))",
+                ),
+                ("indexed.doc_id != self.location.1", "false"),
+                ("self.location,", "(0, self.location.1),"),
+                ("self.version,", "0,"),
+            ],
+        );
+    }
+
+    #[test]
+    fn actor_grant_must_follow_current_row_and_index_agreement() {
+        let source = include_str!("../../../../../../crates/norn-cell-rivet/src/search_actor.rs");
+        rejects(
+            source,
+            binds_disclosed_locations,
+            &[
+                (
+                    "        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
+                    "        let ignored = self.load_manifest().await?; if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)",
+                ),
+                (
+                    "SearchMode::Vector | SearchMode::HybridRrf",
+                    "SearchMode::Vector",
+                ),
+                (
+                    "SearchMode::Vector | SearchMode::HybridRrf",
+                    "SearchMode::HybridRrf",
+                ),
+                ("&& query.vector.is_some()", "&& true"),
+                (
+                    "crate::access::search_disclosure(",
+                    "cache::search_disclosure(",
+                ),
+                (
+                    "&id,\n                live.version,\n                (live.segment_idx, live.doc_id),",
+                    "&other, 1, (0, 0),",
+                ),
+                ("readable.keys().copied()", "unfiltered.keys().copied()"),
+                (
+                    "disclosure.bind(&docs, &mut visibility);",
+                    "visibility.allow_doc(ty, id);",
+                ),
+                (
+                    "self.query_against_manifest(manifest, &visibility, query)",
+                    "self.query_against_manifest(manifest, &all, query)",
+                ),
+            ],
+        );
+    }
+}

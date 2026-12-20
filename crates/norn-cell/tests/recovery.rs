@@ -14,8 +14,8 @@ use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
 use norn_cell::{
-    CellError, CommitBatch, CommitOutcome, CommitPoint, EffectRow, HostStore, JournalMode,
-    LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions, TimerEntry,
+    CellError, CheckpointKey, CommitBatch, CommitOutcome, CommitPoint, EffectRow, HostStore,
+    JournalMode, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions, TimerEntry,
 };
 use norn_ir::{FactChange, RuntimeValue as Value};
 use norn_projections::{PropertyColumn, ValueEncoding};
@@ -211,4 +211,95 @@ fn incremental_checkpoint_and_crash_point_recovery_hold() {
             assert_eq!(rec.read().verify_ledger().expect("after"), post_head);
         }
     }
+}
+
+#[test]
+fn checkpoint_resume_handles_empty_receipts_and_rejects_zero_first_event_seq() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("cell.sqlite");
+    let opts = StoreOptions {
+        checkpoint_key: Some(CheckpointKey::from_bytes([7_u8; 32])),
+        ..StoreOptions::default()
+    };
+    let read_checkpoint = || -> serde_json::Value {
+        let raw = rusqlite::Connection::open(&path).expect("raw-cp");
+        let text: String = raw
+            .query_row(
+                "SELECT value FROM _norn_meta WHERE key = 'open:checkpoint'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("cp-row");
+        serde_json::from_str(&text).expect("cp-json")
+    };
+
+    let mut store = HostStore::open(&path, model(), opts).expect("open");
+    store.commit(&batch(1, 0)).expect("empty-genesis");
+    let empty_genesis = store.read().verify_ledger().expect("full-1");
+    assert_eq!(empty_genesis.commits, 1);
+    assert_eq!(empty_genesis.seq, 0);
+    drop(store);
+
+    let cp1 = read_checkpoint();
+    assert_eq!(cp1["payload"]["headCommitSeq"], json!(1));
+    assert_eq!(cp1["payload"]["headLedgerSeq"], json!(0));
+
+    let mut store = HostStore::open(&path, model(), opts).expect("reopen-empty-genesis");
+    assert_eq!(store.verified_head().expect("resumed-1"), empty_genesis);
+    assert_eq!(
+        store
+            .read()
+            .verify_ledger_from(&empty_genesis)
+            .expect("from-1"),
+        empty_genesis
+    );
+
+    store.commit(&batch(2, 2)).expect("non-empty");
+    store.commit(&batch(3, 0)).expect("empty-after");
+    let after_empty = store.read().verify_ledger().expect("full-3");
+    assert_eq!(after_empty.commits, 3);
+    assert_eq!(after_empty.seq, 2);
+    drop(store);
+
+    let cp3 = read_checkpoint();
+    assert_eq!(cp3["payload"]["headCommitSeq"], json!(3));
+    assert_eq!(cp3["payload"]["headLedgerSeq"], json!(2));
+
+    let store = HostStore::open(&path, model(), opts).expect("reopen-empty-after");
+    assert_eq!(store.verified_head().expect("resumed-3"), after_empty);
+    assert_eq!(
+        store
+            .read()
+            .verify_ledger_from(&after_empty)
+            .expect("from-3"),
+        after_empty
+    );
+
+    let mut forged = store
+        .read()
+        .receipt_at(1)
+        .expect("receipt-1")
+        .expect("some-1")
+        .body;
+    forged.first_event_seq = 0;
+    forged.event_count = 1;
+    let raw_bytes = norn_ir::canonical::canonical_json_of(&forged).expect("canon");
+    let forged_hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&raw_bytes);
+    let forged_json = String::from_utf8(raw_bytes).expect("utf8");
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    assert_eq!(
+        raw.execute(
+            "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, first_event_seq = 0 WHERE commit_seq = 1",
+            [forged_json, forged_hash],
+        )
+        .expect("tamper"),
+        1
+    );
+    drop(raw);
+
+    assert!(matches!(
+        store.read().verify_ledger_from(&empty_genesis),
+        Err(CellError::LedgerCorrupt { seq: 0, reason })
+            if reason == "the verified checkpoint no longer anchors the ledger"
+    ));
 }

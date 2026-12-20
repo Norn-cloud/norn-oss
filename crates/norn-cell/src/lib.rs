@@ -41,6 +41,7 @@ mod link_lineage;
 pub mod mapping_bundle;
 pub mod mapping_page;
 pub mod mapping_process;
+mod marking_evidence;
 mod migration;
 pub mod model;
 mod observation_quality;
@@ -57,6 +58,7 @@ mod read_envelope;
 #[cfg(feature = "native")]
 pub mod restore;
 pub mod retained;
+mod review_subjects;
 mod scrub;
 pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;

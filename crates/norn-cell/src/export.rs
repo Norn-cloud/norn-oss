@@ -78,8 +78,12 @@ impl ExportRecord {
         let body = &self.receipt.body;
         let invalid = |s: &str| ExportError::Invalid(s.to_owned());
         if self.format != EXPORT_FORMAT
-            || self.store_format != STORE_FORMAT
-            || head.store_format != STORE_FORMAT
+            || !supported_store_format(&self.store_format)
+            || !supported_store_format(&head.store_format)
+            || (head.head_commit_seq != 0
+                && self.store_format != head.store_format
+                && !(head.store_format == crate::system::LEGACY_STORE_FORMAT
+                    && self.store_format == STORE_FORMAT))
         {
             return Err(ExportError::UnsupportedFormat);
         }
@@ -328,14 +332,22 @@ impl ExportManifest {
             .map(serde_json::from_slice::<Self>)
             .transpose()?
             .unwrap_or_default();
-        if manifest.format != EXPORT_FORMAT {
+        if manifest.format != EXPORT_FORMAT || !supported_store_format(&manifest.store_format) {
             return Err(ExportError::UnsupportedFormat);
         }
-        if manifest.head_commit_seq == 0 && manifest != Self::default() {
-            return Err(ExportError::ManifestMismatch);
+        if manifest.head_commit_seq == 0 {
+            let mut empty = Self::default();
+            empty.store_format.clone_from(&manifest.store_format);
+            if manifest != empty {
+                return Err(ExportError::ManifestMismatch);
+            }
         }
         Ok(manifest)
     }
+}
+
+fn supported_store_format(format: &str) -> bool {
+    format == STORE_FORMAT || format == crate::system::LEGACY_STORE_FORMAT
 }
 
 macro_rules! export_errors {
@@ -474,7 +486,11 @@ impl<S: ExportStorage> StorageExporter<S> {
             return Err(ExportError::GenesisMismatch);
         }
         records.reverse();
-        let (mut verified, mut pending_atomic) = (ExportManifest::default(), None);
+        let mut verified = ExportManifest {
+            store_format: manifest.store_format.clone(),
+            ..ExportManifest::default()
+        };
+        let mut pending_atomic = None;
         for record in &records {
             verified = record.advance(&verified)?;
             pending_atomic = advance_atomic_state(pending_atomic, record)?;

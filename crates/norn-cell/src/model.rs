@@ -535,6 +535,12 @@ impl Model {
             .with_definition_work(Arc::clone(&self.inner.definition_work))
     }
 
+    #[must_use]
+    pub fn action_catalog(&self) -> norn_kernel::TypeCatalog<'_> {
+        self.type_catalog()
+            .with_governing_laws(self.law_artifacts())
+    }
+
     model_getters! {
         schema -> &SqliteSchema : schema;
         ddl_sql -> &str : ddl_sql;
@@ -839,8 +845,11 @@ impl Model {
     #[must_use]
     pub fn is_a(&self, object_type: &str, ancestor: &str) -> bool {
         self.inner.chains.get(object_type).is_some_and(|chain| {
-            chain.iter().any(|n| n.as_str() == ancestor)
-                || self.interface_aliases(object_type).contains(&ancestor)
+            crate::review_subjects::model_is_a(
+                chain,
+                &self.interface_aliases(object_type),
+                ancestor,
+            )
         })
     }
 

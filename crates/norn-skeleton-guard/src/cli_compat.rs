@@ -8,7 +8,7 @@ pub(crate) const PATH: &str = "crates/norn-cli/cli.contract.json";
 pub(crate) struct Command {
     format: Option<String>,
     args: BTreeMap<String, Argument>,
-    subcommands: BTreeMap<String, Command>,
+    pub(crate) subcommands: BTreeMap<String, Command>,
 }
 
 #[derive(Deserialize)]

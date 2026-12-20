@@ -22,7 +22,7 @@ path = "tests/suites.rs"
 
 [dependencies]
 cargo_metadata = "0.23.1"
-syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
+syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit", "visit-mut", "extra-traits"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 ra-ap-rustc_lexer = "0.178.0"
 walkdir = "2.5.0"

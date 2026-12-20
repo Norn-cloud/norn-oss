@@ -9,7 +9,9 @@ use norn_api::objects::NornQueriedRecord;
 use norn_api::route_table::{AuthzPolicy, lookup};
 use norn_api::scope::CellScope;
 use norn_api::{HttpRequest, LocalActor, PolicyEngine};
+use norn_cell::search::{SearchMode, SearchQuery, StoredDocFields, VisibilitySet};
 use rivetkit::client::{Client, GetOrCreateOptions};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -165,7 +167,93 @@ pub(crate) async fn admit(
     Ok(actor)
 }
 
-pub(crate) async fn read_object(
+pub(crate) struct SearchDisclosure {
+    row: NornQueriedRecord,
+    restricted: BTreeSet<String>,
+    version: u64,
+    location: (usize, u32),
+}
+
+impl SearchDisclosure {
+    pub(crate) fn bind(
+        self,
+        docs: &BTreeMap<(usize, u32), StoredDocFields>,
+        visibility: &mut VisibilitySet,
+    ) {
+        let candidate = (self.row.object_type, self.row.id);
+        let Some(indexed) = docs.get(&self.location) else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        let Some(values) = self.row.values.as_ref() else {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        };
+        if self.row.version != Some(self.version) || indexed.doc_id != self.location.1 {
+            visibility.revoke_doc(&candidate.0, &candidate.1);
+            return;
+        }
+        visibility.bind_projection(
+            candidate,
+            self.location,
+            self.version,
+            indexed,
+            values,
+            &self.restricted,
+        );
+    }
+}
+
+pub(crate) async fn search_disclosure(
+    scope: &CellScope,
+    headers: &HeaderMap,
+    ty: &str,
+    id: &str,
+    version: u64,
+    location: (usize, u32),
+    query: &SearchQuery,
+) -> Result<Option<SearchDisclosure>, ()> {
+    let Some(row) = read_projection(scope, headers, ty, id).await? else {
+        return Ok(None);
+    };
+    if row.version != Some(version) || row.values.is_none() {
+        return Ok(None);
+    }
+    let restricted: BTreeSet<_> = row
+        .withheld_properties
+        .iter()
+        .chain(row.masked.keys())
+        .cloned()
+        .collect();
+    if !restricted.is_empty()
+        && (query.mode != SearchMode::Trigram
+            || query
+                .filters
+                .iter()
+                .any(|predicate| restricted.contains(predicate.field())))
+    {
+        return Ok(None);
+    }
+    Ok(Some(SearchDisclosure {
+        row,
+        restricted,
+        version,
+        location,
+    }))
+}
+
+async fn read_object(
+    scope: &CellScope,
+    headers: &HeaderMap,
+    ty: &str,
+    id: &str,
+) -> Result<Option<NornQueriedRecord>, ()> {
+    Ok(read_projection(scope, headers, ty, id)
+        .await?
+        .filter(|row| row.withheld_properties.is_empty() && row.masked.is_empty()))
+}
+
+async fn read_projection(
     scope: &CellScope,
     headers: &HeaderMap,
     ty: &str,
@@ -213,8 +301,112 @@ pub(crate) async fn read_object(
         && row.id == id
         && row.scope == scope.key()
         && row.version.is_some()
-        && !row.withheld
-        && row.withheld_properties.is_empty()
-        && row.masked.is_empty())
-    .then_some(row))
+        && !row.withheld)
+        .then_some(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BTreeMap, BTreeSet, NornQueriedRecord, SearchDisclosure, SearchMode, SearchQuery,
+        StoredDocFields, VisibilitySet,
+    };
+    use norn_cell::search::{AuthorizedCorpus, DocMetaBlock, DocMetaEntry};
+
+    #[test]
+    fn search_projection_requires_the_same_revision_segment_and_document() {
+        let docs = BTreeMap::from([(
+            (2, 7),
+            StoredDocFields {
+                doc_id: 7,
+                text_fields: BTreeMap::from([("title".to_owned(), "alpha".to_owned())]),
+                filter_fields: BTreeMap::new(),
+            },
+        )]);
+        let query = SearchQuery {
+            mode: SearchMode::Bm25Wand,
+            text: Some("alpha".to_owned()),
+            vector: None,
+            substring: None,
+            filters: Vec::new(),
+            top_k: 5,
+            include_snippets: false,
+        };
+        let empty = DocMetaBlock { docs: Vec::new() };
+        let meta = |doc_id, version, commit_seq| DocMetaBlock {
+            docs: vec![DocMetaEntry {
+                doc_id,
+                object_type: "Invoice".to_owned(),
+                object_id: "inv-1".to_owned(),
+                version,
+                commit_seq,
+                doc_len: 1,
+            }],
+        };
+        let exact = meta(7, 3, 10);
+        let changed_version = meta(7, 4, 11);
+        let swapped_doc_id = meta(8, 3, 10);
+        let filters = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
+        for (version, location, permitted) in [
+            (3, (2, 7), true),
+            (2, (2, 7), false),
+            (3, (2, 8), false),
+            (3, (3, 7), false),
+        ] {
+            let disclosure = SearchDisclosure {
+                row: NornQueriedRecord {
+                    object_type: "Invoice".to_owned(),
+                    id: "inv-1".to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    version: Some(version),
+                    values: Some(BTreeMap::from([("title".to_owned(), "alpha".into())])),
+                    withheld: false,
+                    withheld_properties: Vec::new(),
+                    masked: BTreeMap::new(),
+                },
+                restricted: BTreeSet::new(),
+                version: 3,
+                location,
+            };
+            let mut visibility = VisibilitySet::empty();
+            if !permitted {
+                visibility.allow_doc("Invoice", "inv-1");
+            }
+            disclosure.bind(&docs, &mut visibility);
+            assert_eq!(
+                visibility
+                    .allowed_docs
+                    .contains(&("Invoice".to_owned(), "inv-1".to_owned())),
+                permitted
+            );
+            assert!(visibility.allowed_fields.is_empty());
+            let corpus = AuthorizedCorpus::resolve(
+                &[&empty, &empty, &exact],
+                &filters,
+                &BTreeMap::new(),
+                &visibility,
+                &query,
+            );
+            assert_eq!(corpus.by_location.contains_key(&(2, 7)), permitted);
+            if permitted {
+                for mismatched in [
+                    [&empty, &empty, &changed_version],
+                    [&empty, &exact, &empty],
+                    [&empty, &empty, &swapped_doc_id],
+                    [&empty, &changed_version, &exact],
+                ] {
+                    assert!(
+                        AuthorizedCorpus::resolve(
+                            &mismatched,
+                            &filters,
+                            &BTreeMap::new(),
+                            &visibility,
+                            &query,
+                        )
+                        .is_empty()
+                    );
+                }
+            }
+        }
+    }
 }

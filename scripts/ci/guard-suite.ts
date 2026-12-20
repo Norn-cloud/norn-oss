@@ -30,6 +30,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function verusFixture(raw: unknown) {
+  if (!isRecord(raw)) throw new Error("expected registered Verus modules")
+  const literal = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+  const cases = Object.entries(raw).map(([path, contracts]) => {
+    if (!isRecord(contracts)) throw new Error(`expected contracts for ${path}`)
+    const queries = Object.keys(contracts).map(name => ({
+      function: name.replace(/^proof:/, ""),
+      "mode:": name.startsWith("proof:") ? "proof" : "exec",
+      success: true,
+    }))
+    const result = JSON.stringify({
+      "verification-results": {
+        success: true,
+        "is-verifying-entire-crate": true,
+        "encountered-error": false,
+        "encountered-vir-error": false,
+        errors: 0,
+        verified: queries.length,
+      },
+      "times-ms": { smt: { "smt-run-module-times": [{ "function-breakdown": queries }] } },
+    })
+    return `${literal(path)}) printf '%s\\n' ${literal(result)} ;;`
+  })
+  return ['for unit in "$@"; do :; done', 'case "$unit" in', ...cases, "*) exit 3 ;;", "esac"].join("\n")
+}
+
 export function replayGateFailures(binary: string, replayRoot: string): Effect.Effect<void, AppError> {
   return Effect.gen(function* () {
     const cwd = currentProcess().cwd()
@@ -328,7 +354,11 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
       })
 
     const verusVersion = 'if [ "$1" = --version ]; then echo "Version: 0.2026.11.22.1ce6a59"; exit 0; fi\n'
-    const ok = 'echo "verification results:: 1 verified, 0 errors"'
+    const pins = yield* readFileText(join(cwd, "crates/norn-skeleton-guard/verus-obligations.json"))
+    const ok = yield* Effect.try({
+      try: () => verusFixture(JSON.parse(pins)),
+      catch: cause => new ScriptError({ message: `invalid proof fixture: ${String(cause)}`, exitCode: 1 }),
+    })
     const calls = join(replayRoot, "verus-calls")
     const counted = `echo run >> "${calls}"\n`
     const prove = (...flags: readonly string[]): readonly string[] => [
@@ -355,9 +385,18 @@ export function replayGateFailures(binary: string, replayRoot: string): Effect.E
     if ((yield* countRuns()) !== 2 * cold) {
       return yield* Effect.fail(new ScriptError({ message: "--cold reused cached verdicts", exitCode: 1 }))
     }
-    for (const bad of ["exit 0", ok.replace("1 verified", "0 verified"), `${ok}\n${ok}`]) {
+    const malformed = "missing or malformed Verus result"
+    for (const [bad, marker] of [
+      ["exit 0", malformed],
+      ['echo "verification results:: 1 verified, 0 errors"', malformed],
+      [ok.replaceAll(/"verified":\d+/g, '"verified":0'), "incomplete proof verification"],
+      [ok.replaceAll('"is-verifying-entire-crate":true', '"is-verifying-entire-crate":false'), "incomplete proof verification"],
+      [ok.replaceAll('"mode:":"exec"', '"mode:":"proof"'), "no successful executable query"],
+      [ok.replaceAll('"mode:":"proof"', '"mode:":"exec"'), "no successful proof query"],
+      [`${ok}\n${ok}`, malformed],
+    ] as const) {
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        yield* replayTool(prove(), "verus", verusVersion + bad, 2, "missing or ambiguous proof results")
+        yield* replayTool(prove(), "verus", verusVersion + bad, 2, marker)
       }
     }
     yield* replayTool(prove(), "verus", `${verusVersion}${ok}\nexit 1`, 2, "verus failed")

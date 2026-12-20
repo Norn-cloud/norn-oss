@@ -20,6 +20,8 @@ pub(crate) struct FileFacts {
     pub(crate) validators: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) route_dispatches: Vec<crate::route_authz::Dispatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) effects: Vec<crate::assurance::Effect>,
 }
 
 pub(crate) fn namespace(path: &Path) -> String {
@@ -58,6 +60,7 @@ impl FileFacts {
             sealed_idents: crate::ring0_boundary::sealed_idents(text),
             validators: validators.found,
             route_dispatches,
+            effects: crate::assurance::effects(path, syntax),
         })
     }
 }

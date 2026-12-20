@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::classification::ClassificationLabel;
 use crate::engine::{DefaultEngine, SqlEngine};
+use crate::read::ClassifiedRecord;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, MarkingDeclassification, ObjectRecord};
 
 const SCAN_PAGE: usize = 128;
@@ -43,7 +44,7 @@ disclosure_types! {
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
     pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
     pub struct CellStore<'a, E: SqlEngine = DefaultEngine>(&'a HostStore<E>);
-    struct Projection<'a, E: SqlEngine> { reader: HostReader<'a, E>, catalog: Arc<MarkingCatalog>, authority: &'a CallerAuthority, role: DisclosureRole }
+    struct Projection<'a, E: SqlEngine> { reader: HostReader<'a, E>, catalog: Arc<MarkingCatalog>, authority: &'a CallerAuthority, role: DisclosureRole, reveals: Option<&'a [String]> }
 }
 
 impl From<&MarkingDeclassification> for DeclassificationGrant {
@@ -66,6 +67,39 @@ impl<E: SqlEngine> HostStore<E> {
             grants,
         }
     }
+    pub fn classified_for_read<'r>(
+        &self,
+        authority: &CallerAuthority,
+        reveals: &[String],
+        records: &[&'r ObjectRecord],
+    ) -> Result<Vec<ClassifiedRecord<'r>>, CellError> {
+        authority
+            .check(self, DisclosureRole::Read)
+            .map_err(|DisclosureError::Unavailable| {
+                CellError::ComputeRefused("disclosure.unavailable")
+            })?;
+        self.conn.read_snapshot(|| {
+            let reader = self.read();
+            let catalog = catalog(self, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog,
+                authority,
+                reveals: Some(reveals),
+                role: DisclosureRole::Read,
+            };
+            let mut checks = projection.reader.classified_records(MAIN_WORLD, records)?;
+            for check in &mut checks {
+                if !projection.permits_identity(check)? {
+                    check.markings = None;
+                    check.held = false;
+                    check.occurrence.clear();
+                }
+            }
+            Ok(checks)
+        })
+    }
+
     #[must_use]
     pub const fn caller_store(&self) -> CellStore<'_, E> {
         CellStore(self)
@@ -212,18 +246,53 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
         self.authority.check(self.store, DisclosureRole::Read)?;
         Ok(self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
-            let Some(row) = reader.authoritative_object(MAIN_WORLD, object_type, id)? else {
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
                 return Ok(None);
             };
             let cat = catalog(self.store, &reader)?;
-            Ok(Projection {
+            let projection = Projection {
                 reader,
                 catalog: cat,
                 authority: self.authority,
                 role: DisclosureRole::Read,
+                reveals: None,
+            };
+            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
+            let [check] = checks.as_slice() else {
+                return Ok(None);
+            };
+            Ok(projection.project_classified(check)?.map(DisclosedObject))
+        })?)
+    }
+
+    pub fn may_count(
+        &self,
+        object_type: &str,
+        id: &str,
+        version: u64,
+    ) -> Result<bool, DisclosureError> {
+        self.authority.check(self.store, DisclosureRole::Read)?;
+        Ok(self.store.conn.read_snapshot(|| {
+            let reader = self.store.read();
+            let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
+                return Ok(false);
+            };
+            if row.version != version {
+                return Ok(false);
             }
-            .row(row)?
-            .map(DisclosedObject))
+            let cat = catalog(self.store, &reader)?;
+            let projection = Projection {
+                reader,
+                catalog: cat,
+                authority: self.authority,
+                role: DisclosureRole::Read,
+                reveals: None,
+            };
+            let checks = projection.reader.classified_records(MAIN_WORLD, &[&row])?;
+            let [check] = checks.as_slice() else {
+                return Ok(false);
+            };
+            Ok(!check.held && projection.permits_identity(check)?)
         })?)
     }
 
@@ -303,14 +372,15 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
                 catalog: cat,
                 authority: self.authority,
                 role,
+                reveals: None,
             }
-            .select(object_type, filter, after, limit)
+            .project_page(object_type, filter, after, limit)
         })?)
     }
 }
 
 impl<E: SqlEngine> Projection<'_, E> {
-    fn select(
+    fn project_page(
         &self,
         object_type: &str,
         filter: &BTreeMap<String, RuntimeValue>,
@@ -328,14 +398,11 @@ impl<E: SqlEngine> Projection<'_, E> {
             let Some(last) = page.last() else { break };
             cursor = Some(last.id.clone());
             let done = page.len() < SCAN_PAGE;
-            let held = self
+            let classified = self
                 .reader
-                .observations_quarantined_batch(MAIN_WORLD, &page.iter().collect::<Vec<_>>())?;
-            for (raw, quarantined) in page.into_iter().zip(held) {
-                if quarantined {
-                    continue;
-                }
-                if let Some(row) = self.row(raw)?
+                .classified_records(MAIN_WORLD, &page.iter().collect::<Vec<_>>())?;
+            for check in &classified {
+                if let Some(row) = self.project_classified(check)?
                     && filter
                         .iter()
                         .all(|(f, v)| row.fields.get(f).is_some_and(|vis| vis.value() == v))
@@ -354,53 +421,65 @@ impl<E: SqlEngine> Projection<'_, E> {
     }
 
     fn permits<'b>(&self, ids: impl IntoIterator<Item = &'b str>) -> bool {
-        ids.into_iter()
-            .try_fold(ClassificationLabel::default(), |acc, id| {
-                (id != "norn.unknown-lineage")
-                    .then(|| self.catalog.get(&MarkingId(id.to_owned())))
-                    .flatten()
-                    .map(|m| acc.join(&ClassificationLabel::from_marking(m)))
-            })
-            .is_some_and(|l| self.authority.permits_label(self.role, &l))
+        ids.into_iter().all(|id| {
+            id != "norn.unknown-lineage"
+                && self
+                    .reveals
+                    .is_none_or(|grants| crate::review_subjects::contains_exact(grants, id))
+                && self
+                    .catalog
+                    .get(&MarkingId(id.to_owned()))
+                    .is_some_and(|marking| {
+                        marking.id.as_str() == id
+                            && self.authority.permits_label(
+                                self.role,
+                                &ClassificationLabel::from_marking(marking),
+                            )
+                    })
+        })
     }
 
-    fn row(&self, rec: ObjectRecord) -> Result<Option<DisclosedRow>, CellError> {
-        if !self.authority.permits_scope(self.role, &rec.scope) {
+    fn permits_identity(&self, check: &ClassifiedRecord<'_>) -> Result<bool, CellError> {
+        let rec = check.record;
+        let Some(markings) = check.markings.as_ref() else {
+            return Ok(false);
+        };
+        if !self.authority.permits_scope(self.role, &rec.scope)
+            || !self.permits(check.occurrence.iter().map(String::as_str))
+            || (rec.object_type == norn_kernel::ACTION_CALL_TYPE
+                && !self.permits(markings.values().flatten().map(String::as_str)))
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .reader
+            .identity_properties(&rec.object_type)?
+            .iter()
+            .all(|f| self.permits(markings.get(f).into_iter().flatten().map(String::as_str))))
+    }
+
+    fn project_classified(
+        &self,
+        check: &ClassifiedRecord<'_>,
+    ) -> Result<Option<DisclosedRow>, CellError> {
+        if check.held || !self.permits_identity(check)? {
             return Ok(None);
         }
-        let Some((markings, occ)) = self.reader.effective_and_occurrence_markings(
-            MAIN_WORLD,
-            &rec.object_type,
-            &rec.id,
-            None,
-        )?
-        else {
+        let rec = check.record;
+        let Some(markings) = check.markings.as_ref() else {
             return Ok(None);
         };
-        if !self.permits(occ.iter().map(String::as_str)) {
-            return Ok(None);
-        }
-        let visible =
-            |f: &str| self.permits(markings.get(f).into_iter().flatten().map(String::as_str));
-        if (rec.object_type == norn_kernel::ACTION_CALL_TYPE
-            && !self.permits(markings.values().flatten().map(String::as_str)))
-            || !self
-                .reader
-                .identity_properties(&rec.object_type)?
-                .iter()
-                .all(|f| visible(f))
-        {
-            return Ok(None);
-        }
         let fields = rec
             .values
-            .into_iter()
-            .filter(|(f, _)| visible(f))
-            .map(|(f, v)| (f, DisclosedField(v)))
+            .iter()
+            .filter(|(f, _)| {
+                self.permits(markings.get(*f).into_iter().flatten().map(String::as_str))
+            })
+            .map(|(f, v)| (f.clone(), DisclosedField(v.clone())))
             .collect();
         Ok(Some(DisclosedRow {
-            object_type: rec.object_type,
-            id: rec.id,
+            object_type: rec.object_type.clone(),
+            id: rec.id.clone(),
             fields,
         }))
     }

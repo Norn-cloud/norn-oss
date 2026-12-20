@@ -10,14 +10,10 @@ use super::{ActionCall, Bound, JsonObject, rules::ActionDecl};
 use crate::cell_host::{LinkMutation, LinkWrite};
 
 fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
-    match values.get(key)? {
-        RuntimeValue::String(value)
-            if !value.trim().is_empty() && value.trim() == value && value != "*" =>
-        {
-            Some(value)
-        }
-        _ => None,
-    }
+    let RuntimeValue::String(value) = values.get(key)? else {
+        return None;
+    };
+    (!value.is_empty() && value.trim() == value && value != "*").then_some(value)
 }
 
 pub(super) fn count(

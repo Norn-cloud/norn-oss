@@ -4,11 +4,11 @@ use std::sync::Arc;
 use norn_ir::RuntimeValue as Value;
 use serde::{Deserialize, Serialize};
 
-use crate::codec::hash_json;
+use crate::codec::{DecodeContext, ValueOwner, decode_stored_value, hash_json};
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
-use crate::export_journal::ConsumedInput;
+use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
@@ -33,10 +33,10 @@ macro_rules! history_types {
 history_types! {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    pub struct FactSnapshot {
-        pub world: String, pub root_type: String, pub object_type: String, pub lineage: Vec<String>,
-        pub model_hash: String, pub key: String, pub scope: String, pub version: u64,
-        pub values: Option<BTreeMap<String, Value>>,
+    pub struct FactSnapshot<T = String, L = Vec<String>, V = BTreeMap<String, Value>> {
+        pub world: T, pub root_type: T, pub object_type: T, pub lineage: L,
+        pub model_hash: T, pub key: T, pub scope: T, pub version: u64,
+        pub values: Option<V>,
     }
     #[derive(Debug, Clone, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -51,6 +51,93 @@ history_types! {
         tick: u64,
         bytes: usize,
         receipts: BTreeMap<u64, (Arc<Receipt>, usize, u64)>,
+    }
+}
+
+impl<E: SqlEngine> HostReader<'_, E> {
+    fn current_snapshot_hash(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+    ) -> Result<String, CellError> {
+        let snapshot = FactSnapshot {
+            world,
+            root_type: self.root_type_or_self(&record.object_type)?,
+            object_type: record.object_type.as_str(),
+            lineage: self.model.chain(&record.object_type)?,
+            model_hash: self.model.model_hash(),
+            key: record.id.as_str(),
+            scope: record.scope.as_str(),
+            version: record.version,
+            values: Some(&record.values),
+        };
+        hash_json(&snapshot)
+    }
+
+    pub(crate) fn current_record_matches(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+        commitment: &str,
+    ) -> Result<bool, CellError> {
+        if self.current_snapshot_hash(world, record)? == commitment {
+            return Ok(true);
+        }
+        let snapshot =
+            match self.proven_snapshot(world, &record.object_type, &record.id, record.version) {
+                Ok((snapshot, _)) => snapshot,
+                Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+        if snapshot.model_hash == self.model.model_hash()
+            || snapshot.object_type != record.object_type
+            || snapshot.root_type != self.root_type(&record.object_type)?
+            || snapshot.scope != record.scope
+            || hash_json(&snapshot)? != commitment
+        {
+            return Ok(false);
+        }
+        let Some(prior) = snapshot.values else {
+            return Ok(false);
+        };
+        if snapshot.lineage != self.model.chain(&record.object_type)?
+            || !prior
+                .iter()
+                .all(|(name, value)| record.values.get(name) == Some(value))
+        {
+            return Ok(false);
+        }
+        let columns = self.model.columns(&record.object_type)?;
+        if columns.len() != record.values.len() {
+            return Ok(false);
+        }
+        let context = DecodeContext {
+            model: self.model,
+            owner: ValueOwner::Object {
+                object_type: &record.object_type,
+            },
+        };
+        for source in columns {
+            let name = source.column.property.as_str();
+            if prior.contains_key(name) {
+                continue;
+            }
+            let table = &source.table.table;
+            let Some(default) =
+                crate::migration::installed_column_default(self.conn, table, source.column)?
+            else {
+                return Ok(false);
+            };
+            let expected = match decode_stored_value(context, table, source.column, &default) {
+                Ok(value) => value,
+                Err(CellError::CorruptValue { .. }) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            if record.values.get(name) != Some(&expected) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -694,77 +781,37 @@ pub(crate) fn restore_input<E: SqlEngine>(
     store: &mut HostStore<E>,
     record: &ExportRecord,
 ) -> Result<(), CellError> {
-    let Some(input) = &record.consumed_input else {
-        return Ok(());
-    };
     let mismatch = || {
         CellError::HistoricalValueUnproven(format!(
             "consumed input at commit {}",
             record.receipt.body.commit_seq
         ))
     };
-    let decoded = match input.get("kind").and_then(Value::as_str) {
-        Some("observation") => {
-            norn_ir::runtime::decode::<ConsumedInput>(input).map_err(|_err| mismatch())?
-        }
-        Some("timer") => {
-            let row: crate::PendingTimer =
-                norn_ir::runtime::decode(input).map_err(|_err| mismatch())?;
-            ConsumedInput::Timer {
-                commit_seq: row.commit_seq,
-                timer: row.timer,
-            }
-        }
-        Some("result") => {
-            let row: crate::PendingCommand =
-                norn_ir::runtime::decode(input).map_err(|_err| mismatch())?;
-            let runs = norn_ir::runtime::decode(input.get("runs").ok_or_else(mismatch)?)
-                .map_err(|_err| mismatch())?;
-            ConsumedInput::Result {
-                position: row.position,
-                commit_seq: row.commit_seq,
-                command: row.command,
-                result: row.result,
-                runs,
-            }
-        }
-        Some(_) | None => return Err(mismatch()),
+    let input = match (&record.consumed_input, &record.batch.consumes) {
+        (None, None) => return Ok(()),
+        (Some(input), Some(_)) => input,
+        (None, Some(_)) | (Some(_), None) => return Err(mismatch()),
     };
-    match decoded {
-        ConsumedInput::Observation {
+    match ConsumedInput::decode(input).ok_or_else(mismatch)? {
+        ConsumedInput::Observation(JournalObservation {
             position,
             observation_id,
             observed,
-        } => {
+        }) => {
             store.conn.execute(
                 &format!("INSERT OR IGNORE INTO \"{}\" (\"position\",\"observation_id\",\"observed\",\"consumed_commit_seq\") VALUES (?1,?2,?3,NULL)", crate::system::INBOX),
                 params![to_i64(position, "inbox position")?, observation_id, crate::codec::canonical_json(&observed)?],
             )?;
         }
-        ConsumedInput::Timer { commit_seq, timer } => {
+        ConsumedInput::Timer(JournalTimer { commit_seq, timer }) => {
             if store.read().pending_timer(&timer.timer_id)?.as_ref()
                 != Some(&crate::PendingTimer { commit_seq, timer })
             {
                 return Err(mismatch());
             }
         }
-        ConsumedInput::Result {
-            position,
-            commit_seq,
-            command,
-            result,
-            runs,
-        } => {
-            crate::outbox_generations::restore_consumed_result(
-                store,
-                record,
-                position,
-                commit_seq,
-                &command,
-                result.as_ref(),
-                &runs,
-                &mismatch,
-            )?;
+        ConsumedInput::Result(row) => {
+            crate::outbox_generations::restore_consumed_result(store, record, &row, &mismatch)?;
         }
     }
     if crate::export_journal::consumed_input(&store.read(), record.batch.consumes.as_ref())?

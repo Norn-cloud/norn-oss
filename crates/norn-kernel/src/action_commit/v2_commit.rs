@@ -7,10 +7,10 @@ use norn_ir::v2::claims::{ClaimDelta, ClaimRefusal};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelSet};
 
-use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey};
+use crate::cell_host::{CellHost, FactKey, FactState, FactVersion, LinkKey};
 use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
-use super::types::ActionCallRecord;
+use super::types::{ActionCallRecord, ClaimBinding};
 use super::v2_claims::{ClaimFence, ClaimRead, claim_delta_digest, verify_claim_delta};
 use super::v2_labels::{
     ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_outcome,
@@ -22,6 +22,18 @@ use super::v2_lcwa::{
 use super::v2_witness::{
     AuthzProof, CertifiedParts, ClaimsVerified, CommitChecks, IfcCleared, ReplayChecked, Snap,
     VersionsChecked, certify, sealed, with_snapshot,
+};
+
+#[path = "v2_publication.rs"]
+mod publication;
+pub(super) use publication::Publication;
+
+#[path = "v2_replay_core.rs"]
+mod replay_core;
+
+use replay_core::{
+    CallIdentity, ClaimDeltaShape, ClaimDigest, ComputedDigest, StoredCall, TraceIdentity,
+    V2ReplayDecision, claim_delta_bound, decide_v2_replay,
 };
 
 pub use super::v2_witness::V2Admitted;
@@ -74,6 +86,7 @@ pub struct WriteLaw {
 
 pub struct V2CommitPlan<'a, H: ?Sized> {
     pub host: &'a H,
+    pub idempotency_key: &'a str,
     pub recorded: Option<&'a ActionCallRecord>,
     pub record: &'a ActionCallRecord,
     pub authorize: &'a dyn Fn(&ActionCallRecord) -> Result<(), String>,
@@ -118,6 +131,35 @@ struct Checks<'p, 'a, H: ?Sized> {
     fences: Vec<ClaimFence>,
 }
 
+fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
+    let FactKey { object_type, key } = &record.object;
+    CallIdentity {
+        action_id: record.action_id.as_str(),
+        object_type: object_type.as_str(),
+        object_key: key.as_str(),
+        actor: record.actor.as_str(),
+        rule_binding: record.attribution.rule_binding.as_deref(),
+        trace: record.trace.as_ref().map(|trace| {
+            let norn_ir::TraceContext {
+                trace_id,
+                intent_ref,
+                session_digest,
+            } = trace;
+            TraceIdentity {
+                trace_id: trace_id.as_str(),
+                intent_ref: intent_ref.as_deref(),
+                session_digest: session_digest
+                    .as_ref()
+                    .map(norn_ir::function::Digest::as_str),
+            }
+        }),
+        claim_binding: match &record.claim_binding {
+            ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
+            ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
+        },
+    }
+}
+
 impl<H: ?Sized> sealed::Sealed for Checks<'_, '_, H> {}
 
 impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
@@ -125,19 +167,39 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
 
     fn replay(&mut self, _snap: Snap<'id>) -> Result<(), Self::Refusal> {
         let bound = claim_delta_digest(self.plan.delta).ok();
-        let binds = match self.plan.record.claim_binding.digest() {
-            None => *self.plan.delta == ClaimDelta::default(),
-            digest => bound.is_some() && digest == bound.as_ref(),
+        let computed = match &bound {
+            Some(digest) => ComputedDigest::Digest(digest.as_str()),
+            None => ComputedDigest::Unavailable,
         };
-        if !binds {
+        let ClaimDelta {
+            consume,
+            produce,
+            pin,
+        } = self.plan.delta;
+        let delta = ClaimDeltaShape {
+            consume: consume.len(),
+            produce: produce.len(),
+            pin: pin.len(),
+        };
+        let call = call_identity(self.plan.record);
+        if !claim_delta_bound(call.claim_binding, computed, delta) {
             return Err(V2Stop::DeltaDigestUnbound);
         }
-        match self.plan.recorded {
-            None => Ok(()),
-            Some(recorded) if recorded.binds_same_call(self.plan.record) => {
+        let stored = match self.plan.recorded {
+            None => StoredCall::Empty,
+            Some(recorded) => StoredCall::Present {
+                record: recorded,
+                identity: call_identity(recorded),
+                same_payload: recorded.input == self.plan.record.input,
+            },
+        };
+        match decide_v2_replay(&call, computed, delta, stored) {
+            V2ReplayDecision::Fresh => Ok(()),
+            V2ReplayDecision::Replayed(recorded) => {
                 Err(V2Stop::Replayed(Box::new(recorded.clone())))
             }
-            Some(_) => Err(V2Stop::ReplayMismatch),
+            V2ReplayDecision::ReplayMismatch => Err(V2Stop::ReplayMismatch),
+            V2ReplayDecision::DeltaDigestUnbound => Err(V2Stop::DeltaDigestUnbound),
         }
     }
 
@@ -245,10 +307,24 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             .ok()
             .ok_or(V2Stop::DeltaDigestUnbound)?;
         Ok(CertifiedParts {
+            publication: Publication::capture(
+                plan.record,
+                plan.idempotency_key,
+                plan.delta,
+                plan.rows,
+            ),
             labels: std::mem::take(&mut self.labels),
             fences: std::mem::take(&mut self.fences),
             contract_digest,
         })
+    }
+}
+
+pub fn decode_v2_replay_slot(state: &FactState) -> Result<Option<ActionCallRecord>, V2Stop<()>> {
+    match super::recorded_call(state) {
+        crate::replay_decision::Recorded::Empty => Ok(None),
+        crate::replay_decision::Recorded::Record(record) => Ok(Some(record)),
+        crate::replay_decision::Recorded::Unreadable => Err(V2Stop::ReplayMismatch),
     }
 }
 
@@ -516,6 +592,7 @@ mod tests {
                 v2: wired,
                 marked: "",
             },
+            idempotency_key: &record.turn,
             recorded,
             record,
             authorize,

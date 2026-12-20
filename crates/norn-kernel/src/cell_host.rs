@@ -729,6 +729,7 @@ pub trait CellHost {
         if !admitted.fences().is_empty() {
             return Err(CommitError::ObservationAuthorization);
         }
+        admitted.check_publication(&commit, |_| Err(CommitError::ObservationAuthorization))?;
         self.commit_action_with_quantity_mode(commit, stamp, references, quantity)
     }
 
@@ -742,6 +743,7 @@ pub trait CellHost {
         if !admitted.fences().is_empty() || references.is_some() {
             return Err(CommitError::ObservationAuthorization);
         }
+        admitted.check_publication(&commit, |_| Err(CommitError::ObservationAuthorization))?;
         self.commit_owned_rows(commit, proof)
     }
 

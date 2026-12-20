@@ -92,10 +92,20 @@ fn key(account: &str) -> QuantityKey {
     }
 }
 fn balance(cell: &Host, account: &str) -> Result<(i128, i128)> {
+    keyed_balance(cell, &key(account))
+}
+fn instrument_balance(cell: &Host, account: &str) -> Result<(i128, i128)> {
+    let quantity = QuantityKey {
+        unit: "instrument_session".into(),
+        ..key(account)
+    };
+    keyed_balance(cell, &quantity)
+}
+fn keyed_balance(cell: &Host, quantity: &QuantityKey) -> Result<(i128, i128)> {
     let item = cell
         .owner()
         .read()
-        .quantity_balance(WORLD, "stock", &key(account))?;
+        .quantity_balance(WORLD, "stock", quantity)?;
     Ok((item.posted.parse()?, item.held.parse()?))
 }
 fn pack(definition: &mut Request) -> &mut LedgerPackIr {
@@ -112,6 +122,83 @@ fn hold(id: &str, template: &str, amount: i128, due: u64) -> Request {
     *template_id = template.into();
     req
 }
+fn instrument_definition() -> Request {
+    let mut definition = define();
+    let instrument = pack(&mut definition);
+    instrument.pack_id = "fixture.instrument-sessions".into();
+    let names = [
+        ("issuance", "commissioning"),
+        ("lot", "available"),
+        ("transit", "booked"),
+        ("received", "in_use"),
+        ("loss", "maintenance"),
+    ];
+    for account in &mut instrument.accounts {
+        account.allowed_unit_ids = vec!["instrument_session".into()];
+        let (_, target) = names
+            .iter()
+            .find(|(source, _)| *source == account.account_id)
+            .expect("account mapping");
+        account.account_id = (*target).into();
+    }
+    for template in &mut instrument.templates {
+        template.template_id = match template.template_id.as_str() {
+            "fund" => "commission",
+            "ship" => "book",
+            "receive" => "check_out",
+            "loss" => "send_to_maintenance",
+            _ => unreachable!("template mapping"),
+        }
+        .into();
+        for leg in &mut template.legs {
+            let (_, target) = names
+                .iter()
+                .find(|(source, _)| *source == leg.account_id)
+                .expect("leg mapping");
+            leg.account_id = (*target).into();
+        }
+    }
+    let unit = instrument.units.first_mut().expect("instrument unit");
+    unit.unit_id = "instrument_session".into();
+    unit.unit_term_id = "unit.instrument_session".into();
+    unit.quantity_kind_term_id = "kind.session".into();
+    for template in &mut instrument.templates {
+        for leg in &mut template.legs {
+            leg.unit_id = "instrument_session".into();
+        }
+    }
+    if let Op::Define {
+        unrestricted_accounts,
+        ..
+    } = &mut definition.operation
+    {
+        *unrestricted_accounts = vec!["commissioning".into()];
+    }
+    definition
+}
+
+fn instrument_booking(id: &str, sessions: i128, expires_at: u64) -> Request {
+    request(
+        0,
+        Op::Reserve {
+            reservation_id: id.into(),
+            template_id: "book".into(),
+            parameters: quantity_support::parameters(sessions),
+            expires_at,
+        },
+    )
+}
+
+fn cancel_instrument_booking(id: &str) -> Request {
+    request(
+        0,
+        Op::Void {
+            reservation_id: id.into(),
+            resolution: Resolution::All,
+        },
+    )
+}
+
 fn settle(id: &str, posting: Option<&str>, amount: Option<i128>) -> Request {
     let resolution = amount.map_or(Resolution::All, |amount| Resolution::Subset {
         legs: [("out", amount.saturating_neg()), ("in", amount)]
@@ -371,7 +458,7 @@ fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {
             if let CellError::StoreFormat { found, expected } = &err {
                 assert_eq!(
                     (found.as_str(), expected.as_str()),
-                    ("norn.cell.store/4", "norn.cell.store/8")
+                    ("norn.cell.store/4", "norn.cell.store/9")
                 );
                 formats.push(name);
             } else {
@@ -389,6 +476,197 @@ fn projection_damage_refuses_without_repairing_the_file(tc: TestCase) {
         Ok(())
     };
     run().unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn expire_instrument_booking_at_deadline(scheduler: &mut Host, requester: &mut Host) -> Result {
+    scheduler.advance_to(LogicalTime::from_millis(100));
+    requester.advance_to(LogicalTime::from_millis(100));
+    assert!(scheduler.expire_quantity_due()?);
+    assert!(!scheduler.expire_quantity_due()?);
+    assert!(matches!(
+        reason(reject(
+            requester,
+            cancel_instrument_booking("beamline-slot-1"),
+            "cancel-expired-slot",
+        )?),
+        Refusal::Terminal
+    ));
+    assert_eq!(instrument_balance(scheduler, "available")?, (2, 0));
+    assert_eq!(instrument_balance(scheduler, "booked")?, (0, 0));
+    assert_eq!(
+        scheduler
+            .owner()
+            .read()
+            .quantity_reservation(WORLD, "stock", "beamline-slot-1")?
+            .expect("expired booking")
+            .status,
+        Expired
+    );
+    Ok(())
+}
+
+fn cancel_instrument_booking_before_deadline(path: &Path, scheduler: &mut Host) -> Result {
+    commit(
+        scheduler,
+        instrument_booking("beamline-slot-2", 1, 200),
+        "book-beamline-slot-2",
+    )?;
+    let mut requester = host(open(path)?)?;
+    requester.advance_to(LogicalTime::from_millis(199));
+    let cancelled = commit(
+        &mut requester,
+        cancel_instrument_booking("beamline-slot-2"),
+        "cancel-beamline-slot-2",
+    )?;
+    replay(&mut requester, "cancel-beamline-slot-2", &cancelled)?;
+    assert_eq!(instrument_balance(&requester, "available")?, (2, 0));
+    assert_eq!(instrument_balance(&requester, "booked")?, (0, 0));
+    let mut scheduler = host(open(path)?)?;
+    scheduler.advance_to(LogicalTime::from_millis(200));
+    assert!(!scheduler.expire_quantity_due()?);
+    assert!(matches!(
+        reason(reject(
+            &mut scheduler,
+            cancel_instrument_booking("beamline-slot-2"),
+            "post-cancelled-slot",
+        )?),
+        Refusal::Terminal
+    ));
+    scheduler.owner().read().verify_ledger()?;
+    Ok(())
+}
+
+#[test]
+fn shared_instrument_booking_races_expiry_and_cancel_across_reopen_and_restore() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("instrument.sqlite");
+    let mut scheduler = host(open(&path)?)?;
+    commit(
+        &mut scheduler,
+        instrument_definition(),
+        "define-instruments",
+    )?;
+    commit(
+        &mut scheduler,
+        post(0, "commission", "commission", 2),
+        "commission",
+    )?;
+    let booking = commit(
+        &mut scheduler,
+        instrument_booking("beamline-slot-1", 2, 100),
+        "book-beamline-slot-1",
+    )?;
+    assert_eq!(instrument_balance(&scheduler, "available")?, (2, 2));
+    let before_replay = scheduler.owner().read().dump()?;
+    drop(scheduler);
+
+    let mut requester = host(open(&path)?)?;
+    replay(&mut requester, "book-beamline-slot-1", &booking)?;
+    assert_eq!(requester.owner().read().dump()?, before_replay);
+    let mut requester = host(open(&path)?)?;
+    replay(&mut requester, "book-beamline-slot-1", &booking)?;
+    assert_eq!(requester.owner().read().dump()?, before_replay);
+    let mut scheduler = host(open(&path)?)?;
+    expire_instrument_booking_at_deadline(&mut scheduler, &mut requester)?;
+    cancel_instrument_booking_before_deadline(&path, &mut scheduler)?;
+    let scheduler = host(open(&path)?)?;
+    scheduler.owner().read().verify_ledger()?;
+
+    let restored_path = dir.path().join("restored.sqlite");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = norn_cell::export::Exporter::local(&dir.path().join("export"))?;
+        super::common::export_all(scheduler.owner(), &mut exporter).await;
+        super::common::restore_with_source_identity(&mut exporter, &restored_path, model(), SCOPE)
+            .await?;
+        let restored = host(open(&restored_path)?)?;
+        assert_eq!(instrument_balance(&restored, "available")?, (2, 0));
+        assert_eq!(instrument_balance(&restored, "booked")?, (0, 0));
+        assert_eq!(
+            restored
+                .owner()
+                .read()
+                .quantity_reservation(WORLD, "stock", "beamline-slot-1")?
+                .expect("restored expired booking")
+                .status,
+            Expired
+        );
+        assert_eq!(
+            restored
+                .owner()
+                .read()
+                .quantity_reservation(WORLD, "stock", "beamline-slot-2")?
+                .expect("restored cancelled booking")
+                .status,
+            norn_kernel::quantity::ReservationStatus::Void
+        );
+        restored.owner().read().verify_ledger()?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn prepared_partial_reservations_reject_stale_double_consumption_after_reopen() -> Result {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("quantity.sqlite");
+    let mut first = host(open(&path)?)?;
+    fund(&mut first, define(), 10)?;
+    commit(&mut first, reserve(0, "shared", 4, 100), "reserve-shared")?;
+    let mut second = host(open(&path)?)?;
+
+    let winner_request = fenced(first.owner(), settle("shared", Some("race-a"), Some(2)));
+    let stale_request = fenced(second.owner(), settle("shared", Some("race-b"), Some(2)));
+    assert_eq!(
+        winner_request.balance_versions,
+        stale_request.balance_versions
+    );
+    assert_eq!(winner_request.balance_versions.len(), 2);
+    let winner = commit(&mut first, winner_request.clone(), "race-a-key")?;
+    assert!(matches!(winner, CommitOutcome::Committed(_)));
+    assert_eq!(original(&winner), &winner_request);
+    let failure = reason(reject(&mut second, stale_request.clone(), "race-b-key")?);
+    let Refusal::StaleVersion { expected, current } = failure else {
+        unreachable!("expected a balance fence refusal, got {failure:?}")
+    };
+    assert!(current > expected);
+    let current_fences = second
+        .owner()
+        .read()
+        .quantity_balance_versions(WORLD, &stale_request)?;
+    assert!(current_fences.iter().any(|fence| fence.version == current));
+
+    let check = |cell: &Host| -> Result {
+        assert_eq!(balance(cell, "lot")?, (8, 2));
+        assert_eq!(balance(cell, "transit")?, (2, 0));
+        assert_eq!(balance(cell, "issuance")?, (-10, 0));
+        let read = cell.owner().read();
+        let posting = read
+            .quantity_posting(WORLD, "stock", "race-a")?
+            .expect("winning posting");
+        assert_eq!(posting.legs.len(), 2);
+        assert!(read.quantity_posting(WORLD, "stock", "race-b")?.is_none());
+        let remaining = read
+            .quantity_reservation(WORLD, "stock", "shared")?
+            .expect("shared reservation");
+        assert_eq!(remaining.status, Open);
+        let amounts = remaining
+            .remaining
+            .iter()
+            .map(|leg| leg.amount_unscaled.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(amounts, ["-2", "2"]);
+        read.verify_ledger()?;
+        Ok(())
+    };
+    check(&second)?;
+    drop(first);
+    drop(second);
+    let mut reopened = host(open(&path)?)?;
+    replay(&mut reopened, "race-a-key", &winner)?;
+    check(&reopened)
 }
 
 #[test]

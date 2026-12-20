@@ -3,7 +3,7 @@ use norn_cell_wasm::{self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell
 use norn_ir::RuntimeValue;
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation};
 use serde_json::{Value, from_str, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/treasury.rs"]
 mod treasury;
 use treasury::{SCOPE, fixture, msg, seeded};
@@ -32,6 +32,75 @@ fn decision_actions_load_but_cannot_run_locally() -> Res {
             .unsupported_wasm_clause(),
         Some("decisionBasis")
     );
+    Ok(())
+}
+
+#[test]
+fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let cell = seeded()?;
+    let consumed = cell.consumed_claims(&keys)?;
+    let input = msg("reconcile_count", "t1");
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "replay".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&defs, &sup, &input, grant)?;
+    let ctx = Ctx {
+        defs: &defs,
+        host: &cell,
+        principal: &sup,
+        consumed: &consumed,
+        now_ms: 10,
+        authz: &policies,
+    };
+    let commit = wasm::decide(&ctx, &input).commit.ok_or("fresh commit")?;
+    let write = commit
+        .writes
+        .iter()
+        .find(|write| write.key.object_type.as_str() == norn_kernel::ACTION_CALL_TYPE)
+        .ok_or("replay slot")?;
+    assert_eq!(write.expected, norn_kernel::FactVersion::ABSENT);
+    let FactMutation::Put { values } = &write.mutation else {
+        return Err("missing replay payload".into());
+    };
+    let base = wasm::Snapshot::capture(&cell, sup, &keys, consumed, 10)?;
+    let vacant = LocalCell::load(&definitions, &serde_json::to_string(&base)?)?;
+    assert!(vacant.preflight(&input, Some(&token), 10).can_run);
+    for (version, stored, code) in [
+        (1, Some(values.clone()), "commit.v2.replayed"),
+        (1, None, "commit.v2.replay_mismatch"),
+        (0, Some(values.clone()), "commit.v2.replay_mismatch"),
+        (1, Some(BTreeMap::new()), "commit.v2.replay_mismatch"),
+    ] {
+        let mut snapshot = base.clone();
+        snapshot.rows.push(wasm::Row {
+            object_type: write.key.object_type.clone(),
+            key: write.key.key.clone(),
+            version,
+            values: stored,
+            markings: BTreeMap::new(),
+        });
+        let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+        let denied = local.preflight(&input, None, 10);
+        assert_eq!(
+            denied.refusal.ok_or("missing token")?.code,
+            "authz.token_missing"
+        );
+        let answer = local.preflight(&input, Some(&token), 10);
+        assert!(!answer.can_run && answer.optimistic_preview.is_none());
+        assert_eq!(answer.refusal.ok_or("occupied slot")?.code, code);
+    }
     Ok(())
 }
 

@@ -757,26 +757,82 @@ fn enqueue(id: u8, generation: u64, payload: u8) -> CellCommit<LawEvent, LawComm
     }
 }
 
-#[test]
-fn nightly_host_refusals_are_atomic() {
-    type Durable = FaultHost<NativeEngine>;
-    let delete = |n| FactWrite {
+fn delete_absent(n: u8) -> FactWrite {
+    FactWrite {
         key: law_key(n),
         expected: FactVersion::ABSENT,
         mutation: FactMutation::Delete,
+    }
+}
+
+fn read_then_remove_link(n: u8, version: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
+    CellCommit {
+        reads: vec![FactExpectation {
+            key: law_key(n),
+            expected: FactVersion(version),
+        }],
+        links: vec![lk(law_link_key(0), 0, false, json!({}))],
+        ..CellCommit::empty()
+    }
+}
+
+fn assert_deleted_row_link_refused<const R: bool, S: LawEngine>(n: u8) {
+    let tomb = CellCommit {
+        writes: vec![delete_absent(n)],
+        ..CellCommit::empty()
     };
-    let read = |v| {
-        CellOp::Commit(CellCommit {
-            reads: vec![FactExpectation {
-                key: law_key(2),
-                expected: FactVersion(v),
-            }],
-            links: vec![lk(law_link_key(0), 0, false, json!({}))],
-            ..CellCommit::empty()
-        })
+    let mut host = LawSqlite::<R, S>::sim_new();
+    host.commit(tomb.clone()).expect("tombstone");
+    let key = law_key(n);
+    let reader = host.cell.owner().read();
+    let markings = |version| {
+        reader
+            .effective_markings(
+                norn_cell::MAIN_WORLD,
+                key.object_type.as_str(),
+                &key.key,
+                version,
+            )
+            .expect("lineage")
     };
+    assert!(markings(Some(1)).is_some());
+    assert_eq!(markings(None), None);
+    let before = host.cell.owner().image().expect("before");
+    let refusal = host.commit(read_then_remove_link(n, 1));
+    assert!(
+        matches!(refusal, Err(CommitError::ClassifiedLinkMutation)),
+        "{refusal:?}"
+    );
+    assert_eq!(host.cell.owner().image().expect("after"), before);
+    let mut live = LawSqlite::<R, S>::sim_new();
+    live.commit(CellCommit {
+        writes: vec![fw_put(key, FactVersion::ABSENT, law_values(1))],
+        ..CellCommit::empty()
+    })
+    .expect("live");
+    live.commit(read_then_remove_link(n, 1))
+        .expect("live unmarked source");
+    run_cell_host_sequence::<LawSqlite<R, S>>(vec![
+        CellOp::Commit(tomb),
+        CellOp::Commit(read_then_remove_link(n, 1)),
+    ])
+    .expect("lineage");
+}
+
+pub(super) fn deleted_row_link_refusal_regression() {
+    for n in [2, 0] {
+        assert_deleted_row_link_refused::<true, FaultEngine<NativeEngine>>(n);
+        assert_deleted_row_link_refused::<false, NativeEngine>(n);
+        assert_deleted_row_link_refused::<false, CallbackLawEngine>(n);
+    }
+}
+
+#[test]
+fn nightly_host_refusals_are_atomic() {
+    type Durable = FaultHost<NativeEngine>;
+    let read = |v| CellOp::Commit(read_then_remove_link(2, v));
     let tomb = CellOp::Commit(CellCommit {
-        writes: vec![delete(2)],
+        writes: vec![delete_absent(2)],
         ..CellCommit::empty()
     });
     for trace in [
@@ -809,7 +865,7 @@ fn nightly_host_refusals_are_atomic() {
         host.sim_inject(obs.clone());
         host.commit(CellCommit {
             consumes: Some(obs.consumed()),
-            writes: vec![delete(1)],
+            writes: vec![delete_absent(1)],
             ..CellCommit::empty()
         })
         .expect("consume");
