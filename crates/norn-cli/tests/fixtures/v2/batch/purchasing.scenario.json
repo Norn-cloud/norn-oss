@@ -1,0 +1,126 @@
+{
+  "name": "v2 batch purchasing",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../../../../../../fixtures/examples/purchase-requests/src/purchasing.ts"
+  },
+  "basePacks": [
+    "foundation"
+  ],
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "s-empty",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s0" },
+        "input": { "id": "s0", "code": "   ", "label": "Blank", "currency": "EGP" }
+      },
+      "expect": { "refusalCode": "purchasing.missing_supplier_code" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "s-1",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s1" },
+        "input": { "id": "s1", "code": "SUP-1", "label": "Nile Paper", "currency": "EGP" }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "s-1",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s1" },
+        "input": { "id": "s1", "code": "SUP-1", "label": "Nile Paper", "currency": "EGP" }
+      },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.supplier_create",
+      "idempotencyKey": "s-dup",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s2" },
+        "input": { "id": "s2", "code": "SUP-1", "label": "Duplicate", "currency": "EGP" }
+      },
+      "expect": { "refusalCode": "action.write.unique_conflict" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_create",
+      "idempotencyKey": "pr-mismatch",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s1", "request": "pr0" },
+        "input": { "label": "Wrong currency", "amount": "120.00", "currency": "USD" }
+      },
+      "expect": { "refusalCode": "purchasing.supplier_currency_mismatch" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_create",
+      "idempotencyKey": "pr-1",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": {
+        "ids": { "supplier": "s1", "request": "pr1" },
+        "input": { "label": "Printer paper", "amount": "120.00", "currency": "EGP" }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_submit",
+      "idempotencyKey": "sub-other",
+      "actor": { "userId": "m2", "roles": ["member"] },
+      "input": { "ids": { "request": "pr1" }, "input": {} },
+      "expect": { "refusalCode": "purchasing.not_requester" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_submit",
+      "idempotencyKey": "sub-1",
+      "actor": { "userId": "m1", "roles": ["member"] },
+      "input": { "ids": { "request": "pr1" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "app-self",
+      "actor": { "userId": "m1", "roles": ["manager"] },
+      "input": { "ids": { "request": "pr1" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "app-role",
+      "actor": { "userId": "m2", "roles": ["member"] },
+      "input": { "ids": { "request": "pr1" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "purchasing.request_approve",
+      "idempotencyKey": "app-ok",
+      "actor": { "userId": "mgr1", "roles": ["manager"] },
+      "input": { "ids": { "request": "pr1" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "get_object",
+      "type": "purchasing.PurchaseRequest",
+      "id": "pr1",
+      "actor": { "userId": "mgr1", "roles": ["manager"] },
+      "expect": { "fields": { "status": "approved" } }
+    }
+  ]
+}

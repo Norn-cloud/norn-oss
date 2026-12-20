@@ -392,6 +392,8 @@ mod tests {
         });
     }
 
+    const TICKET_V2_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const ops = Norn.domain({ namespace: \"ops\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"ops.desk\" })\nexport const desk = Norn.access(ops, { id: \"desk\", roles: [\"agent\"] })\nexport const Ticket = Norn.object(ops, { name: \"Ticket\", implements: [\"ops.WorkItem\"], properties: { ticket_id: T.text({ maxBytes: 64 }) } })\n";
+
     #[test]
     fn mcp_check_source_stops_norn_json_walk_at_workspace_root() {
         crate::test_support::assert_hegel(4, |tc| {
@@ -402,7 +404,7 @@ mod tests {
             let outside = r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#;
             parent.write("norn.json", outside)?;
             parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n")?;
-            parent.write(&format!("workspace/{rel}"), crate::test_support::TICKET_TS)?;
+            parent.write(&format!("workspace/{rel}"), TICKET_V2_TS)?;
             let root = parent.path().join("workspace");
             let check = |args: &[(&str, &str)]| {
                 crate::mcp_tools::call_tool("norn.check", strings(args), &root)

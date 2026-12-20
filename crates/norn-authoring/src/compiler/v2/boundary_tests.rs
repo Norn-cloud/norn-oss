@@ -231,6 +231,58 @@ fn assert_err_at(files: &[(&str, &str)], expected_code: &str, file: &str, case: 
 }
 
 #[test]
+fn named_settings_resolve_before_actions_in_any_source_order() {
+    let source = include_str!("../../../tests/fixtures/v2/dx/numeric.ts");
+    let (header, rest) = source.split_once("export const feeRate").unwrap();
+    let (rate, body) = rest.split_once("export const floor").unwrap();
+    let late = format!("{header}export const floor{body}\nexport const feeRate{rate}");
+    let target = "/bank/rate.ts";
+    let unrelated = ("/roster/shift.ts", ROSTER_INDEPENDENT);
+    let options = Options::default();
+    let programs = |output: &super::Output| {
+        output
+            .core_programs
+            .get("bank.charge_fee.write.account.balance")
+            .unwrap()
+            .clone()
+    };
+    let expected = programs(&expect_ok(&[(target, source)], &options));
+    assert!(expected.body.lets.iter().any(|binding| {
+        matches!(&binding.op, Op::Const { value: norn_ir::v2::core::Literal::Decimal(rate) } if rate.0 == "0.0150")
+    }));
+    for text in [source, &late] {
+        let invalid = text.replace("0.015", "1.0001");
+        for group in [
+            vec![(target, text)],
+            vec![(target, text), unrelated],
+            vec![unrelated, (target, text)],
+        ] {
+            assert_eq!(programs(&expect_ok(&group, &options)), expected);
+            let bad: Vec<_> = group
+                .into_iter()
+                .map(|(path, original)| {
+                    (
+                        path,
+                        if path == target {
+                            invalid.as_str()
+                        } else {
+                            original
+                        },
+                    )
+                })
+                .collect();
+            let errors = expect_err(&bad, &options);
+            assert!(
+                errors.iter().any(|err| err.code == "NORN-V2-SETTING"
+                    && err.message == "the setting value is outside its declared type"
+                    && err.source_file.as_deref() == Some(target)),
+                "{errors:#?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn qualified_pins_and_invariant_links_stay_fully_typed_across_independent_components() {
     let opts = Options::default();
     for files in [

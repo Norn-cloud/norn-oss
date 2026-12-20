@@ -907,9 +907,9 @@ mod tests {
         Ok(())
     }
 
-    const SHARED_TAG_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const SharedTag = Norn.type({ name: \"shared.Tag\", title: \"Shared Tag\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";
-    const APP_ITEM_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Item = Norn.type({ name: \"app.Item\", title: \"Item\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String }), identity: [{ name: \"primary\", properties: [\"id\"] }] });\n";
-    const OBS_TS: &str = "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\";\nexport const Reading = Norn.type({ name: \"acme.Reading\", role: \"happening\", immutable: true, title: \"Reading\", version: \"0.1.0\", implements: [\"core.Observation\"], properties: Schema.Struct({ observation_id: Schema.String, source_system: Schema.String, source_record: Schema.String, phenomenon_time: Schema.NullOr(Norn.json()), result_time: Schema.NullOr(Schema.Int), knowledge_frontier: Schema.NullOr(Schema.Int), sensor: Schema.String }), identity: [{ name: \"primary\", properties: [\"observation_id\"] }] });\n";
+    const SHARED_TAG_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const shared = Norn.domain({ namespace: \"shared\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"shared.desk\" })\nexport const desk = Norn.access(shared, { id: \"desk\", roles: [\"clerk\"] })\nexport const Tag = Norn.object(shared, { name: \"Tag\", implements: [\"shared.TagContract\"], properties: { code: T.text({ maxBytes: 32 }) } })\n";
+    const APP_ITEM_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const app = Norn.domain({ namespace: \"app\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"app.desk\" })\nexport const desk = Norn.access(app, { id: \"desk\", roles: [\"clerk\"] })\nexport const Item = Norn.object(app, { name: \"Item\", extends: \"shared.Tag\", implements: [\"shared.TagContract\"], properties: { label: T.text({ maxBytes: 64 }) } })\n";
+    const OBS_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const acme = Norn.domain({ namespace: \"acme\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"acme.desk\", timezone: \"UTC\" })\nexport const desk = Norn.access(acme, { id: \"desk\", roles: [\"collector\"] })\nexport const Reading = Norn.object(acme, { name: \"Reading\", implements: [\"data.Observation\"], properties: { observation_id: T.text({ maxBytes: 64 }), source_system: T.text({ maxBytes: 64 }), source_record: T.text({ maxBytes: 64 }), occurred_at: T.named(\"core.time.instant\", T.instant()), observed_at: T.named(\"core.time.instant\", T.instant()), observable_property: T.text({ maxBytes: 64 }), payload_digest: T.text({ maxBytes: 64 }), sensor: T.text({ maxBytes: 64 }) } })\n";
 
     #[test]
     fn manifest_base_packs_loads_ts_base_and_refuses_traversal() {
@@ -930,14 +930,25 @@ mod tests {
                     0,
                     "",
                 ),
+                (
+                    json!(["vendor/core/core.units.json"]),
+                    Some(ts_root.as_path()),
+                    1,
+                    "",
+                ),
                 (json!([bad]), None, 2, "stay inside"),
             ] {
                 let m = json!({"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":packs,"scope":{"orgId":org,"environmentId":env}});
                 scratch.write("norn.json", &m.to_string())?;
                 let out = check_source(scratch.path(), None, None, false, root);
-                assert!(
-                    out.exit_code == exit && (needle.is_empty() || out.stderr.contains(needle))
-                );
+                assert_eq!(out.exit_code, exit, "{} {}", out.stdout, out.stderr);
+                if exit == 0 {
+                    let report: Value = serde_json::from_str(&out.stdout)?;
+                    assert_eq!(report["admitted"], true, "{report}");
+                }
+                if !needle.is_empty() {
+                    assert!(out.stderr.contains(needle), "{}", out.stderr);
+                }
             }
             Ok(())
         });
@@ -1246,6 +1257,19 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
                     }
                 })?;
             }
+            let mut missing_base = CheckArgs::default();
+            missing_base.output.format = crate::check_render::CheckFormat::Json;
+            missing_base.source_input.source = Some(single);
+            missing_base.strict_anchoring = true;
+            scope(&mut missing_base, &org, &env);
+            let refused = run_check_args(&missing_base);
+            assert_eq!(
+                refused.exit_code, 1,
+                "{} {}",
+                refused.stdout, refused.stderr
+            );
+            let refused_report: Value = serde_json::from_str(&refused.stdout)?;
+            assert_eq!(refused_report["admitted"], false, "{refused_report}");
             let marked = json!([{"irVersion":"0.1","artifactId":"acme.MarkedRecord.entity","kind":"entity","namespace":"acme","name":"MarkedRecord","version":"0.1.0","lifecycle":"draft","scope":{"orgId":org,"environmentId":env},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.MarkedRecord","properties":[{"id":"id","type":{"kind":"text"}},{"id":prop,"type":{"kind":"text"},"markings":["pii.contact","pii.identity","pii.financial","confidential.finance","pii.health"]}],"identity":[{"name":"primary","properties":["id"]}]}}},{"irVersion":"0.1","artifactId":"acme.marked_record.read.policy","kind":"policy","namespace":"acme","name":"MarkedRecordRead","version":"0.1.0","lifecycle":"draft","scope":{"orgId":org,"environmentId":env},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"accessVersion":"0.1","policyId":"acme.marked_record.read","rules":[{"ruleId":"read_marked","actions":["norn.read"],"resourceType":"acme.MarkedRecord","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}}]}]}}]);
             let mf = scratch.write("marked.json", &marked.to_string())?;
             for f in [true, false] {
