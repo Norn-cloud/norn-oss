@@ -23,6 +23,19 @@ The first two commands check structure. The third shows the requirements and gap
 
 The gate records the Git revision, source tree, digest including changed paths and contents, toolchain, proof inputs, host assumptions and unresolved dependencies. Changes during a replay invalidate the run. Use a clean checkout and a comparison base that predates the change. Without a base, the inventory can check current consistency but cannot detect a promise removed from both inputs. CI checks the base revision, the tested commit and a clean source tree. Proof artifacts are scoped to that workflow run and commit. The reporting command accepts no imported success flag.
 
+## Reproduce the report without a prover
+
+CI runs the evidence reader with only Git and Python 3.11 or later on its search path and with Python site packages disabled. To reproduce the report, use a clean checkout of the exact tested commit, including its comparison base in the Git history. For a pull request the tested commit can be a temporary merge commit. Check the artifact digests against the trusted workflow run before extracting them.
+
+Place `engine.json`, `lean.json`, `verus.json`, `spock.json` and `controls.json` from the three evidence artifacts in one directory outside the checkout. Use the tested revision, base and the three report digests from the same run. Compare the output byte for byte with the published `assessment.json`.
+
+```sh
+python3 -BS verification/engine/report.py "$evidence" "$revision" "$base" \
+  "$verus_sha256" "$spock_sha256" "$controls_sha256" | cmp - "$evidence/assessment.json"
+```
+
+This checks the binding to source, the required evidence and its interpretation. It relies on the provenance of the artifacts. Rechecking the mathematical proofs requires the [pinned proof tools](../assurance/README.md).
+
 ## Changing a domain
 
 The longest matching prefix in [interfaces.toml](interfaces.toml) assigns a file to a domain. Changing a pinned Rust statement rechecks its domain and adjacent handoffs. A missing prior registry requires full review. Duplicate entries, ambiguous ownership and removed pins fail the comparison. A private helper edit in `crates/norn-cell/src/history.rs` can stay within durable storage when its Rust interface, imports and contracts are unchanged. The gate compares parsed Rust declarations on both sides of the diff. Until implementation correspondence is checked, an exported body change, including restricted visibility, a trait implementation or an externally linked symbol, brings the direct handoffs into review. A changed signature, a changed import, a new or deleted source, a parse failure or an owned non-Rust change brings the domain's direct handoffs and their endpoints into review. A change to a particular handoff rechecks both parties and recomposes the features that use it. For example, `durable->authority` requires the storage domain to carry classification evidence across recovery. Removing a previously promised term is an assurance regression.

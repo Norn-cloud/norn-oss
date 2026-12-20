@@ -796,15 +796,14 @@ jobs:
           printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
           mkdir -p "$RUNNER_TEMP/lean"
           tar --zstd -xf "$RUNNER_TEMP/$asset" --strip-components=1 -C "$RUNNER_TEMP/lean"
-          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
       - name: Prepare the locked Lean proof libraries
         if: ${{ !cancelled() }}
-        run: python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
+        run: PATH="$RUNNER_TEMP/lean/bin:$PATH" python3 -B verification/assurance/libraries.py prepare "$RUNNER_TEMP/assurance-libs"
       - name: Check composition theorems and their axioms
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
+          PATH="$RUNNER_TEMP/lean/bin:$PATH" verification/assurance/check.sh "$RUNNER_TEMP/assurance-libs" | tee "$RUNNER_TEMP/lean.json"
       - name: Require both proof reports before assembling evidence
         if: ${{ !cancelled() && (needs.verus.result != 'success' || needs.spock.result != 'success') }}
         run: |
@@ -826,7 +825,12 @@ jobs:
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/engine.json" "$RUNNER_TEMP/lean.json" "$RUNNER_TEMP/replay/"
-          python3 -B verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
+          reader="$(mktemp -d "$RUNNER_TEMP/reader.XXXXXXXX")"
+          ln -s "$(command -v python3)" "$reader/python3"
+          ln -s "$(command -v git)" "$reader/git"
+          env -i PATH="$reader" HOME="$reader" LC_ALL=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 \
+            python3 -BS verification/engine/report.py "$RUNNER_TEMP/replay" "$GITHUB_SHA" "$NORN_CI_BASE" \
+              "$VERUS_SHA" "$SPOCK_SHA" "$CONTROLS_SHA" > "$RUNNER_TEMP/assessment.json"
           jq -r '
             .progress as $p |
             "### End-to-end evidence",
