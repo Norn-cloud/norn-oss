@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result, ensure};
-use norn_cell::search::types::{SearchError, SearchMode, SearchQuery};
+use norn_cell::search::types::{SearchError, SearchMode, SearchQuery, SearchResponse};
 use norn_cell_rivet::blob_store::{
     BlobError, DisaggregatedBlobStore, InMemoryBlobStore, ObjectVersion, StorageScope,
 };
@@ -154,6 +154,90 @@ fn query() -> SearchQueryRequest {
     }
 }
 
+fn check_live_hits(result: &SearchResponse, live: &BTreeMap<String, u64>) -> Result<()> {
+    ensure!(!live.is_empty());
+    ensure!(
+        result.hits.len() == live.len() && result.total_hits == u64::try_from(live.len())?,
+        "expected {live:?}, got {result:?}"
+    );
+    let mut remaining = live.clone();
+    for hit in &result.hits {
+        ensure!(hit.object_type == "doc.Note");
+        ensure!(
+            remaining.remove(&hit.object_id) == Some(hit.version),
+            "unexpected hit {hit:?}"
+        );
+        ensure!(hit.score.is_finite() && hit.score > 0.0);
+    }
+    ensure!(remaining.is_empty());
+    Ok(())
+}
+
+async fn check_search(actor: &SearchActorService, live: &BTreeMap<String, u64>) -> Result<()> {
+    let mut limited = query();
+    let mut full = limited.clone();
+    full.field_masks.clear();
+    let mut exhaustive = None;
+    for mode in [SearchMode::Bm25Exhaustive, SearchMode::Bm25Wand] {
+        full.query.mode = mode;
+        let result = actor.query(&full).await?;
+        check_live_hits(&result, live).with_context(|| format!("unrestricted {mode:?}"))?;
+        if let Some(expected) = &exhaustive {
+            ensure!(
+                &result == expected,
+                "ranking changed from {expected:?} to {result:?}"
+            );
+        }
+        exhaustive = Some(result);
+        limited.query.mode = mode;
+        let hidden = actor.query(&limited).await?;
+        ensure!(
+            hidden.hits.is_empty() && hidden.total_hits == 0,
+            "limited {mode:?}: {hidden:?}"
+        );
+    }
+    let mut ranked = full.clone();
+    limited.query.mode = SearchMode::Trigram;
+    limited.query.text = None;
+    limited.query.substring = Some("redacted".to_owned());
+    full.query.clone_from(&limited.query);
+    let body = actor.query(&full).await?;
+    check_live_hits(&body, live).context("unrestricted body")?;
+    ensure!(
+        body.hits
+            .iter()
+            .all(|hit| hit.snippet.as_deref() == Some("body: redacted ledger"))
+    );
+    let hidden = actor.query(&limited).await?;
+    ensure!(
+        hidden.hits.is_empty() && hidden.total_hits == 0,
+        "masked body: {hidden:?}"
+    );
+    limited.query.substring = Some("ledger".to_owned());
+    let titles = actor.query(&limited).await?;
+    check_live_hits(&titles, live).context("visible titles")?;
+    for hit in titles.hits {
+        let expected = format!("title: ledger entry {}", hit.version);
+        ensure!(
+            hit.snippet.as_ref() == Some(&expected),
+            "masked snippet: {hit:?}"
+        );
+        ensure!(
+            hit.score.to_bits() == 1_f64.to_bits(),
+            "masked score: {hit:?}"
+        );
+    }
+    for req in [&mut ranked, &mut limited, &mut full] {
+        req.visibility.clear();
+        let revoked = actor.query(req).await?;
+        ensure!(
+            revoked.total_hits == 0 && revoked.hits.is_empty(),
+            "revoked: {revoked:?}"
+        );
+    }
+    Ok(())
+}
+
 async fn check(
     actor: &SearchActorService,
     live: &BTreeMap<String, u64>,
@@ -166,25 +250,9 @@ async fn check(
         .context("missing manifest")?
         .manifest;
     ensure!((head.generation, head.frontier_commit_seq) == (generation, seq));
-    let mut req = query();
-    for mode in [SearchMode::Bm25Exhaustive, SearchMode::Bm25Wand] {
-        req.query.mode = mode;
-        let result = actor.query(&req).await?;
-        ensure!(result.hits.len() == live.len() && result.total_hits == u64::try_from(live.len())?);
-        let mut remaining = live.clone();
-        for hit in result.hits {
-            ensure!(hit.object_type == "doc.Note");
-            ensure!(remaining.remove(&hit.object_id) == Some(hit.version));
-            let snippet = hit.snippet.context("missing visible title")?;
-            ensure!(snippet.contains("ledger") && !snippet.contains("redacted"));
-        }
-        ensure!(remaining.is_empty());
-    }
-    req.visibility.clear();
-    req.field_masks.clear();
-    let revoked = actor.query(&req).await?;
-    ensure!(revoked.total_hits == 0 && revoked.hits.is_empty());
-    Ok(())
+    check_search(actor, live)
+        .await
+        .with_context(|| format!("generation {generation}, frontier {seq}"))
 }
 
 pub(super) async fn exercise(mut seed: u64) -> Result<u32> {
@@ -192,6 +260,7 @@ pub(super) async fn exercise(mut seed: u64) -> Result<u32> {
     let mut actor = store.actor()?;
     actor.index_segment(&request(1, "note-0", None)).await?;
     let mut live = BTreeMap::from([("note-0".to_owned(), 1)]);
+    check(&actor, &live, 1, 1).await?;
     let mut schedule = [
         Cut::Before,
         Cut::After,
@@ -234,7 +303,9 @@ pub(super) async fn exercise(mut seed: u64) -> Result<u32> {
         actor = store.actor()?;
         if cut != Cut::After {
             let previous = seq.saturating_sub(1);
-            check(&actor, &live, previous, previous).await?;
+            check(&actor, &live, previous, previous)
+                .await
+                .with_context(|| format!("before retry of {cut:?} at {seq}"))?;
             req.segment_id.push_str("-retry");
             ensure!(actor.index_segment(&req).await?.generation == seq);
             ensure!(matches!(
@@ -261,7 +332,9 @@ pub(super) async fn exercise(mut seed: u64) -> Result<u32> {
             Err(SearchError::DigestMismatch { .. })
         ));
         ensure!(store.replace(None).is_none());
-        check(&actor, &live, seq, seq).await?;
+        check(&actor, &live, seq, seq)
+            .await
+            .with_context(|| format!("after rejected read for {cut:?} at {seq}"))?;
         completed = completed.saturating_add(1);
     }
     let frontier = u64::from(completed).saturating_add(1);
