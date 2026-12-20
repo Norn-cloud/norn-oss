@@ -611,7 +611,13 @@ async function checkPreview(url: string) {
         const paths = [...document.querySelectorAll<SVGPathElement>("svg path[d]")].filter(p => /^M[\d.]+ [\d.]+ [QC]/.test(p.getAttribute("d")!))
         const offsets = paths.flatMap(path => [0,path.getTotalLength()].map(length => {
           const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!)
-          return Math.min(...nodes.map(n => Math.abs(Math.hypot(n.x+n.width/2-point.x,n.y+n.height/2-point.y)-n.width/2)))
+          return Math.min(...nodes.map(n => {
+            const dx = Math.max(n.left - point.x, 0, point.x - n.right)
+            const dy = Math.max(n.top - point.y, 0, point.y - n.bottom)
+            const outside = Math.hypot(dx, dy)
+            if (outside > 0) return outside
+            return Math.max(0, Math.min(point.x - n.left, n.right - point.x, point.y - n.top, n.bottom - point.y))
+          }))
         }))
         return {count:paths.length, max:Math.max(...offsets)}
       })

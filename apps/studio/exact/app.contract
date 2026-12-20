@@ -3144,11 +3144,11 @@ component OntologyMap
                       circle cx=edge.sx cy=edge.sy r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
                       circle cx=edge.ex cy=edge.ey r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
                   for edge in lines.filter(e => e.x >= 0 and e.start != item.id and e.end != item.id) key=edge.id
-                    row position="absolute" left=(edge.x - 59) top=(edge.y - 11) width=118 height=22 align-items="center" justify-content="center" pointer-events="none"
-                      text edge.label max-width=118 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.hairline" background-color="surface.island" color="ink.muted" font="type.meta" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
+                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.hairline" background-color="surface.island" color="ink.muted" font="type.meta" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   for edge in lines.filter(e => e.x >= 0 and (e.start == item.id or e.end == item.id)) key=edge.id
-                    row position="absolute" left=(edge.x - 59) top=(edge.y - 11) width=118 height=22 align-items="center" justify-content="center" pointer-events="none"
-                      text edge.label max-width=118 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" background-color=softColor(item.tone) color=tagInk(item.tone) font="type.meta" font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
+                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" background-color=softColor(item.tone) color=tagInk(item.tone) font="type.meta" font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   for node in window.nodes key=node.id
                     button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` position="absolute" left=(node.x - (node.isolated ? 80 : 82)) top=(node.y - (node.isolated ? 24 : 31)) width=(node.isolated ? 160 : 164) height=(node.isolated ? 48 : 62) padding=0 border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" cursor="pointer" opacity=(item.neighbors.length > 1 and !item.neighbors.includes(node.id) ? 0.65 : 1)
                       :focus-visible
@@ -3172,14 +3172,20 @@ component OntologyMap
               text `Source · ${item.sourceDomain}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if item.incoming.length + item.outgoing.length > 0
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-neighbors"
-                for edge in item.incoming.slice(0, 3) key=edge.id
+                for edge in item.incoming key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
                     text `← ${edge.label} ← ${edge.name}` font="type.meta" overflow-wrap="anywhere"
-                for edge in item.outgoing.slice(0, 3) key=edge.id
+                for edge in item.outgoing key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
                     text `→ ${edge.label} → ${edge.name}` font="type.meta" overflow-wrap="anywhere"
+            if lines.filter(e => e.x < 0).length > 0
+              row gap=6 align-items="center" flex-wrap="wrap" testId="map-overflow-labels"
+                text "Additional links" font="type.meta" color="ink.muted"
+                for edge in lines.filter(e => e.x < 0) key=edge.id
+                  button class=PillAction press=focus(edge.start) gap=5 min-height=26 padding="0 9px" align-self="auto"
+                    text `${edge.label} (${edge.start} → ${edge.end})` font="type.meta" overflow-wrap="anywhere"
           button class=PillAction press=toggleFocus aria-pressed=isolate testId="graph-isolate"
             text (isolate ? "Show network" : "Only neighbors")
           button class=PrimaryAction align-self="center" press=inspect(item.id) testId="graph-inspect"

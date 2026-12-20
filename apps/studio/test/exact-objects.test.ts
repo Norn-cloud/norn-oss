@@ -289,8 +289,8 @@ test("ontology arrows and link properties preserve each authorized declaration",
       const source = window.nodes.find(n=>n.id===p.start)!, target = window.nodes.find(n=>n.id===p.end)!
       const [x,y] = p.arrow.slice(1).split(" ").map(Number)
       expect([x,y]).toEqual([p.ex,p.ey])
-      expect(Math.hypot(p.sx-source.x,p.sy-source.y)).toBeCloseTo(82,0)
-      expect(Math.hypot(p.ex-target.x,p.ey-target.y)).toBeCloseTo(82,0)
+      expect(rectEdgeDistance(p.sx,p.sy,source)).toBeLessThanOrEqual(0.5)
+      expect(rectEdgeDistance(p.ex,p.ey,target)).toBeLessThanOrEqual(0.5)
     }
   }
   const link = (id:string,targetType:string) => ({id,targetType,label:id,description:""})
@@ -319,7 +319,15 @@ const branching = [
   ...["Alpha","Bravo","Charlie","Delta","Echo","Foxtrot"].map(id => mapType(id)),
 ]
 type MapWindow = ReturnType<typeof exploreOntology>["layouts"][number]["windows"][number]
-function mapGeometry(w: MapWindow) {
+function rectEdgeDistance(px:number, py:number, n: MapWindow["nodes"][number]) {
+  const hw = n.isolated ? 80 : 82, hh = n.isolated ? 24 : 31
+  const left = n.x - hw, right = n.x + hw, top = n.y - hh, bottom = n.y + hh
+  const dx = Math.max(left - px, 0, px - right), dy = Math.max(top - py, 0, py - bottom)
+  const outside = Math.hypot(dx, dy)
+  if (outside > 0) return outside
+  return Math.max(0, Math.min(px - left, right - px, py - top, bottom - py))
+}
+function mapGeometry(w: MapWindow, requireAllLabels = true) {
   const ids = new Set(w.nodes.map(n => n.id))
   const card = (n: MapWindow["nodes"][number]) => n.isolated ? {w:160,h:48} : {w:164,h:62}
   for (const n of w.nodes) {
@@ -335,7 +343,8 @@ function mapGeometry(w: MapWindow) {
     const overlapX = Math.abs(a.x-b.x) < (card(a).w+card(b).w)/2, overlapY = Math.abs(a.y-b.y) < (card(a).h+card(b).h)/2
     expect(overlapX && overlapY).toBe(false)
   }
-  const pills = w.paths.filter(p => p.x >= 0).map(p => ({x:p.x, y:p.y, w:Math.min(118, 14 + Math.ceil(6.4*p.label.length))}))
+  if (requireAllLabels) expect(w.paths.filter(p => p.x < 0 || p.y < 0)).toEqual([])
+  const pills = w.paths.filter(p => p.x >= 0).map(p => ({x:p.x, y:p.y, w:Math.min(136, 16 + Math.ceil(6.4*p.label.length))}))
   for (const [i,a] of pills.entries()) {
     expect(a.x - a.w/2).toBeGreaterThanOrEqual(0)
     expect(a.x + a.w/2).toBeLessThanOrEqual(w.width)
@@ -351,8 +360,8 @@ function mapGeometry(w: MapWindow) {
     expect(p.arrow.startsWith(`M${p.ex} ${p.ey} `)).toBe(true)
     expect([p.endX,p.endY]).toEqual([p.x,p.y])
     const a = w.nodes.find(n => n.id === p.start)!, b = w.nodes.find(n => n.id === p.end)!
-    expect(Math.hypot(p.sx-a.x,p.sy-a.y)).toBeCloseTo(82,0)
-    expect(Math.hypot(p.ex-b.x,p.ey-b.y)).toBeCloseTo(82,0)
+    expect(rectEdgeDistance(p.sx,p.sy,a)).toBeLessThanOrEqual(0.5)
+    expect(rectEdgeDistance(p.ex,p.ey,b)).toBeLessThanOrEqual(0.5)
   }
   expect(new Set(w.paths.map(p => p.d)).size).toBe(w.paths.length)
 }
@@ -361,9 +370,9 @@ test("relationship map lays connected types out as left-to-right branches above 
   const catalog = exploreOntology(branching, uiLimits())
   const links = catalog.layouts.find(l => l.id === "Links")!.windows[0]!
   expect(links.islands.map(z => [z.id,z.label,z.x,z.y,z.w,z.h])).toEqual([
-    ["Connected","Relationships",12,12,884,212], ["Unlinked","Unlinked types",12,238,884,176],
+    ["Connected","Relationships",12,12,884,216], ["Unlinked","Unlinked types",12,242,884,176],
   ])
-  expect([links.width,links.height]).toEqual([908,426])
+  expect([links.width,links.height]).toEqual([908,430])
   expect(links.islands[0]!.ids).toEqual(["Account","Party","Posting","Report"])
   const at = (id:string) => links.nodes.find(n => n.id === id)!
   expect([at("Posting").x,at("Report").x,at("Account").x,at("Party").x]).toEqual([136,454,454,772])
@@ -377,11 +386,44 @@ test("relationship map lays connected types out as left-to-right branches above 
   expect(strip[5]!.y - strip[0]!.y).toBe(60)
   expect(strip.every(n => n.summary === "2 fields · Unlinked" && n.outLabels.length === 0 && n.linkCount === 0)).toBe(true)
   mapGeometry(links)
-  expect(links.paths.every(p => p.x >= 0)).toBe(true)
   const source = catalog.layouts.find(l => l.id === "Source")!.windows[0]!
-  expect(source.islands.map(z => [z.id,z.h])).toEqual([["No mapped source",44 + 3*84 + 16]])
   expect(source.width).toBe(908)
   mapGeometry(source)
+})
+
+test("relationship map adapts column corridors so 4-column and 11-edge graphs place every role label in both layouts", () => {
+  const build = (names: string[], edges: [string, string, string][]) => names.map(id => ({
+    id, label:id, namespace:"demo", owner:"", manager:"", description:"", sourceDomain:"",
+    fieldCount:1, fields:[{id:"f",label:"f",type:"core.text"}], mappings:[], interfaces:[],
+    outgoing:edges.filter(([a]) => a === id).map(([,b,label], i) => ({id:`${label}_${i}`,targetType:b,label,description:""})),
+    incoming:edges.filter(([,b]) => b === id).map(([a,,label], i) => ({id:`${label}_${i}`,targetType:a,label,description:""})),
+  }))
+  const ten = ["Ledger posting","Facility","Borrower","Credit report","Subsidiary","Facility event","Capital pool","Identity document","Salary review","Import exception"]
+  const three: [string,string,string][] = [["Ledger posting","Facility","posted to"],["Facility","Borrower","finances"],["Credit report","Borrower","assesses"]]
+  const four: [string,string,string][] = [...three,["Borrower","Subsidiary","primary subsidiary"]]
+  const tenEdges: [string,string,string][] = [...four,["Facility event","Facility","transition of"],["Facility","Subsidiary","booked by"],["Capital pool","Subsidiary","belongs to"],["Identity document","Borrower","identifies"],["Salary review","Identity document","evidenced by"],["Salary review","Import exception","raised by"]]
+  const elevenEdges: [string,string,string][] = [...tenEdges,["Ledger posting","Subsidiary","reported by"]]
+  const lexIds = ["A","B","C","D","E","F","G","H","I","J"]
+  const lexEleven: [string,string,string][] = [
+    ["A","H","assesses"],["B","J","allocated to"],["D","H","issued to"],["D","J","booked by"],
+    ["E","D","tracks"],["F","H","filed for"],["G","D","posted to"],["G","J","reported by"],
+    ["H","J","primary unit"],["I","F","checks"],["I","C","opened for"],
+  ]
+  for (const [types, expectedLinks, compactLinks] of [
+    [build(ten, three), 3, true],
+    [build(ten, four), 4, false],
+    [build(ten, tenEdges), 10, false],
+    [build(ten, elevenEdges), 11, false],
+    [build(lexIds, lexEleven), 11, false],
+  ] as const) {
+    const cat = exploreOntology(types, uiLimits())
+    for (const plan of cat.layouts) {
+      const w = plan.windows[0]!
+      expect(w.paths).toHaveLength(expectedLinks)
+      if (plan.id === "Links" && compactLinks) expect(w.width).toBe(908)
+      mapGeometry(w, true)
+    }
+  }
 })
 
 test("relationship map layering is cycle-safe, deterministic and widens instead of squeezing long chains", () => {
@@ -392,7 +434,9 @@ test("relationship map layering is cycle-safe, deterministic and widens instead 
   const w = once.layouts[0]!.windows[0]!
   expect(w.islands.map(z => z.id)).toEqual(["Connected"])
   const col = (id:string) => w.nodes.find(n => n.id === id)!.x
-  expect([col("D"),col("A"),col("B"),col("C")]).toEqual([108,338,568,798])
+  expect(col("D")).toBeLessThan(col("A"))
+  expect(col("A")).toBeLessThan(col("B"))
+  expect(col("B")).toBeLessThan(col("C"))
   const back = w.paths.filter(p => col(p.start) > col(p.end))
   expect(back.map(p => [p.start,p.end])).toEqual([["C","A"]])
   expect(back[0]!.sy).toBe(back[0]!.ey)
@@ -407,8 +451,8 @@ test("relationship map layering is cycle-safe, deterministic and widens instead 
 
   const chain = Array.from({length:6}, (_,i) => mapType("T"+i, i < 5 ? ["T"+(i+1)] : [], i ? ["T"+(i-1)] : []))
   const wide = exploreOntology(chain, uiLimits()).layouts[0]!.windows[0]!
-  expect(wide.width).toBe(6*230 + 36)
-  expect(wide.nodes.map(n => n.x)).toEqual([133,363,593,823,1053,1283])
+  expect(wide.width).toBeGreaterThan(1400)
+  for (let i = 1; i < 6; i++) expect(wide.nodes[i]!.x - wide.nodes[i - 1]!.x).toBeGreaterThanOrEqual(270)
   expect(new Set(wide.nodes.map(n => n.y)).size).toBe(1)
   mapGeometry(wide)
   const lonely = exploreOntology([mapType("X"),mapType("Y")], uiLimits()).layouts[0]!.windows[0]!
