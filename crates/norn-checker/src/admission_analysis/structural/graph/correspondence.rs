@@ -3,9 +3,13 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use super::{Graph, partition::Class};
 
-type Options<'a> = (usize, &'a BTreeSet<usize>);
+struct Step<'a> {
+    node: usize,
+    peers: &'a BTreeSet<usize>,
+    parent: Option<usize>,
+}
 
-fn linked_order<'a>(graph: &Graph, classes: &'a [Class]) -> Vec<Options<'a>> {
+fn linked_order<'a>(graph: &Graph, classes: &'a [Class]) -> Vec<Step<'a>> {
     let mut sequence = Vec::new();
     let mut choices = BTreeMap::new();
     let mut seeds = Vec::new();
@@ -15,7 +19,11 @@ fn linked_order<'a>(graph: &Graph, classes: &'a [Class]) -> Vec<Options<'a>> {
                 continue;
             };
             if peers.len() == 1 {
-                sequence.push((node, peers));
+                sequence.push(Step {
+                    node,
+                    peers,
+                    parent: None,
+                });
             } else {
                 choices.insert(node, peers);
                 seeds.push((peers.len(), std::cmp::Reverse(edges.len()), node));
@@ -27,14 +35,24 @@ fn linked_order<'a>(graph: &Graph, classes: &'a [Class]) -> Vec<Options<'a>> {
         if !choices.contains_key(&seed) {
             continue;
         }
-        let mut stack = vec![seed];
-        while let Some(node) = stack.pop() {
+        let mut stack = vec![(seed, None)];
+        while let Some((node, parent)) = stack.pop() {
             let Some(peers) = choices.remove(&node) else {
                 continue;
             };
-            sequence.push((node, peers));
+            let index = sequence.len();
+            sequence.push(Step {
+                node,
+                peers,
+                parent,
+            });
             if let Some(edges) = graph.edges.get(&node) {
-                stack.extend(edges.keys().filter(|k| choices.contains_key(*k)).copied());
+                stack.extend(
+                    edges
+                        .keys()
+                        .filter(|k| choices.contains_key(*k))
+                        .map(|&next| (next, Some(index))),
+                );
             }
         }
     }
@@ -49,13 +67,25 @@ struct Mapping {
 }
 
 impl Mapping {
+    fn retry_parent(&mut self, parent: usize) -> Option<usize> {
+        let mut rejected = None;
+        while self.trail.len() > parent {
+            let (src, dest) = self.trail.pop()?;
+            self.forward.remove(&src);
+            self.reverse.remove(&dest);
+            rejected = Some(dest);
+        }
+        rejected
+    }
+
     fn choose(
         &self,
         first: &Graph,
         second: &Graph,
-        (src, options): Options<'_>,
+        step: &Step<'_>,
         after: Option<usize>,
     ) -> Option<usize> {
+        let (src, options) = (step.node, step.peers);
         let available = |dest: &usize| {
             !self.reverse.contains_key(dest)
                 && first.consistent(second, &self.forward, src, *dest)
@@ -85,21 +115,23 @@ pub(super) fn matches(first: &Graph, second: &Graph, classes: &[Class]) -> Resul
     let mut mapping = Mapping::default();
     let mut after = None;
     let mut retries = 4_096_usize;
-    while let Some(&item) = order.get(mapping.trail.len()) {
+    while let Some(item) = order.get(mapping.trail.len()) {
         if let Some(dest) = mapping.choose(first, second, item, after) {
             if after.is_some() {
                 retries = retries
                     .checked_sub(1)
                     .ok_or("structural correspondence unresolved")?;
             }
-            mapping.forward.insert(item.0, dest);
-            mapping.reverse.insert(dest, item.0);
-            mapping.trail.push((item.0, dest));
+            mapping.forward.insert(item.node, dest);
+            mapping.reverse.insert(dest, item.node);
+            mapping.trail.push((item.node, dest));
             after = None;
-        } else if let Some((previous, dest)) = mapping.trail.pop() {
-            mapping.forward.remove(&previous);
-            mapping.reverse.remove(&dest);
-            after = Some(dest);
+        } else if let Some(parent) = item.parent {
+            after = Some(
+                mapping
+                    .retry_parent(parent)
+                    .ok_or("missing structural parent")?,
+            );
         } else {
             return Ok(false);
         }

@@ -186,7 +186,7 @@ impl Shape {
 
     pub(super) fn comparison(&self, other: &Self) -> Result<(usize, bool), String> {
         let local = self.similarity(other);
-        if local < super::NEAR_BPS {
+        if local != super::EXACT_BPS {
             return Ok((local, false));
         }
         if self.graph == other.graph {
@@ -211,10 +211,7 @@ impl Shape {
                 count,
             ))
         };
-        if local != super::EXACT_BPS
-            || common != self.graph.labels.len()
-            || common != other.graph.labels.len()
-        {
+        if common != self.graph.labels.len() || common != other.graph.labels.len() {
             return Ok((score(common), false));
         }
         if correspondence::matches(&self.graph, &other.graph, &classes)? {

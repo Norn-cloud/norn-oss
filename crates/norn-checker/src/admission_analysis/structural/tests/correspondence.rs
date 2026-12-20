@@ -42,7 +42,28 @@ fn default_state_is_comparable_by_position_in_the_machine() -> Test {
     b["objectType"]["properties"][3]["default"] = json!("t0");
     assert_eq!(report(&a, &b, false)?[0]["kind"], "candidate_exact");
     b["objectType"]["properties"][3]["default"] = json!("t1");
-    assert_ne!(report(&a, &b, false)?[0]["kind"], "candidate_exact");
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let near = report(first, second, false)?;
+        assert_eq!(near[0]["kind"], "candidate_near");
+        assert_eq!(near[0]["similarityBps"], 9_250);
+        assert_eq!(report(first, second, true)?[0]["kind"], "base_duplicate");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_added_transition_does_not_hide_the_unchanged_workflow() -> Test {
+    let original = process("sales.Order", "s", false);
+    let mut revision = process("hr.Request", "t", true);
+    revision["objectType"]["lifecycles"][0]["transitions"]
+        .as_array_mut()
+        .ok_or("missing transitions")?
+        .push(json!({"id":"skip","from":["t1"],"to":"t3"}));
+    for (first, second) in [(&original, &revision), (&revision, &original)] {
+        let near = report(first, second, false)?;
+        assert_eq!(near[0]["kind"], "candidate_near");
+        assert_eq!(report(first, second, true)?[0]["kind"], "base_duplicate");
+    }
     Ok(())
 }
 
