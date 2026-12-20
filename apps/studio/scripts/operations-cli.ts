@@ -13,7 +13,7 @@ import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { installedView, projectWidgets } from "./view-access.ts"
-import { checkFiles } from "./operations-files.ts"
+import { checkFiles, matchesPageRelease, pageRelease } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
 
 const root = dirname(realpathSync(process.argv[1]!))
@@ -99,8 +99,8 @@ async function main([command, data, ...args]: string[]) {
     if (release.pages.length !== adapters.length) throw Error("Expected an entry for each installed application")
     for (const adapter of adapters) {
       const expected = release.pages.find(page => page.id === adapter.id)
-      const { projection } = admitWorkPage(dir,adapter)
-      if (!expected || expected.definition !== projection.definition || expected.content !== hash(projection))
+      const admitted = admitWorkPage(dir,adapter)
+      if (!expected || !matchesPageRelease(expected,pageRelease(adapter.id,admitted,hash(admitted.projection))))
         throw Error("The installed application differs from the packaged page " + adapter.id)
     }
     const installed = blank()

@@ -60,7 +60,6 @@ type ReleaseResult = { revision: string; hash: string; page?: WorkPage; pages: W
 
 const versionLimit = 2147483647
 const digestPattern = /^[a-f0-9]{64}$/
-const receiptPattern = /^sha256:[a-f0-9]{64}$/
 const asRevision = (value: number | string) => {
   const parsed = typeof value === "number" ? value : Number(value)
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > versionLimit) throw Error("Invalid release revision")
@@ -69,18 +68,6 @@ const asRevision = (value: number | string) => {
 const inside = (parent: string, child: string) => {
   const path = relative(parent, child)
   return path === "" || (!path.startsWith(".." + sep) && path !== ".." && !isAbsolute(path))
-}
-
-function admit(appDir: string, adapter: WorkAdapter, code: string) {
-  const result = admitWorkPage(appDir, adapter, code)
-  if (!receiptPattern.test(result.receipt)) throw Error("Invalid page admission receipt")
-  if (result.projection.widgets?.length) {
-    if (!result.widgetReceipt || !receiptPattern.test(result.widgetReceipt))
-      throw Error("Missing widget admission receipt")
-  } else if (result.widgetReceipt !== undefined) {
-    throw Error("Unexpected widget admission receipt")
-  }
-  return result
 }
 
 function immutableBindings(page: WorkPage) {
@@ -162,7 +149,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       if (!isDeepStrictEqual(Object.keys(set).sort(),ids)) throw Error("Installed applications changed")
       for (const id of ids) {
         const entry = set[id]!
-        const current = admit(appDir,byId.get(id)!,entry.source).projection
+        const current = admitWorkPage(appDir,byId.get(id)!,entry.source).projection
         if (!isDeepStrictEqual(current,entry.page)) throw Error("Published page dependencies changed")
       }
       return set
@@ -178,7 +165,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       for (const id of ids) {
         const adapter = byId.get(id)!
         const code = requireSource(screenPath(appDir,id), id)
-        pages[id] = { source: code, page: admit(appDir, adapter, code).projection }
+        pages[id] = { source: code, page: admitWorkPage(appDir, adapter, code).projection }
       }
       const generationHash = hash(pages)
       const previewDigest = hash({ operation: "install", generationHash, revision: 1 })
@@ -209,7 +196,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
     function candidate(id: string, source: string, before: WorkPage) {
       const adapter = byId.get(id)
       if (!adapter || typeof source !== "string" || Buffer.byteLength(source) > 16384) throw Error("Unknown application or oversized source")
-      const admitted = admit(appDir, adapter, source).projection
+      const admitted = admitWorkPage(appDir, adapter, source).projection
       const comparison = comparePage(before, admitted)
       return { admitted, comparison }
     }

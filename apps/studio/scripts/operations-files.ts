@@ -80,6 +80,12 @@ export function pageRelease(id: string, admitted: AdmittedPage, content: string)
     throw Error("Invalid packaged page release metadata " + id)
   }
 }
+
+export function matchesPageRelease(expected:PageRelease,current:PageRelease) {
+  return expected.id===current.id && expected.definition===current.definition && expected.content===current.content &&
+    (expected.widgetReceipt!==undefined)===(current.widgetReceipt!==undefined)
+}
+
 const ReleasePath = Schema.String.check(Schema.isMaxLength(512))
 const Hashes = Schema.Record(ReleasePath,Digest).check(
   Schema.makeFilter<Record<string,string>>(value=>Object.keys(value).length <= 512))

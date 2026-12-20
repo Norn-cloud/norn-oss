@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { cashCount } from "../exact/cash-count.ts"
 import { receivables } from "../exact/receivables.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
-import { checkFiles, fileHash, pageRelease } from "../scripts/operations-files.ts"
+import { checkFiles, fileHash, matchesPageRelease, pageRelease } from "../scripts/operations-files.ts"
 import { openReleases } from "../scripts/operations-release.ts"
 import { hash } from "../scripts/screen-admission.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
@@ -265,6 +265,14 @@ describe("Operations release versions", () => {
         receipt: admittedNoWidgets.receipt,
       })
       expect(Object.hasOwn(plainEntry, "widgetReceipt")).toBe(false)
+      const anotherDecision=admitWorkPage(fixture.definitions,cashCount,withWidgetsSource)
+      const reread=pageRelease("cash-count",anotherDecision,hash(anotherDecision.projection))
+      expect(matchesPageRelease(widgetEntry,reread)).toBe(true)
+      const {widgetReceipt,...missing}=reread
+      expect(matchesPageRelease(widgetEntry,missing)).toBe(false)
+      expect(matchesPageRelease(plainEntry,{...plainEntry,widgetReceipt:widgetReceipt!})).toBe(false)
+      expect(matchesPageRelease(widgetEntry,{...reread,content:plainContent})).toBe(false)
+      expect(matchesPageRelease(widgetEntry,{...reread,definition:"1".repeat(64)})).toBe(false)
 
       expect(() => pageRelease("cash-count", {
         projection: admittedWithWidgets.projection,
