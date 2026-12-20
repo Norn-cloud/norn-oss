@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod interfaces;
+
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_kernel::FactKey;

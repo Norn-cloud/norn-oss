@@ -1,137 +1,132 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::RulePayloadV3;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, ObjectTypeName};
-use serde::Deserialize;
+use norn_ir::{InterfaceDef, InterfaceName, Invariant, MarkingId, ObjectTypeName};
 
-use super::V2_EXTENSION;
 use super::rules::V2Policy;
-use super::values::decode;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EntityWire {
-    #[serde(default)]
-    object_type: Option<Named>,
-    #[serde(default)]
-    extensions: BTreeMap<String, JsonValue>,
+#[derive(Default)]
+pub(super) struct Hierarchy {
+    objects: BTreeMap<String, Declaration>,
+    interfaces: BTreeMap<InterfaceName, InterfaceDef>,
 }
 
-#[derive(Deserialize)]
-struct Named {
+struct Declaration {
     name: ObjectTypeName,
-    #[serde(default)]
-    extends: Option<ObjectTypeName>,
+    parent: Option<ObjectTypeName>,
+    implements: Vec<InterfaceName>,
+    invariants: Vec<Invariant>,
 }
 
-#[derive(Deserialize)]
-struct ExtWire {
-    #[serde(default)]
-    laws: Vec<RulePayloadV3>,
-    #[serde(default)]
-    ledgers: Vec<LedgerWire>,
-    #[serde(default)]
-    object: Option<ObjectWire>,
-}
-
-#[derive(Deserialize)]
-struct LedgerWire {
-    #[serde(default)]
-    law: Option<RulePayloadV3>,
-}
-
-#[derive(Deserialize)]
-struct ObjectWire {
-    #[serde(default)]
-    extends: Option<ObjectTypeName>,
-}
-
-type Parents = BTreeMap<ObjectTypeName, ObjectTypeName>;
-type InheritableLaws = BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>;
-
-pub(super) fn resolve(
-    mut policy: V2Policy,
-    artifacts: &[ArtifactEnvelope],
-) -> Result<V2Policy, String> {
-    let (parents, inheritable) = parse_hierarchy(artifacts)?;
-    if parents.is_empty() {
-        return Ok(policy);
+impl Hierarchy {
+    pub(super) fn interface(&mut self, interface: InterfaceDef) -> Result<(), String> {
+        let name = interface.name.clone();
+        if self.interfaces.insert(name.clone(), interface).is_some() {
+            return Err(format!("duplicate interface {}", name.as_str()));
+        }
+        Ok(())
     }
-    let own = policy.clone();
-    for child in parents.keys() {
-        let chain = ancestor_chain(&parents, child);
-        inherit_rules(&mut policy, &own, &inheritable, child, &chain);
-        inherit_metadata(&mut policy, &own, child, &chain);
-    }
-    Ok(policy)
-}
 
-fn parse_hierarchy(artifacts: &[ArtifactEnvelope]) -> Result<(Parents, InheritableLaws), String> {
-    let mut parents = BTreeMap::new();
-    let mut inheritable: InheritableLaws = BTreeMap::new();
-    for artifact in artifacts
-        .iter()
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-    {
-        let entity: EntityWire = decode(artifact.payload.to_json_value())
-            .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
-        let Some(object) = entity.object_type else {
-            continue;
+    pub(super) fn object(
+        &mut self,
+        name: ObjectTypeName,
+        parent: Option<ObjectTypeName>,
+        implements: Vec<InterfaceName>,
+        invariants: Vec<Invariant>,
+    ) -> Result<(), String> {
+        let key = name.as_str().to_owned();
+        let declaration = Declaration {
+            name,
+            parent,
+            implements,
+            invariants,
         };
-        let ext = match entity.extensions.get(V2_EXTENSION) {
-            Some(ext) => Some(
-                decode::<ExtWire>(ext.clone())
-                    .map_err(|e| format!("{}: {e}", artifact.artifact_id))?,
-            ),
-            None => None,
-        };
-        let mut extends = object.extends;
-        if let Some(ext) = ext {
-            extends = extends.or_else(|| ext.object.and_then(|declared| declared.extends));
-            let laws: Vec<RulePayloadV3> = ext
-                .laws
+        if self.objects.insert(key.clone(), declaration).is_some() {
+            return Err(format!("duplicate object type {key}"));
+        }
+        Ok(())
+    }
+
+    fn ancestry(&self, leaf: &ObjectTypeName) -> Result<Vec<&Declaration>, String> {
+        crate::counter_identity::walk_ancestry(leaf.as_str(), self.objects.len(), |name| {
+            self.objects.get(name).map(|object| {
+                (
+                    object,
+                    (
+                        object.name.as_str(),
+                        object.parent.as_ref().map(ObjectTypeName::as_str),
+                    ),
+                )
+            })
+        })
+        .ok_or_else(|| format!("{} has incomplete or cyclic type ancestry", leaf.as_str()))
+    }
+
+    pub(super) fn resolve(&self, mut policy: V2Policy) -> Result<V2Policy, String> {
+        let own = self
+            .objects
+            .values()
+            .any(|o| o.parent.is_some())
+            .then(|| policy.clone());
+        for object in self.objects.values() {
+            let child = &object.name;
+            let types = self.ancestry(child)?;
+            if let Some(original) = &own
+                && object.parent.is_some()
+            {
+                let parents = types.iter().skip(1).map(|o| &o.name).collect::<Vec<_>>();
+                inherit_rules(&mut policy, original, child, &parents);
+                inherit_metadata(&mut policy, original, child, &parents);
+            }
+            let interfaces =
+                InterfaceDef::required_owners(types.iter().flat_map(|o| &o.implements), |name| {
+                    self.interfaces.get(name)
+                })
+                .map_err(|name| {
+                    format!(
+                        "{} has missing or cyclic interface {}",
+                        child.as_str(),
+                        name.as_str()
+                    )
+                })?;
+            let owners = types
                 .into_iter()
-                .chain(ext.ledgers.into_iter().filter_map(|ledger| ledger.law))
-                .collect();
-            if !laws.is_empty() {
-                inheritable
-                    .entry(object.name.clone())
-                    .or_default()
-                    .extend(laws);
+                .map(|o| (o.name.as_str(), &o.invariants))
+                .chain(
+                    interfaces
+                        .into_iter()
+                        .map(|i| (i.name.as_str(), &i.invariants)),
+                );
+            for (name, invariants) in owners {
+                for invariant in invariants {
+                    if let Some(rule) = invariant.integrity_on(name, child)? {
+                        policy.laws.entry(child.clone()).or_default().push(rule);
+                    }
+                }
             }
         }
-        if let Some(parent) = extends {
-            parents.insert(object.name, parent);
+        policy.laws.retain(|_, laws| !laws.is_empty());
+        for (target, laws) in &policy.laws {
+            let mut seen = BTreeSet::new();
+            for rule in laws {
+                if !seen.insert(&rule.rule_id) {
+                    return Err(format!(
+                        "duplicate law {} on {}",
+                        rule.rule_id,
+                        target.as_str()
+                    ));
+                }
+            }
         }
+        Ok(policy)
     }
-    Ok((parents, inheritable))
-}
-
-fn ancestor_chain<'a>(parents: &'a Parents, child: &'a ObjectTypeName) -> Vec<&'a ObjectTypeName> {
-    let mut chain = Vec::new();
-    let mut seen = BTreeSet::from([child]);
-    let mut at = child;
-    while let Some(parent) = parents.get(at).filter(|parent| seen.insert(*parent)) {
-        chain.push(parent);
-        at = parent;
-    }
-    chain
 }
 
 fn inherit_rules(
     policy: &mut V2Policy,
     own: &V2Policy,
-    inheritable: &InheritableLaws,
     child: &ObjectTypeName,
     chain: &[&ObjectTypeName],
 ) {
-    let mut law_ids: BTreeSet<String> = own
-        .laws
-        .get(child)
-        .into_iter()
-        .flatten()
-        .map(|law| law.rule_id.clone())
-        .collect();
     let mut overlap_ids: BTreeSet<String> = own
         .no_overlap
         .get(child)
@@ -139,16 +134,8 @@ fn inherit_rules(
         .flatten()
         .map(|law| law.id.clone())
         .collect();
-    let (mut by_ancestor_laws, mut by_ancestor_overlaps) = (Vec::new(), Vec::new());
+    let mut by_ancestor_overlaps = Vec::new();
     for ancestor in chain {
-        let kept_laws: Vec<_> = inheritable
-            .get(*ancestor)
-            .into_iter()
-            .flatten()
-            .filter(|law| law_ids.insert(law.rule_id.clone()))
-            .cloned()
-            .collect();
-        by_ancestor_laws.push(kept_laws);
         let kept_overlaps: Vec<_> = own
             .no_overlap
             .get(*ancestor)
@@ -159,7 +146,13 @@ fn inherit_rules(
             .collect();
         by_ancestor_overlaps.push(kept_overlaps);
     }
-    let mut laws: Vec<_> = by_ancestor_laws.into_iter().rev().flatten().collect();
+    let mut laws: Vec<_> = chain
+        .iter()
+        .rev()
+        .filter_map(|ancestor| own.laws.get(*ancestor))
+        .flatten()
+        .cloned()
+        .collect();
     if !laws.is_empty() {
         let held = policy.laws.entry(child.clone()).or_default();
         laws.append(held);

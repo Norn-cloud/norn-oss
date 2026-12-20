@@ -19,8 +19,8 @@ use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, ConstraintClass, Invariant, JsonValue, MarkingId, MarkingIr,
-    ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
+    ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName, Invariant, JsonValue, MarkingId,
+    MarkingIr, ObjectTypeName, PropertyId, RuntimeValue, SettingValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
 
@@ -162,12 +162,18 @@ struct EntityWire {
     #[serde(default)]
     object_type: Option<ObjectWire>,
     #[serde(default)]
+    interface: Option<InterfaceDef>,
+    #[serde(default)]
     extensions: BTreeMap<String, JsonValue>,
 }
 
 #[derive(Deserialize)]
 struct ObjectWire {
     name: ObjectTypeName,
+    #[serde(default)]
+    extends: Option<ObjectTypeName>,
+    #[serde(default)]
+    implements: Vec<InterfaceName>,
     #[serde(default)]
     markings: Vec<MarkingId>,
     #[serde(default)]
@@ -219,6 +225,8 @@ fn reject_extension_invariants<'de, D: serde::Deserializer<'de>>(_: D) -> Result
 
 #[derive(Deserialize)]
 struct ObjectExt {
+    #[serde(default)]
+    extends: Option<ObjectTypeName>,
     #[serde(
         default,
         rename = "invariants",
@@ -251,6 +259,7 @@ struct PolicyWire {
 impl V2Policy {
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         crate::normative::bind_norms(artifacts)?;
+        let mut hierarchy = super::inherit::Hierarchy::default();
         let mut policy = Self {
             evidence_fields: super::review::evidence_fields(artifacts)?,
             sources: sources(artifacts)
@@ -275,6 +284,9 @@ impl V2Policy {
             let entity: EntityWire = decode(artifact.payload.to_json_value())
                 .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
             policy.markings.extend(entity.markings);
+            if let Some(interface) = entity.interface {
+                hierarchy.interface(interface)?;
+            }
             let Some(object) = entity.object_type else {
                 continue;
             };
@@ -298,6 +310,7 @@ impl V2Policy {
                     .links
                     .insert((object.name.clone(), link.id), link.target);
             }
+            let mut parent = object.extends;
             if let Some(ext) = entity.extensions.get(V2_EXTENSION) {
                 let ext: EntityExt =
                     decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
@@ -311,35 +324,21 @@ impl V2Policy {
                         .or_default()
                         .extend(ext.no_overlap);
                 }
-                if let Some(declared) = ext.object {
+                if let Some(mut declared) = ext.object {
+                    if parent.is_some() && declared.extends.is_some() && parent != declared.extends
+                    {
+                        return Err(format!(
+                            "{}: conflicting object parents",
+                            artifact.artifact_id
+                        ));
+                    }
+                    parent = parent.or_else(|| declared.extends.take());
                     policy.object_policy(&object.name, declared);
                 }
             }
-            for invariant in object.invariants {
-                if invariant.rule.rule_id != invariant.id.as_str()
-                    || !invariant.binds_owner(object.name.as_str())
-                {
-                    return Err(format!(
-                        "{}: invariant {} has an invalid snapshot binding",
-                        artifact.artifact_id,
-                        invariant.id.as_str()
-                    ));
-                }
-                if invariant.classification == ConstraintClass::Integrity {
-                    let mut rule = invariant.rule;
-                    rule.rule_id = Invariant::law_id(object.name.as_str(), invariant.id.as_str());
-                    if rule.slice.is_empty() {
-                        rule.slice.push(Invariant::snapshot(object.name.clone()));
-                    }
-                    policy
-                        .laws
-                        .entry(object.name.clone())
-                        .or_default()
-                        .push(rule);
-                }
-            }
+            hierarchy.object(object.name, parent, object.implements, object.invariants)?;
         }
-        super::inherit::resolve(policy, artifacts)
+        hierarchy.resolve(policy)
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {

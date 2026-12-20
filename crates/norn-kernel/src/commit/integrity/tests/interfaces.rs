@@ -360,6 +360,36 @@ fn unknown_missing_and_cyclic_objects_have_no_complete_integrity_plan() -> TestR
 }
 
 #[test]
+fn incomplete_interfaces_cannot_hide_consumption_and_report_first_unresolved_path() -> TestResult {
+    let child = object_def(CHILD, None, &[DIRECT], &["amount"])?;
+    let mut affine = interface_def(ROOT, &[], "amount", Vec::new())?;
+    affine.consumption = norn_ir::ConsumptionMode::Affine;
+    let left = interface_def(LEFT, &["demo.MissingGrandparent"], "amount", Vec::new())?;
+    let cycle = interface_def(RIGHT, &[RIGHT], "amount", Vec::new())?;
+    for (parents, missing) in [
+        ([ROOT, "demo.MissingSibling"], "demo.MissingSibling"),
+        ([ROOT, RIGHT], RIGHT),
+        (
+            ["demo.MissingFirst", "demo.MissingSecond"],
+            "demo.MissingFirst",
+        ),
+        ([LEFT, "demo.MissingRight"], "demo.MissingGrandparent"),
+    ] {
+        let direct = interface_def(DIRECT, &parents, "amount", Vec::new())?;
+        let catalog = TypeCatalog::new([&child]).with_interfaces([&direct, &left, &cycle, &affine]);
+        assert!(catalog.restricts_consumption(&child.name));
+        assert_eq!(
+            catalog.invariant_interfaces(&[&child]).err(),
+            Some(InterfaceName(missing.to_owned()))
+        );
+    }
+    let complete = interface_def(DIRECT, &[], "amount", Vec::new())?;
+    let catalog = TypeCatalog::new([&child]).with_interfaces([&complete]);
+    assert!(!catalog.restricts_consumption(&child.name));
+    Ok(())
+}
+
+#[test]
 fn cyclic_interface_base_rejects_with_invariant_model() -> TestResult {
     let fields = [("amount", 10)];
 

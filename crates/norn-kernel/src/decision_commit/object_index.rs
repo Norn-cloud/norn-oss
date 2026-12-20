@@ -67,17 +67,15 @@ impl<'a> TypeCatalog<'a> {
     }
 
     pub(crate) fn restricts_consumption(&self, object_type: &ObjectTypeName) -> bool {
-        let lookup = |name: &norn_ir::InterfaceName| self.interfaces.get(name.as_str()).copied();
-        self.ancestry(object_type).into_iter().any(|def| {
-            !def.consumption.is_unrestricted()
-                || def.implements.iter().filter_map(lookup).any(|interface| {
-                    !interface.consumption.is_unrestricted()
-                        || InterfaceDef::required_owners([&interface.name], lookup)
-                            .ok()
-                            .into_iter()
-                            .flatten()
-                            .any(|parent| !parent.consumption.is_unrestricted())
-                })
-        })
+        let Some(types) = self.invariant_types(object_type) else {
+            return true;
+        };
+        let Ok(interfaces) = self.invariant_interfaces(&types) else {
+            return true;
+        };
+        types.iter().any(|def| !def.consumption.is_unrestricted())
+            || interfaces
+                .iter()
+                .any(|def| !def.consumption.is_unrestricted())
     }
 }

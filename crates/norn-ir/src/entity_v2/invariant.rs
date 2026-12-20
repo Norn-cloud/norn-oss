@@ -73,6 +73,25 @@ crate::members::ir_types! {
 }
 
 impl Invariant {
+    pub fn integrity_on(
+        &self,
+        owner: &str,
+        target: &crate::ObjectTypeName,
+    ) -> Result<Option<RulePayloadV3>, String> {
+        if self.rule.rule_id != self.id.as_str() || !self.binds_owner(owner) {
+            return Err(format!(
+                "{owner}: invariant {} has an invalid snapshot binding",
+                self.id.as_str()
+            ));
+        }
+        Ok(self.classification.is_integrity().then(|| {
+            let mut rule = self.rule.clone();
+            rule.rule_id = Self::law_id(owner, self.id.as_str());
+            rule.slice = vec![Self::snapshot(target.clone())];
+            rule
+        }))
+    }
+
     #[must_use]
     pub fn binds_owner(&self, owner: &str) -> bool {
         match self.rule.slice.as_slice() {

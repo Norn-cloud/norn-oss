@@ -82,7 +82,7 @@ impl InterfaceDef {
         &'a self,
         lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
     ) -> Vec<&'a Self> {
-        Self::collect_owners([self], lookup, &mut None)
+        Self::collect_owners([Ok(self)], lookup, &mut None)
     }
 
     pub fn required_owners<'a, 'r>(
@@ -91,10 +91,9 @@ impl InterfaceDef {
     ) -> Result<Vec<&'a Self>, InterfaceName> {
         let definitions = roots
             .into_iter()
-            .map(|name| lookup(name).ok_or_else(|| name.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|name| lookup(name).ok_or_else(|| name.clone()));
         let mut error = None;
-        let owners = Self::collect_owners(definitions, lookup, &mut error);
+        let owners = Self::collect_owners(definitions, &lookup, &mut error);
         match error {
             Some(missing) => Err(missing),
             None => Ok(owners),
@@ -102,7 +101,7 @@ impl InterfaceDef {
     }
 
     fn collect_owners<'a>(
-        roots: impl IntoIterator<Item = &'a Self>,
+        roots: impl IntoIterator<Item = Result<&'a Self, InterfaceName>>,
         lookup: impl Fn(&InterfaceName) -> Option<&'a Self>,
         error: &mut Option<InterfaceName>,
     ) -> Vec<&'a Self> {
@@ -112,7 +111,14 @@ impl InterfaceDef {
         let mut pending = Vec::new();
         for root in roots {
             pending.push((root, false));
-            while let Some((current, exiting)) = pending.pop() {
+            while let Some((node, exiting)) = pending.pop() {
+                let current = match node {
+                    Ok(def) => def,
+                    Err(missing) => {
+                        error.get_or_insert(missing);
+                        continue;
+                    }
+                };
                 if exiting {
                     active.remove(&current.name);
                     complete.insert(&current.name);
@@ -122,13 +128,9 @@ impl InterfaceDef {
                         error.get_or_insert_with(|| current.name.clone());
                         continue;
                     }
-                    pending.push((current, true));
+                    pending.push((Ok(current), true));
                     for parent in current.extends.iter().rev() {
-                        if let Some(def) = lookup(parent) {
-                            pending.push((def, false));
-                        } else {
-                            error.get_or_insert_with(|| parent.clone());
-                        }
+                        pending.push((lookup(parent).ok_or_else(|| parent.clone()), false));
                     }
                 }
             }
