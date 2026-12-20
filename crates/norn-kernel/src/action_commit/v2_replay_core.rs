@@ -137,7 +137,7 @@ verus! {
         }
     }
 
-    spec fn delta_bound_spec(
+    pub(crate) closed spec fn delta_bound_spec(
         claimed: ClaimDigest,
         computed: ComputedDigest,
         delta: ClaimDeltaShape,
@@ -166,7 +166,7 @@ verus! {
             && same_payload
     }
 
-    spec fn authorized_call_matches(
+    pub(crate) closed spec fn authorized_call_matches(
         approved: AuthorizedCall, submitted: AuthorizedCall, same_inputs: bool,
     ) -> bool {
         same_call_spec(submitted.identity, approved.identity, same_inputs)
@@ -230,7 +230,7 @@ verus! {
             }) == V2ReplayDecision::Replayed(record),
     {}
 
-    spec fn decide_replay_spec<'a, 'b, 'c, R>(
+    pub(crate) closed spec fn decide_replay_spec<'a, 'b, 'c, R>(
         call: CallIdentity<'a>,
         computed: ComputedDigest<'b>,
         delta: ClaimDeltaShape,
