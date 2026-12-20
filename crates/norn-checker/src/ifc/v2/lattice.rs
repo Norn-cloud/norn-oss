@@ -160,7 +160,7 @@ impl LabelCatalog {
             .chain(&label.overflow)
     }
 
-    pub(crate) fn declared_ids(&self) -> impl Iterator<Item = &MarkingId> {
+    pub fn declared_ids(&self) -> impl Iterator<Item = &MarkingId> {
         self.entries.keys()
     }
 

@@ -1,3 +1,4 @@
+import { workQueue, interaction } from "./work-pages.ts"
 import { requirePresentation, uiLimits, validateLimits, type Cardinality, type Limits } from "./cardinality.ts"
 
 const sources = {
@@ -60,6 +61,8 @@ export function heading(text: string): Block {
   return { kind: "heading", text: label(text, 64) }
 }
 export function cashDesk(): Block { return { kind: "drawer" } }
+export const UI = { metrics:row, chart, orders, review, heading, note, columns, workQueue, interaction }
+
 function validate(b: Block): Block {
   checkKind(b)
   if (["cardinality", "limits", "source", "size"].some(key => Object.hasOwn(b, key)))
