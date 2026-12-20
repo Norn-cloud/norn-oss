@@ -78,13 +78,17 @@ impl<'a> Core<'a> {
     }
 
     pub(super) fn list_binding(&self, reference: P<Node>) -> Result<Option<Lowered>, CompileError> {
-        let Some(current) = self.folds.last() else {
-            return Ok(None);
-        };
-        if get_source_file_of_node(reference) != get_source_file_of_node(current.owner) {
+        let owner = self
+            .folds
+            .last()
+            .map(|binding| binding.owner)
+            .or_else(|| self.env.lexical.lambda().map(|lambda| lambda.node));
+        if let Some(owner) = owner
+            && get_source_file_of_node(reference) != get_source_file_of_node(owner)
+        {
             return Err(CompileError::new(
                 "NORN-V2-IMPORT",
-                "a list step cannot resolve a name inside an imported expression in the caller's scope",
+                "a callback cannot resolve a name inside an imported expression in the caller's scope",
                 reference,
             ));
         }
@@ -135,10 +139,11 @@ impl<'a> Core<'a> {
             .into_iter()
             .chain(step.locals.iter().map(|(name, _)| *name))
         {
-            if Some(name) == env.ctx
-                || env.members.contains_key(name)
+            if env
+                .lexical
+                .lambda()
+                .is_some_and(|lambda| lambda.binds(name))
                 || env.aliases.contains_key(name)
-                || env.locals.contains_key(name)
                 || self.scope.imports_name(name)
                 || self.folds.iter().any(|binding| binding.name == name)
             {

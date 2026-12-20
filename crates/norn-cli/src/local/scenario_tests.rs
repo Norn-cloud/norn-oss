@@ -247,6 +247,38 @@ fn keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass() -> Result<
 }
 
 #[test]
+fn a_local_rename_cannot_flip_a_module_predicate() -> Result<(), Box<dyn Error>> {
+    let workspace = TempWorkspace::new("declaration-scope")?;
+    let source = include_str!("../../../norn-authoring/tests/fixtures/v2/dx/lexical.ts");
+    let renamed = source
+        .replace("const threshold = 2", "const limit = 2")
+        .replace("active: threshold === 2", "active: limit === 2");
+    assert_ne!(source, renamed);
+    let call = json!({
+        "op":"action","actionId":"lab.take","actor":{"userId":"reader","roles":["clerk"]},
+        "input":{"ids":{"batch":"one"},"input":{
+            "include":true,"rows":[{"group":1,"pos":1},{"group":1,"pos":2}]
+        }},
+        "idempotencyKey":"same-request","expect":{"assertReceipt":true}
+    });
+    let path = workspace.write(
+        "take.json",
+        &json!({
+            "name":"definition site","org":"org_demo","env":"dev","steps":[call,call]
+        })
+        .to_string(),
+    )?;
+    for (name, body) in [("shadow.ts", source), ("renamed.ts", renamed.as_str())] {
+        let mut args = args_for(vec![path.clone()]);
+        args.pack.source = Some(workspace.write(name, body)?);
+        args.pack.foundation.foundation = true;
+        let run = execute_test(&args);
+        assert_eq!(run.exit_code, 0, "{name}: {run:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn skipped_group_labels_do_not_evaluate_their_value_branch() -> Result<(), Box<dyn Error>> {
     let workspace = TempWorkspace::new("conditional-label")?;
     let source = workspace.write("model.ts", r#"import { Norn, T, E } from "@norn/authoring/v2"

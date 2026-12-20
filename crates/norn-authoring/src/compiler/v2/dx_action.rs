@@ -8,7 +8,7 @@ use norn_ir::{MarkingId, ObjectTypeName, PropertyId, SliceDeclaration, SliceKey}
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::anf::{Core, Env};
+use super::anf::{Core, Env, LexicalScope};
 use super::core_ty;
 use super::dx::{Registry, local_id, name_error, object_ref, rule_payload, value_type};
 use super::dx_effects::{ID_TYPE, Transfer, bound_target, is_ctx_member};
@@ -115,10 +115,8 @@ pub(super) fn action(
         .map(|resource| (resource.name.clone(), resource.object_type.clone()))
         .collect();
     let env = Env {
-        ctx: Some(decide.param),
-        members: &decide.members,
+        lexical: LexicalScope::Decision(&decide),
         aliases: &readable,
-        locals: &decide.locals,
         inputs: &params,
         objects: &registry.objects,
         base_objects: &registry.base_objects,

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tsrs_ast::{Kind, Node, NodeFlags};
+use tsrs_ast::{Kind, Node, NodeFlags, is_node_descendant_of};
 use tsrs_core::P;
 
 use super::anf::flatten;
@@ -188,26 +188,29 @@ fn block(
         .ok_or_else(|| refused(*last, "return the decided value"))
 }
 
-pub(super) fn ctx_path(
-    param: &str,
-    members: &BTreeMap<&'static str, &'static str>,
-    node: P<Node>,
-) -> Option<Vec<&'static str>> {
-    let node = Scope::unwrap(node);
-    if node.kind() == Kind::Identifier {
-        return members.get(node.text()).map(|member| vec![*member]);
-    }
-    let (root, segments) = flatten(node)?;
-    if root.text() == param {
-        return Some(segments);
-    }
-    let member = members.get(root.text())?;
-    Some(std::iter::once(*member).chain(segments).collect())
-}
-
 impl Lambda {
+    pub(super) fn contains(&self, node: P<Node>) -> bool {
+        is_node_descendant_of(node, self.node)
+    }
+
+    pub(super) fn binds(&self, name: &str) -> bool {
+        self.param == name || self.members.contains_key(name) || self.locals.contains_key(name)
+    }
+
     pub(super) fn ctx_path(&self, node: P<Node>) -> Option<Vec<&'static str>> {
-        ctx_path(self.param, &self.members, node)
+        let node = Scope::unwrap(node);
+        if !self.contains(node) {
+            return None;
+        }
+        if node.kind() == Kind::Identifier {
+            return self.members.get(node.text()).map(|member| vec![*member]);
+        }
+        let (root, segments) = flatten(node)?;
+        if root.text() == self.param {
+            return Some(segments);
+        }
+        let member = self.members.get(root.text())?;
+        Some(std::iter::once(*member).chain(segments).collect())
     }
 
     pub(super) fn ctx_paths(&self) -> Vec<(Vec<&'static str>, P<Node>)> {

@@ -9,7 +9,7 @@ use norn_ir::{
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::anf::{Core, Env, SettingConst, flatten};
+use super::anf::{Core, Env, LexicalScope, SettingConst, flatten};
 use super::lambda::lambda;
 use super::lifecycle::{self, STATUS};
 use super::model::{
@@ -1012,10 +1012,8 @@ pub(super) fn row_program(
     let aliases = BTreeMap::from([(row.param.to_owned(), object.clone())]);
     let inputs = BTreeMap::new();
     let env = Env {
-        ctx: None,
-        members: &row.members,
+        lexical: LexicalScope::Row(&row),
         aliases: &aliases,
-        locals: &row.locals,
         inputs: &inputs,
         objects: &registry.objects,
         base_objects: &registry.base_objects,

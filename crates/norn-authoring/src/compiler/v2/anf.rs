@@ -12,6 +12,7 @@ use tsrs_core::P;
 
 use super::core_ty;
 use super::expr::is_iso_date;
+use super::lambda::Lambda;
 use super::model::ObjectDecl;
 use super::pattern::pattern;
 use super::syntax::{Namespace, Scope, decimal_scale, is_dotted_id, is_member_id};
@@ -29,11 +30,37 @@ mod time;
 
 const MAX_DEPTH: usize = 64;
 
+pub(super) enum LexicalScope<'a> {
+    Rule,
+    Row(&'a Lambda),
+    Decision(&'a Lambda),
+}
+
+impl LexicalScope<'_> {
+    fn lambda(&self) -> Option<&Lambda> {
+        match self {
+            Self::Rule => None,
+            Self::Row(lambda) | Self::Decision(lambda) => Some(lambda),
+        }
+    }
+
+    fn local(&self, name: P<Node>) -> Option<P<Node>> {
+        let lambda = self.lambda()?;
+        let &init = lambda.locals.get(name.text())?;
+        lambda.contains(name).then_some(init)
+    }
+
+    fn ctx_path(&self, node: P<Node>) -> Option<Vec<&'static str>> {
+        match self {
+            Self::Decision(decide) => decide.ctx_path(node),
+            Self::Rule | Self::Row(_) => None,
+        }
+    }
+}
+
 pub(super) struct Env<'a> {
-    pub(super) ctx: Option<&'static str>,
-    pub(super) members: &'a BTreeMap<&'static str, &'static str>,
+    pub(super) lexical: LexicalScope<'a>,
     pub(super) aliases: &'a BTreeMap<String, ObjectTypeName>,
-    pub(super) locals: &'a BTreeMap<&'static str, P<Node>>,
     pub(super) inputs: &'a BTreeMap<String, CoreType>,
     pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
     pub(super) base_objects: &'a BTreeMap<String, ObjectDecl>,
@@ -134,12 +161,12 @@ impl<'a> Core<'a> {
             return Ok(param);
         }
         if unwrapped.kind() == Kind::Identifier
-            && let Some(&init) = self.env.locals.get(unwrapped.text())
+            && let Some(init) = self.env.lexical.local(unwrapped)
         {
             return self.local(unwrapped, init, next);
         }
         if unwrapped.kind() == Kind::Identifier
-            && let Some(segments) = self.ctx_segments(unwrapped)
+            && let Some(segments) = self.env.lexical.ctx_path(unwrapped)
         {
             return self.ctx_read(&segments, unwrapped);
         }
@@ -291,10 +318,16 @@ impl<'a> Core<'a> {
         if let Some(param) = self.list_binding(root)? {
             return self.fields(param, &segments, node);
         }
-        if let Some(segments) = self.ctx_segments(node) {
+        if let Some(segments) = self.env.lexical.ctx_path(node) {
             return self.ctx_read(&segments, node);
         }
-        if self.env.aliases.contains_key(root_name) {
+        if self.env.aliases.contains_key(root_name)
+            && self
+                .env
+                .lexical
+                .lambda()
+                .is_none_or(|lambda| lambda.contains(root))
+        {
             return self.read(root_name, &segments, node, false);
         }
         Err(CompileError::new(
@@ -302,11 +335,6 @@ impl<'a> Core<'a> {
             format!("{root_name:?} is not the lambda parameter or a local const"),
             root,
         ))
-    }
-
-    fn ctx_segments(&self, node: P<Node>) -> Option<Vec<&'static str>> {
-        let param = self.env.ctx?;
-        super::lambda::ctx_path(param, self.env.members, node)
     }
 
     fn ctx_read(&mut self, segments: &[&str], node: P<Node>) -> Result<Lowered, CompileError> {
