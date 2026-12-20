@@ -7,6 +7,8 @@ use super::super::check_with_red_team;
 use super::super::journal::{find, s};
 use super::{Result, context, fixture_envelopes};
 
+mod constraints;
+
 const ROOT: &str = "found.Root";
 const LEFT: &str = "found.Left";
 const RIGHT: &str = "found.Right";
