@@ -31,16 +31,12 @@ pub struct LabelSet {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub overflow: BTreeSet<MarkingId>,
     pub local_only: bool,
-    #[serde(default, skip_serializing_if = "trusted")]
+    #[serde(default = "default_untrusted_integrity")]
     pub integrity: IntegrityLevel,
 }
 
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if passes the field by reference"
-)]
-const fn trusted(level: &IntegrityLevel) -> bool {
-    matches!(level, IntegrityLevel::Trusted)
+const fn default_untrusted_integrity() -> IntegrityLevel {
+    IntegrityLevel::Untrusted
 }
 
 #[doc = " A label resolved at commit time, tagged by `kind`."]

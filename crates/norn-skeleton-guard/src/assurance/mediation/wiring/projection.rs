@@ -108,7 +108,6 @@ fn output_loop_ok(fl: &syn::ExprForLoop) -> Option<()> {
 }
 
 fn project_wired(b: &syn::Block) -> Option<()> {
-    let g = "{ if markings.values().all(Vec::is_empty) { return Projected::default(); } }";
     let pf = "projection_core::project_fields(pending, key.is_some())";
     let take_i = local_pos(b, "raw_values", "std::mem::take(&mut row.values)")?;
     let pend_i = local_pos(b, "pending", "Vec::with_capacity(raw_values.len())")
@@ -116,12 +115,12 @@ fn project_wired(b: &syn::Block) -> Option<()> {
     let key_i = local_pos(b, "key", "host.pseudonym_key()")?;
     let proj_i = local_pos(b, "projected_fields", pf)?;
     let out_v = local_pos(b, "projected", "Projected::default()")?;
-    let in_s = "{ let ids = markings.get(&property).cloned().unwrap_or_default(); let (resolved, entries) = resolve_markings(catalog, &ids, |id| host.reveals(actor, id)); let value_is_null = matches!(value, RuntimeValue::Null); pending.push(projection_core::PendingField { key: FieldContext { property, ids, resolved, }, value: Some(value), value_is_null, markings: entries, }); }";
+    let in_s = "{ let ids = markings.get(&property).cloned().unwrap_or_else(|| vec![\"norn.unknown-lineage\".to_owned()]); let (resolved, entries) = resolve_markings(catalog, &ids, |id| host.reveals(actor, id)); let value_is_null = matches!(value, RuntimeValue::Null); pending.push(projection_core::PendingField { key: FieldContext { property, ids, resolved, }, value: Some(value), value_is_null, markings: entries, }); }";
     let in_i = b.stmts.iter().position(|s| matches!(s, syn::Stmt::Expr(syn::Expr::ForLoop(fl), _) if pat_eq(&fl.pat, "(property, value)") && is_ident(&fl.expr, "raw_values") && exact_block(&fl.body, in_s)))?;
     let out_i = b.stmts.iter().position(
         |s| matches!(s, syn::Stmt::Expr(syn::Expr::ForLoop(fl), _) if output_loop_ok(fl).is_some()),
     )?;
-    let ok_c = b.stmts.len() == 9 && has_stmts(b, g) && take_i == 1;
+    let ok_c = b.stmts.len() == 8 && take_i == 0;
     let ok_o = take_i.max(pend_i) < in_i && in_i.max(key_i) < proj_i && proj_i.max(out_v) < out_i;
     let ok_end = !has_call(b, "clear")
         && !has_call(b, "extend")
@@ -135,7 +134,7 @@ fn valid(file: &syn::File) -> bool {
         .iter()
         .filter(|i| matches!(i, syn::Item::Mod(m) if m.ident == "projection_core"));
     let real_mod = matches!((mods.next(), mods.next()), (Some(syn::Item::Mod(m)), None) if m.content.is_none() && m.attrs.is_empty());
-    let res_s = "{ let policy = catalog.get(id).map(|marking| &marking.mask); resolved.push(policy); entries.push(projection_core::MarkingEvidence { policy: policy.map(|mask| mask_kind(mask, index)), reveal_granted: reveal_check(id), }); }";
+    let res_s = "{ let policy = catalog.get(id).map(|marking| &marking.mask); resolved.push(policy); entries.push(projection_core::MarkingEvidence { policy: policy.map(|mask| mask_kind(mask, index)), reveal_granted: id != \"norn.unknown-lineage\" && reveal_check(id), }); }";
     real_mod && same_body(file, "mask_kind", MASK_KIND) && same_body(file, "mask_mode", MASK_MODE)
         && body(file, "resolve_markings").is_some_and(|b| b.stmts.len() == 4 && b.stmts.iter().any(|s| matches!(s, syn::Stmt::Expr(syn::Expr::ForLoop(fl), _) if pat_eq(&fl.pat, "(index, id)") && expr_eq(&fl.expr, "markings.iter().enumerate()") && exact_block(&fl.body, res_s))) && matches!(b.stmts.last(), Some(syn::Stmt::Expr(e, None)) if expr_eq(e, "(resolved, entries)")))
         && body(file, "project").and_then(project_wired).is_some()
@@ -182,6 +181,14 @@ fn privacy_project_routes_through_projection_core() {
         ),
         ("mode: mask_mode(mode),", "mode: NornMaskMode::LastN,"),
         ("markings.get(&property)", "markings.get(actor)"),
+        (
+            ".unwrap_or_else(|| vec![\"norn.unknown-lineage\".to_owned()])",
+            ".unwrap_or_default()",
+        ),
+        (
+            "id != \"norn.unknown-lineage\" && reveal_check(id)",
+            "reveal_check(id)",
+        ),
         ("pub(crate) mod projection_core;", "mod projection_core {}"),
     ] {
         let mutant = src.replacen(old, new, 1);

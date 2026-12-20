@@ -104,3 +104,28 @@ fn idx_vec_hands_out_dense_ids_with_checked_reads() {
         );
     });
 }
+
+#[test]
+fn label_set_deserialization_defaults_omitted_integrity_to_untrusted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let omitted: label::LabelSet =
+        serde_json::from_str(r#"{"level":0,"bits":0,"localOnly":false}"#)?;
+    assert_eq!(omitted.integrity, label::IntegrityLevel::Untrusted);
+
+    let explicit_trusted: label::LabelSet =
+        serde_json::from_str(r#"{"level":0,"bits":0,"localOnly":false,"integrity":"trusted"}"#)?;
+    assert_eq!(explicit_trusted.integrity, label::IntegrityLevel::Trusted);
+
+    let explicit_untrusted: label::LabelSet =
+        serde_json::from_str(r#"{"level":0,"bits":0,"localOnly":false,"integrity":"untrusted"}"#)?;
+    assert_eq!(
+        explicit_untrusted.integrity,
+        label::IntegrityLevel::Untrusted
+    );
+
+    let wire = serde_json::to_value(label::LabelSet::default())?;
+    assert_eq!(wire.get("integrity"), Some(&serde_json::json!("trusted")));
+    let roundtripped: label::LabelSet = serde_json::from_value(wire)?;
+    assert_eq!(roundtripped, label::LabelSet::default());
+    Ok(())
+}

@@ -455,6 +455,7 @@
           "kind": "static",
           "label": {
             "bits": 18446744073709551615,
+            "integrity": "trusted",
             "level": 255,
             "localOnly": true,
             "overflow": [
@@ -481,6 +482,7 @@
           "kind": "static",
           "label": {
             "bits": 18446744073709551615,
+            "integrity": "trusted",
             "level": 255,
             "localOnly": true,
             "overflow": [
@@ -491,6 +493,7 @@
         "rule": "public_total",
         "to": {
           "bits": 0,
+          "integrity": "trusted",
           "level": 0,
           "localOnly": false
         }
@@ -534,6 +537,7 @@
           "kind": "static",
           "label": {
             "bits": 18446744073709551615,
+            "integrity": "trusted",
             "level": 255,
             "localOnly": true,
             "overflow": [
@@ -559,6 +563,7 @@
           "kind": "static",
           "label": {
             "bits": 18446744073709551615,
+            "integrity": "trusted",
             "level": 255,
             "localOnly": true,
             "overflow": [
@@ -675,6 +680,7 @@
         ],
         "sink": {
           "bits": 0,
+          "integrity": "trusted",
           "level": 0,
           "localOnly": false
         },
@@ -682,6 +688,7 @@
           "kind": "static",
           "label": {
             "bits": 18446744073709551615,
+            "integrity": "trusted",
             "level": 255,
             "localOnly": true,
             "overflow": [
