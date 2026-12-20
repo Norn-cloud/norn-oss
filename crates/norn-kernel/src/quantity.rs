@@ -227,7 +227,7 @@ fn number(value: &str) -> Result<i128, QuantityError> {
     if parsed.to_string() != value {
         return Err(QuantityError::InvalidContract);
     }
-    if parsed == i128::MIN {
+    if amount_core::reverse_amount(parsed).is_none() {
         return Err(QuantityError::Overflow);
     }
     Ok(parsed)
@@ -333,8 +333,7 @@ pub fn quantity_legs(
                 .legs
                 .iter()
                 .map(|leg| {
-                    let amount = number(&leg.amount_unscaled)?
-                        .checked_neg()
+                    let amount = amount_core::reverse_amount(number(&leg.amount_unscaled)?)
                         .ok_or(QuantityError::Overflow)?;
                     let mut reversed = leg.clone();
                     reversed.amount_unscaled = amount.to_string();

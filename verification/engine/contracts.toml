@@ -105,6 +105,7 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/commit_versions.rs#compare_version" = ["crates/norn-kernel/src/commit/mod.rs::check_commit", "crates/norn-kernel/src/commit/mod.rs::check_fact_version"]
 "crates/norn-kernel/src/quantity/amount_core.rs#add_leg" = ["crates/norn-kernel/src/quantity.rs::funding", "crates/norn-kernel/src/quantity.rs::prepare_quantity"]
 "crates/norn-kernel/src/quantity/amount_core.rs#required" = ["crates/norn-kernel/src/quantity.rs::funding"]
+"crates/norn-kernel/src/quantity/amount_core.rs#reverse_amount" = ["crates/norn-kernel/src/quantity.rs::number", "crates/norn-kernel/src/quantity.rs::quantity_legs"]
 "crates/norn-kernel/src/quantity/amount_core.rs#settle" = ["crates/norn-kernel/src/quantity.rs::prepare_quantity"]
 "crates/norn-kernel/src/quantity/resolution_core.rs#decide" = ["crates/norn-kernel/src/quantity.rs::prepare_quantity"]
 "crates/norn-kernel/src/read_token_check.rs#validate_read_token" = ["crates/norn-kernel/src/read_envelope.rs::ReadToken::validate"]

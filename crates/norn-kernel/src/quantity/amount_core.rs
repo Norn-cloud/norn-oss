@@ -41,6 +41,13 @@ verus! {
         i128::MIN as int <= amount <= i128::MAX as int
     }
 
+    spec fn opposite(value: i128, result: Option<i128>) -> bool {
+        match result {
+            Some(v) => v as int == -(value as int) && v != i128::MIN,
+            None => value == i128::MIN,
+        }
+    }
+
     spec fn leg(net: i128, gross: i128, value: i128, result: Option<(i128, i128)>) -> bool {
         let n = net as int + value as int;
         let g = gross as int - if value < 0 { value as int } else { 0int };
@@ -126,6 +133,69 @@ verus! {
 
     type PostedRow = (BalanceStep, i128, i128);
 
+    type PairedLeg = (i128, i128, (i128, i128), (i128, i128));
+
+    spec fn paired_totals(steps: Seq<PairedLeg>) -> (i128, i128, i128, i128) {
+        if steps.len() == 0 { (0, 0, 0, 0) } else {
+            let (_, _, forward, undo) = steps.last();
+            (forward.0, forward.1, undo.0, undo.1)
+        }
+    }
+
+    spec fn paired_fold(steps: Seq<PairedLeg>) -> bool
+        decreases steps.len(),
+    {
+        if steps.len() == 0 { true } else {
+            let (value, reverse, forward, undo) = steps.last();
+            let (n, g, rn, rg) = paired_totals(steps.drop_last());
+            opposite(value, Some(reverse))
+                && leg(n, g, value, Some(forward))
+                && leg(rn, rg, reverse, Some(undo))
+                && paired_fold(steps.drop_last())
+        }
+    }
+
+    #[verifier::verify]
+    proof fn reverse_fold_cancels(steps: Seq<PairedLeg>)
+        requires paired_fold(steps),
+        ensures
+            paired_totals(steps).0 as int + paired_totals(steps).2 as int == 0,
+            paired_totals(steps).3 as int == paired_totals(steps).0 as int + paired_totals(steps).1 as int,
+        decreases steps.len(),
+    {
+        if steps.len() != 0 {
+            let (value, reverse, forward, undo) = steps.last();
+            let (n, g, rn, rg) = paired_totals(steps.drop_last());
+            assert(opposite(value, Some(reverse)));
+            assert(leg(n, g, value, Some(forward)));
+            assert(leg(rn, rg, reverse, Some(undo)));
+            reverse_fold_cancels(steps.drop_last());
+            if value < 0 { assert(reverse > 0); } else { assert(reverse <= 0); }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn successful_reversal_restores_posted(steps: Seq<PairedLeg>, original: PostedRow, reversal: PostedRow)
+        requires
+            paired_fold(steps),
+            original.0.net == paired_totals(steps).0,
+            reversal.0.net == paired_totals(steps).2,
+            posts(original.0.movement),
+            settlement(original.0, Ok((original.1, original.2))),
+            reversal.0.movement == Movement::Post,
+            reversal.0.posted == original.1,
+            reversal.0.held == original.2,
+            settlement(reversal.0, Ok((reversal.1, reversal.2))),
+        ensures
+            reversal.1 == original.0.posted,
+            reversal.2 == original.2,
+    {
+        reverse_fold_cancels(steps);
+        assert(original.1 as int == original.0.posted as int + original.0.net as int);
+        assert(reversal.1 as int == original.1 as int + reversal.0.net as int);
+        assert(reversal.2 == reversal.0.held);
+    }
+
     spec fn posted_rows(rows: Seq<PostedRow>) -> bool
         decreases rows.len(),
     {
@@ -163,6 +233,13 @@ verus! {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    opposite(value, r),
+))]
+pub(crate) const fn reverse_amount(value: i128) -> Option<i128> {
+    0_i128.checked_sub(value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     leg(net, gross, value, r),
 ))]
 pub(crate) const fn add_leg(net: i128, gross: i128, value: i128) -> Option<(i128, i128)> {
@@ -189,7 +266,7 @@ pub(crate) const fn required(net: i128, gross: i128, on_gross: bool) -> Option<i
     if on_gross {
         Some(gross)
     } else if net < 0 {
-        0_i128.checked_sub(net)
+        reverse_amount(net)
     } else {
         Some(0)
     }

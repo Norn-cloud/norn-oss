@@ -133,11 +133,11 @@
     }
   },
   "quantityArithmeticCorrespondence": {
-    "scope": "Verus checks add_leg and required over i128, and settle for post, reserve, release and capture. The induction sums any sequence of successful posting or capture rows whose supplied net amounts balance. Restricted funding assumes nonnegative required and replacement holds. The proof does not establish that the host supplied the right keys, grouped all legs, read fresh inputs or committed atomically.",
-    "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total"],
+    "scope": "Verus checks i128 leg arithmetic, negation, funding and settlement. Balanced successful posting or capture rows preserve the partition total. For one key, paired successful folds with opposite legs cancel their nets. A successful reversal from the resulting balance restores the posted amount and retains the holds remaining after the original step. Restricted funding assumes nonnegative required and replacement holds. Grouping, key identity, freshness, one-time authorization and atomic publication remain outside these arithmetic claims.",
+    "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total", "reverse_fold_cancels", "successful_reversal_restores_posted"],
     "sha256": {
-      "crates/norn-kernel/src/quantity.rs": "9bac173ba18b0aae912c75d673acf253f6c2111e0e670a0ab57cfd6cab1ecc59",
-      "crates/norn-kernel/src/quantity/amount_core.rs": "d3aa4b72ea378201455ce323ab472225073a2209d9dc5ebb598a3168cdeb5537"
+      "crates/norn-kernel/src/quantity.rs": "d4d71bb7ee6838f186d8d417b34c6ee83d80e25ce357813d1527dc9c3f444554",
+      "crates/norn-kernel/src/quantity/amount_core.rs": "f0a468613f5aa0b4e3cd1a13a97d256b4ee008c7c253e5978db67567bd0d8051"
     }
   },
   "commitAdmissionCorrespondence": {

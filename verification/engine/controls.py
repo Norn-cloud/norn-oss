@@ -19,6 +19,7 @@ FRONTIER = "crates/norn-checker/src/decision/frontier_core.rs"
 RANK = "crates/norn-checker/src/feature_reachability/rank_core.rs"
 FLOW = "crates/norn-checker/src/ifc/flow_core.rs"
 BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
+AMOUNTS = "crates/norn-kernel/src/quantity/amount_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 CAS = "crates/norn-kernel/src/commit_versions.rs"
@@ -193,6 +194,8 @@ CONTROLS = [
     ("consume-twice", "execution-refinement", CLAIMS, "decide",
      "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
      "KeyState::Consumed) => {\n            Ok(version)"),
+    ("keep-original-leg-sign", "execution-refinement", AMOUNTS, "reverse_amount",
+     "0_i128.checked_sub(value)", "Some(value)"),
     ("reopen-terminal-reservation", "execution-refinement", RESOLUTION, "decide",
      "if !matches!(status, ReservationStatus::Open) {", "if false {"),
     ("post-at-expiry", "execution-refinement", RESOLUTION, "decide",
