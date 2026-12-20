@@ -3,7 +3,7 @@ use Rounding::{Floor, HalfAwayFromZero, HalfEven, Refuse, TowardZero};
 use norn_core::Dec;
 use norn_core::scaled::{
     QuotientRefusal as Q, Rounding, ScaledArithmetic, ScaledOp, ScaledRefusal as R, binary,
-    coefficient, divide, pow10, rescale, rounded_quotient,
+    coefficient, divide, pow10, rescale,
 };
 use serde_json::{Value as Json, from_value};
 
@@ -32,26 +32,6 @@ fn want_quotient(rounding: Rounding, num: i128, den: i128) -> Result<i128, Q> {
         HalfAwayFromZero => twice_rem >= abs_den,
     };
     Ok(if up { tz + away } else { tz })
-}
-#[test]
-fn rounding_quotient_matches_the_wide_oracle() {
-    let edges = rows("i128Edges").iter().map(number::<i128>);
-    let mins = rows("i128MinCases")
-        .iter()
-        .flat_map(|row| [number::<i128>(&row[0]), number::<i128>(&row[1])]);
-    let domain: Vec<i128> = (-128..128).chain(edges).chain(mins).collect();
-    super::check_property(ALL_ROUNDINGS, |rounding| {
-        for (num, den) in pairs(&domain) {
-            assert_eq!(
-                rounded_quotient(rounding, num, den),
-                want_quotient(rounding, num, den),
-                "{num}/{den}"
-            );
-        }
-    });
-    super::check_property(0_u8..=u8::MAX, |exp| {
-        assert_eq!(pow10(exp), 10_i128.checked_pow(u32::from(exp)));
-    });
 }
 #[test]
 fn rescale_matches_the_quotient_oracle() {

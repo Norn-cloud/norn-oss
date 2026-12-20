@@ -82,6 +82,11 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<Vec<Violation>, String> {
         let cur: VerusManifest = serde_json::from_str(&read(&root.join(VERUS_MANIFEST_PATH))?)
             .map_err(|e| format!("{VERUS_MANIFEST_PATH}: {e}"))?;
         for dropped in old.modules.difference(&cur.modules) {
+            if crate::soundness_guards::retired_duplicate_replacement(dropped)
+                .is_some_and(|canonical| cur.modules.contains(canonical))
+            {
+                continue;
+            }
             out.push(violation(
                 "verus-manifest-removed",
                 format!("{VERUS_MANIFEST_PATH}: `{dropped}` removed vs {base}"),
