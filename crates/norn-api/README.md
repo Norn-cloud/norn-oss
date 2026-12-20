@@ -122,7 +122,10 @@ A separate approval can name
 Here `version` is the active definitions version in the environment named
 `staging`. This grants no record access. Only the sort order and default
 page size of that existing view may change. The sponsor and the reviewing
-customer must also have access to the named view. The customer supplies editable
+customer must be able to read both the source collection and the named view.
+In the fixture, `clerk` grants source access and `view_reviewer` grants access
+to `archive.summary`. An owner with only `clerk` can read the record but cannot
+sponsor, review or publish a change to the view. The customer supplies editable
 source through their own process. Compile the change with `norn compile`.
 
 1. Send `{proposalId, artifactJson}` to `POST /v1/guest/proposals:preflight`.

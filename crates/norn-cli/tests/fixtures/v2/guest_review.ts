@@ -18,11 +18,12 @@ export const insert = Norn.action(archive, {
   decide: ({ input }) => ({ write: { entry: { reference: input.reference, note: input.note } } }),
 })
 export const summary = Norn.view(archive, {
-  id: "summary", from: Record,
+  id: "summary", from: Record, access: "archive.review",
   select: { reference: (row) => row.reference },
   orderBy: [{ column: "reference" }],
   limit: { default: 10, max: 25 },
 })
+export const review = Norn.access(archive, { id: "review", roles: ["view_reviewer"] })
 export const writers = Norn.access(archive, { id: "writers", grants: { clerk: [insert] } })
 export const desk = Norn.access(archive, {
   id: "desk",

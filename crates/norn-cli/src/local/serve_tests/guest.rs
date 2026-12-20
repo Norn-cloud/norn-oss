@@ -117,6 +117,7 @@ impl Fixture {
             240,
         );
         claims["norn"]["accountablePerson"] = json!("sponsor");
+        claims["norn"]["domainRoles"] = json!(["clerk", "view_reviewer"]);
         claims
     }
 

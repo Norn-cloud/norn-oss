@@ -40,6 +40,43 @@ fn revoke(f: &Fixture) -> Test {
     Ok(())
 }
 
+fn source_reader(f: &Fixture, mut claims: Value) -> Test<Value> {
+    claims["norn"]["domainRoles"] = json!(["clerk"]);
+    let record = f.call(&claims, "/v1/objects/archive.Record/entry-1", None, 200)?;
+    assert_eq!(record["values"]["reference"], "org_demo");
+    let denied = f.call(&claims, "/v1/views/archive.summary", None, 403)?;
+    assert_eq!(denied["code"], "authz.denied");
+    assert!(denied.get("rows").is_none());
+    Ok(claims)
+}
+
+#[test]
+fn source_read_alone_cannot_sponsor_review_or_publish_a_named_view_change() -> Test {
+    let dir = TempWorkspace::new("guest-named-view")?;
+    let f = Fixture::open(&dir, "org_demo", "staging", true)?;
+    let expiry = now_secs().saturating_add(120);
+    let sponsor = source_reader(&f, f.customer())?;
+    f.call(&sponsor, GRANTS, Some(&approve(&scope(), expiry)), 403)?;
+    let guest = f.grant(&scope(), expiry)?;
+    let pending = submission(&f, &guest, &draft(&dir)?)?;
+    let receipt = f.call(&guest, SUBMIT, Some(&pending), 200)?;
+    let selection = &receipt["selection"];
+    let reviewer = publisher(&f);
+    let restricted = source_reader(&f, reviewer.clone())?;
+    let denied = f.call(&restricted, REVIEW, Some(selection), 403)?;
+    assert!(denied.get("draft").is_none() && denied.get("plan").is_none());
+    let review = f.call(&reviewer, REVIEW, Some(selection), 200)?;
+    let publish =
+        json!({"selection":selection,"expectedSnapshot":review["plan"]["impactSnapshot"]});
+    f.call(&restricted, PUBLISH, Some(&publish), 403)?;
+    let view = f.call(&reviewer, "/v1/views/archive.summary", None, 200)?;
+    assert_eq!(view["limit"], 10);
+    f.call(&reviewer, PUBLISH, Some(&publish), 200)?;
+    let view = f.call(&reviewer, "/v1/views/archive.summary", None, 200)?;
+    assert_eq!(view["limit"], 5);
+    Ok(())
+}
+
 #[test]
 fn only_an_exact_staging_view_change_can_be_submitted_under_a_live_preflight() -> Test {
     let dir = TempWorkspace::new("guest-preflight")?;
