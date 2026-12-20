@@ -17,6 +17,11 @@ use serde_json::Value;
 use crate::entity_artifacts::{Layer, codes as set_codes};
 use crate::entity_lowering::{EntityForm, entity_object_type};
 use crate::object_types::{Resolved, UUID_GRAMMAR, codes as object_codes};
+use crate::obligations::frame_core::{TypeRelation, is_subtype_or_equal};
+use crate::obligations::text_format_tag;
+use crate::obligations::translation_text_core::{
+    TextDomain, modeled_text_domain, text_format_subset,
+};
 use crate::property_types::{Decimal, PATTERN_SIZE_LIMIT, TypeResolution, matches_grammar};
 use crate::{Diagnostic, DiagnosticSeverity};
 
@@ -448,18 +453,18 @@ impl EffectiveProperty {
             EffectiveKind::Unresolved => return Some(format!("an unresolved ref on '{id}'")),
         };
         let unsupported_kind = match base {
-            PropertyType::Text {
-                format: Some(format @ (TextFormat::Email | TextFormat::Uri)),
-            } => {
-                let format = if *format == TextFormat::Email {
-                    "email"
-                } else {
-                    "uri"
-                };
-                return Some(format!("text format '{format}' on '{id}'"));
+            PropertyType::Text { format } => {
+                if modeled_text_domain(format.map(text_format_tag)).is_none() {
+                    let label = match format {
+                        Some(TextFormat::Email) => "email",
+                        Some(TextFormat::Uri) => "uri",
+                        Some(TextFormat::Uuid) | None => "text",
+                    };
+                    return Some(format!("text format '{label}' on '{id}'"));
+                }
+                false
             }
             PropertyType::Record { .. }
-            | PropertyType::Text { .. }
             | PropertyType::Integer { .. }
             | PropertyType::Boolean {}
             | PropertyType::Enum { .. }
@@ -612,7 +617,18 @@ impl EffectiveProperty {
         let Some(text) = text else {
             return Err(InstanceError::TypeMismatch("text"));
         };
-        if format == Some(TextFormat::Uuid) && !matches_grammar(&UUID_GRAMMAR, text) {
+        let Some(target) = modeled_text_domain(format.map(text_format_tag)) else {
+            return Err(InstanceError::Unsupported(format!(
+                "text format on '{}'",
+                self.id.as_str()
+            )));
+        };
+        let actual = if matches!(target, TextDomain::Uuid) && matches_grammar(&UUID_GRAMMAR, text) {
+            TextDomain::Uuid
+        } else {
+            TextDomain::Plain
+        };
+        if !text_format_subset(actual, target) {
             return Err(InstanceError::TypeMismatch("uuid text"));
         }
         self.check_text(text)
@@ -1058,12 +1074,28 @@ fn base_kind_narrows(candidate: &PropertyType, previous: &PropertyType) -> Optio
         (PropertyType::Record { .. }, PropertyType::Record { .. }) => {
             same_base_value_kind(candidate, previous).then_some(true)
         }
-        (PropertyType::Text { format: candidate }, PropertyType::Text { format: previous }) => {
-            match (candidate, previous) {
-                (_, None) => Some(true),
-                (Some(candidate), Some(previous)) if candidate == previous => Some(true),
-                (None, Some(_)) => Some(false),
-                (Some(_), Some(_)) => None,
+        (
+            PropertyType::Text {
+                format: candidate_format,
+            },
+            PropertyType::Text {
+                format: previous_format,
+            },
+        ) => {
+            if let (Some(source), Some(target)) = (
+                modeled_text_domain(candidate_format.map(text_format_tag)),
+                modeled_text_domain(previous_format.map(text_format_tag)),
+            ) {
+                Some(text_format_subset(source, target))
+            } else {
+                match (candidate_format, previous_format) {
+                    (_, None) => Some(true),
+                    (Some(candidate_tag), Some(previous_tag)) if candidate_tag == previous_tag => {
+                        Some(true)
+                    }
+                    (None, Some(_)) => Some(false),
+                    (Some(_), Some(_)) => None,
+                }
             }
         }
         (PropertyType::Enum { values: candidate }, PropertyType::Enum { values: previous }) => {
@@ -1566,18 +1598,28 @@ impl EffectiveCatalog {
             let Some(Ok(object_type)) = self.object_type_named(object_type_name) else {
                 return None;
             };
-            let admitted = if object_type_target {
-                object_type
+            let relation = if object_type_target {
+                if object_type.name.as_str() == target {
+                    TypeRelation::Same
+                } else if object_type
                     .lineage
                     .iter()
                     .any(|ancestor| ancestor.as_str() == target)
+                {
+                    TypeRelation::Lineage
+                } else {
+                    TypeRelation::Disjoint
+                }
+            } else if object_type
+                .interfaces
+                .iter()
+                .any(|interface| interface.as_str() == target)
+            {
+                TypeRelation::Interface
             } else {
-                object_type
-                    .interfaces
-                    .iter()
-                    .any(|interface| interface.as_str() == target)
+                TypeRelation::Disjoint
             };
-            if admitted {
+            if is_subtype_or_equal(relation) {
                 target_types.insert(object_type_name.clone());
             }
         }
