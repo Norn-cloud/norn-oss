@@ -35,11 +35,16 @@ export function typedSource(dir: string, app: CompanyObject) {
   return bindFinanceAccess(source,app)
 }
 
-export function pageActions(dir: string, app: AppDesign) {
-  const page = app.kind === "records" ?
-    recordPage(app,"0".repeat(64)).bindings : declaredPage(dir,pack(app.kind)).actions
-  return page.map(({action,scope,after}) => interaction(action,scope,
+function pagePlan(dir:string,app:AppDesign) {
+  const page = app.kind === "records" ? recordPage(app,"0".repeat(64)) : declaredPage(dir,pack(app.kind))
+  const bindings = "actions" in page ? page.actions : page.bindings
+  const actions = bindings.map(({action,scope,after}) => interaction(action,scope,
     Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
+  return {actions,...(page.widgets ? {widgets:page.widgets} : {})}
+}
+
+export function pageActions(dir:string,app:AppDesign) {
+  return pagePlan(dir,app).actions
 }
 
 export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
@@ -59,13 +64,14 @@ function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load
   const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
   const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
-  const actions = pageActions(dir,app)
+  const plan = pagePlan(dir,app)
+  const {actions} = plan
   if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
     throw Error("Remove an action destination that no longer exists.")
   function project({id,title,accent,size}: AppDesign | SharedPage) {
     const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
-      view:[workQueue(size),...actions] })
-    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, actions },
+      view:[workQueue(size),...(plan.widgets ?? []),...actions] })
+    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, ...plan },
       artifacts,receipt).projection
   }
   return [project(app),...(app.surfaces ?? []).map(project)]

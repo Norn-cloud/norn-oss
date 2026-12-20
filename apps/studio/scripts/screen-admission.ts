@@ -17,7 +17,7 @@ type Definition = {
   action?: {access: string; timezone?:string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
   access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
-type Artifact = { artifactId:string; payload:{ extensions?:Record<string,Definition> } }
+type Artifact = { artifactId:string; scope?:{orgId?:string;environmentId?:string}; payload:{ objectType?:{name:string}; extensions?:Record<string,Definition> } }
 
 export function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
@@ -85,10 +85,10 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
   if (name === "pack") {
     if (checked.anchoringSummary?.total !== 0) throw Error("Unanchored Studio catalog")
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
-    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","configure_segments","observe_control"]) {
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","admit_view_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 113 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 118 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   const reachability = checked.featureReachabilitySummary

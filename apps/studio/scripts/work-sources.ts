@@ -382,6 +382,11 @@ export function workModules(dir:string):WorkModule[] {
   return result
 }
 
+export function installedAdapters(dir:string) {
+  const available=new Set(workModules(dir).map(entry=>entry.id))
+  return adapters.filter(adapter=>available.has(adapter.id))
+}
+
 export function workModule(dir:string,id:string,adapter?:WorkAdapter):WorkModule {
   if (!moduleKeyPattern.test(id)) throw Error("Unregistered application")
   const registered=registeredAdapter(id,adapter)

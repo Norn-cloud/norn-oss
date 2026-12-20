@@ -123,6 +123,7 @@ describe("viewExports", () => {
     const valid = baseDomain + '\nexport const scores = Norn.view(ops, { id: "scores", from: Shift, select: {} })\n'
     expect(viewExports(valid, "ops", "Shift")).toEqual(new Map([["scores", "ops.scores"]]))
 
+    expect(() => viewExports(valid.slice(valid.indexOf("export const ops")), "ops", "Shift")).toThrow()
     expect(() => viewExports(valid, "bad.ns", "Shift")).toThrow()
     expect(() => viewExports(valid, "1ops", "Shift")).toThrow()
     expect(() => viewExports(valid, "ops", "shift")).toThrow()
@@ -252,6 +253,10 @@ describe("widgetCall", () => {
       view: "ops.daily_score",
       label: "day",
       value: "score",
+    })
+
+    expect(widgetCall(parseExpression('UI.chart(daily, { label:"day", value:"score", kind:"waterfall" })'), imports)).toEqual({
+      kind: "chart", view: "ops.daily_score", label: "day", value: "score", chartKind: "waterfall",
     })
 
     expect(

@@ -243,7 +243,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const policy=test?.financePolicy ?? store.publishedFinance()
     const receivables=blueprint.objects.find(object=>object.kind==="receivables")
     const timezone=receivables ? policy(receivables).timezone : "UTC"
-    const allowed=allowedEndpoints(blueprint,roles,policy)
+    const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     return { person,roles,editor,assignees,...assigned,allowed,timezone,revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {

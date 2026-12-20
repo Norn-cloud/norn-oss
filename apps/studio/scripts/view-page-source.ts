@@ -14,7 +14,7 @@ type WidgetKind = ViewWidget["kind"]
 
 const widgetOptionKeys: ReadonlyMap<WidgetKind, ReadonlySet<string>> = new Map([
   ["metrics", new Set(["columns"])],
-  ["chart", new Set(["label", "value"])],
+  ["chart", new Set(["label", "value", "kind"])],
   ["calendar", new Set(["title", "start", "end", "group"])],
   ["roster", new Set(["title", "start", "end", "group"])],
   ["timeline", new Set(["title", "start", "end", "group"])],
@@ -244,6 +244,7 @@ export function viewExports(code: string, namespace: string, source: string): Re
     }
   }
 
+  if (nornImports !== 1) throw Error("Expected an explicit Norn import")
   const domains = new Map<string, string>()
   const domainsByNamespace = new Map<string, string>()
   const objects = new Map<string, { readonly domainSymbol: string; readonly name: string; readonly exported: boolean }>()
@@ -363,7 +364,7 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
       throw Error("Expected explicit literal widget options")
     }
     const key = literalPropertyName(prop.name)
-    if (key === "kind" || key === "view") throw Error("Cannot override widget " + key)
+    if ((key === "kind" && name !== "chart") || key === "view") throw Error("Cannot override widget " + key)
     if (!allowedKeys.has(key)) throw Error("Unexpected view widget option: " + key)
     if (seen.has(key)) throw Error("Duplicate view widget option: " + key)
     seen.add(key)
@@ -378,7 +379,7 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
       raw[key] = columns
     } else {
       if (!ts.isStringLiteral(prop.initializer)) throw Error("Expected string literal for widget option: " + key)
-      raw[key] = prop.initializer.text
+      raw[key === "kind" ? "chartKind" : key] = prop.initializer.text
     }
   }
 

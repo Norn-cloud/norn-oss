@@ -1,3 +1,4 @@
+import type { WorkPage } from "../exact/work-pages.ts"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { companyGrants, dutyOf, rolesOf } from "./studio-ontology.ts"
@@ -40,7 +41,7 @@ export function objectActions(object:CompanyObject,readPolicy?:FinancePolicyRead
   })))
 }
 
-export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader) {
+export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
   const sources=new Set<string>(), actions=new Set<string>()
   const assigned=new Set(roles)
   for (const object of project.objects) {
@@ -48,7 +49,15 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
     sources.add(object.source)
     for (const action of objectActions(object,readPolicy)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
   }
+  const views=new Set<string>()
+  for (const page of assignedPages) {
+    const source=page.source.split(".")[0]!
+    if (sources.has(source)) for (const widget of page.widgets ?? []) {
+      if (widget.view.startsWith(source+".")) views.add("/v1/views/"+widget.view)
+    }
+  }
   return (endpoint:string) => {
+    if (views.has(endpoint)) return true
     const action = /^\/v2\/actions\/([a-z0-9_]+\.[a-z0-9_]+)(?:\/|$)/.exec(endpoint)
     if (action) return actions.has(action[1]!)
     const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)

@@ -1,4 +1,4 @@
-import { workModule } from "./work-sources.ts"
+import { installedAdapters, workModule } from "./work-sources.ts"
 import { copyDemo } from "./operations-copy.ts"
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
@@ -11,7 +11,6 @@ import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
 import { checkPackPages, compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
-import { adapters } from "../exact/operations.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { checkFiles } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
@@ -39,7 +38,7 @@ function usage(mode:string,origin:string|null) {
 type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[]; studio?: StudioAccess }
 type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
 
-function sample(): Config {
+function sample(adapters:ReturnType<typeof installedAdapters>): Config {
   const members: [string,string,string[]][] = [
     ["sam","Sam",["collector","cashier"]],
     ["kim","Kim",["reviewer","supervisor"]],
@@ -56,8 +55,8 @@ function sample(): Config {
   }
 }
 
-function sampleDirectory() {
-  const {users,workspaces}=sample()
+function sampleDirectory(adapters:ReturnType<typeof installedAdapters>) {
+  const {users,workspaces}=sample(adapters)
   return {users,workspaces:workspaces.map(workspace=>({
     ...workspace,sourcePaths:Object.fromEntries(workspace.apps.map(id=>{
       const adapter=adapters.find(app=>app.id===id)!
@@ -92,6 +91,7 @@ async function main([command, data, ...args]: string[]) {
   if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
   process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
   if (nativeCli() !== binary) throw Error("The packaged Norn CLI is not executable")
+  const adapters = installedAdapters(dir)
   const policy = load(dir,"pack")
   if (policy.receipt !== release.interface) throw Error("The interface differs from the packaged definition")
   if (verify) {
@@ -134,7 +134,7 @@ async function main([command, data, ...args]: string[]) {
     throw Error("Use a private directory with mode 0700 and no symbolic links")
   const configuration = join(home,"workspaces.json")
   if (!release.origin) {
-    const expected = JSON.stringify(sample(),null,2) + "\n"
+    const expected = JSON.stringify(sample(adapters),null,2) + "\n"
     if (command === "demo" && !existsSync(configuration)) {
       if (readdirSync(home).length) throw Error("Use an empty directory for the sample")
       writeFileSync(configuration,expected,{ mode: 0o600, flag: "wx" })
@@ -144,9 +144,9 @@ async function main([command, data, ...args]: string[]) {
     if (!stat.isFile() || stat.size !== Buffer.byteLength(expected) || readFileSync(configuration,"utf8") !== expected)
       throw Error("Sample accounts are available only in the original sample workspace")
     if (command === "copy-demo")
-      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory().workspaces,expected))
+      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory(adapters).workspaces,expected))
   }
-  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory()
+  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory(adapters)
   if (release.origin && command === "inspect")
     return print({interface:policy.receipt,workspaces:workspaces.map(({id,environmentId,practice})=>({id,environmentId,practice}))})
   const releases = release.origin ? undefined : openReleases(home,dir,adapters)
