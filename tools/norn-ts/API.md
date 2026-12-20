@@ -359,7 +359,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`trackCapacity`](src/client/live-forecast.ts#L72) | Function | `` () => void `` |
 | [`validImpactProjection`](src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](src/client/index.ts#L245) | Variable | — |
-| [`wasmLocalCell`](src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
+| [`wasmLocalCell`](src/client/local-cell.ts#L66) | Function | `` LocalCell `` |
 
 ## `@norn/authoring/testing`
 

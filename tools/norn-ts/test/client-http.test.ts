@@ -1,6 +1,6 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, NornRequestError, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, decodeRefusal, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
+import { wasmLocalCell, capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, NornRequestError, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, decodeRefusal, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 import { currencies } from "../src/client/currencies.ts"
 import { registryCurrencies } from "./registry-currencies.ts"
@@ -429,7 +429,7 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   assert.equal(feed.sent.length, 1)
 })
 
-test("native refusal envelopes preserve >2^53 decimals and user-facing copy across HTTP endpoints", async () => {
+test("native refusal envelopes preserve >2^53 decimals and user-facing copy across HTTP and local preflight", async () => {
   const amount = { kind: "decimal", scale: 2, lo: "-10000000000000000.00", hi: "9007199254740993.01" } as const
   const limitAmount = { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" } as const
   type ExactRefused =
@@ -481,6 +481,27 @@ test("native refusal envelopes preserve >2^53 decimals and user-facing copy acro
     count: 2,
     label: "ok",
   }
+  function localRefusal(values: string) {
+    const local = wasmLocalCell({
+      loadSnapshot: () => ({ apply: () => undefined }),
+      preflight: () => `{"canRun":false,"refusal":${refusalJson(values)},"maskedFields":[],"revealPrompt":null,"optimisticPreview":null}`,
+      explain: () => "{}",
+    }, {}, {})
+    const result = local.preflight({ actionId: "treasury.reconcile_count", ids: { count: "one" }, input: {}, idempotencyKey: "local" }, null, 1)
+    assert(!result.canRun && result.refusal)
+    return result.refusal
+  }
+  const offline = localRefusal(validValues)
+  assert.deepEqual(reconcileExact.refused(offline), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  assert.deepEqual(reconcileExact.projectRefusal(offline), {
+    code: "treasury.variance_out_of_band",
+    category: "precondition",
+    message: copy,
+    retryable: true,
+    payload: expectedPayload,
+  })
+  const invalid = localRefusal(validValues.replace('"count":2', '"count":9007199254740991.01'))
+  assert.equal(reconcileExact.projectRefusal(invalid), null)
   const responses = [
     new Response(envelopeJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
     new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } }),

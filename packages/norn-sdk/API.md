@@ -208,7 +208,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`trackCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L72) | Function | `` () => void `` |
 | [`validImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L245) | Variable | — |
-| [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
+| [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L66) | Function | `` LocalCell `` |
 
 ## `@norn/sdk/session`
 
