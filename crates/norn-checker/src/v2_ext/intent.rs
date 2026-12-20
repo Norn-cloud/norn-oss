@@ -147,7 +147,7 @@ impl<'a> Graph<'a> {
         named: &ResolvedTypes<'_, '_>,
     ) -> BTreeMap<&'a str, Assessment> {
         let mut fuel = TurnFuel::new(PROJECT_FUEL);
-        let mut results = BTreeMap::new();
+        let mut scheduled = Vec::new();
         for mandatory in [true, false] {
             for subject in self.subjects.values() {
                 if (subject.laws.is_empty()
@@ -158,12 +158,10 @@ impl<'a> Graph<'a> {
                 {
                     continue;
                 }
-                let assessment = finite::analyze(subject, self, named, &mut fuel)
-                    .unwrap_or_else(program::Incomplete::assessment);
-                results.insert(subject.name, assessment);
+                scheduled.push(subject);
             }
         }
-        results
+        finite::assess(scheduled, self, named, &mut fuel)
     }
 
     fn constraint_target(&self, item: &Intent) -> Option<&Subject<'a>> {

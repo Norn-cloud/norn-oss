@@ -1,82 +1,68 @@
 use std::collections::BTreeMap;
 
-use norn_core::TurnFuel;
 use norn_ir::SliceDeclaration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::super::{Graph, ResolvedTypes};
+use super::super::Graph;
 use super::{
-    Analysis, BindingMode, CoreType, Prepared, Program, ResourceBinding, Result, Row, Shape,
-    Subject, array, at, induction, linked,
+    BindingMode, CoreType, Program, ResourceBinding, Result, Row, Shape, Subject, array, at, linked,
 };
 use crate::obligations::exact_commitment;
 use crate::v2_ext::decode;
 
-pub(super) struct Dependency<'a> {
-    link: linked::Link<'a>,
-    shape: Shape,
-    samples: Vec<Row>,
-    binding: [u8; 32],
+pub(super) struct Target {
+    pub(super) shape: Shape,
+    pub(super) samples: Vec<Row>,
+    pub(super) binding: [u8; 32],
 }
 
-impl<'a> Dependency<'a> {
-    pub(super) fn resolve(
-        subject: &Subject<'a>,
-        graph: &Graph<'_>,
-        types: &ResolvedTypes<'_, '_>,
-        fuel: &mut TurnFuel,
-    ) -> Analysis<Option<Self>> {
-        let Some(link) = linked::inspect(subject)? else {
-            return Ok(None);
-        };
-        let target = graph
-            .subjects
-            .get(link.target)
-            .ok_or("missing link target")?;
-        if link.target == subject.name
-            || linked::inspect(target)?.is_some()
-            || subject
-                .ancestors
-                .iter()
-                .any(|a| at(a, "/objectType/name") == target.name)
-            || target
-                .ancestors
-                .iter()
-                .any(|a| at(a, "/objectType/name") == subject.name)
-        {
-            return Err("required links need an independent single-record target".into());
-        }
-        let effective = types.get(target.name).copied();
-        let prepared = Prepared::load(target, effective, None)?;
-        let (_, samples) = induction::analyze(target, &prepared, effective, None, fuel)
-            .map_err(|why| why.writer(link.target))?;
-        if samples.is_empty() {
-            return Err("missing concrete pinned record".into());
-        }
-        Ok(Some(Self {
-            link,
-            shape: prepared.shape,
-            samples,
-            binding: induction::binding(target)?,
-        }))
-    }
+pub(super) struct Dependency<'a> {
+    pub(super) link: linked::Link<'a>,
+    pub(super) target: &'a Target,
+}
 
+pub(super) fn independent_target<'a, 'g>(
+    subject: &Subject<'_>,
+    link: linked::Link<'_>,
+    graph: &'g Graph<'a>,
+) -> Result<&'g Subject<'a>> {
+    let target = graph
+        .subjects
+        .get(link.target)
+        .ok_or("missing link target")?;
+    if link.target == subject.name
+        || linked::inspect(target)?.is_some()
+        || subject
+            .ancestors
+            .iter()
+            .any(|a| at(a, "/objectType/name") == target.name)
+        || target
+            .ancestors
+            .iter()
+            .any(|a| at(a, "/objectType/name") == subject.name)
+    {
+        return Err("required links need an independent single-record target".into());
+    }
+    Ok(target)
+}
+
+impl Dependency<'_> {
     pub(super) fn rows(&self) -> &[Row] {
-        &self.samples
+        &self.target.samples
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {
         Sha256::new()
             .chain_update(b"norn.typed-pinned-writer/1")
             .chain_update(local)
-            .chain_update(self.binding)
+            .chain_update(self.target.binding)
             .finalize()
             .into()
     }
 
     pub(super) fn evidence(&self) -> Result<Value> {
-        let digest = exact_commitment(b"norn.typed-pinned-record/1", &[&self.binding])
+        let digest = exact_commitment(b"norn.typed-pinned-record/1", &[&self.target.binding])
             .map_err(|why| why.to_string())?;
         Ok(json!({"objectType":self.link.target,"link":self.link.name,"bindingDigest":digest}))
     }
@@ -121,7 +107,7 @@ impl<'a> Site<'a> {
         let (primary, pinned, slice) = linked::bindings(name, peer.link, action, bindings)?;
         Ok(Self {
             primary,
-            peers: BTreeMap::from([(pinned.name.as_str(), &peer.shape)]),
+            peers: BTreeMap::from([(pinned.name.as_str(), &peer.target.shape)]),
             slice,
         })
     }

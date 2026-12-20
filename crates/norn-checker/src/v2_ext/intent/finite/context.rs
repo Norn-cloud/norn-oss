@@ -21,6 +21,7 @@ fn sample_day(action: &Value) -> Result<Date> {
 }
 
 pub(super) fn bind(action: &Value, inputs: &mut Shape) -> Result<Option<Date>> {
+    let sampled = sample_day(action)?;
     let Some(raw) = action.get("systemParams") else {
         return Ok(None);
     };
@@ -29,7 +30,7 @@ pub(super) fn bind(action: &Value, inputs: &mut Shape) -> Result<Option<Date>> {
     for (name, ty) in system {
         match name.as_str() {
             ACTOR_ID if ty == ACTOR_ID_TYPE => {}
-            TODAY if ty == CoreType::Date => day = Some(sample_day(action)?),
+            TODAY if ty == CoreType::Date => day = Some(sampled),
             _ => return Err(format!("unsupported system parameter {name}")),
         }
         if inputs.contains_key(&name) {
@@ -73,6 +74,9 @@ mod tests {
         assert_eq!(bind(&east, &mut Shape::new())?, Date::new(2026, 1, 2));
         for action in [
             json!({"timezone":"Bad/Timezone","systemParams":{TODAY:CoreType::Date}}),
+            json!({"timezone":"Bad/Timezone","systemParams":{ACTOR_ID:ACTOR_ID_TYPE}}),
+            json!({"timezone":"Bad/Timezone"}),
+            json!({"timezone":true}),
             json!({"systemParams":{ACTOR_ID:CoreType::Text{max_bytes:1}}}),
             json!({"systemParams":{TODAY:CoreType::Bool}}),
             json!({"systemParams":{NOW:CoreType::Instant}}),

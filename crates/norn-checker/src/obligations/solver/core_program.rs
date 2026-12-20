@@ -355,12 +355,13 @@ fn lower_core_to_dag<'a>(
         symbols: Symbols::for_program(program, fuel)?,
     };
     for param in program.params.iter() {
-        let labels = match &param.ty {
-            CoreType::Currency => norn_ir::ISO_4217.len(),
-            CoreType::Enum { values } => values.len(),
-            _ => 0,
-        };
-        fuel.charge_sort(labels).map_err(|_err| BUDGET.to_owned())?;
+        if let CoreType::Enum { values } = &param.ty {
+            fuel.charge_sort(values.len())
+                .map_err(|_err| BUDGET.to_owned())?;
+        } else if param.ty == CoreType::Currency {
+            fuel.charge_sort(norn_ir::ISO_4217.len())
+                .map_err(|_err| BUDGET.to_owned())?;
+        }
         let domain = param_domain(&param.ty, &dag.symbols)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
         if domain.kind.numeric_scale().is_some_and(|s| s != scale) {

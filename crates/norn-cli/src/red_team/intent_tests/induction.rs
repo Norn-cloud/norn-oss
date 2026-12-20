@@ -8,6 +8,7 @@ mod guard_inputs;
 mod inherited;
 mod many;
 mod optional;
+mod shared_target;
 mod transfer;
 
 const BASE_GUARD: &str = "Norn.refuseIf(ctx.input.amount > ctx.row.limit, overLimit)";

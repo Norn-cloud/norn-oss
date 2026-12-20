@@ -147,13 +147,19 @@ fn prove_writer<'a>(
     Ok(evidence)
 }
 
+pub(super) struct Proven {
+    pub(super) assessment: Assessment,
+    pub(super) samples: Vec<super::Row>,
+    pub(super) binding: [u8; 32],
+}
+
 pub(super) fn analyze(
     subject: &Subject<'_>,
     prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
     peer: Option<&super::dependency::Dependency<'_>>,
     fuel: &mut TurnFuel,
-) -> Analysis<(Assessment, Vec<super::Row>)> {
+) -> Analysis<Proven> {
     let super::Prepared {
         shape,
         laws,
@@ -212,13 +218,14 @@ pub(super) fn analyze(
             .ok_or("missing evidence record")?
             .insert("pinnedRecord".to_owned(), peer.evidence()?);
     }
-    Ok((
-        Assessment {
+    Ok(Proven {
+        assessment: Assessment {
             status: CHECKED,
             evidence: report,
         },
         samples,
-    ))
+        binding: direct,
+    })
 }
 
 #[test]

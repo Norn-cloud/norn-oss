@@ -12,7 +12,7 @@ use super::super::program::{Analysis, FUEL_ERROR, Program, Row, Shape};
 use super::Action;
 
 const MAX_TRIALS: usize = 4096;
-const MAX_ROWS: usize = 64;
+pub(super) const MAX_ROWS: usize = 64;
 const SEED_ROWS: usize = 32;
 const MAX_SAMPLES: usize = 32;
 

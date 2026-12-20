@@ -53,6 +53,13 @@ impl Incomplete {
         self
     }
 
+    pub(super) fn on_target(&self, name: &str) -> Self {
+        Self {
+            reason: format!("{name}: {}", self.reason),
+            fuel_witness: self.fuel_witness.clone(),
+        }
+    }
+
     pub(super) fn assessment(self) -> super::Assessment {
         let evidence = if let Some(case) = self.fuel_witness {
             json!({"reason":self.reason,"fuelWitness":case})

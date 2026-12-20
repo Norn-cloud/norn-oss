@@ -172,7 +172,7 @@ fn writer_fix(model: &Model, action: &str, all_live: bool) -> Option<Value> {
     None
 }
 
-pub(super) fn assess(model: &Model) -> Result<Assessment> {
+pub(super) fn assess(model: &Model, samples: &mut Vec<Row>, limit: usize) -> Result<Assessment> {
     let reachable = Reachable::explore(model);
     let mut evidence = json!({
         "method":"simultaneous_row_induction",
@@ -228,6 +228,15 @@ pub(super) fn assess(model: &Model) -> Result<Assessment> {
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    for &index in reachable.path.keys().take(limit) {
+        samples.push(
+            model
+                .states
+                .get(index)
+                .ok_or("missing reachable record")?
+                .clone(),
+        );
     }
     Ok(Assessment {
         status: super::EXHAUSTIVE,

@@ -55,8 +55,20 @@ fn a_conservative_bound_a_cutoff_and_a_rule_overrun_have_distinct_evidence() -> 
         .eval(&row, &input, &mut effort)
         .err()
         .ok_or("expensive branch fit the rule budget")?
-        .writer("demo.create")
-        .assessment();
+        .writer("demo.create");
+    let dependent = over.on_target("demo.Record").assessment();
+    let over = over.assessment();
+    assert_eq!(
+        dependent.evidence.get("fuelWitness"),
+        over.evidence.get("fuelWitness")
+    );
+    assert!(
+        dependent
+            .evidence
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|why| why.starts_with("demo.Record: demo.create: "))
+    );
     assert_eq!(over.status, "unknown");
     let case = over
         .evidence

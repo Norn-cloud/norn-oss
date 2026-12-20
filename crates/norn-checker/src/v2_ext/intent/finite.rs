@@ -21,7 +21,9 @@ mod lifecycle;
 mod lineage;
 mod linked;
 mod named;
+mod pool;
 pub(super) mod preservation;
+pub(super) use pool::assess;
 mod projection;
 mod reach;
 use crate::entity_instance::EffectiveObjectType;
@@ -553,25 +555,32 @@ impl Prepared {
     }
 }
 
-pub(super) fn analyze(
+fn analyze(
     subject: &Subject<'_>,
-    graph: &super::Graph<'_>,
     types: &super::ResolvedTypes<'_, '_>,
+    peer: Option<&dependency::Dependency<'_>>,
+    retain: bool,
     fuel: &mut TurnFuel,
-) -> Analysis<Assessment> {
+) -> Analysis<pool::Outcome> {
     if fuel.remaining() == 0 {
-        return Err("the project exhausted its finite analysis budget".into());
+        return Err(super::program::FUEL_ERROR.into());
     }
     let effective = types.get(subject.name).copied();
-    let peer = dependency::Dependency::resolve(subject, graph, types, fuel)?;
-    let prepared = Prepared::load(subject, effective, peer.as_ref())?;
+    let prepared = Prepared::load(subject, effective, peer)?;
     if effective.is_some()
         || peer.is_some()
         || !enumerable(&prepared.shape)
         || prepared.actions.values().any(|a| !enumerable(&a.inputs))
     {
-        return induction::analyze(subject, &prepared, effective, peer.as_ref(), fuel)
-            .map(|(assessment, _)| assessment);
+        let proven = induction::analyze(subject, &prepared, effective, peer, fuel)?;
+        return Ok(pool::Outcome::new(
+            proven.assessment,
+            retain.then_some(dependency::Target {
+                shape: prepared.shape,
+                samples: proven.samples,
+                binding: proven.binding,
+            }),
+        ));
     }
     let Prepared {
         shape,
@@ -607,7 +616,22 @@ pub(super) fn analyze(
             .add(&id, action, fuel)
             .map_err(|why| why.writer(&id))?;
     }
-    repair::assess(&model).map_err(Into::into)
+    let mut samples = Vec::new();
+    let assessment = repair::assess(
+        &model,
+        &mut samples,
+        if retain { reach::MAX_ROWS } else { 0 },
+    )?;
+    let target = if samples.is_empty() {
+        None
+    } else {
+        Some(dependency::Target {
+            shape: model.shape,
+            samples,
+            binding: induction::binding(subject)?,
+        })
+    };
+    Ok(pool::Outcome::new(assessment, target))
 }
 
 struct Action {
