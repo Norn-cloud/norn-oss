@@ -136,6 +136,31 @@ fn view_lookup_refuses_non_keys_hidden_fields_and_aggregate_views() -> Test {
 }
 
 #[test]
+fn signed_aggregate_uses_every_authorized_page_at_the_view_snapshot() -> Test {
+    run(|call| {
+        let path = "/v1/views/archive.regional";
+        let initial = call("clerk", path, "", 200)?;
+        assert_eq!(initial.pointer("/rows/0/total"), Some(&json!(3)));
+        for index in 3..=257 {
+            call("clerk", "/v2/actions/archive.insert", &insert(index), 200)?;
+        }
+        let total = call("clerk", path, "", 200)?;
+        assert_eq!(
+            total.get("rows"),
+            Some(&json!([{"region":"west","count":257,"total":33153,"first":1,"last":257}]))
+        );
+        let key = call("clerk", LOOKUP, KEY, 200)?;
+        assert_eq!(key.get("snapshotVersion"), total.get("snapshotVersion"));
+        assert_ne!(initial.get("snapshotVersion"), total.get("snapshotVersion"));
+        for role in ["assistant", "guest"] {
+            let denied = call(role, path, "", 403)?;
+            assert!(denied.get("rows").is_none());
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn signed_snapshots_consider_the_object_marking_even_without_property_marks() -> Test {
     run(|call| {
         let path = "/v2/actions/archive.inspect/snapshot";

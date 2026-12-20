@@ -4,11 +4,11 @@ use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue};
 
 use super::{Cell, Prepared, Row, ViewError, ViewRows, finish, mismatch, output, validate_limit};
-use crate::snapshot_bus::{ArrowSnapshotBus, SnapshotTable, label_join};
+use crate::snapshot_bus::{ArrowSnapshotBus, label_join};
 
 enum Reduction {
     Count(i64),
-    Sum { total: i128, scale: Option<u8> },
+    Sum(Option<(i128, Option<u8>)>),
     Min(Cell),
     Max(Cell),
 }
@@ -17,10 +17,7 @@ impl Reduction {
     const fn new(fun: AggFn) -> Self {
         match fun {
             AggFn::Count => Self::Count(0),
-            AggFn::Sum => Self::Sum {
-                total: 0,
-                scale: None,
-            },
+            AggFn::Sum => Self::Sum(None),
             AggFn::Min => Self::Min(Cell::Null),
             AggFn::Max => Self::Max(Cell::Null),
         }
@@ -34,16 +31,16 @@ impl Reduction {
             }
             (_, None | Some(Cell::Null)) => {}
             (Self::Min(current), Some(value)) => {
-                if *current == Cell::Null || value < current {
+                if *current == Cell::Null || *value < *current {
                     current.clone_from(value);
                 }
             }
             (Self::Max(current), Some(value)) => {
-                if *current == Cell::Null || value > current {
+                if *current == Cell::Null || *value > *current {
                     current.clone_from(value);
                 }
             }
-            (Self::Sum { total, scale }, Some(value)) => {
+            (Self::Sum(accumulator), Some(value)) => {
                 let (mantissa, cell_scale) = match value {
                     Cell::Int(number) => (i128::from(*number), None),
                     Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
@@ -55,10 +52,10 @@ impl Reduction {
                         return Err(mismatch(name, "a sum over a non-numeric column"));
                     }
                 };
-                if scale.is_some() && *scale != cell_scale {
+                let (total, scale) = accumulator.get_or_insert((0, cell_scale));
+                if *scale != cell_scale {
                     return Err(mismatch(name, "a sum over mixed scales"));
                 }
-                *scale = cell_scale;
                 *total = total.checked_add(mantissa).ok_or_else(overflow)?;
             }
         }
@@ -68,11 +65,9 @@ impl Reduction {
     fn result(&self, name: &str) -> Result<Cell, ViewError> {
         match self {
             Self::Count(rows) => Ok(Cell::Int(*rows)),
-            Self::Sum {
-                total,
-                scale: Some(scale),
-            } => Ok(Cell::Dec(*total, *scale)),
-            Self::Sum { total, scale: None } => i64::try_from(*total)
+            Self::Sum(None) => Ok(Cell::Int(0)),
+            Self::Sum(Some((total, Some(scale)))) => Ok(Cell::Dec(*total, *scale)),
+            Self::Sum(Some((total, None))) => i64::try_from(*total)
                 .map(Cell::Int)
                 .map_err(|_big| mismatch(name, "an exact sum past the representable range")),
             Self::Min(value) | Self::Max(value) => Ok(value.clone()),
@@ -175,47 +170,70 @@ impl Groups {
     }
 }
 
-pub fn query_grouped_pages<E>(
-    view: &ViewIrV2,
-    clearance: &LabelSet,
-    declassify: &BTreeMap<String, LabelSet>,
-    limits: (Option<u32>, usize),
-    pages: impl IntoIterator<Item = Result<(u64, SnapshotTable), E>>,
-    refuse: impl Fn(ViewError) -> E,
-) -> Result<ViewRows, E> {
-    let (limit, group_limit) = limits;
-    let limit = validate_limit(view, limit).map_err(&refuse)?;
-    if !view
-        .select
-        .iter()
-        .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
-    {
-        return Err(refuse(ViewError::Contract(
-            "expected an aggregate view".into(),
-        )));
-    }
-    let prepared = Prepared::new(view).map_err(&refuse)?;
-    let mut groups = Groups::new(view, group_limit).map_err(&refuse)?;
-    let mut version = None;
-    let mut label = LabelSet::default();
-    for page in pages {
-        let (current, table) = page?;
-        if *version.get_or_insert(current) != current {
-            return Err(refuse(ViewError::Contract(
-                "aggregate snapshot changed".into(),
-            )));
+pub struct GroupedView<'a> {
+    plan: Prepared<'a>,
+    groups: Groups,
+    clearance: LabelSet,
+    declassify: BTreeMap<String, LabelSet>,
+    limit: u32,
+    snapshot: Option<(String, u64, LabelSet)>,
+}
+
+impl<'a> GroupedView<'a> {
+    pub fn new(
+        view: &'a ViewIrV2,
+        clearance: LabelSet,
+        declassify: BTreeMap<String, LabelSet>,
+        limit: Option<u32>,
+        group_limit: usize,
+    ) -> Result<Self, ViewError> {
+        let limit = validate_limit(view, limit)?;
+        if !view
+            .select
+            .iter()
+            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
+        {
+            return Err(ViewError::Contract("expected an aggregate view".into()));
         }
-        let bus = ArrowSnapshotBus::new(0);
-        bus.publish(1, &[table])
-            .map_err(|error| refuse(error.into()))?;
-        let (_, selected, rows) = prepared
-            .rows(&bus, bus.scope_key(), clearance, declassify)
-            .map_err(&refuse)?;
-        label = label_join(&label, &selected);
-        groups.extend(view, rows).map_err(&refuse)?;
+        Ok(Self {
+            plan: Prepared::new(view)?,
+            groups: Groups::new(view, group_limit)?,
+            clearance,
+            declassify,
+            limit,
+            snapshot: None,
+        })
     }
-    let version =
-        version.ok_or_else(|| refuse(ViewError::Contract("missing source snapshot".into())))?;
-    let rows = groups.project(&prepared).map_err(&refuse)?;
-    finish(view, rows, limit, version, label).map_err(refuse)
+
+    pub fn consume(mut self, bus: &ArrowSnapshotBus) -> Result<Self, ViewError> {
+        let scope = bus.scope_key();
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|(key, _, _)| key != scope)
+        {
+            return Err(ViewError::Contract("aggregate scope changed".into()));
+        }
+        let (version, label, rows) =
+            self.plan
+                .rows(bus, scope, &self.clearance, &self.declassify)?;
+        if let Some((_, pinned, prior)) = &mut self.snapshot {
+            if *pinned != version {
+                return Err(ViewError::Contract("aggregate snapshot changed".into()));
+            }
+            *prior = label_join(prior, &label);
+        } else {
+            self.snapshot = Some((scope.to_owned(), version, label));
+        }
+        self.groups.extend(self.plan.view, rows)?;
+        Ok(self)
+    }
+
+    pub fn finish(self) -> Result<ViewRows, ViewError> {
+        let (_, version, label) = self
+            .snapshot
+            .ok_or_else(|| ViewError::Contract("missing source snapshot".into()))?;
+        let rows = self.groups.project(&self.plan)?;
+        finish(self.plan.view, rows, self.limit, version, label)
+    }
 }

@@ -1,173 +1,77 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_cell::{MAIN_WORLD, engine::SqlEngine};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::{label::LabelSet, ty::CoreType, view::ViewIrV2};
 use norn_olap_datafusion::snapshot_bus::{
     ArrowSnapshotBus, SnapshotTable, label_flows_to, label_join,
 };
-use norn_olap_datafusion::v2_view::{ViewError, query_grouped_pages, view_table_labelled};
+use norn_olap_datafusion::v2_view::{GroupedView, ViewError, view_table_labelled};
 use serde_json::Value;
 
-use super::{
-    DynamicMarkings, NornViewLookup, ViewObjectDescriptor, ViewScan, referenced_properties,
-    view_refusal,
-};
-use crate::host::DevHost;
-use crate::object_routes::{
-    MAX_QUERY_SCAN, ObjectAccess, ObservedRow, RowVisibilityCache, SCAN_BATCH,
-    grid_visibility_cached, held_marked_disclosed, locked, not_found as object_not_found,
-    rows_with_sources, scan_bound_exceeded,
-};
+use super::{DynamicMarkings, ViewObjectDescriptor, referenced_properties, view_refusal};
+use crate::object_routes::MAX_QUERY_SCAN;
 use crate::refusal::Refusal;
 
 type Rows = Vec<serde_json::Map<String, Value>>;
+pub(super) type SourceRow = (norn_ir::RuntimeObject, DynamicMarkings);
 type Grants<'a> = (
     &'a [norn_ir::MarkingIr],
     &'a [&'a norn_ir::MarkingId],
     &'a BTreeSet<String>,
 );
-type Snapshot = (u64, Option<(u64, u64)>);
-
-pub(super) struct Reader<'a, E: SqlEngine> {
-    host: &'a DevHost<E>,
-    access: &'a dyn ObjectAccess,
-    actor: &'a str,
-    object_type: &'a str,
-    visibility: RowVisibilityCache<'a, E>,
-    start: Option<Snapshot>,
-    cursor: Option<String>,
+pub(super) struct Aggregate<'a> {
+    view: &'a ViewIrV2,
+    projection: Projection,
+    budget: Budget,
+    grouped: GroupedView<'a>,
 }
 
-impl<'a, E: SqlEngine> Reader<'a, E> {
+impl<'a> Aggregate<'a> {
     pub(super) fn new(
-        host: &'a DevHost<E>,
-        access: &'a dyn ObjectAccess,
-        actor: &'a str,
-        object_type: &'a str,
-    ) -> Self {
-        Self {
-            host,
-            access,
-            actor,
-            object_type,
-            visibility: RowVisibilityCache::new(host, access, actor),
-            start: None,
-            cursor: None,
-        }
-    }
-
-    pub(super) fn page(&mut self, lookup: Option<&NornViewLookup>) -> Result<ViewScan, Refusal> {
-        let (host, access, object_type) = (self.host, self.access, self.object_type);
-        let cursor = self.cursor.as_deref();
-        let (batch, batch_rev) = locked(host, access, &mut self.start, |reader| {
-            if !reader.model().has_type(object_type) {
-                return Err(object_not_found());
-            }
-            let rev = reader.database_revision().map_err(Refusal::host)?;
-            let page = match lookup {
-                Some(request) => Ok(reader
-                    .governed_objects_by_text_key(
-                        MAIN_WORLD,
-                        &host.scope().key(),
-                        object_type,
-                        &request.key,
-                    )
-                    .map_err(Refusal::host)?
-                    .ok_or_else(|| {
-                        Refusal::invalid("expected a complete declared exact text key")
-                    })?),
-                None => reader.governed_objects_after(MAIN_WORLD, object_type, cursor, SCAN_BATCH),
-            };
-            Ok((rows_with_sources(reader, page)?, rev))
-        })?;
-
-        let exhausted = batch.len() < SCAN_BATCH;
-        if let Some((last, _)) = batch.last() {
-            if cursor.is_some_and(|id| last.id.as_str() <= id) {
-                return Err(scan_bound_exceeded());
-            }
-            self.cursor = Some(last.id.clone());
-        }
-        let seen = grid_visibility_cached(&mut self.visibility, batch);
-        let checked = held_marked_disclosed(host, access, self.actor, seen, &mut self.start)?;
-        let mut rows = Vec::new();
-        let mut row_keys = Vec::new();
-        for observed in checked.rows {
-            if let ObservedRow::Projected(identity, values, markings) = observed {
-                row_keys.push((identity.id, values.version));
-                rows.push((values.values, Some(markings)));
-            }
-        }
-        Ok(ViewScan {
-            rows,
-            row_keys,
-            exhausted,
-            version: self.start.map_or(0, |(version, _)| version),
-            revision: batch_rev,
-        })
-    }
-
-    pub(super) fn collect(
-        mut self,
-        mut scan: ViewScan,
-        lookup: Option<&NornViewLookup>,
-    ) -> Result<ViewScan, Refusal> {
-        let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
-        loop {
-            if scan.rows.len() > max {
-                return Err(scan_bound_exceeded());
-            }
-            if scan.exhausted {
-                return Ok(scan);
-            }
-            let batch = self.page(lookup)?;
-            if scan.revision != batch.revision {
-                scan.revision = None;
-            }
-            scan.rows.extend(batch.rows);
-            scan.row_keys.extend(batch.row_keys);
-            scan.exhausted = batch.exhausted;
-        }
-    }
-
-    pub(super) fn aggregate(
-        mut self,
-        first: ViewScan,
-        view: &ViewIrV2,
+        view: &'a ViewIrV2,
         object: &ViewObjectDescriptor,
         grants: Grants<'_>,
         limit: Option<u32>,
-    ) -> Result<Rows, Refusal> {
+    ) -> Result<Self, Refusal> {
         let mut projection = Projection::new(view, object, grants);
-        let clearance = projection.clearance.clone();
-        let rules = std::mem::take(&mut projection.declassify_map);
-        let mut pending = Some(first);
-        let mut finished = false;
-        let mut budget = Budget::new();
-        let pages = std::iter::from_fn(|| {
-            if finished {
-                return None;
-            }
-            let batch = pending.take().map_or_else(|| self.page(None), Ok);
-            Some(batch.and_then(|batch| {
-                finished = batch.exhausted;
-                budget.charge(&batch)?;
-                let table = projection.table(view, &batch.rows)?;
-                Ok((batch.version, table))
-            }))
-        });
-        let refused = |error| view_refusal(&view.view_id, error);
-        query_grouped_pages(
+        let grouped = GroupedView::new(
             view,
-            &clearance,
-            &rules,
-            (limit, MAX_QUERY_SCAN),
-            pages,
-            refused,
-        )?
-        .json_rows()
-        .map_err(refused)
+            projection.clearance.clone(),
+            std::mem::take(&mut projection.declassify_map),
+            limit,
+            MAX_QUERY_SCAN,
+        )
+        .map_err(|err| view_refusal(&view.view_id, err))?;
+        Ok(Self {
+            view,
+            projection,
+            budget: Budget::new(),
+            grouped,
+        })
+    }
+
+    pub(super) fn consume(
+        mut self,
+        rows: &[SourceRow],
+        examined: usize,
+        publish_page: impl FnOnce(SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
+    ) -> Result<Self, Refusal> {
+        self.budget.charge_records(examined)?;
+        let table = self
+            .projection
+            .table(self.view, rows, Some(&mut self.budget))?;
+        self.grouped = self
+            .grouped
+            .consume(&publish_page(table)?)
+            .map_err(|err| view_refusal(&self.view.view_id, err))?;
+        Ok(self)
+    }
+
+    pub(super) fn finish(self) -> Result<Rows, Refusal> {
+        self.grouped
+            .finish()
+            .and_then(|answer| answer.json_rows())
+            .map_err(|err| view_refusal(&self.view.view_id, err))
     }
 }
 
@@ -184,23 +88,51 @@ impl Budget {
             bytes: limits.max_scanned_bytes,
         }
     }
-    fn charge(&mut self, batch: &ViewScan) -> Result<(), Refusal> {
-        let count = u32::try_from(batch.rows.len()).map_err(|_overflow| scan_bound_exceeded())?;
+    fn charge_records(&mut self, count: usize) -> Result<(), Refusal> {
+        let count = u32::try_from(count).map_err(|_overflow| aggregate_bound_exceeded())?;
         self.records = self
             .records
             .checked_sub(count)
-            .ok_or_else(scan_bound_exceeded)?;
-        for row in &batch.rows {
-            let encoded = norn_ir::canonical::canonical_json_of(row)
-                .map_err(|_invalid| scan_bound_exceeded())?;
-            let size = u64::try_from(encoded.len()).map_err(|_overflow| scan_bound_exceeded())?;
+            .ok_or_else(aggregate_bound_exceeded)?;
+        Ok(())
+    }
+
+    fn charge_projection(
+        &mut self,
+        columns: &[(String, CoreType, LabelSet)],
+        rows: &[norn_ir::RuntimeObject],
+        clearance: &LabelSet,
+    ) -> Result<(), Refusal> {
+        let readable = columns
+            .iter()
+            .filter(|(_, _, label)| label_flows_to(label, clearance))
+            .map(|(name, _, _)| name)
+            .collect::<Vec<_>>();
+        for row in rows {
+            let visible: BTreeMap<_, _> = readable
+                .iter()
+                .filter_map(|&name| row.get(name).map(|value| (name, value)))
+                .collect();
+            let encoded = norn_ir::canonical::canonical_json_of(&visible)
+                .map_err(|_invalid| aggregate_bound_exceeded())?;
+            let size =
+                u64::try_from(encoded.len()).map_err(|_overflow| aggregate_bound_exceeded())?;
             self.bytes = self
                 .bytes
                 .checked_sub(size)
-                .ok_or_else(scan_bound_exceeded)?;
+                .ok_or_else(aggregate_bound_exceeded)?;
         }
         Ok(())
     }
+}
+
+pub(super) fn aggregate_bound_exceeded() -> Refusal {
+    Refusal::new(
+        http::StatusCode::PAYLOAD_TOO_LARGE,
+        "object.scan_bound_exceeded",
+        "the aggregate exceeds the scan or group limit",
+        "use a smaller collection or a more compact grouping",
+    )
 }
 
 struct Projection {
@@ -281,6 +213,7 @@ impl Projection {
         &mut self,
         view: &ViewIrV2,
         scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
+        budget: Option<&mut Budget>,
     ) -> Result<SnapshotTable, Refusal> {
         let Self {
             catalog,
@@ -318,7 +251,14 @@ impl Projection {
             }
             if label_flows_to(&label, clearance) {
                 row_labels.push(label);
-                raw_rows.push(values.clone());
+                raw_rows.push(
+                    columns
+                        .iter()
+                        .filter_map(|(name, _, _)| {
+                            values.get(name).map(|value| (name.clone(), value.clone()))
+                        })
+                        .collect(),
+                );
             }
         }
 
@@ -327,30 +267,73 @@ impl Projection {
                 *label = catalog.join(label, dynamic);
             }
         }
+        if let Some(budget) = budget {
+            budget.charge_projection(columns, &raw_rows, clearance)?;
+        }
         view_table_labelled(&view.from.0, row_labels, columns, &raw_rows)
             .map_err(|error| view_refusal(&view.view_id, error))
     }
 }
 
-pub(super) fn execute(
+pub(super) fn read(
     view: &ViewIrV2,
     object: &ViewObjectDescriptor,
     grants: Grants<'_>,
-    scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
+    scanned: &[SourceRow],
     limit: Option<u32>,
+    publish_page: impl FnOnce(SnapshotTable) -> Result<ArrowSnapshotBus, Refusal>,
 ) -> Result<Rows, Refusal> {
     let refused = |error: ViewError| view_refusal(&view.view_id, error);
     let mut projection = Projection::new(view, object, grants);
-    let table = projection.table(view, scanned)?;
-    let bus = ArrowSnapshotBus::new(0);
-    bus.publish(1, &[table])
-        .map_err(|error| refused(error.into()))?;
-    bus.query_view_with_declassify(
-        view,
-        &projection.clearance,
-        &projection.declassify_map,
-        limit,
-    )
-    .and_then(|answered| answered.json_rows())
-    .map_err(refused)
+    let table = projection.table(view, scanned, None)?;
+    publish_page(table)?
+        .query_view_with_declassify(
+            view,
+            &projection.clearance,
+            &projection.declassify_map,
+            limit,
+        )
+        .and_then(|answered| answered.json_rows())
+        .map_err(refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Budget, CoreType, LabelSet};
+    use serde_json::json;
+
+    #[test]
+    fn aggregate_record_and_projected_byte_limits_are_inclusive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut budget = Budget::new();
+        let limit = norn_ir::ResourceLimitProfile::norn_limits_v1().question_limits();
+        budget
+            .charge_records(usize::try_from(limit.max_scanned_records)?)
+            .map_err(|e| e.code)?;
+        assert!(budget.charge_records(1).is_err_and(|e| e.status == 413));
+        let clear = LabelSet::default();
+        let marked = LabelSet {
+            level: 1,
+            ..LabelSet::default()
+        };
+        let text = CoreType::Text { max_bytes: 128 };
+        let fields = [
+            ("a".to_owned(), text.clone(), clear.clone()),
+            ("b".to_owned(), text, marked),
+        ];
+        let rows = [serde_json::from_value(
+            json!({"a":"é","b":"protected","c":"unselected"}),
+        )?];
+        budget.bytes = u64::try_from(r#"{"a":"é"}"#.len())?;
+        budget
+            .charge_projection(&fields, &rows, &clear)
+            .map_err(|e| e.code)?;
+        assert_eq!(budget.bytes, 0);
+        assert!(
+            budget
+                .charge_projection(&fields, &rows, &clear)
+                .is_err_and(|e| e.status == 413)
+        );
+        Ok(())
+    }
 }

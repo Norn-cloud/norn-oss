@@ -28,7 +28,7 @@ use crate::snapshot_bus::{
 mod grouped;
 #[path = "v2_view_ifc.rs"]
 mod ifc;
-pub use grouped::query_grouped_pages;
+pub use grouped::GroupedView;
 
 const DECIMAL_PRECISION: u8 = 38;
 const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;
