@@ -271,6 +271,14 @@ fn live_count_pins_scopes_and_records_once() {
 }
 
 #[test]
+fn live_count_eligibility_enforces_mandates_and_records_once() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v2/count_eligibility.scenario.json");
+    let run = execute_test(&args_for(vec![path]));
+    assert_eq!(run.exit_code, 0, "{run:?}");
+}
+
+#[test]
 fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<(), Box<dyn Error>>
 {
     let ws = TempWorkspace::new("count-grant")?;
