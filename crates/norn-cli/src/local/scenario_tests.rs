@@ -796,7 +796,7 @@ fn quantity_journal_runs_typed_sum_view_replay_refusal_and_post() -> Result<(), 
         .get_object(&scope, Some(&writer), "book.Voucher", "v1")
         .map_err(|e| super::format_refusal(&e))?;
     let values = voucher.values.as_ref().ok_or("voucher values")?;
-    let mass = norn_ir::RuntimeValue::String("0.01".to_owned());
+    let mass = norn_ir::RuntimeValue::Number(norn_ir::Decimal::parse("0.01")?);
     let posted = norn_ir::RuntimeValue::Bool(true);
     let (debit, credit) = (values.get("debit"), values.get("credit"));
     assert_eq!(

@@ -26,7 +26,7 @@ pub mod translation;
 )]
 mod translation_text_core;
 
-pub const GENERATOR_PROFILE: &str = "norn.application-obligations/15";
+pub const GENERATOR_PROFILE: &str = "norn.application-obligations/16";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {
@@ -65,16 +65,44 @@ pub struct DefinitionSource {
     pub(crate) base: Vec<ArtifactEnvelope>,
 }
 
-impl DefinitionSource {
+#[derive(Debug, Clone, Copy)]
+pub struct SummarySource<'a> {
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+}
+
+impl<'a> From<&'a DefinitionSource> for SummarySource<'a> {
+    fn from(source: &'a DefinitionSource) -> Self {
+        Self {
+            artifacts: &source.artifacts,
+            base: &source.base,
+        }
+    }
+}
+
+impl<'a> SummarySource<'a> {
+    pub fn from_admission(
+        sources: &'a crate::ReceiptSources,
+        receipt: &crate::CheckReceipt,
+    ) -> Result<Self, ChallengeError> {
+        if !receipt.admitted || sources.identity() != &receipt.artifact_set {
+            return Err(ChallengeError::NotAdmitted);
+        }
+        Ok(Self {
+            artifacts: sources.artifacts(),
+            base: sources.base(),
+        })
+    }
+
     fn build_body(
-        &self,
+        self,
         registry: &BTreeSet<PropertyTypeName>,
         tenant: Option<crate::TenantLayer<'_>>,
         semantics: Value,
         assumptions: Value,
         assurance: Value,
     ) -> Result<Value, ChallengeError> {
-        let mut body = crate::v2_ext::intent::challenge(&self.artifacts, &self.base, registry)?;
+        let mut body = crate::v2_ext::intent::challenge(self.artifacts, self.base, registry)?;
         let fields = body.as_object_mut().ok_or(ChallengeError::LossyInput)?;
         fields.insert(
             "registry".into(),
@@ -91,7 +119,9 @@ impl DefinitionSource {
         fields.insert("assurance".into(), assurance);
         Ok(body)
     }
+}
 
+impl DefinitionSource {
     pub fn parse(artifacts: &str, base: &str) -> Result<Self, ChallengeError> {
         if artifacts.len().saturating_add(base.len()) > 8_388_608 {
             return Err(ChallengeError::Limit);
@@ -158,7 +188,13 @@ impl ApprovedContract {
         {
             return Err(ChallengeError::NotAdmitted);
         }
-        let body = source.build_body(registry, None, semantics, assumptions, assurance)?;
+        let body = SummarySource::from(source).build_body(
+            registry,
+            None,
+            semantics,
+            assumptions,
+            assurance,
+        )?;
         Ok(Self { body })
     }
 

@@ -17,6 +17,22 @@ pub fn check_artifact_set_json(
     artifacts_json: &str,
     context_json: &str,
 ) -> Result<String, AbiError> {
+    check_input(artifacts_json, context_json, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_artifact_set_with_obligations_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    check_input(artifacts_json, context_json, true)
+}
+
+fn check_input(
+    artifacts_json: &str,
+    context_json: &str,
+    include_obligations: bool,
+) -> Result<String, AbiError> {
     let (sources, preflight_base, context) = if let Some(fast) =
         fast_request(artifacts_json, context_json)
     {
@@ -61,8 +77,8 @@ pub fn check_artifact_set_json(
     );
     let receipt_str = String::from_utf8(receipt_bytes).map_err(receipt_error)?;
     let diagnostics_str = crate::abi_json(diagnostics_to_json(&checked.diagnostics));
-    let format_str = serde_json::to_string(CHECK_FORMAT).map_err(receipt_error)?;
-    let sha_str = serde_json::to_string(&sha256).map_err(receipt_error)?;
+    let format_str = crate::abi_json(Value::String(CHECK_FORMAT.to_owned()));
+    let sha_str = crate::abi_json(Value::String(sha256));
     let mut output = String::with_capacity(
         diagnostics_str
             .len()
@@ -85,6 +101,17 @@ pub fn check_artifact_set_json(
     output.push_str(&sha_str);
     output.push_str(",\"featureReachability\":");
     output.push_str(&feature_reachability);
+    if include_obligations && checked.receipt.admitted {
+        let summary = crate::obligations::admission_summary(
+            &sources,
+            &checked.receipt,
+            &context.registry,
+            tenant,
+            &limits,
+        );
+        output.push_str(",\"obligations\":");
+        output.push_str(&summary);
+    }
     let risks = norn_checker::v2_ext::rule_fuel_risks(sources.artifacts());
     if !risks.is_empty() {
         output.push_str(",\"ruleFuelRisks\":");

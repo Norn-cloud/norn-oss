@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{AdmittedCore, Dec, EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{AdmittedCore, Dec, EvalExit, Totality, TurnFuel, ValidatedInputs, Value, eval};
 use norn_ir::v2::core::{BinOp, Literal, Op, UnOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
@@ -24,12 +24,28 @@ pub enum CoreProofOutcome {
     Unknown(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    Bool,
+    Int,
+    Decimal(u8),
+}
+
+impl ParamKind {
+    const fn numeric_scale(self) -> Option<u8> {
+        match self {
+            Self::Bool => None,
+            Self::Int => Some(0),
+            Self::Decimal(scale) => Some(scale),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ParamDomain {
-    scale: u8,
+    kind: ParamKind,
     lo: i128,
     hi: i128,
-    is_int: bool,
 }
 
 fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
@@ -46,34 +62,35 @@ fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
 
 fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
     match ty {
-        CoreType::Int(range) => Some(ParamDomain {
-            scale: 0,
+        CoreType::Bool => Some(ParamDomain {
+            kind: ParamKind::Bool,
+            lo: 0,
+            hi: 1,
+        }),
+        CoreType::Int(range) => (range.lo <= range.hi).then_some(ParamDomain {
+            kind: ParamKind::Int,
             lo: i128::from(range.lo),
             hi: i128::from(range.hi),
-            is_int: true,
         }),
         CoreType::Decimal(dec) if dec.scale <= 18 && dec.rounding.is_none() => {
             let lo = decimal_mantissa(&dec.lo.0, dec.scale)?;
             let hi = decimal_mantissa(&dec.hi.0, dec.scale)?;
             (lo <= hi).then_some(ParamDomain {
-                scale: dec.scale,
+                kind: ParamKind::Decimal(dec.scale),
                 lo,
                 hi,
-                is_int: false,
             })
         }
         CoreType::Quantity(q) if q.amount.scale <= 18 && q.amount.rounding.is_none() => {
             let lo = decimal_mantissa(&q.amount.lo.0, q.amount.scale)?;
             let hi = decimal_mantissa(&q.amount.hi.0, q.amount.scale)?;
             (lo <= hi).then_some(ParamDomain {
-                scale: q.amount.scale,
+                kind: ParamKind::Decimal(q.amount.scale),
                 lo,
                 hi,
-                is_int: false,
             })
         }
-        CoreType::Bool
-        | CoreType::Decimal(_)
+        CoreType::Decimal(_)
         | CoreType::Quantity(_)
         | CoreType::Currency
         | CoreType::Text { .. }
@@ -90,6 +107,7 @@ fn param_domain(ty: &CoreType) -> Option<ParamDomain> {
 
 enum BoolExpr {
     Const(bool),
+    BoolParam(usize),
     Not(usize),
     Logic { conj: bool, lhs: usize, rhs: usize },
     NumCmp { op: Compare, diff: Affine },
@@ -132,10 +150,17 @@ impl LinearDag {
         let result = match expr {
             BoolExpr::Const(flag) => {
                 if *flag == negate {
-                    Vec::new()
+                    vec![BTreeSet::from([Affine::constant(1)])]
                 } else {
                     vec![BTreeSet::new()]
                 }
+            }
+            BoolExpr::BoolParam(slot) => {
+                let diff = Affine {
+                    constant: if negate { 0 } else { -1 },
+                    terms: BTreeMap::from([(*slot, 1_i128)]),
+                };
+                comparison(Compare::Eq, false, &diff, false)?
             }
             BoolExpr::Not(inner) => self.dnf_memo(*inner, !negate, memo)?,
             BoolExpr::Logic { conj, lhs, rhs } => {
@@ -172,6 +197,7 @@ impl LinearDag {
 )]
 fn lower_core_op_dag(
     op: &Op,
+    domains: &[ParamDomain],
     env: &BTreeMap<ValueId, LinearVal>,
     dag: &mut LinearDag,
     scale: u8,
@@ -180,10 +206,16 @@ fn lower_core_op_dag(
     match op {
         Op::Param { param } => {
             let slot = usize::try_from(param.raw()).map_err(|_error| overflow())?;
-            Ok(LinearVal::Num(Affine {
-                constant: 0,
-                terms: BTreeMap::from([(slot, 1_i128)]),
-            }))
+            let domain = domains
+                .get(slot)
+                .ok_or_else(|| "unbound CoreProgram parameter".to_owned())?;
+            match domain.kind {
+                ParamKind::Bool => Ok(LinearVal::Bool(dag.push(BoolExpr::BoolParam(slot)))),
+                ParamKind::Int | ParamKind::Decimal(_) => Ok(LinearVal::Num(Affine {
+                    constant: 0,
+                    terms: BTreeMap::from([(slot, 1_i128)]),
+                })),
+            }
         }
         Op::Const { value } => match value {
             Literal::Bool(flag) => Ok(LinearVal::Bool(dag.push(BoolExpr::Const(*flag)))),
@@ -293,14 +325,8 @@ fn lower_core_op_dag(
                 }
             }
         }
-        Op::Declassify { value, .. } | Op::Endorse { value, .. } => {
-            match env
-                .get(value)
-                .ok_or_else(|| "unbound declassify/endorse operand".to_owned())?
-            {
-                LinearVal::Num(aff) => Ok(LinearVal::Num(aff.clone())),
-                LinearVal::Bool(bid) => Ok(LinearVal::Bool(*bid)),
-            }
+        Op::Declassify { .. } | Op::Endorse { .. } => {
+            Err("trust boundary op in linear CoreProgram fragment".to_owned())
         }
         Op::If { .. }
         | Op::Match { .. }
@@ -331,27 +357,37 @@ fn lower_core_op_dag(
     }
 }
 
-fn lower_core_to_dag(core: &AdmittedCore) -> Result<(Vec<ParamDomain>, LinearDag, usize), String> {
+fn lower_core_to_dag(
+    core: &AdmittedCore,
+    arithmetic_scale: u32,
+) -> Result<(Vec<ParamDomain>, LinearDag, usize), String> {
+    if core.totality() != Totality::Total {
+        return Err("CoreProgram may trap or exceed fuel budget".to_owned());
+    }
     let program = core.program();
     let mut domains = Vec::with_capacity(program.params.len());
-    let mut common_scale: Option<u8> = None;
+    let scale = u8::try_from(arithmetic_scale)
+        .ok()
+        .filter(|s| *s <= 18)
+        .ok_or("unsupported arithmetic scale")?;
     for param in program.params.iter() {
         let domain = param_domain(&param.ty)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
-        if let Some(seen) = common_scale
-            && seen != domain.scale
-        {
-            return Err("mixed decimal scales in CoreProgram parameters".to_owned());
+        if domain.kind.numeric_scale().is_some_and(|s| s != scale) {
+            return Err("parameter differs from certificate scale".to_owned());
         }
-        common_scale = Some(domain.scale);
         domains.push(domain);
     }
-    let scale = common_scale.unwrap_or(0);
     let scale_factor = 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?;
     let mut dag = LinearDag::new();
     let mut env: BTreeMap<ValueId, LinearVal> = BTreeMap::new();
     for binding in &program.body.lets {
-        let val = lower_core_op_dag(&binding.op, &env, &mut dag, scale, scale_factor)?;
+        if let Some((ty, _)) = binding.ty.decimal_parts()
+            && (ty.scale != scale || ty.rounding.is_some())
+        {
+            return Err("rounded or rescaled binding in linear expression".to_owned());
+        }
+        let val = lower_core_op_dag(&binding.op, &domains, &env, &mut dag, scale, scale_factor)?;
         env.insert(binding.id, val);
     }
     let root = env
@@ -380,12 +416,14 @@ fn affine_to_inequality(affine: &Affine, variables: usize) -> Option<LinearInequ
 fn model_values(raw: &[i128], domains: &[ParamDomain]) -> Option<Vec<Value>> {
     raw.iter()
         .zip(domains)
-        .map(|(&val, dom)| {
-            if dom.is_int {
-                i64::try_from(val).ok().map(Value::Int)
-            } else {
-                Dec::new(val, dom.scale).map(Value::Dec)
-            }
+        .map(|(&val, dom)| match dom.kind {
+            ParamKind::Bool => match val {
+                0 => Some(Value::Bool(false)),
+                1 => Some(Value::Bool(true)),
+                _ => None,
+            },
+            ParamKind::Int => i64::try_from(val).ok().map(Value::Int),
+            ParamKind::Decimal(scale) => Dec::new(val, scale).map(Value::Dec),
         })
         .collect()
 }
@@ -396,7 +434,17 @@ pub fn prove_core_program(
     context: &GoalContext,
     budget: &CertBudget,
 ) -> CoreProofOutcome {
-    let (domains, dag, root_id) = match lower_core_to_dag(core) {
+    let mut fuel = TurnFuel::new(budget.steps.saturating_mul(budget.cases));
+    prove_core_program_metered(core, context, budget, &mut fuel)
+}
+
+pub(crate) fn prove_core_program_metered(
+    core: &AdmittedCore,
+    context: &GoalContext,
+    budget: &CertBudget,
+    fuel: &mut TurnFuel,
+) -> CoreProofOutcome {
+    let (domains, dag, root_id) = match lower_core_to_dag(core, context.arithmetic_scale) {
         Ok(lowered) => lowered,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
@@ -425,8 +473,15 @@ pub fn prove_core_program(
             terms: BTreeMap::from([(slot, 1)]),
         });
     }
+    let branches = u64::try_from(dnf.len()).unwrap_or(u64::MAX);
+    if branches == 0
+        || branches > budget.cases
+        || fuel.charge(budget.steps.saturating_mul(branches)).is_err()
+    {
+        return CoreProofOutcome::Unknown("linear proof branch budget exhausted".to_owned());
+    }
     let mut certificates = Vec::with_capacity(dnf.len());
-    let mut work = 500_000_u64;
+    let mut work = budget.steps.min(500_000);
     for mut branch in dnf {
         branch.extend(domain_affines.iter().cloned());
         let Some(rows) = branch
@@ -466,3 +521,6 @@ pub fn prove_core_program(
     }
     CoreProofOutcome::Proved { certificates }
 }
+
+#[cfg(test)]
+mod tests;

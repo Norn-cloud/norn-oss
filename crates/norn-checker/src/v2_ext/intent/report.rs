@@ -29,18 +29,25 @@ pub(crate) fn record_proofs(
         .collect();
     let graph = Graph::build(&pool, base.len());
     let assessments = graph.assess(&graph.required(), true);
-    let completed = graph.subjects.values().filter(|s| {
-        s.candidate
-            && assessments
-                .get(s.name)
-                .is_some_and(|a| a.status == super::EXHAUSTIVE)
-    });
-    let relevant: BTreeSet<_> = completed.clone().map(|s| s.artifact.to_owned()).collect();
+    let completed = graph
+        .subjects
+        .values()
+        .filter(|s| s.candidate)
+        .filter_map(|s| {
+            assessments
+                .get(s.name)?
+                .local_proof()
+                .map(|proof| (s, proof))
+        });
+    let relevant: BTreeSet<_> = completed
+        .clone()
+        .map(|(s, _)| s.artifact.to_owned())
+        .collect();
     if relevant.is_empty() || ArtifactSetRef::of(artifacts, base).is_err() {
         return;
     }
     let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
-    for subject in completed {
+    for (subject, proof) in completed {
         let Some(Some(digest)) = digests.get(subject.artifact) else {
             continue;
         };
@@ -54,7 +61,7 @@ pub(crate) fn record_proofs(
             report.upsert_evidence(Evidence {
                 artifact_id: subject.artifact.to_owned(),
                 member: law.to_owned(),
-                proof: LawProofStatus::ExhaustiveFinite,
+                proof,
                 identity: EvidenceIdentity::Current,
                 digest: digest.clone(),
             });
@@ -67,7 +74,7 @@ fn model_digests<'a>(
     assessment: Option<&Assessment>,
     pins: &ArtifactSetRef,
 ) -> Result<BTreeMap<&'a str, String>, ChallengeError> {
-    let Some(result) = assessment.filter(|a| a.status == super::EXHAUSTIVE) else {
+    let Some(result) = assessment.filter(|a| a.local_proof().is_some()) else {
         return Ok(BTreeMap::new());
     };
     let bytes = norn_canonical::canonical_json_exact_of(&result.evidence)
@@ -239,16 +246,16 @@ impl Statements {
             self.laws.push(
                 json!({"artifactId":subject.artifact, "lawId":law, "objectType":subject.name}),
             );
-            let non_vacuity = if status == super::EXHAUSTIVE {
-                status
-            } else {
-                "unknown"
+            let non_vacuity = match status {
+                super::EXHAUSTIVE => status,
+                super::CHECKED => "witnessed",
+                _ => "unknown",
             };
             self.goals
                 .push(json!({"law":index,"goal":{"kind":"non_vacuity"},"assessment":non_vacuity}));
             for (writer, (action, decl)) in subject.writers.iter().enumerate() {
                 let outcome = assessment.map_or("unknown", |a| {
-                    if a.status == super::EXHAUSTIVE
+                    if a.local_proof().is_some()
                         || a.evidence
                             .pointer("/witness/action")
                             .and_then(Value::as_str)

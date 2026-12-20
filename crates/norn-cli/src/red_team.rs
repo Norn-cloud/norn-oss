@@ -112,7 +112,7 @@ struct AdvisoryContext {
 fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(String, bool), String> {
     let report = {
         let _stage = crate::cache::stage("checker_admit");
-        norn_checker_wasm::check_artifact_set_json(artifacts_json, context_json)
+        norn_checker_wasm::check_artifact_set_with_obligations_json(artifacts_json, context_json)
             .map_err(|error| error.to_string())?
     };
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
@@ -143,12 +143,11 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
         return Ok((report, false));
     }
     let _advisory = crate::cache::stage("checker_advisory");
-    let (verification, obligations, red_team, cardinality) =
+    let (verification, red_team, cardinality) =
         run_advisory_analyses(artifacts_json, context_json)?;
     if let Some(object) = value.as_object_mut() {
         attach_scope_checks(object, &verification, cardinality)?;
         object.insert("redTeam".into(), red_team);
-        object.insert("obligations".into(), obligations);
         object.insert("verification".into(), Value::Array(verification));
     }
     let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
@@ -167,12 +166,11 @@ fn obligation_summary(artifacts: &str, context: &str) -> Value {
 fn run_advisory_analyses(
     artifacts_json: &str,
     context_json: &str,
-) -> Result<(Vec<Value>, Value, Value, Value), String> {
+) -> Result<(Vec<Value>, Value, Value), String> {
     let artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: AdvisoryContext = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
-    let (verification, obligations, cardinality_res) = std::thread::scope(|scope| {
-        let obligations_task = scope.spawn(|| obligation_summary(artifacts_json, context_json));
+    let (verification, cardinality_res) = std::thread::scope(|scope| {
         let cardinality_task = scope.spawn(|| {
             norn_checker_wasm::analyze_cardinality_json(artifacts_json, context_json)
                 .map_err(|e| e.to_string())
@@ -180,11 +178,10 @@ fn run_advisory_analyses(
         });
         let verification =
             norn_api::kernel_set::scope_reports(&artifacts, &context.base, &context.registry);
-        let obligations = obligations_task.join().unwrap_or(Value::Null);
         let cardinality = cardinality_task
             .join()
             .unwrap_or_else(|_| Err("cardinality worker panicked".to_owned()));
-        (verification, obligations, cardinality)
+        (verification, cardinality)
     });
     let cardinality = cardinality_res?;
     let red_team = match verification.as_slice() {
@@ -200,7 +197,7 @@ fn run_advisory_analyses(
                 serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
             })?
     };
-    Ok((verification, obligations, red_team, cardinality))
+    Ok((verification, red_team, cardinality))
 }
 
 fn attach_scope_checks(

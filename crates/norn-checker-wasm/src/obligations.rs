@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::TenantLayer;
 use norn_checker::obligations::layers::build_summary_challenge_for_context;
 use norn_checker::obligations::{
-    ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
+    ChallengeError, DefinitionSource, GENERATOR_PROFILE, SummarySource,
 };
-use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
+use norn_ir::{PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -73,29 +73,43 @@ pub fn analyze_obligations_json(
         tenant_id: &tenant.tenant_id,
         namespace: &tenant.namespace,
     });
+    Ok(summary((&source).into(), &context.registry, tenant))
+}
+
+pub(crate) fn admission_summary(
+    sources: &norn_checker::ReceiptSources,
+    receipt: &norn_checker::CheckReceipt,
+    registry: &BTreeSet<PropertyTypeName>,
+    tenant: Option<TenantLayer<'_>>,
+    limits: &ResourceLimitProfile,
+) -> String {
+    if *limits != ResourceLimitProfile::norn_limits_v1() {
+        return unavailable_summary("obligation summary uses norn.limits/1 qualification limits");
+    }
+    match SummarySource::from_admission(sources, receipt) {
+        Ok(source) => summary(source, registry, tenant),
+        Err(error) => unavailable_summary(&error.to_string()),
+    }
+}
+
+fn summary(
+    source: SummarySource<'_>,
+    registry: &BTreeSet<PropertyTypeName>,
+    tenant: Option<TenantLayer<'_>>,
+) -> String {
     let challenge = match build_summary_challenge_for_context(
-        &source,
-        &context.registry,
+        source,
+        registry,
         tenant,
         &json!({ "exprProfile": norn_checker::receipt::EXPR_PROFILE }),
         &json!({ "mode": "read_only_summary" }),
         &json!({ "status": "generated_unproved" }),
     ) {
         Ok(challenge) => challenge,
-        Err(error) => {
-            let reason = if error == ChallengeError::Limit {
-                describe_limit_from_json(artifacts_json, base_json, &context.registry)
-            } else {
-                error.to_string()
-            };
-            return Ok(unavailable_summary(&reason));
-        }
+        Err(error) => return unavailable_summary(&error.to_string()),
     };
 
-    Ok(summarize_challenge_body(
-        challenge.body(),
-        challenge.sha256(),
-    ))
+    summarize_challenge_body(challenge.body(), challenge.sha256())
 }
 
 fn describe_parse_limit(artifacts_json: &str, base_json: &str) -> String {
@@ -107,16 +121,6 @@ fn describe_parse_limit(artifacts_json: &str, base_json: &str) -> String {
     }
     "protected challenge resource limit exceeded: artifact identity/dependency work budget exceeded"
         .to_owned()
-}
-
-fn describe_limit_from_json(
-    artifacts_json: &str,
-    base_json: &str,
-    registry: &BTreeSet<PropertyTypeName>,
-) -> String {
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(artifacts_json).unwrap_or_default();
-    let base: Vec<ArtifactEnvelope> = serde_json::from_str(base_json).unwrap_or_default();
-    describe_challenge_limit(&artifacts, &base, registry)
 }
 
 fn unavailable_summary(reason: &str) -> String {

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 mod admission;
 pub use admission::check_artifact_set_json;
+#[cfg(not(target_arch = "wasm32"))]
+pub use admission::check_artifact_set_with_obligations_json;
 
 pub const ABI_VERSION: &str = "norn-checker-abi/2";
 

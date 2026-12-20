@@ -199,8 +199,17 @@ fn guard_and_field_repairs_are_checked_on_all_proposals() -> Result<()> {
 
 #[test]
 fn hard_intent_refuses_vacuity_budget_exhaustion_and_wrong_bindings() -> Result<()> {
+    let mut wide = SOURCE.replace("hi: 3", "hi: 5000");
+    for i in 0..16 {
+        wide = wide
+            .replace(
+                "posted: T.bool(),",
+                &format!("extra_{i}: T.bool(), posted: T.bool(),"),
+            )
+            .replace("posted: false", &format!("extra_{i}: false, posted: false"));
+    }
     for source in [
-        SOURCE.replace("hi: 3", "hi: 5000"),
+        wide,
         SOURCE.replace(
             "refuseIf(ctx.voucher.posted",
             "refuseIf(!ctx.voucher.posted",
@@ -253,7 +262,10 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
     Ok(())
 }
 
+mod admission_summary;
+mod base_writer;
 mod currency;
+mod induction;
 
 fn aggregate(artifacts: &mut [Value]) -> Result<&mut Value> {
     artifacts

@@ -6,17 +6,17 @@ use sha2::Digest as _;
 
 use crate::TenantLayer;
 
-use super::{Challenge, ChallengeError, DefinitionSource, translation};
+use super::{Challenge, ChallengeError, DefinitionSource, SummarySource, translation};
 
-pub fn build_summary_challenge_for_context(
-    source: &DefinitionSource,
+pub fn build_summary_challenge_for_context<'a>(
+    source: impl Into<SummarySource<'a>>,
     registry: &BTreeSet<PropertyTypeName>,
     tenant: Option<TenantLayer<'_>>,
     semantics: &Value,
     assumptions: &Value,
     assurance: &Value,
 ) -> Result<Challenge, ChallengeError> {
-    let body = source.build_body(
+    let body = source.into().build_body(
         registry,
         tenant,
         semantics.clone(),

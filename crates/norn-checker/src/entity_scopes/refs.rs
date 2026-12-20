@@ -85,10 +85,38 @@ impl<'a> EntityIndex<'a> {
         }
     }
 
+    fn check_link_targets<'b>(
+        &self,
+        owner: &ArtifactEnvelope,
+        targets: impl Iterator<Item = &'b str>,
+        prefix: &str,
+        missing: Option<&str>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for (i, name) in targets.enumerate() {
+            let at = format!("{prefix}/links/{i}/target");
+            if let Some(t) = self
+                .object_types
+                .get(name)
+                .or_else(|| self.interfaces.get(name))
+            {
+                out.extend(scope_finding(owner, t, &at));
+            } else if let Some(code) = missing {
+                out.push(crate::artifact_set::finding(
+                    code,
+                    format!("link target '{name}' names no object type or interface"),
+                    owner,
+                    &at,
+                ));
+            }
+        }
+    }
+
     fn check_artifact(
         &self,
         owner: &ArtifactEnvelope,
         root: &EntityRoot,
+        require_targets: bool,
         out: &mut Vec<Diagnostic>,
     ) {
         match root {
@@ -108,17 +136,13 @@ impl<'a> EntityIndex<'a> {
                         out.push(d);
                     }
                 }
-                for (i, link) in def.links.iter().enumerate() {
-                    if let Some(t) = self.object_types.get(link.target.as_str())
-                        && let Some(d) = scope_finding(
-                            owner,
-                            t,
-                            &format!("/payload/objectType/links/{i}/target"),
-                        )
-                    {
-                        out.push(d);
-                    }
-                }
+                self.check_link_targets(
+                    owner,
+                    def.links.iter().map(|link| link.target.as_str()),
+                    "/payload/objectType",
+                    require_targets.then_some(crate::object_types::codes::UNKNOWN_LINK_TARGET),
+                    out,
+                );
                 for (i, prop) in def.properties.iter().enumerate() {
                     self.check_prop_type(
                         owner,
@@ -137,6 +161,13 @@ impl<'a> EntityIndex<'a> {
                         out.push(d);
                     }
                 }
+                self.check_link_targets(
+                    owner,
+                    r.interface.links.iter().map(|link| link.target.as_str()),
+                    "/payload/interface",
+                    require_targets.then_some(crate::interfaces::codes::UNKNOWN_LINK_TARGET),
+                    out,
+                );
                 for (i, prop) in r.interface.properties.iter().enumerate() {
                     self.check_prop_type(
                         owner,
@@ -153,6 +184,13 @@ impl<'a> EntityIndex<'a> {
                 {
                     out.push(d);
                 }
+                self.check_link_targets(
+                    owner,
+                    ext.links.iter().map(|link| link.target.as_str()),
+                    "/payload/objectTypeExtension",
+                    require_targets.then_some(crate::object_types::codes::UNKNOWN_LINK_TARGET),
+                    out,
+                );
                 for (i, prop) in ext.properties.iter().enumerate() {
                     self.check_prop_type(
                         owner,
@@ -192,17 +230,22 @@ pub(crate) fn check_entity_reference_scopes(
     check_decoded_entity_reference_scopes(
         artifacts.iter().map(|(a, r)| (*a, r.as_ref())),
         base.iter().map(|(a, r)| (*a, r.as_ref())),
+        false,
     )
 }
 
 pub(crate) fn check_decoded_entity_reference_scopes<'a>(
     artifacts: impl Iterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)> + Clone,
     base: impl Iterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)> + Clone,
+    require_targets: bool,
 ) -> Vec<Diagnostic> {
     let index = EntityIndex::build(base.clone().chain(artifacts.clone()));
     let mut out = Vec::new();
-    for (artifact, root) in artifacts.chain(base) {
-        index.check_artifact(artifact, root, &mut out);
+    for (artifact, root) in artifacts {
+        index.check_artifact(artifact, root, require_targets, &mut out);
+    }
+    for (artifact, root) in base {
+        index.check_artifact(artifact, root, false, &mut out);
     }
     out
 }

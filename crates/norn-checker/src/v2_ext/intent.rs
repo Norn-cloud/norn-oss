@@ -26,6 +26,7 @@ const PROJECT_FUEL: u64 = 4_000_000;
 const MAX_DECLARATIONS: usize = 256;
 const MAX_GOAL_DEPTH: usize = 64;
 const EXHAUSTIVE: &str = "exhaustive-finite";
+const CHECKED: &str = "checked-proof";
 
 fn object_parents(payload: &Value) -> impl Iterator<Item = &str> {
     at(payload, "/objectType/extends")
@@ -58,6 +59,15 @@ struct Assessment {
 }
 
 impl Assessment {
+    fn local_proof(&self) -> Option<crate::law_honesty::LawProofStatus> {
+        use crate::law_honesty::LawProofStatus;
+        match self.status {
+            EXHAUSTIVE => Some(LawProofStatus::ExhaustiveFinite),
+            CHECKED => Some(LawProofStatus::CheckedProof),
+            _ => None,
+        }
+    }
+
     fn law_status(&self, law: &str) -> &'static str {
         if let Some(violations) = at(&self.evidence, "/witness/violatedLaws").as_array()
             && !violations.iter().any(|id| id.as_str() == Some(law))
@@ -239,7 +249,7 @@ pub(super) fn check(
                 .copied()
                 .flatten()
                 .and_then(|name| assessments.get(name));
-            if result.is_none_or(|item| item.status != EXHAUSTIVE) {
+            if result.and_then(Assessment::local_proof).is_none() {
                 let reason = result.map_or_else(|| "no evidence".to_owned(), Assessment::reason);
                 site.push(
                     codes::INTENT_UNPROVED,

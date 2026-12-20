@@ -103,12 +103,15 @@ fn check_decoded_model(
         })
         .collect();
 
-    let scope_sites = if mixed {
+    let require_targets =
+        catalog_layer.is_none() && decoded_local.iter().any(|(_, def)| has_links(def));
+    let scope_sites = if mixed || require_targets {
         append_scope_findings(
             artifacts,
             context.base,
             &decoded_local,
             &decoded_base,
+            require_targets,
             &mut out,
         )
     } else {
@@ -242,11 +245,21 @@ fn visible_layer(
     layer
 }
 
+fn has_links(root: &EntityRoot) -> bool {
+    match root {
+        EntityRoot::V2(r) => !r.object_type.links.is_empty(),
+        EntityRoot::V2Extension(r) => !r.object_type_extension.links.is_empty(),
+        EntityRoot::V2Interface(r) => !r.interface.links.is_empty(),
+        EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => false,
+    }
+}
+
 fn append_scope_findings(
     artifacts: &[&ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     local_roots: &[(usize, EntityRoot)],
     base_roots: &[(usize, EntityRoot)],
+    require_targets: bool,
     findings: &mut Vec<Diagnostic>,
 ) -> BTreeSet<(String, String)> {
     let artifacts_with_roots = local_roots
@@ -258,6 +271,7 @@ fn append_scope_findings(
     let errors = check_decoded_entity_reference_scopes(
         artifacts_with_roots.clone(),
         base_with_roots.clone(),
+        require_targets,
     );
     let scope_sites = errors
         .iter()

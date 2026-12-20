@@ -97,6 +97,18 @@ fn values(ty: &CoreType) -> Option<Vec<Cell>> {
     }
 }
 
+pub(super) fn enumerable(shape: &Shape) -> bool {
+    shape.len() <= FIELD_LIMIT
+        && shape
+            .values()
+            .try_fold(1_usize, |n, ty| {
+                let size = values(ty)?.len();
+                let count = n.saturating_mul(size);
+                (size != 0 && count <= ROW_LIMIT).then_some(count)
+            })
+            .is_some()
+}
+
 pub(super) fn rows(shape: &Shape) -> Result<Vec<Row>> {
     if shape.len() > FIELD_LIMIT {
         return Err(format!("more than {FIELD_LIMIT} fields in a row or input"));
@@ -239,6 +251,13 @@ impl Program {
             ));
         }
         Ok(program)
+    }
+
+    pub(super) fn total_program(&self) -> Result<&norn_ir::v2::core::CoreProgram> {
+        if !self.facts.total() {
+            return Err(format!("{} is not a total expression", self.id));
+        }
+        Ok(self.facts.admitted().program())
     }
 
     pub(super) fn persisted(&self, values: &serde_json::Map<String, Value>) -> Result<Row> {

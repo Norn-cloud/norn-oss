@@ -1,3 +1,5 @@
+mod links;
+
 use norn_testkit::hegel::generators as gs;
 use serde_json::{Map, Value, json};
 #[test]

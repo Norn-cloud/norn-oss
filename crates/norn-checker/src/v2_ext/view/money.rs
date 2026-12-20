@@ -43,6 +43,19 @@ fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
     }
 }
 
+fn aggregate_unit_matches(stored: &PropertyType, output: &CoreType) -> bool {
+    let source = if let PropertyType::Decimal { unit, .. } = stored {
+        unit.as_ref()
+    } else {
+        None
+    };
+    source
+        == output
+            .non_optional()
+            .decimal_parts()
+            .and_then(|(_, unit)| unit)
+}
+
 fn aggregate_type_matches(
     fun: AggFn,
     nullable: bool,
@@ -207,17 +220,7 @@ pub(super) fn check(
             );
             continue;
         }
-        let stored_unit = if let PropertyType::Decimal { unit, .. } = ty {
-            unit.as_ref()
-        } else {
-            None
-        };
-        let output_unit = column
-            .ty
-            .non_optional()
-            .decimal_parts()
-            .and_then(|(_, unit)| unit);
-        if stored_unit != output_unit {
+        if !aggregate_unit_matches(ty, &column.ty) {
             site.push(
                 metric::UNIT_MISMATCH,
                 &at,

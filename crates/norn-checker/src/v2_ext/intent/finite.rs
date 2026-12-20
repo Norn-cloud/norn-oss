@@ -5,8 +5,12 @@ use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
-use super::program::{Analysis, Program, Result, Row, Shape, rows};
-use super::{Assessment, Subject, Writer, repair};
+use super::program::{Analysis, Program, Result, Row, Shape, enumerable, rows};
+use super::{Assessment, Subject, repair};
+
+mod condition;
+mod induction;
+mod reach;
 use crate::v2_ext::{EXT, array, at, trigger};
 
 const MAX_CASES: usize = 4096;
@@ -144,10 +148,7 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
         return Err("the project exhausted its finite analysis budget".into());
     }
     let shape = checked_shape(subject)?;
-    let states = rows(&shape)?;
-    let mut permitted: BTreeSet<_> = (0..states.len()).collect();
-    let empty = Row::new();
-    let mut violations = BTreeMap::<usize, Vec<String>>::new();
+    let mut laws = BTreeMap::new();
     for (law, raw) in &subject.laws {
         let alias = trigger(raw);
         if alias.is_empty() || raw.get("onUnknown").is_some() {
@@ -161,6 +162,29 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
             &shape,
             &CoreType::Bool,
         )?;
+        laws.insert(law.clone(), program);
+    }
+    let mut actions = BTreeMap::new();
+    for (id, writer) in &subject.writers {
+        let action = Action::load(subject.name, &shape, writer.extension)
+            .map_err(|why| format!("{id}: {why}"))?;
+        if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys()) {
+            return Err(format!(
+                "{id}: constructor needs a write for every field of {}",
+                subject.name
+            )
+            .into());
+        }
+        actions.insert((*id).to_owned(), action);
+    }
+    if !enumerable(&shape) || actions.values().any(|a| !enumerable(&a.inputs)) {
+        return induction::analyze(subject, &shape, &laws, &actions, fuel);
+    }
+    let states = rows(&shape)?;
+    let mut permitted: BTreeSet<_> = (0..states.len()).collect();
+    let empty = Row::new();
+    let mut violations = BTreeMap::<usize, Vec<String>>::new();
+    for (law, program) in laws {
         for (index, row) in states.iter().enumerate() {
             if !program.test(row, &empty, fuel)? {
                 permitted.remove(&index);
@@ -180,10 +204,10 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
         writers: BTreeMap::new(),
         cases: 0,
     };
-    for (id, writer) in &subject.writers {
+    for (id, action) in actions {
         model
-            .add(subject.name, id, writer, fuel)
-            .map_err(|why| why.writer(id))?;
+            .add(&id, action, fuel)
+            .map_err(|why| why.writer(&id))?;
     }
     repair::assess(&model).map_err(Into::into)
 }
@@ -299,23 +323,9 @@ impl Action {
 }
 
 impl Model {
-    fn add(
-        &mut self,
-        name: &str,
-        id: &str,
-        writer: &Writer<'_>,
-        fuel: &mut TurnFuel,
-    ) -> Analysis<()> {
-        let action = Action::load(name, &self.shape, writer.extension)?;
+    fn add(&mut self, id: &str, action: Action, fuel: &mut TurnFuel) -> Analysis<()> {
         let inputs = rows(&action.inputs)?;
         let origins: Vec<Option<usize>> = if action.binding.mode == BindingMode::Produce {
-            if let Some(field) = self
-                .shape
-                .keys()
-                .find(|field| !action.writes.contains_key(*field))
-            {
-                return Err(format!("constructor needs a write for {name}.{field}").into());
-            }
             vec![None]
         } else {
             self.permitted.iter().copied().map(Some).collect()
