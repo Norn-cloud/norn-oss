@@ -4,6 +4,9 @@ use norn_ir::ResourceLimitProfile;
 
 use crate::fuel_core::FuelState;
 
+pub const V2_RULE_FUEL: u64 = 10_000;
+pub const V2_VIEW_FUEL: u64 = 1_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EvaluationBudget(u64);
 

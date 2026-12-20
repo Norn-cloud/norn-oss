@@ -77,6 +77,11 @@ pub fn check_artifact_set_json(
     output.push_str(&receipt_str);
     output.push_str(",\"receiptSha256\":");
     output.push_str(&sha_str);
+    let risks = norn_checker::v2_ext::rule_fuel_risks(sources.artifacts());
+    if !risks.is_empty() {
+        output.push_str(",\"ruleFuelRisks\":");
+        output.push_str(&crate::abi_json(serde_json::Value::Array(risks)));
+    }
     output.push('}');
     Ok(output)
 }

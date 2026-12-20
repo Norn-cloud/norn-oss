@@ -16,7 +16,6 @@ use super::super::{
 
 pub(super) const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
 const HOST_SYSTEM_AUDIT_PARAMS: [&str; 3] = ["__norn_actor_id", "__norn_now", "__norn_today"];
-const V2_GUARD_FUEL_BUDGET: u64 = 10_000;
 pub(super) const MAX_GUARD_BINDINGS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,7 +527,7 @@ pub(super) fn v2_core_env(parsed: &ParsedBindings) -> CoreEnv {
         .collect();
     CoreEnv {
         aliases,
-        budget: V2_GUARD_FUEL_BUDGET,
+        budget: norn_core::fuel::V2_RULE_FUEL,
     }
 }
 
