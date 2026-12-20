@@ -1287,7 +1287,7 @@ fn affine_v2_action(
         "extensions": {
             "norn.v2/1.0.0": {
                 "action": {
-                    "contract": {"actionId": id, "actionVersion": "1.0.0", "bindings": bindings},
+                    "contract": {"actionId": id, "actionVersion": "2", "bindings": bindings},
                     "writes": [{"binding": target, "objectType": target_type, "property": "status", "rule": rule}]
                 }
             }
