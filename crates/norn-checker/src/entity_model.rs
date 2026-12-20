@@ -465,6 +465,21 @@ impl<'a, 'r> State<'a, 'r> {
                         format!("inheritance cycle involving '{}'", def.name.as_str()),
                         span_at(&root, &["extends"]),
                     ));
+                } else if let Some(broken) = self.broken_interface(
+                    std::iter::once(parent)
+                        .chain(self.ancestors(parent))
+                        .filter_map(|name| self.types.get(name))
+                        .flat_map(|entry| entry.def.implements.iter()),
+                ) {
+                    self.out.push(error(
+                        crate::interfaces::codes::INVALID_INHERITANCE,
+                        format!(
+                            "inherited interface hierarchy for '{}' has missing or cyclic interface '{}'",
+                            def.name.as_str(),
+                            broken.as_str()
+                        ),
+                        span_at(&root, &["extends"]),
+                    ));
                 }
             }
             for (i, iface) in def.implements.iter().enumerate() {
@@ -472,6 +487,16 @@ impl<'a, 'r> State<'a, 'r> {
                     self.out.push(error(
                         codes::UNKNOWN_INTERFACE,
                         format!("unknown interface '{}'", iface.as_str()),
+                        span_at(&root, &["implements", &i.to_string()]),
+                    ));
+                } else if let Some(broken) = self.broken_interface(std::iter::once(iface)) {
+                    self.out.push(error(
+                        crate::interfaces::codes::INVALID_INHERITANCE,
+                        format!(
+                            "interface '{}' has missing or cyclic parent interface '{}'",
+                            iface.as_str(),
+                            broken.as_str()
+                        ),
                         span_at(&root, &["implements", &i.to_string()]),
                     ));
                 }
@@ -490,6 +515,16 @@ impl<'a, 'r> State<'a, 'r> {
             }
             self.out.extend(check_object_type_extension_local(ext));
         }
+    }
+
+    fn broken_interface(
+        &self,
+        roots: impl IntoIterator<Item = &'a InterfaceName>,
+    ) -> Option<InterfaceName> {
+        InterfaceDef::required_owners(roots, |name| {
+            self.interfaces.get(name).map(|entry| entry.def)
+        })
+        .err()
     }
 
     fn ancestors(&self, start: &'a ObjectTypeName) -> Vec<&'a ObjectTypeName> {
@@ -773,6 +808,53 @@ fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> boo
         }
         _ => actual == expected,
     }
+}
+
+#[test]
+fn ancestry_reaches_interfaces_of_installed_parent_objects() -> Result<(), serde_json::Error> {
+    use crate::interfaces::codes::INVALID_INHERITANCE;
+    use serde_json::json;
+
+    let installed: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.Base","implements":["demo.Contract"]},
+        {"name":"demo.Middle","extends":"demo.Base"}
+    ]))?;
+    let child: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"demo.Child","extends":"demo.Middle"}
+    ]))?;
+    for (contract, expected) in [
+        ("demo.Valid", None),
+        ("demo.Lost", Some(INVALID_INHERITANCE)),
+        ("demo.Cycle", Some(INVALID_INHERITANCE)),
+    ] {
+        let interfaces: Vec<InterfaceDef> = serde_json::from_value(json!([
+            {"name":"demo.Contract","extends":[contract]},
+            {"name":"demo.Valid","role":"happening"},
+            {"name":"demo.Cycle","extends":["demo.Contract"]},
+            {"name":"demo.Unrelated","extends":["demo.Gone"]}
+        ]))?;
+        let findings = check_entity_model(
+            &EntityModel {
+                object_types: &child,
+                ..EntityModel::EMPTY
+            },
+            &EntityContext {
+                registry: &BTreeSet::new(),
+                catalog: &[],
+                tenant: None,
+                base: EntityModel {
+                    interfaces: &interfaces,
+                    object_types: &installed,
+                    ..EntityModel::EMPTY
+                },
+            },
+        );
+        assert!(
+            findings.iter().map(|d| d.code.as_str()).eq(expected),
+            "{contract}: {findings:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
