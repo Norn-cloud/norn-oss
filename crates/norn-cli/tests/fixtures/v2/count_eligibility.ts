@@ -304,6 +304,13 @@ export const recordCount = Norn.action(survey, {
   },
 })
 
+export const mandates = Norn.view(authority, {
+  id: "mandates", from: Authorization,
+  select: { principal: row => row.principal, company: row => row.company, note: row => row.governance_note },
+  orderBy: [{ column: "company" }, { column: "principal" }],
+  limit: { default: 10, max: 10 },
+})
+
 export const governance = Norn.access(authority, {
   id: "governance",
   separationOfDuties: [
