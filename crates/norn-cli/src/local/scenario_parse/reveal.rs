@@ -16,6 +16,7 @@ pub(super) fn parse_reveal_step(obj: &RuntimeObject, ctx: &str) -> Result<Scenar
             "property",
             "purpose",
             "idempotencyKey",
+            "expectedVersion",
             "actor",
             "org",
             "env",
@@ -48,6 +49,12 @@ pub(super) fn parse_reveal_step(obj: &RuntimeObject, ctx: &str) -> Result<Scenar
         property: req_string(obj, "property", ctx)?,
         purpose: opt_string(obj, "purpose", ctx)?,
         idempotency_key: opt_string(obj, "idempotencyKey", ctx)?,
+        expected_version: opt_u64(obj, "expectedVersion", ctx)?
+            .map(|v| {
+                std::num::NonZeroU64::new(v)
+                    .ok_or_else(|| format!("{ctx}: expectedVersion must be positive"))
+            })
+            .transpose()?,
         actor: parse_opt_actor(obj, ctx)?,
         scope: parse_step_scope(obj, ctx)?,
         expect: RevealExpect {
