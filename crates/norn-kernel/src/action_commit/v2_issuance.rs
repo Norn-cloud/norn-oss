@@ -288,7 +288,7 @@ fn joint_issuance_survives_retirement_without_extending_trust() {
     let single = witnesses::<()>(&policy, &scope, actor, [&first.key].into_iter())
         .expect("single authority");
     let valid = single.first().expect("single digest").as_str();
-    let mut reversed = proof.witnesses.clone();
+    let mut reversed = proof.witnesses;
     reversed.reverse();
     let reversed = norn_ir::runtime::encode(&reversed).expect("reversed");
     assert!(decode_witnesses(&reversed).is_none());
