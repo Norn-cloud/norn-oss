@@ -160,6 +160,15 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                     ids.push((name, object_type));
                 }
             }
+            if let Some(ty) = action.pointer("/countBinding/eligibility") {
+                let name = text(&action["countBinding"]["authority"], "a count authority id")?;
+                if ids.iter().any(|(binding, _)| binding == &name) {
+                    return Err(
+                        "client schema: an eligibility id cannot be a readable binding".into(),
+                    );
+                }
+                ids.push((name, text(ty, "a count authority type")?));
+            }
             let mut input = Fields::new();
             for (name, ty) in entries(&action["inputSchema"]) {
                 input.insert(name.clone(), field(ty)?);
