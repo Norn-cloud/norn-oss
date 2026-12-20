@@ -110,6 +110,33 @@ if [[ "$mode" == prepare-native ]]; then
   '
   exit 0
 fi
+prebuilt=${EXACT_STUDIO_PREBUILT_ONLY:-0}
+case "$prebuilt" in
+  0|1) ;;
+  *) echo "Use EXACT_STUDIO_PREBUILT_ONLY=0 or 1." >&2; exit 2 ;;
+esac
+if [[ $prebuilt == 1 && $mode == dev ]]; then
+  echo "The live design server requires Cargo. Use stage or pack:preview with prebuilt web tools." >&2
+  exit 2
+fi
+select_prebuilt_environment() {
+  export RUSTUP_HOME=/dev/null RUSTC=/dev/null EXACT_TOOLS_ORIGIN=none
+  export CARGO_TARGET_DIR="$parent/exact/tools-$revision"
+  unset EXACT_WEB_COMPILER EXACT_FILESYSTEM_HELPER
+}
+reader=""
+if [[ $prebuilt == 1 || $mode == pack ]]; then
+  if reader=$(select_prebuilt_environment; bun --no-env-file --no-install "$source_dir/../scripts/studio-tools.ts" "$revision") &&
+      [[ -f $reader && -x $reader ]]; then
+    select_prebuilt_environment
+  elif [[ $prebuilt == 1 ]]; then
+    echo "Install the matching Exact web tool set for $revision. Cargo is disabled." >&2
+    exit 1
+  else
+    echo "No matching prebuilt set. Using the build host." >&2
+    reader=""
+  fi
+fi
 if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
   shift
   export EXACT_PORT=${EXACT_PORT:-8766}
@@ -126,6 +153,14 @@ if [[ ! -f "$work/norn-studio/app.json" ]]; then
   identity=()
   if [[ "$mode" == dev || "$mode" == pack ]]; then identity=(--bundle-id "$bundle_id"); fi
   bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
+fi
+if [[ -n $reader ]]; then
+  bun --no-env-file --no-install -e '
+    import { resolveApp } from "./scripts/app.mjs"
+    import { webCompilesRust } from "./scripts/app-shells.mjs"
+    if (webCompilesRust(resolveApp(process.argv[1], {useOutput:false})))
+      throw Error("Prebuilt Studio requires a Contract and TypeScript web project")
+  ' "$work/norn-studio"
 fi
 cd "$work/norn-studio"
 if [[ $mode == operations ]]; then
@@ -248,9 +283,11 @@ if [[ "$mode" == pack ]]; then
 
   generation=$(mktemp -d "$home/build.XXXXXXXX")
   trap 'rm -rf -- "$generation"' EXIT
-  reader=$checkout/target/debug/exact-web-js
-  (cd "$checkout" && cargo build --locked -p exact-web-js -p contract)
-  export EXACT_WEB_COMPILER="$reader"
+  if [[ -z $reader ]]; then
+    (cd "$checkout" && cargo build --locked -p exact-web-js -p contract)
+    reader=$checkout/target/debug/exact-web-js
+    export EXACT_WEB_COMPILER="$reader"
+  fi
   bun "$checkout/host/web-js/build.mjs" "$PWD" --dev --out "$generation/dist"
   test -s "$generation/dist/.gen/dev-design.json"
   cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
