@@ -119,9 +119,21 @@ if [[ $prebuilt == 1 && $mode == dev ]]; then
   echo "The live design server requires Cargo. Use stage or pack:preview with prebuilt web tools." >&2
   exit 2
 fi
+if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
+  shift
+  export EXACT_PORT=${EXACT_PORT:-8766}
+
+  bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
+  key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}")
+  work="${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact/$key"
+  mkdir -p "$work"
+else
+  work=$(mktemp -d "$parent/norn-studio.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+fi
 select_prebuilt_environment() {
   export RUSTUP_HOME=/dev/null RUSTC=/dev/null EXACT_TOOLS_ORIGIN=none
-  export CARGO_TARGET_DIR="$parent/exact/tools-$revision"
+  export CARGO_TARGET_DIR="$work/norn-studio/target"
   unset EXACT_WEB_COMPILER EXACT_FILESYSTEM_HELPER
 }
 reader=""
@@ -136,18 +148,6 @@ if [[ $prebuilt == 1 || $mode == pack ]]; then
     echo "No matching prebuilt set. Using the build host." >&2
     reader=""
   fi
-fi
-if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
-  shift
-  export EXACT_PORT=${EXACT_PORT:-8766}
-
-  bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
-  key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}")
-  work="${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact/$key"
-  mkdir -p "$work"
-else
-  work=$(mktemp -d "$parent/norn-studio.XXXXXXXX")
-  trap 'rm -rf -- "$work"' EXIT
 fi
 if [[ ! -f "$work/norn-studio/app.json" ]]; then
   identity=()
