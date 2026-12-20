@@ -1,0 +1,92 @@
+{
+  "format": "norn-studio-pack/1",
+  "summary": "Reports, bank credits and allocation",
+  "object": {
+    "source": "receivables",
+    "name": "Receivables",
+    "kind": "receivables",
+    "model": {
+      "fields": [],
+      "roles": [],
+      "rules": [],
+      "steps": [],
+      "initial": ""
+    },
+    "bindings": {
+      "collector": "collector",
+      "reviewer": "reviewer"
+    }
+  },
+  "apps": [
+    {
+      "source": "receivables",
+      "id": "receivables",
+      "title": "Receivables",
+      "space": "Finance",
+      "size": 12,
+      "accent": "indigo",
+      "destinations": {},
+      "pipeline": {
+        "name": "Receivables CSV",
+        "keyColumn": "order",
+        "fields": [
+          {
+            "column": "record",
+            "field": "record",
+            "transform": "copy"
+          },
+          {
+            "column": "order",
+            "field": "order",
+            "transform": "copy"
+          },
+          {
+            "column": "customer",
+            "field": "customer",
+            "transform": "copy"
+          },
+          {
+            "column": "account",
+            "field": "account",
+            "transform": "copy"
+          },
+          {
+            "column": "currency",
+            "field": "currency",
+            "transform": "copy"
+          },
+          {
+            "column": "amount",
+            "field": "amount",
+            "transform": "copy"
+          },
+          {
+            "column": "reference",
+            "field": "reference",
+            "transform": "copy"
+          },
+          {
+            "column": "source",
+            "field": "source",
+            "transform": "copy"
+          },
+          {
+            "column": "version",
+            "field": "version",
+            "transform": "copy"
+          },
+          {
+            "column": "booked",
+            "field": "booked",
+            "transform": "copy"
+          },
+          {
+            "column": "observed",
+            "field": "observed",
+            "transform": "copy"
+          }
+        ]
+      }
+    }
+  ]
+}

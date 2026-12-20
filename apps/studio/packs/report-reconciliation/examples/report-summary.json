@@ -1,0 +1,48 @@
+{
+  "caseId": "case-example-usd-rev1",
+  "caseRef": "report-example-usd-001",
+  "currency": "USD",
+  "source": {
+    "receiptRef": "receipt-example-usd-001",
+    "receiptDigest": "sha256:1000000000000000000000000000000000000000000000000000000000000001",
+    "receiptSchema": "receipt-v1",
+    "evidenceKey": "evidence-example-usd-001",
+    "reportDigest": "sha256:2000000000000000000000000000000000000000000000000000000000000001",
+    "reportSchema": "report-v1",
+    "redactedSourceKey": "source-redacted-example-001"
+  },
+  "sourceLocation": {
+    "page": 1,
+    "line": 4
+  },
+  "diagnostic": {
+    "status": "ambiguous",
+    "pages": 2,
+    "rows": 12,
+    "distinctRows": 12,
+    "repeatedRows": 0,
+    "repeatedPairs": [],
+    "repeatedPairsTruncated": false,
+    "pageEvidence": [
+      {
+        "page": 1,
+        "schema": "report-v1",
+        "documentDigest": "sha256:3000000000000000000000000000000000000000000000000000000000000001",
+        "printedTotal": "1250.00"
+      },
+      {
+        "page": 2,
+        "schema": "report-v1",
+        "documentDigest": "sha256:3000000000000000000000000000000000000000000000000000000000000002",
+        "printedTotal": "1200.00"
+      }
+    ],
+    "traversalStartedAtOne": true,
+    "reachedEnd": true,
+    "windowComplete": true,
+    "exactObservedRowSum": "1250.00",
+    "singlePrintedTotal": "1250.00",
+    "delta": "0.00",
+    "ambiguity": "amount_mismatch"
+  }
+}

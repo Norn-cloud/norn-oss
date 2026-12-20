@@ -1,0 +1,32 @@
+{
+  "format": "norn-studio-pack/1",
+  "summary": "Count, reconcile and close a till",
+  "object": {
+    "source": "treasury",
+    "name": "Cash count",
+    "kind": "cash-count",
+    "model": {
+      "fields": [],
+      "roles": [],
+      "rules": [],
+      "steps": [],
+      "initial": ""
+    },
+    "bindings": {
+      "cashier": "cashier",
+      "supervisor": "supervisor"
+    }
+  },
+  "apps": [
+    {
+      "source": "treasury",
+      "id": "cash-count",
+      "title": "Cash count",
+      "space": "Finance",
+      "size": 12,
+      "accent": "emerald",
+      "destinations": {},
+      "pipeline": null
+    }
+  ]
+}

@@ -40,10 +40,10 @@ test("concept list accepts only admitted concrete subtypes and renders their eff
       {objectType:"demo.SubTwo",id:"S-1",values:{shared:"second",other:"same scoped id"}},
       {objectType:"demo.Other",id:"O-1",values:{private:"must not appear"}},
       {objectType:"demo.Missing",id:"M-1",values:{shared:"unknown type"}},
-    ]})
+    ].map(row => ({...row,scope:"org_demo/dev",version:1}))})
     throw Error("Unexpected request: " + path)
   }
-  const page = await installedObjects(send, "demo.Base", "")
+  const page = await installedObjects(send, "demo.Base", JSON.stringify({org:"org_demo",env:"dev",user:"reader",role:"member"}))
   expect(paths.some(path => path.includes("/objects/demo.Base?"))).toBe(true)
   expect(page.rows).toHaveLength(2)
   expect(page.rows.map(row => row.key)).toHaveLength(new Set(page.rows.map(row => row.key)).size)

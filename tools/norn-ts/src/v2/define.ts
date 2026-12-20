@@ -168,19 +168,32 @@ type ReadFields<D> =
 
 declare const directInput: unique symbol
 type DirectInput = { readonly [directInput]: true }
+declare const producedBinding: unique symbol
+type ObjectName<D> = D extends ObjectDef<infer Type>
+  ? string extends Type ? never : Type
+  : D extends ObjectTypeName
+    ? ObjectTypeName extends D ? never : D
+    : never
+type ProducedHandle<Name extends string> = { readonly [producedBinding]: (target: Name) => Name }
+type ProducedBinding<D, Name extends string = ObjectName<Bound<D>>> = [Name] extends [never]
+  ? { readonly [producedBinding]: unknown }
+  : ProducedHandle<Name>
+type ProducedLink<D, Name extends string = ObjectName<Bound<D>>> = [Name] extends [never]
+  ? never
+  : ProducedHandle<Name>
 type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
 type Relinkable<Links> = {
-  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
-    ? ObjectView<Target> | Operand<string>
+  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
+    ? (ObjectView<Target> & { readonly [producedBinding]?: never }) | ProducedLink<Target> | Operand<string>
     : never
 }
 
 export type WriteShape<D> = WriteFields<Bound<D>>
 type WriteFields<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
-    ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
+    ? Writable<Props> & Relinkable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
 /** Required fields: `kind`, `code`, `status`, `payload`. */
@@ -212,12 +225,12 @@ export interface Actor {
   readonly roles: Expr<ReadonlyArray<string>>
 }
 
-export type ActionCtx<In, C, Pi> = {
+export type ActionCtx<In, C, Pi, Pr = NoBindings> = {
   readonly input: InputView<In>
   readonly actor: Actor
   readonly now: Native<string>
   readonly today: Native<CalendarDate>
-} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> }
+} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> } & { readonly [K in keyof Pr]: ProducedBinding<Pr[K]> }
 
 type BindingName<B> = keyof B & string
 type CountFields<D, T> = Bound<D> extends { readonly properties: infer Props }
@@ -349,7 +362,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly input: In
   readonly refusal: ReadonlyArray<RefusalDef>
   readonly access: QualifiedId | null
-  readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) => Decision<C & Pi & Pr>
+  readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi, Pr>) => Decision<C & Pi & Pr>
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
   readonly timers: ReadonlyArray<Timer<Pi & Pr>>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
@@ -610,7 +623,7 @@ export const Define = {
       readonly input?: In
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
-      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi>) =>
+      readonly decide: (ctx: ActionCtx<In & RowInputs<C & Pi & Pr, Rows>, C, Pi, Pr>) =>
         Result & Decision<C & Pi & Pr> & KnownDecision<C & Pi & Pr, NoInfer<Result>>
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer<NoInfer<Pi & Pr>>>

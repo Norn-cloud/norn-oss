@@ -20,6 +20,26 @@
       "kind": "source-v2",
       "path": "packs/lake-intent/src",
       "title": "Evidence proposals and review"
+    },
+    "app-receivables": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-receivables",
+      "title": "Receivables"
+    },
+    "app-cash-count": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-cash-count",
+      "title": "Cash count"
+    },
+    "report-reconciliation": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/report-reconciliation",
+      "title": "Reconcile report totals with independent review"
+    },
+    "app-leave": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-leave",
+      "title": "Leave requests"
     }
   }
 }

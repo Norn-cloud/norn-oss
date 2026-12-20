@@ -1,4 +1,10 @@
-use RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, SpaceRail, StatusPill from "./registry.contract"
+use glyph, IconControl from "./controls.contract"
+use Designer from "./designer.contract"
+use InstalledViews, InstalledPage, ReportResult from "./views.contract"
+use EntryOption, WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
+use Workspace, MobilePages, PublishedSpace, RailView, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, PanelControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+
+use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -8,6 +14,11 @@ routes nav
   tab operations "/"
     order "/orders/:id"
     work "/operations/:page"
+    viewPage "/views/:viewName"
+    viewRecord "/views/:viewName/rows/:rowKey"
+    inbox "/my-work"
+    installedApp "/apps/:page"
+    workDetail "/apps/:page/records/:id"
     dashboard "/dashboards/:id"
   tab studio "/studio"
     studioPage "/studio/:page"
@@ -87,16 +98,8 @@ shape SourceValues
   id: string
   from: string
   to: string
-  sources: SourceEvidence[]
+  sources: ReviewReading[]
   rule: string
-
-shape SourceEvidence
-  id: string
-  label: string
-  icon: string
-  tone: string
-  record: string
-  value: string
 
 shape PreviewMark
   id: string
@@ -169,6 +172,15 @@ shape Draft
   columns: DraftColumn[]
   failed: number
 
+shape StudioAccess
+  index: OntologyIndex
+  datasets: Dataset[]
+  pin: string
+  home: string
+  spaces: Choice[]
+  pins: Applet[]
+  pages: Choice[]
+
 shape Catalog
   pillLimit: number
   work: Book
@@ -178,12 +190,6 @@ shape Catalog
   id: string
   spaces: Choice[]
   pages: Choice[]
-
-style Workspace
-  margin="8px 8px 8px 0" background-color="surface.island" border-radius="radius.island"
-  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
-  @media (max-width: 819px)
-    margin=0 border-radius=0 border-width=0
 
 style Canvas
   width="100%" max-width="70rem" margin-left="auto" margin-right="auto" box-sizing="border-box"
@@ -215,16 +221,25 @@ keyframes sweep
   to translate="100% 0"
 
 shape Profile
+  workspacePin: string
+  operations: bool
+  appPin: string
+  workPin: string
+  sample: bool
+  accountUrl: string
+  environment: string
+  practice: bool
+  workHome: string
+  workApps: WorkApp[]
+  spaces: Choice[]
+  workspaces: PublishedSpace[]
+  designer: bool
+  testing: string
   signedOut: bool
   name: string
   email: string
   org: string
   pin: string
-
-shape Membership
-  id: string
-  name: string
-  active: bool
 
 shape SessionResult
   confirmed: bool
@@ -241,9 +256,15 @@ style SettingChoice
 
 component App
   resource viewport = exactViewport() as shape Viewport
-  resource b = orderBook() when current(identity) and !identity.signedOut as shape Book else empty()
   resource c = catalog() as shape Catalog else empty()
+  derive accountOnly = current(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
+  derive watchingOrders = current(identity) and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or nav.tab == "operations")
+  resource b = orderBook(identity.pin) when watchingOrders as shape Book else empty()
   state narrow = false
+  state sidebarOpen = false persist
+  state peeking = false
+  derive floating = viewport.width >= 820 and viewport.width < 1020
+  derive slim = floating ? !peeking : !sidebarOpen
   state scheme = "system" persist
   state accent = "auto" persist
   derive tint = accent == "mint" ? "space.credit" : accent == "honey" ? "space.gold" : accent == "iris" ? "space.studio" : accent == "sky" ? "space.operations" : nav.tab == "studio" ? "space.studio" : "space.operations"
@@ -256,6 +277,16 @@ component App
   state preferencesOpen = false
   state changing = false
   resource identity = profile() as shape Profile else empty()
+  derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
+  derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
+  derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
+  derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
+  action accountHome
+    showSpaces = false
+    close("preferences")
+    nav = open(nav, "/")
+    refresh identity
   mutation changed as shape SessionResult
   action openPreferences
     preferencesOpen = true
@@ -265,6 +296,8 @@ component App
   action switchAccount(pin: string, target: string)
     if !changing
       close("preferences")
+      if usingApps and identity.org != ""
+        nav = open(nav, "/")
       changing = true
       send changed = sessionChange(pin, target)
   action restartSession
@@ -273,20 +306,60 @@ component App
   task reset when changing and confirmed and !pending(changed) and !failed(changed)
     after(1, restartSession)
   action toggleRail
-    narrow = !narrow
+    if usingApps and floating
+      peeking = !peeking
+    else if usingApps
+      sidebarOpen = !sidebarOpen
+    else
+      narrow = !narrow
   action toggleTheme
-    scheme = dark ? "light" : "dark"
-    setScheme(dark ? "light" : "dark")
+    appearance(dark ? "light" : "dark")
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
-  derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : "@route.summary"
-  derive data = top(nav).name == "studioPage" ? top(nav).params.page : "@route.datasets"
+  derive viewRoute = top(nav).name == "viewPage" or top(nav).name == "viewRecord"
+  derive viewsHome = top(nav).name == "operations" and current(b) and !b.local and !b.connected
+  derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome or viewRoute ? "@route.views" : "@route.summary"
+  derive accessReady = current(identity) and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
+  derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
+  derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
+  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin
+  derive studioPins = c.work.local ? c.pins : scoped ? access.pins : []
+  derive studioPages = c.work.local ? c.pages : scoped ? access.pages : []
+  derive canInspect = studioPages.length > 0
+  derive canLaunch = canInspect or identity.designer
+  derive workspaceHome = scoped ? access.home : "@route.datasets"
+  derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch)
+  derive publishedSpaces = scoped and canInspect and !identity.designer ? identity.spaces.concat(access.spaces) : identity.spaces
+  action retryAccess
+    refresh identity
+    refresh access
+  action checkAccess
+    refresh access
+  task refreshModule when scoped and nav.tab == "studio" and !usingApps
+    every(30000, checkAccess)
+  derive legacyMap = routePage == "Knowledge graph"
+  derive data = top(nav).name == "studioPage" ? requestedPage : workspaceHome
   state studioDataset = ""
   state studioField = ""
   state studioObject = ""
+  state studioTab = "Relationships"
+  state studioRecord = ""
+  state recordOwner = ""
+  state recordSection = "Overview"
+  state recordField = ""
+  action changeObjectTab(value: string)
+    studioTab = value
+  action rememberRecord(type: string, key: string, section: string, field: string)
+    recordOwner = type
+    studioRecord = key
+    recordSection = section
+    recordField = field
   action rememberField(dataset: string, field: string)
     studioDataset = dataset
     studioField = field
   action rememberObject(id: string)
+    if studioObject != id
+      rememberRecord("", "", "Overview", "")
     studioObject = id
   mutation reviewed as shape ActionResult
   state reviewing = ""
@@ -298,14 +371,14 @@ component App
   state layout = "summary"
   action retryOrders
     refresh b
-  task reconnectOrders when !changing and failed(b)
+  task reconnectOrders when watchingOrders and failed(b)
     after(3000, retryOrders)
   action changeLayout(id: string)
     layout = id
   state selected = ""
   state scope = ""
   derive workBook = current(b) ? b : c.work
-  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and current(c) and c.work.local
+  derive watchingDashboards = !changing and current(identity) and !identity.signedOut and !usingApps and current(c) and c.work.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
   derive dashboards = previews.map(d => d.page)
   derive workPages = dashboards.length == 0 ? workBook.pages : workBook.pages.filter(p => p.id != "@route.drafts").concat(dashboards)
@@ -321,8 +394,115 @@ component App
     refresh previews
   task reconnect when watchingDashboards and failed(previews)
     after(1500, syncScreens)
-  derive showingSaved = !changing and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved"
-  resource pages = saved(selected, scope) when showingSaved as shape SavedPage[] else empty()
+  derive showingSaved = accessReady and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved" and workBook.pages.map(p => p.id).includes("@route.saved")
+  derive chosenDashboard = scope == identity.workspacePin ? selected : ""
+  state pinnedView = ""
+  state pinnedScope = ""
+  derive chosenView = viewRoute ? top(nav).params.viewName : ""
+  derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
+  derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
+  derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin) when showingViews as shape InstalledPage[] else empty()
+  state filteredView = ""
+  state filterPin = ""
+  state rowQuery = ""
+  state rowGroup = "all"
+  state savedScope = ""
+  state savedKey = ""
+  state savedMessage = ""
+  state savedReceipt = ""
+  derive loadedScope = match first(readings) { case some(p) => p.pin, case none => "" }
+  derive restoringList = filteredView == chosenView and filterPin == loadedScope
+  state savedView = ""
+  derive showingReceipt = savedReceipt != "" and savedScope == loadedScope and savedKey == chosenRow and chosenView == savedView
+  derive viewContext = loadedScope + ":" + chosenView + ":" + chosenRow
+  state draftContext = ""
+  state draftAction = ""
+  state draftKey = ""
+  state draftText = ""
+  state panelContext = ""
+  state lastPanel = ""
+  derive restoringDraft = draftContext == identity.workspacePin + ":" + chosenView + ":" + chosenRow and loadedScope != "" and draftAction != ""
+  action discardReview
+    draftContext = ""
+    draftAction = ""
+    draftKey = ""
+    draftText = ""
+  action startDraft(op: string, key: string)
+    draftContext = identity.workspacePin + ":" + chosenView + ":" + (key != "" ? key : chosenRow)
+    draftAction = op
+    draftKey = key
+    draftText = ""
+  action editDraft(value: string)
+    if restoringDraft
+      draftText = value
+  action keepPanel(name: string)
+    panelContext = viewContext
+    lastPanel = name
+  action resetSessionView
+    discardReview()
+    hideReceipt()
+    panelContext = ""
+    lastPanel = ""
+    filteredView = ""
+    filterPin = ""
+    rowQuery = ""
+    rowGroup = "all"
+    pinnedView = ""
+    pinnedScope = ""
+    studioObject = ""
+    studioTab = "Relationships"
+    rememberRecord("", "", "Overview", "")
+    studioDataset = ""
+    studioField = ""
+  task resetViewOnMembership when true key=identity.workspacePin
+    change(resetSessionView)
+  derive awaitingSavedRow = showingReceipt and pending(readings)
+  action rememberList(value: string, group: string)
+    filteredView = chosenView
+    filterPin = loadedScope
+    rowQuery = value
+    rowGroup = group
+  action hideReceipt
+    savedView = ""
+    savedScope = ""
+    savedKey = ""
+    savedMessage = ""
+    savedReceipt = ""
+  action onReview(result: ReportResult, pin: string)
+    if showingViews and current(readings) and !failed(readings) and loadedScope == pin
+      savedScope = pin
+      savedView = chosenView
+      savedKey = result.focus
+      savedMessage = result.message
+      savedReceipt = result.receipt
+      if chosenRow != result.focus
+        visitRow(result.focus)
+      refresh readings
+  action chooseView(id: string, pin: string)
+    pinnedView = id
+    pinnedScope = pin
+    if id == ""
+      if failed(readings) or !accessReady
+        refresh identity
+      nav = open(nav, path("work", "@route.views"))
+    else
+      follow(path("viewPage", id))
+  action visitRow(key: string)
+    if chosenView != ""
+      if key == ""
+        nav = depth(nav) > 1 and top(back(nav)).name == "viewPage" and top(back(nav)).params.viewName == chosenView ? back(nav) : open(nav, path("viewPage", chosenView))
+      else if key != chosenRow
+        follow(path("viewRecord", chosenView, key))
+  action refreshViews
+    pinnedScope = ""
+    refresh identity
+    refresh readings
+  action pollViews
+    refresh readings
+  task refreshReadings when showingViews and !pending(readings) and !failed(readings)
+    every(30000, pollViews)
+  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
@@ -339,9 +519,16 @@ component App
     nav = depth(nav) >= retainedPageLimit ? open(nav, url) : go(nav, url)
   action toggleSpaces
     showSpaces = !showSpaces
+  derive previousStudio = top(select(nav, "studio"))
+  derive availableStudio = previousStudio.name != "studioPage" or (identity.designer and previousStudio.params.page == "Apps") or studioPages.map(p => p.id).includes(previousStudio.params.page)
   action switchSpace(name: string)
     showSpaces = false
-    nav = select(nav, name)
+    if name == "studio" and !canInspect and identity.designer
+      openPublished("@studio")
+    else if name == "studio" and canInspect and !availableStudio
+      chooseData(workspaceHome)
+    else if name != "studio" or canInspect
+      nav = select(nav, name)
   action chooseWork(page: string)
     match first(previews.filter(d => d.page.id == page))
       case some(draft)
@@ -349,11 +536,88 @@ component App
       case none
         follow(page == "@route.summary" ? "/" : path("work", page))
   action chooseData(page: string)
-    follow(page == "@route.datasets" ? "/studio" : path("studioPage", page))
+    if studioPages.map(p => p.id).includes(page)
+      follow(page == "@route.datasets" and c.work.local ? "/studio" : path("studioPage", page))
   action inspect(id: string)
     nav = push(nav, path("order", id))
   action closeOrder
     nav = back(nav)
+  derive installedPage = top(nav).name == "inbox" or myWork ? "@inbox" : top(nav).name == "installedApp" or top(nav).name == "workDetail" ? top(nav).params.page : identity.workHome
+  derive installedRecord = top(nav).name == "workDetail" ? top(nav).params.id : ""
+  derive directWorkRoute = top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive installedPageAllowed = identity.workApps.filter(app => app.id == installedPage).length > 0
+  action openPublished(page: string)
+    showSpaces = false
+    nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
+    refresh identity
+  action choosePublishedSpace(id: string)
+    if id == "studio" and canLaunch
+      follow(appStudio)
+    else
+      match first(identity.workspaces.filter(group => group.id == id))
+        case some(group)
+          visitWork(group.home, "")
+        case none
+          openPublished("@inbox")
+  action visitWork(page: string, id: string)
+    follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+  action workList(page: string)
+    nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
+  derive accessSettled = !accessReady or scoped or failed(access)
+  derive agentReady = current(identity) and !identity.signedOut and !accountOnly and !usingApps and !changing and !preferencesOpen and current(c) and accessSettled
+  derive agentPreview = agentReady and watchingDashboards and current(previews)
+  derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and current(identity) and !identity.signedOut and !changing
+  derive exploring = studioActive and data == "@route.ontology"
+  derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
+  resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
+  derive typesReady = c.work.local ? current(sampleTypes) : scoped
+  action retryTypes
+    if c.work.local
+      refresh sampleTypes
+    else
+      retryAccess()
+  state agentReply = ""
+  state invalidDestination = false
+  mutation proposedPage as shape LocalScreen
+  action listDestinations
+    agentReply = workPages.filter(p => !p.id.startsWith("dashboard-")).map(p => `${p.id} (${p.owner})`).concat(studioPages.map(p => `${p.id} (${p.owner})`)).concat(previews.map(d => `${d.page.id} (${d.title}) revision ${d.revision} ${d.ticket == "" ? "saved" : "pending review"}`)).join("\n")
+  action navigateDestination(destination: string)
+    invalidDestination = false
+    agentReply = destination
+    if workPages.map(p => p.id).includes(destination)
+      chooseWork(destination)
+    else if studioPages.map(p => p.id).includes(destination)
+      chooseData(destination)
+    else
+      invalidDestination = true
+      agentReply = "Unknown page. List available pages first."
+  action readOrderMetrics
+    agentReply = (b.local ? "Local sample" : "Workspace") + " · USD · " + b.range + " · " + b.metrics.map(m => `${m.label} ${m.value}`).join(" · ")
+  action searchTypes(query: string)
+    let invalid = query.trim() == "" or query.length > 256
+    invalidDestination = invalid
+    if invalid
+      agentReply = "Enter a search term of up to 256 characters."
+    else
+      agentReply = (c.work.local ? sampleTypes.items : access.index.items).filter(t => t.id.toLowerCase().includes(query.toLowerCase()) or t.label.toLowerCase().includes(query.toLowerCase())).slice(0, 20).map(t => t.id).join("\n")
+  action describeType(type: string)
+    match first((c.work.local ? sampleTypes.items : access.index.items).filter(t => t.id == type))
+      case some(t)
+        invalidDestination = false
+        agentReply = `${t.id} · ${t.fieldCount} ${t.fieldCount == 1 ? "field" : "fields"}` + "\n" + t.incoming.slice(0, 10).map(l => `Incoming · ${l.label} · ${l.targetType}`).concat(t.outgoing.slice(0, 10).map(l => `Outgoing · ${l.label} · ${l.targetType}`)).join("\n")
+      case none
+        invalidDestination = true
+        agentReply = "Unknown or unavailable type."
+  action describeDashboard(destination: string)
+    match first(previews.filter(d => d.page.id == destination))
+      case some(d)
+        invalidDestination = false
+        agentReply = `${d.title} · revision ${d.revision} · ${d.drawer ? "cash desk" : "purchase orders"}` + "\n" + d.bands.map(band => band.blocks.map(block => block.kind == "row" ? "metrics " + block.tiles.map(tile => tile.id).join(", ") : block.kind + " " + block.text).join(" | ")).join("\n")
+      case none
+        invalidDestination = true
+        agentReply = "Unknown dashboard."
+  action proposePage(source: string, revision: number)
+    send proposedPage = previewPage(source, revision)
   view
     main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
       display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" letter-spacing="-0.003em"
@@ -362,7 +626,7 @@ component App
           if pending(identity)
             text t("Loading…") padding=24 font="type.row"
           else
-            Preferences(profile=identity, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
+            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
       if pending(identity)
         LoadingRows(still=viewport.prefersReducedMotion)
       else if failed(identity)
@@ -371,7 +635,7 @@ component App
           button class=PillAction press=restartSession
             text "Try again"
       else if identity.signedOut
-        Login()
+        AccountEntry(sample=identity.sample, url=identity.accountUrl)
       else if changing
         column flex=1 align-items="center" justify-content="center" gap=12 background-color="surface.island"
           if failed(changed)
@@ -380,18 +644,56 @@ component App
               text t("Reload")
           else
             text t("Loading…") font="type.row"
+      else if accountOnly
+        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
+      else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !current(access)))
+        LoadingRows(still=viewport.prefersReducedMotion)
+      else if !usingApps and nav.tab == "studio" and !studioActive
+        column flex=1 gap=14 align-items="center" justify-content="center" background-color="surface.island" padding=24
+          text (failed(c) or failed(access) ? "Studio couldn’t reach this workspace." : "This page isn’t available in this workspace.") role="alert" font="type.strong" text-align="center" testId="studio-unavailable"
+          row gap=8 flex-wrap="wrap"
+            button class=PillAction press=accountHome
+              text "Back to workspace"
+            if canInspect
+              button class=PrimaryAction press=chooseData(workspaceHome) testId="studio-home"
+                text "Open Studio"
+            if accessReady and failed(access)
+              button class=PillAction press=retryAccess
+                text "Try again"
+            if identity.designer
+              button class=PillAction press=openPublished("@studio")
+                text "Studio apps"
+            button class=PillAction press=openPreferences
+              text t("Settings")
+      else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
+        column flex=1 gap=16 align-items="center" justify-content="center" background-color="surface.island"
+          text "This workspace has no available apps for this account." font="type.row"
+          button class=PillAction press=accountHome
+            text "Back to workspace"
+      else if directWorkRoute and !installedPageAllowed
+        column flex=1 gap=16 align-items="center" justify-content="center" padding=24 background-color="surface.island"
+          text "This app is not available in your current workspace." font="type.row" role="alert" text-align="center"
+          row gap=8 justify-content="center" flex-wrap="wrap"
+            button class=PillAction press=openPublished("@inbox") testId="return-my-work"
+              text "Back to My Work"
+            if identity.designer
+              button class=PillAction press=openPublished("@studio") testId="return-studio"
+                text "Open Studio"
+      else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
+        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
+      else if usingApps
+        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
             row display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0 background-color=tint
               if !compact
                 if !current(c)
-                  button class=PillAction press=switchSpace(t.name == "operations" ? "studio" : "operations")
-                    text (t.name == "operations" ? "@space.studio.label" : "@space.operations.label")
+                  LoadingRows(still=viewport.prefersReducedMotion)
                 else if t.name == "operations"
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=workBook.spaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                 else
-                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", readOnly=(data == "@route.objects" and !c.work.local), items=c.pages, pins=c.pins, title=c.title, spaces=c.spaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                  SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` position="relative" flex=1 min-width=0 min-height=0
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -399,22 +701,36 @@ component App
                       header
                         text "Order details" role="heading" aria-level=2
                     if e.id == top(nav).id and nav.tab == t.name
+                      if identity.appPin != ""
+                        row gap=8 padding="8px 12px" align-items="center" justify-content="flex-end"
+                          if identity.workApps.length > 0
+                            button class=PillAction press=openPublished("@inbox") testId="open-my-work"
+                              text "My work"
+                          if identity.designer
+                            button class=PillAction press=openPublished("@studio") testId="open-studio-apps"
+                              text "Studio apps"
                       row flex=1 min-height=0 background-color=tint
-                        if e.name == "studioPage" and (e.params.page == "@route.objects" or e.params.page == "@route.graph") and nav.tab == "studio" and current(identity) and !changing
-                          ObjectSpace(width=viewport.width, expected=identity.pin, map=(e.params.page == "@route.graph"), pick=chooseData, selected=studioObject, remember=rememberObject)
+                        if exploring
+                          ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
                         if !compact and e.name == "work" and current(b) and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
                         else
-                          scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(e.name == "studioPage" and (e.params.page == "@route.objects" or e.params.page == "@route.graph") ? "none" : "flex")
+                          scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(exploring ? "none" : "flex")
                             column class=Canvas
                               if compact and c.work.local
                                 text "Sample workspace · Local changes only" font="type.meta" color="ink.muted"
-                              if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order"
+                              if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
                                 if !current(c)
                                   text "Navigation unavailable"
-                                else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local)
-                                  text "This page isn’t available in this workspace." font="type.row"
+                                else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local) or (viewRoute and (c.work.local or !workBook.pages.map(p => p.id).includes("@route.views")))
+                                  if pending(b)
+                                    LoadingRows(still=viewport.prefersReducedMotion)
+                                  else
+                                    text "This page isn’t available in this workspace." font="type.row"
+                                    if !c.work.local
+                                      button class=PillAction press=chooseWork("@route.views")
+                                        text "See installed views"
                                 else if e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts")
                                   if failed(previews)
                                     text "Dashboards unavailable. Check the preview process."
@@ -430,25 +746,33 @@ component App
                                         column gap=16
                                           row align-items="center" gap=12 flex-wrap="wrap"
                                             text draft.title role="heading" aria-level=2 font="type.stat" letter-spacing="-0.025em" flex=1
+                                            if draft.ticket != ""
+                                              text (draft.revision == 1 ? t("New draft") : t("Proposed update")) font="type.meta" color="ink.amber"
                                             text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
                                             if draft.ticket != ""
                                               button class=PillAction press=keep(draft.id, draft.ticket, false) disabled=pending(kept)
                                                 text "Discard"
                                               button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
-                                                text "Save page"
+                                                text (draft.revision == 1 ? t("Save page") : t("Apply update"))
                                           if failed(kept) and lastTicket == draft.ticket
                                             text "The page changed. Refresh before saving." role="alert" font="type.row" color="ink.rose"
                                           if draft.drawer
                                             CashDesk()
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
-                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=selected, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
+                                  InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !narrow)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
+                                    LoadingRows(still=viewport.prefersReducedMotion)
                                 else if failed(b)
-                                  text "Orders unavailable"
+                                  text "Couldn’t load your workspace." role="alert"
                                 else if pending(b)
                                   LoadingRows(still=viewport.prefersReducedMotion)
                                 else if !b.connected
-                                  text "Purchasing isn’t connected in this workspace." font="type.row" color="ink.muted"
+                                  text "This page isn’t available in this workspace." font="type.row"
+                                  if !c.work.local
+                                    button class=PillAction press=chooseWork("@route.views")
+                                      text "See installed views"
                                 else if b.rows.length == 0
                                   text "No orders" font="type.row" color="ink.muted"
                                 else if e.name == "order"
@@ -463,53 +787,56 @@ component App
                                 else if c.id == ""
                                   text "No datasets"
                                 else
-                                  if e.name == "studioPage" and !c.pages.map(p => p.id).includes(e.params.page)
+                                  if !studioPages.map(p => p.id).includes(data)
                                     text "This page isn’t available in this workspace." font="type.row"
-                                  else if e.name == "studioPage" and e.params.page == "@route.flows"
-                                    Automation(expected=identity.pin, datasets=c.datasets)
-                                  else if e.name == "studioPage" and e.params.page == "@route.connectors"
-                                    Connectors()
-                                  else if e.name != "studioPage" or (e.params.page != "@route.objects" and e.params.page != "@route.graph")
-                                    Studio(catalog=c, page=(e.name == "studioPage" ? e.params.page : "@route.datasets"), pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
+                                  else if data == "@route.flows"
+                                    Automation(expected=identity.workspacePin, datasets=c.datasets)
+                                  else if data == "@route.connectors"
+                                    Connectors(expected=identity.workspacePin)
+                                  else if inspectingData and (e.name == "studio" or e.params.page == data)
+                                    Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
         if switching
           column flex=1 min-height=0 background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
             row align-items="center" gap=10
               image "assets/norn.png" width=26 height=26 aria-hidden=true
               text (nav.tab == "studio" ? "@space.studio.label" : "@space.operations.label") role="heading" aria-level=1 flex=1 font="type.stat"
               button class=PillAction press=openPreferences aria-label=t("Settings") testId="compact-settings" width=44 height=44 padding=0
-                image "symbol:settings" font-size=18 aria-hidden=true
+                image glyph("settings") class=IconControl aria-hidden=true
               button class=PillAction press=toggleTheme aria-label="Toggle theme" width=44 height=44 padding=0
-                text (dark ? "☀" : "☾") font-size=21
+                image glyph(dark ? "sun" : "moon") class=IconControl aria-hidden=true
               button class=PillAction press=toggleSpaces testId="close-spaces" height=44
                 text "Done"
             if nav.tab == "operations" and current(c)
-              MobileApplets(pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
+              MobileApplets(destination=work, pins=workBook.pins, items=workPages, selected=currentWork, pick=chooseWork)
             else if nav.tab == "studio" and current(c)
-              MobileApplets(pins=c.pins, items=c.pages, selected=data, pick=chooseData)
+              MobileApplets(destination=data, pins=studioPins, items=studioPages, selected=data, pick=chooseData)
             else
               text "Applets unavailable" flex=1
         else if compact and top(nav).name != "order"
           row background-color="surface.island" padding="6px 12px max(10px, env(safe-area-inset-bottom))" align-items="center" gap=9
             if nav.tab == "operations" and current(c)
-              MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false)
+              MobilePages(limit=c.pillLimit, items=workPages, selected=currentWork, pick=chooseWork, studio=false, published=false)
             else if nav.tab == "studio" and current(c)
-              MobilePages(limit=c.pillLimit, items=c.pages, selected=data, pick=chooseData, studio=true)
+              MobilePages(limit=c.pillLimit, items=studioPages, selected=data, pick=chooseData, studio=true, published=false)
             button press=toggleSpaces testId="switch-spaces" aria-label="Switch spaces" width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=(nav.tab == "studio" ? "space.studio" : "space.operations") border-radius=27 box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
               row position="relative" width=25 height=25 aria-hidden=true
                 view position="absolute" top=0 right=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
                 row position="absolute" bottom=0 left=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(nav.tab == "studio" ? "ink.violet" : "ink.indigo") border-radius=6
-                  text (nav.tab == "studio" ? `${c.pins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
-      row role="tablist" testId="spaces" display=(!changing and switching ? "flex" : "none")
+                  text (nav.tab == "studio" ? `${studioPins.length}` : `${workBook.pins.length}`) font="type.meta" color="ink.primary"
+      row role="tablist" testId="spaces" display=(!changing and !usingApps and (nav.tab != "studio" or studioActive) and switching ? "flex" : "none")
         button role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" flex=1
           image "@space.operations.icon"
           text "@space.operations.label"
-        button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
-          image "@space.studio.icon"
-          text "@space.studio.label"
+        if canLaunch
+          button role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" flex=1
+            image "@space.studio.icon"
+            text "@space.studio.label"
 
 component Preferences
   props
     profile: Profile
+    showHome: bool
+    accountHome: action
     unavailable: bool
     scheme: string
     accent: string
@@ -535,9 +862,14 @@ component Preferences
             image "symbol:person" font-size=22 color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name == "" ? t("Local preview") : profile.name) font="type.strong" overflow-wrap="anywhere"
-            text (unavailable ? t("Check your connection or sign in again.") : profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if showHome
+          button class=SettingChoice press=accountHome testId="workspace-home"
+            text "Back to workspace" font="type.strong"
         if profile.pin != ""
           column gap=6
+            if !profile.sample and profile.environment != ""
+              text `Environment · ${profile.environment}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text t("Workspaces") font="type.meta" color="ink.muted"
             if pending(options)
               text t("Loading…") font="type.row"
@@ -548,6 +880,8 @@ component Preferences
                 button class=SettingChoice press=updateSession(profile.pin, option.id) disabled=option.active aria-current=(option.active ? "true" : "false") background-color=(option.active ? "surface.well" : "transparent") flex="none" height=40
                   image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
                   text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
+                  if profile.sample
+                    text (option.managed ? "Studio" : option.practice ? "Practice" : "Empty sample") font="type.meta" color="ink.muted"
                   if option.active
                     image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12
@@ -573,7 +907,12 @@ component Preferences
             for tag in ["@panel.language.options"] key=tag
               button class=SettingChoice press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` background-color=(language.lang == tag ? "surface.island" : "transparent") box-shadow=(language.lang == tag ? "shadow.control" : "none")
                 text "@panel.language.label" font="type.row"
-        if profile.pin != ""
+        if profile.sample and profile.pin != ""
+          button class=PillAction press=updateSession(profile.pin, "") align-self="flex-start"
+            text "Change sample person"
+        else if profile.pin != ""
+          if profile.accountUrl != ""
+            text "Signing out ends your Norn session across this browser." font="type.meta" color="ink.muted"
           if confirming
             column gap=10
               text t("Sign out to use another account?") font="type.row"
@@ -600,23 +939,6 @@ component LoadingRows
           view height=16 width="15%" border-radius=6 background-color="viz.track"
       if !still
         view position="absolute" inset=0 background-image="linear-gradient(100deg, transparent 38%, surface.island 50%, transparent 62%)" opacity=0.8 animation="sweep 1.6s linear infinite" aria-hidden=true
-
-component MobilePages
-  props
-    limit: number
-    items: Choice[]
-    selected: string
-    pick: action
-    studio: bool
-  derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
-  derive siblings = items.filter(tab => tab.owner == owner)
-  derive accent = studio ? "ink.violet" : "ink.indigo"
-  view
-    row flex=1 min-width=0 gap=2 padding=4 border-radius=28 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
-      for item in (siblings.length > limit ? siblings.filter(tab => tab.id == selected) : siblings) key=item.id
-        button press=pick(item.id) aria-label=item.label aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=46 padding="4px 0" border-width=0 border-radius=23 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? (studio ? "space.studio.selected" : "space.operations.selected") : "surface.island")
-          image item.icon font-size=18 color=(selected == item.id ? accent : "ink.muted") aria-hidden=true
-          text item.short font="type.meta" color=(selected == item.id ? accent : "ink.muted")
 
 component SavedDashboards
   props
@@ -842,53 +1164,53 @@ component OrderRows
 shape ActionResult
   status: string
 
-component Login
-  state email = ""
-  state code = ""
-  state step = false
-  state waiting = false
-  mutation login as shape ActionResult
-  derive outcome = match login { case some(r) => r.status, case none => "" }
-  action editEmail(value: string)
-    email = value
-  action editCode(value: string)
-    code = value
-  action submit
-    if !pending(login)
-      waiting = true
-      send login = signIn(email, step ? code : "")
-  action advance
-    step = true
-    waiting = false
-    code = ""
-  action reset
-    waiting = false
-    step = false
-    code = ""
-  action enter
+component AccountEntry
+  props
+    sample: bool
+    url: string
+  mutation started as shape SessionResult
+  action choose(id: string)
+    if sample and !pending(started)
+      send started = trySample(id)
+  action signInHere
+    if !sample and url != ""
+      openURL(url)
+  action resume
     reload()
-  task nextStep when waiting and !pending(login) and outcome == "sent"
-    after(1, advance)
-  task welcome when waiting and !pending(login) and outcome == "confirmed"
-    after(1, enter)
+  derive ready = match started { case some(result) => result.confirmed, case none => false }
+  task enter when ready and !pending(started) and !failed(started)
+    after(1, resume)
   view
-    column flex=1 align-items="center" justify-content="center" background-color="space.operations"
-      column class=Island width=392 max-width="95%" gap=20 padding=32
-        image "assets/norn.png" height=36 width=36 aria-hidden=true
-        text "Sign in to Norn" font="type.stat" role="heading" aria-level=1
-        if !step
-          text "Use your invited work email." font="type.row" color="ink.muted"
-          input value=email input=editEmail placeholder="name@company.com" aria-label="Work email" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
-        else
-          text `Enter the six-digit code sent to ${email}.` font="type.row" color="ink.muted"
-          input value=code input=editCode placeholder="Six-digit code" aria-label="Verification code" disabled=pending(login) font="type.row" color="ink.primary" background-color="surface.island" border-radius=12 border-width=1 border-color="line.input" border-style="solid" padding=12
-        button class=PrimaryAction align-self="stretch" press=submit disabled=(pending(login) or email == "" or (step and code == "")) testId="sign-in"
-          text (pending(login) ? "Please wait…" : step ? "Sign in" : "Send code")
-        if waiting and !pending(login) and (failed(login) or (outcome != "sent" and outcome != "confirmed"))
-          text (outcome == "limited" ? "Wait a moment before trying again." : step ? "Couldn’t confirm sign-in. Check your code or request a new one." : "Check the email address and try again.") role="alert" font="type.row" color="ink.rose"
-        if step
-          button class=PillAction press=reset disabled=pending(login)
-            text "Change email or resend"
+    scroll flex=1 min-height=0 background-color="surface.ground"
+      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+        column class=Island width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
+          @media (max-width: 499px)
+            padding=18 gap=16
+          row align-items="center" gap=12
+            image "assets/norn.png" height=32 width=32 aria-hidden=true
+            text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
+            if sample
+              text "Local sample" font="type.meta" color="ink.muted"
+          if sample
+            column gap=8
+              text "Choose a sample person" font="type.stat" role="heading" aria-level=1
+              text "Use sample records only. Switch people in Settings to try another part of the workflow." font="type.row" color="ink.muted"
+            column
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Alex", note="Build apps and workflows in Studio", mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Sam", note="Enter records and submit work for review", mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
+              view height=1 background-color="line.hairline"
+              EntryOption(title="Kim", note="Review requests and confirm payments", mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
+            if failed(started)
+              text "Couldn’t open the sample. Try again." font="type.row" color="ink.rose" role="alert"
+          else
+            text "Continue with your Norn account" font="type.stat" role="heading" aria-level=1
+            text "Open Norn to sign in, then come back here to resume your work." font="type.row" color="ink.muted"
+            button class=PrimaryAction press=signInHere align-self="stretch" testId="open-norn"
+              text "Open Norn"
+            button class=PillAction press=resume testId="resume-work"
+              text "I’ve signed in"
 
 component CashDesk
   state drawer = ""
@@ -896,7 +1218,7 @@ component CashDesk
   state showResult = false
   mutation opened as shape ActionResult
   derive status = match opened { case some(result) => result.status, case none => "" }
-  derive success = showResult and !pending(opened) and !failed(opened) and (status == "opened" or status == "unconfirmedDetails")
+  derive success = showResult and !pending(opened) and !failed(opened) and status == "opened"
   action edit(value: string)
     drawer = value
     showResult = false
@@ -916,8 +1238,6 @@ component CashDesk
           column flex=1 min-width=144 gap=3
             text t("Drawer opened") font="type.strong"
             text `${drawer} · ${currency}` font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            if status == "unconfirmedDetails"
-              text t("Couldn’t refresh the drawer details.") font="type.row" color="ink.amber"
           button class=PillAction press=edit("")
             text t("Open another")
       else
@@ -932,7 +1252,7 @@ component CashDesk
           button class=PrimaryAction align-self="center" press=submit disabled=(drawer == "" or pending(opened)) testId="open-drawer"
             text (pending(opened) ? t("Opening…") : t("Open drawer"))
         if showResult and !pending(opened)
-          if failed(opened) or status == ""
+          if failed(opened) or status == "" or status == "unconfirmedDetails"
             text t("We couldn’t confirm whether the drawer opened. Try again with the same number and currency.") font="type.row" color="ink.amber" role="alert"
           else
             text (status == "conflict" ? t("This drawer was opened in another currency. Check the drawer number or change the currency.") : status == "invalid" ? t("Use up to 36 letters, numbers, dashes or underscores.") : status == "denied" ? t("You don’t have permission to open this drawer.") : t("Couldn’t open this drawer. Check the drawer number and try again.")) font="type.row" color="ink.rose" role="alert" testId="drawer-refused"
@@ -1151,11 +1471,12 @@ shape ConnectionResult
   removed: bool
 
 component Connectors
+  props
+    expected: string
   state query = ""
   state selected = ""
   state confirming = ""
-  state revision = 0
-  resource hub = connectorCatalog(revision) as shape Gateway else empty()
+  resource hub = connectorCatalog(expected) as shape Gateway else empty()
   resource needs = connectorRequirements(hub.pin, selected) when selected != "" and hub.pin != "" as shape ConnectionRequirement[] else empty()
   mutation change as shape ConnectionResult
   derive url = match change { case some(result) => result.url, case none => "" }
@@ -1171,10 +1492,10 @@ component Connectors
     confirming = ""
   action confirm(id: string)
     confirming = id
-  action refresh
+  action refreshHub
     selected = ""
     confirming = ""
-    revision = revision + 1
+    refresh hub
   action authorize
     openURL(url)
   action request(op: string, name: string, account: string)
@@ -1185,7 +1506,7 @@ component Connectors
     column gap=22
       row align-items="center" gap=14
         text "Connectors" role="heading" aria-level=1 font="type.stat" flex=1
-        button class=PillAction press=refresh disabled=pending(change)
+        button class=PillAction press=refreshHub disabled=pending(change)
           text "Refresh"
       row background-color="surface.well" border-radius=14 padding="0 14px" gap=10 align-items="center"
         image "symbol:search" font-size=16 color="ink.muted" aria-hidden=true
@@ -1251,15 +1572,13 @@ component Connectors
 
 component Studio
   props
-    catalog: Catalog
+    inventory: Dataset[]
     page: string
     pick: action
     expected: string
     dataset: string
     selected: string
     remember: action
-  resource installed = workspaceMaps(expected) when expected != "" as shape Dataset[] else empty()
-  derive inventory = expected == "" ? catalog.datasets : installed
   state query = ""
   state mappingQuery = ""
   state draft = false
@@ -1296,15 +1615,12 @@ component Studio
           text page role="heading" aria-level=1 font="type.stat" letter-spacing="-0.025em" testId="data-title"
           text (lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules") font="type.row" color="ink.muted"
         if lake
-          input value=query input=search aria-label="Find datasets" placeholder="Find datasets" width=230 height=38 padding="0 14px" border-radius=12 border-width=0 background-color="surface.well" color="ink.primary" font="type.row"
+          column width=230
+            ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
         else
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
-      if expected != "" and pending(installed)
-        LoadingRows(still=true)
-      else if expected != "" and failed(installed)
-        text "The workspace mapping catalog is unavailable." font="type.row" color="ink.muted"
-      else if inventory.length == 0
+      if inventory.length == 0
         text "No source mappings are visible in this workspace." font="type.row" color="ink.muted"
       else if visible.length == 0
         text "No matching datasets" font="type.row" color="ink.muted"
@@ -1315,12 +1631,7 @@ component Studio
             scroll max-height=455
               column gap=4
                 for item in visible key=item.id
-                  button press=chooseDataset(item.id) testId=`dataset-${item.id}` aria-current=(chosen == item.id ? "true" : "false") display="flex" flex-direction="row" align-items="center" gap=12 padding=12 border-width=0 border-radius=13 text-align="start" background-color=(chosen == item.id ? softColor(item.tone) : "transparent") color="ink.primary" cursor="pointer"
-                    row width=34 height=34 align-items="center" justify-content="center" border-radius=10 background-color=softColor(item.tone)
-                      image (item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document") font-size=18 color=tagInk(item.tone) aria-hidden=true
-                    column flex=1 gap=3
-                      text item.title font="type.strong"
-                      text item.caption font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document"), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
             text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.muted" padding="12px 12px 0"
           for ds in visible.filter(d => d.id == chosen) key=ds.id
             column flex="1 1 415px" min-width=0 gap=18
@@ -1352,8 +1663,8 @@ component Studio
                         text m.zen font="type.meta" color="ink.muted"
                   text (ds.kind == "definition" ? (expected == "" ? "Sample definition only. No records are included." : "Select an object to inspect its authorized records and history.") : "Source records") font="type.strong"
                   if ds.kind == "definition" and expected != ""
-                    button class=PillAction press=pick("@route.objects") align-self="flex-start"
-                      text "Browse objects"
+                    button class=PillAction press=pick("@route.ontology") align-self="flex-start"
+                      text "Open ontology"
                   scroll max-height=360
                     column gap=8
                       for record in ds.records key=record.id
@@ -1377,38 +1688,33 @@ component FieldExplorer
     query: string
     search: action
     pick: action
-  derive needle = query.toLowerCase()
+  derive needle = query.trim().toLowerCase()
   derive results = ds.fields.filter(f => f.label.toLowerCase().includes(needle) or f.from.toLowerCase().includes(needle) or f.to.toLowerCase().includes(needle))
   derive active = match first(results.filter(f => f.id == selected)) { case some(f) => f.id, case none => match first(results) { case some(f) => f.id, case none => "" } }
+  action inspectField(id: string)
+    selectField(id)
+    pick(trace ? "@route.mappings" : "@route.lineage")
   view
     column gap=16 testId="mapping-explorer"
       row align-items="center" gap=10 flex-wrap="wrap"
         text `${ds.file} → ${ds.target}` flex=1 font="type.strong"
-        input value=query input=search aria-label="Find field mappings" placeholder="Find a field" width=175 height=36 padding="0 12px" border-radius=11 border-width=0 background-color="surface.well" color="ink.primary" font="type.row"
+        column width=190
+          ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
       if results.length == 0
         text "No matching fields" font="type.row" color="ink.muted"
       else
         row align-items="flex-start" gap=20 flex-wrap="wrap"
           column gap=4 flex="1 1 150px" min-width=145
             for m in results key=m.id
-              button press=selectField(m.id) testId=`map-${m.id}` aria-current=(active == m.id ? "true" : "false") display="flex" flex-direction="column" gap=4 padding=11 border-width=0 border-radius=11 text-align="start" background-color=(active == m.id ? "surface.well" : "transparent") color="ink.primary" cursor="pointer"
-                text m.label font="type.row" overflow-wrap="anywhere"
-                text m.from font="type.meta" color="ink.muted"
+              ReviewRow(itemId=m.id, title=m.label, subtitle=m.from, icon="symbol:layers", tone=ds.tone, accent=ds.tone, complete=false, active=(active == m.id), select=selectField, busy=false, tid=`map-${m.id}`)
           for f in results.filter(x => x.id == active) key=f.id
             column flex="2 1 260px" min-width=0 gap=14
               row gap=10 align-items="center" flex-wrap="wrap"
                 text f.label font="type.strong" flex=1 testId="selected-field" overflow-wrap="anywhere"
-                button class=PillAction press=pick(trace ? "@route.mappings" : "@route.lineage") testId="record-lineage"
+                button class=PillAction press=inspectField(f.id) testId="record-lineage"
                   text (trace ? "View mapping" : "Lineage →")
               column gap=0 padding=16 border-radius=18 background-color="surface.well"
-                for evidence in f.sources key=evidence.id
-                  row gap=10 align-items="center" padding="10px 0"
-                    row height=30 width=30 background-color=softColor(evidence.tone) border-radius=10 align-items="center" justify-content="center"
-                      image evidence.icon color=tagInk(evidence.tone) font-size=16 aria-hidden=true
-                    column gap=3 flex=1 min-width=0
-                      text evidence.label font="type.row"
-                      text evidence.record font="type.meta" color="ink.muted"
-                    text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
+                ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
                   view width=2 height=24 margin-left=14 background-color="line.border"
                   text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.muted"
@@ -1416,7 +1722,7 @@ component FieldExplorer
                   text `${f.from} → ${f.to}` font="type.mono" color="ink.indigo" overflow-wrap="anywhere"
                   text f.rule font="type.row"
               if trace
-                text (ds.kind == "definition" ? (live ? "Open a record in Objects to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
+                text (ds.kind == "definition" ? (live ? "Open a record in Ontology to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
 
 component SheetEditor
   props
@@ -1587,6 +1893,8 @@ shape Entity
   name: string
   initials: string
   state: string
+  stateLabel: string
+  version: number
   tint: number
   detailIndex: number
 
@@ -1596,6 +1904,7 @@ shape RecordDetail
 
 shape Stage
   id: string
+  label: string
   count: number
   share: number
 
@@ -1614,7 +1923,16 @@ shape ObjectLink
   id: string
   version: number
 
+shape RecordSupport
+  links: bool
+  history: bool
+  lineage: bool
+  fieldSources: bool
+
 shape Collection
+  denied: bool
+  incomplete: bool
+  reads: RecordSupport
   tone: string
   eager: bool
   id: string
@@ -1648,10 +1966,34 @@ style Tool
   :hover
     background-color="space.studio.selected"
 
-shape TypeLink
-  x: number
+shape LinkRole
+  id: string
+  label: string
+
+shape RelatedType
+  icon: string
+  id: string
+  label: string
+  tone: string
+  y: number
   d: string
   arrow: string
+  title: string
+  fieldCount: number
+  labelY: number
+  roles: LinkRole[]
+  extra: number
+
+shape Neighborhood
+  height: number
+  diagram: bool
+  more: bool
+  incoming: RelatedType[]
+  outgoing: RelatedType[]
+
+shape TypeLink
+  icon: string
+  fieldCount: number
   statement: string
   property: string
   description: string
@@ -1662,11 +2004,27 @@ shape TypeLink
   targetType: string
 
 shape TypeField
+  mapped: number
+  kind: string
   id: string
   label: string
   type: string
 
+shape MappingSource
+  id: string
+  system: string
+  source: string
+  count: number
+
 shape TypeTransform
+  system: string
+  origin: string
+  gap: bool
+  position: number
+  rank: number
+  target: string
+  kind: string
+  tone: string
   id: string
   source: string
   from: string
@@ -1674,6 +2032,8 @@ shape TypeTransform
   rule: string
 
 shape ObjectType
+  icon: string
+  summary: string
   fieldCount: number
   interfaces: string[]
   id: string
@@ -1688,7 +2048,12 @@ shape ObjectType
   incoming: TypeLink[]
   outgoing: TypeLink[]
   neighbors: string[]
+  neighborhood: Neighborhood
+  previewFields: TypeField[]
   fields: TypeField[]
+  datasets: MappingSource[]
+  sourceCount: number
+  mappingLimit: number
   mappings: TypeTransform[]
 
 shape MapIsland
@@ -1735,42 +2100,82 @@ shape OntologyIndex
   initial: string
   items: ObjectType[]
   layouts: GraphLayout[]
+  modes: Options
   tabs: Options
   groupings: Options
 
 component ObjectSpace
   props
+    catalog: OntologyIndex
+    loading: bool
+    unavailable: bool
+    retry: action
     expected: string
     width: number
-    map: bool
-    pick: action
+    initialMap: bool
     selected: string
     remember: action
-  resource catalog = ontology(expected) as shape OntologyIndex else empty()
-  state tab = "Relationships"
+    tab: string
+    setTab: action
+    recordOwner: string
+    retainedRecord: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+  state mode = ""
+  state directory = false
+  derive single = width < 1110 or tab == "Records"
+  action toggleDirectory
+    directory = !directory
+  state traceTarget = ""
+  state sourceId = ""
   state term = ""
   state filter = ""
   state grouping = "Links"
   state hidden: string[] = []
   state isolate = false
   state controls = false
-  derive needle = term.toLowerCase()
+  derive needle = term.trim().toLowerCase()
+  derive map = mode == "Map" or (mode == "" and initialMap)
+  derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => option.label, case none => tab }
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
   action find(value: string)
     term = value
+  action chooseMode(value: string)
+    directory = false
+    mode = value
   action searchNodes(value: string)
     filter = value
   action focusType(id: string)
+    directory = false
+    traceTarget = ""
+    sourceId = ""
+    if map and active != id
+      term = ""
     remember(id)
   action inspect(id: string)
+    directory = false
+    sourceId = ""
+    traceTarget = ""
     remember(id)
     term = ""
     if map
-      pick("@route.objects")
-      tab = "Relationships"
+      mode = "Types"
+      setTab("Relationships")
+  action sourceMappings(id: string)
+    sourceId = id
+    traceTarget = ""
+    setTab("Lineage")
+  action traceMapping(target: string)
+    sourceId = ""
+    traceTarget = target
+    setTab("Lineage")
   action changeTab(value: string)
-    tab = value
+    directory = false
+    sourceId = ""
+    traceTarget = ""
+    setTab(value)
   action regroup(value: string)
     grouping = value
   action toggleNode(id: string)
@@ -1786,18 +2191,16 @@ component ObjectSpace
     hidden = []
     filter = ""
     isolate = false
-  action retry
-    refresh catalog
   view
-    column flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
-      if pending(catalog)
-        column class=Island flex=1 padding=24
-          LoadingRows(still=true)
-      else if failed(catalog)
+    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 8px 8px 0")
+      if unavailable
         column class=Island flex=1 justify-content="center" align-items="center" gap=12
           text "Object definitions unavailable in this workspace." font="type.row"
           button class=PillAction press=retry
             text "Try again"
+      else if loading
+        column class=Island flex=1 padding=24
+          LoadingRows(still=true)
       else if catalog.items.length == 0
         column class=Island flex=1 padding=26
           text "No visible object types" font="type.strong"
@@ -1808,92 +2211,197 @@ component ObjectSpace
           case some(item)
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
-                KnowledgeGraph(catalog=catalog, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
-            else if tab == "Records"
-              row class=Island padding="10px 18px" align-items="center" gap=12 flex-wrap="wrap"
-                button class=RailView press=changeTab("Relationships") aria-label="Back to object types" height=36
-                  image "symbol:back" font-size=14 aria-hidden=true
+                OntologyMap(catalog=catalog, chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
+            else if tab == "Records" and !directory
+              row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
+                button class=RailView press=toggleDirectory aria-label="Browse object types" testId="open-directory" min-height=(width < 640 ? 44 : 34) min-width=0 max-width="100%"
+                  image "symbol:back" font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
-                  text item.label font="type.strong"
+                  text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
-                OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-              ObjectBrowser(width=width, initial=item.id)
+                PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+              column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
+                ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected, retryAccess=retry, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspect, browse=toggleDirectory)
             else
-              row class=Island flex=1 min-width=0 min-height=0
-                column width=(width < 1050 ? 205 : 260) min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
-                  column padding="24px 18px 14px" gap=16
-                    row align-items="center" gap=10
-                      text "Objects" role="heading" aria-level=1 font="type.stat" flex=1
-                      text `${results.length}` color="ink.muted" font="type.meta"
-                    row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
-                      image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
-                      input value=term input=find placeholder="Find objects or fields" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
-                  scroll flex=1 min-height=0
-                    column padding="0 10px 12px" gap=3
-                      if results.length == 0
-                        text "No matching types" padding=12 font="type.row" color="ink.muted"
-                      for t in results key=t.id
-                        button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") height=50 border-radius=13 padding="0 12px" gap=11
-                          row height=30 width=30 border-radius=10 background-color=softColor(t.tone) align-items="center" justify-content="center"
-                            image "symbol:layers" font-size=16 color=tagInk(t.tone) aria-hidden=true
-                          text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
-                  text (expected == "" ? "Sample workspace" : "Workspace definitions") padding="14px 22px" font="type.meta" color="ink.muted"
-                scroll flex=1 min-height=0 min-width=0
-                  column padding=(width < 1200 ? 20 : 32) gap=22
-                    row gap=14 align-items="center" flex-wrap="wrap"
-                      row height=50 width=50 border-radius=16 background-color=softColor(item.tone) align-items="center" justify-content="center"
-                        image "symbol:layers" font-size=26 color=tagInk(item.tone) aria-hidden=true
-                      column gap=4 flex=1
-                        text item.label role="heading" aria-level=2 font="type.stat" testId="object-title"
-                        text item.id color="ink.muted" font="type.meta"
-                      button class=PillAction gap=7 press=pick("@route.graph") testId="open-graph"
-                        image "symbol:layers" font-size=15 aria-hidden=true
-                        text "Knowledge graph"
-                    OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
-                    if tab == "Relationships"
-                      TypeRelationships(item=item, inspect=inspect)
-                    else if tab == "Fields"
-                      text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong"
-                      for f in item.fields key=f.id
-                        row class=Line gap=14
-                          text f.label font="type.row" flex=1
-                          text f.type font="type.meta" color="ink.muted"
-                    else
-                      TypeLineage(item=item)
+              row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
+                if !single or directory
+                  column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="line.hairline"
+                    column padding="12px 14px 10px" gap=10
+                      row align-items="center" gap=8
+                        if single
+                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width=44 height=44
+                            image "symbol:back" font-size=15 aria-hidden=true
+                        OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
+                      row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
+                        image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
+                        input value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 font="type.row" color="ink.primary" border-width=0 background-color="transparent"
+                        text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums"
+                    scroll flex=1 min-height=0
+                      column padding="0 10px 12px" gap=3
+                        if results.length == 0
+                          text "No matching types" padding=12 font="type.row" color="ink.muted"
+                        for t in results key=t.id
+                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                            row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
+                              image t.icon font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                            text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                    if expected != ""
+                      text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
+                if !single or !directory
+                  scroll flex=1 min-height=0 min-width=0
+                    column padding=(width < 1260 ? 14 : 22) gap=14
+                      row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
+                        if single
+                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width=44 height=44
+                            image "symbol:back" font-size=15 aria-hidden=true
+                        row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
+                          image item.icon font-size=26 color="surface.island" aria-hidden=true
+                        column flex=1 gap=4 min-width=120
+                          text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
+                          row gap=12 align-items="center" flex-wrap="wrap"
+                            if item.owner != ""
+                              TypeFact(label="Owned by", value=item.owner)
+                            if item.manager != ""
+                              TypeFact(label="Managed by", value=item.manager)
+                            if tab == "Fields"
+                              text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere"
+                        if item.sourceCount > 0 and tab != "Lineage"
+                          button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
+                            image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
+                            text `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` font="type.strong"
+                            image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                      if item.description != "" and (tab == "Relationships" or tab == "Fields")
+                        text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                      PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+                      column gap=14 min-width=0 role="tabpanel" aria-label=panelLabel testId=`object-panel-${tab}`
+                        if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
+                          row gap=10 flex-wrap="wrap"
+                            for src in item.datasets key=src.id
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                                row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                                  SystemMark(system=src.system, size=27)
+                                column flex=1 min-width=0 gap=4
+                                  text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
+                                  text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
+                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
+                                image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
+                        if tab == "Relationships"
+                          TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
+                          if item.previewFields.length > 0
+                            column gap=2
+                              row gap=8 align-items="center"
+                                text "Fields" font="type.strong"
+                                text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
+                                if item.fields.length > item.previewFields.length
+                                  button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
+                                    text "View all" font="type.meta"
+                                    image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                              TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
+                        else if tab == "Fields"
+                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
+                          TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
+                        else
+                          for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
+                            TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+
+component SystemMark
+  props
+    system: string
+    size: number
+  view
+    if system == "ERPNext"
+      image "assets/erpnext.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Shopify"
+      image "assets/shopify.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Odoo"
+      image "assets/odoo.svg" width=(size + 12) height=size object-fit="contain" aria-hidden=true
+    else
+      image "symbol:document" font-size=size color="ink.muted" aria-hidden=true
+
+style SourceTile
+  display="flex" flex-direction="row" flex=1 align-items="center" min-width=240 gap=12 cursor="pointer" padding="14px 16px"
+  color="ink.primary" border-width=1 border-style="solid" border-color="line.border" border-radius=16 background-color="surface.well"
+  :hover
+    box-shadow="shadow.control" background-color="surface.raised"
+
+component TypeFact
+  props
+    label: string
+    value: string
+  view
+    row gap=6 align-items="center"
+      text label color="ink.muted" font="type.meta"
+      text value font="type.strong" overflow-wrap="anywhere"
+
+component TypeFields
+  props
+    fields: TypeField[]
+    technical: bool
+    typeId: string
+    trace: action
+  view
+    column
+      for f in fields key=f.id
+        row class=Line gap=14
+          text f.label font="type.row" flex=1 overflow-wrap="anywhere"
+          if technical
+            text f.id font="type.mono" color="ink.muted" flex=1 overflow-wrap="anywhere"
+          text (technical ? f.type : f.kind) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if f.mapped > 0
+            button class=RailView press=trace(typeId + "." + f.id) height=30 gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
+              text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta"
+              image "symbol:forward-chevron" font-size=11 aria-hidden=true
 
 component TypeRelationships
   props
     item: ObjectType
     inspect: action
+    wide: bool
+    openTab: action
+  state expandedType = ""
+  derive details = expandedType == item.id
+  derive canDraw = wide and item.neighborhood.diagram
+  derive scene = item.neighborhood
+  action toggle
+    expandedType = details ? "" : item.id
   view
-    column gap=18
-      if item.incoming.length + item.outgoing.length > 0
-        column background-color="surface.well" border-radius=22 padding="18px 0" gap=18
-          row align-items="center" padding="0 20px" gap=10
-            text "Relationships" font="type.strong" flex=1
-            text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
-          scroll min-width=0 max-height=448
-            column align-items="center" min-width=552
-              if item.incoming.length > 0
-                TypeNeighbors(links=item.incoming, inspect=inspect, incoming=true)
-              row gap=10 width=192 height=54 padding="0 12px" border-width=1 border-style="solid" border-radius=15 box-shadow="shadow.control" border-color=tagInk(item.tone) align-items="center" justify-content="center" background-color="surface.island"
-                row height=30 width=30 border-radius=10 background-color=softColor(item.tone) align-items="center" justify-content="center"
-                  image "symbol:layers" font-size=17 aria-hidden=true color=tagInk(item.tone)
-                text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
-              if item.outgoing.length > 0
-                TypeNeighbors(links=item.outgoing, inspect=inspect, incoming=false)
-        column gap=4
-          text "Link properties" font="type.strong"
-          scroll max-height=260
+    if item.incoming.length + item.outgoing.length > 0
+      column gap=12
+        row align-items="center" gap=10 flex-wrap="wrap"
+          text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" flex=1
+          if canDraw
+            button class=RailView height=30 gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
+              image (details ? "symbol:layers" : "symbol:list") font-size=14 aria-hidden=true
+              text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
+        if canDraw and !details
+          column class=Well padding="18px 0" align-items="center" overflow="hidden" background-image="radial-gradient(ellipse 52% 105% at 50% 50%, viz.indigo.soft, transparent 95%)"
+            view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
+              TypeNeighbors(nodes=scene.incoming, inspect=inspect, incoming=true, height=scene.height)
+              TypeNeighbors(nodes=scene.outgoing, inspect=inspect, incoming=false, height=scene.height)
+              view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius=21 background-color=softColor(item.tone) pointer-events="none"
+              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.panel" testId="type-center"
+                row gap=8 align-items="center"
+                  row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
+                    image item.icon font-size=16 color=tagInk(item.tone) aria-hidden=true
+                  text item.label class=RecordLabel font="type.strong" color="ink.primary"
+                if item.datasets.length > 0
+                  column gap=4
+                    for dataset in item.datasets key=dataset.id
+                      row gap=7 align-items="center"
+                        SystemMark(system=dataset.system, size=15)
+                        text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
+                row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
+                  text (item.mappings.length > 0 ? `${item.mappings.length} ${item.mappings.length == 1 ? "mapping" : "mappings"}` : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
+                  image "symbol:forward-chevron" font-size=12 color=tagInk(item.tone) aria-hidden=true
+        else
+          scroll max-height=360
             column
               for edge in item.outgoing key=edge.id
                 LinkProperty(edge=edge, inspect=inspect, incoming=false)
               for edge in item.incoming key=edge.id
                 LinkProperty(edge=edge, inspect=inspect, incoming=true)
-      else
-        text "No incoming or outgoing links are declared for this type." font="type.row" color="ink.muted"
-      if item.description != ""
-        text item.description font="type.row" color="ink.muted" overflow-wrap="anywhere"
+    else
+      text "No incoming or outgoing links are declared for this type." font="type.row" color="ink.muted"
 
 component LinkProperty
   props
@@ -1901,7 +2409,7 @@ component LinkProperty
     inspect: action
     incoming: bool
   view
-    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 min-height=44 padding="8px 6px"
+    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px" testId=`link-property-${incoming ? "in" : "out"}-${edge.id}`
       view height=8 width=8 border-radius=4 background-color=tagInk(edge.tone)
       column gap=3 flex=1 min-width=0
         text edge.statement font="type.row" text-align="start" overflow-wrap="anywhere"
@@ -1913,86 +2421,144 @@ component LinkProperty
 
 component TypeNeighbors
   props
-    links: TypeLink[]
+    nodes: RelatedType[]
     inspect: action
     incoming: bool
-  state page = 0
-  derive start = page < links.length ? page : 0
-  derive visible = links.slice(start, start + 3)
-  action move(i: number)
-    page = i
+    height: number
   view
-    column width=552 align-items="center"
-      if incoming and links.length > 3
-        LinkPager(start=start, count=links.length, move=move, incoming=incoming)
-      view position="relative" width=552 height=140
-        svg position="absolute" inset=0 width=552 height=140 aria-hidden=true pointer-events="none"
-          for edge in visible key=edge.id
-            path d=edge.d fill="none" stroke=tagInk(edge.tone) stroke-width=1.6 opacity=0.68
-            path d=edge.arrow fill=tagInk(edge.tone)
-        for link in visible key=link.id
-          button class=GraphNode press=inspect(link.targetType) aria-label=link.statement display="flex" flex-direction="row" gap=9 align-items="center" justify-content="center" position="absolute" left=(link.x - 81) top=(incoming ? 0 : 92) height=46 width=140 padding="0 10px" border-radius=14 box-shadow="shadow.control" background-color="surface.island" testId=`relation-${link.id}`
-            row height=26 width=26 border-radius=8 background-color=softColor(link.tone) align-items="center" justify-content="center"
-              image "symbol:layers" font-size=15 color=tagInk(link.tone) aria-hidden=true
-            text link.name font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
-          row position="absolute" left=(link.x - 84) width=168 top=(incoming ? 60 : 48) height=28 align-items="center" justify-content="center"
-            text link.label background-color="surface.island" color=tagInk(link.tone) padding="4px 9px" border-radius=8 font="type.meta" overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
-      if !incoming and links.length > 3
-        LinkPager(start=start, count=links.length, move=move, incoming=incoming)
+    svg position="absolute" inset=0 width=680 height=height aria-hidden=true pointer-events="none" testId=(incoming ? "incoming-links" : "outgoing-links")
+      for node in nodes key=node.id
+        path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.5 opacity=0.65
+        path d=node.arrow fill=tagInk(node.tone)
+    for node in nodes key=node.id
+      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=7 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 36) height=72 width=148 box-sizing="border-box" padding="0 12px" border-radius=13 box-shadow="shadow.control" background-color="surface.island" overflow="visible"
+        row gap=7 align-items="center"
+          row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
+            image node.icon color=tagInk(node.tone) font-size=16 aria-hidden=true
+          text node.label class=RecordLabel font="type.strong" color="ink.primary"
+        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.muted" text-align="start"
+        column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
+          for role in node.roles key=role.id
+            text role.label class=RecordLabel flex-shrink=0 padding="2px 6px" border-radius=12 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
+          if node.extra > 0
+            text `+${node.extra}` font="type.meta" color="ink.muted" background-color="surface.well"
 
-component LinkPager
-  props
-    start: number
-    count: number
-    incoming: bool
-    move: action
-  view
-    row gap=8 padding="4px 0" align-items="center"
-      button class=Tool press=move(start - 3) disabled=(start == 0) aria-label=(incoming ? "Previous incoming links" : "Previous outgoing links")
-        image "symbol:back" font-size=14 aria-hidden=true
-      text (start + 1 == count ? `${count} of ${count}` : `${start + 1}–${start + 3 > count ? count : start + 3} of ${count}`) font="type.meta" color="ink.muted"
-      button class=Tool press=move(start + 3) disabled=(start + 3 >= count) aria-label=(incoming ? "Next incoming links" : "Next outgoing links")
-        image "symbol:forward-chevron" font-size=14 aria-hidden=true
+fn wire(start: number, end: number): string = `M0 ${start * 46 + 23} C48 ${start * 46 + 23} 48 ${end * 46 + 23} 96 ${end * 46 + 23}`
 
-component TypeLineage
+component TypeMappings
   props
+    origin: string
     item: ObjectType
+    target: string
+    dismiss: action
   state selected = ""
   state keyword = ""
+  state offset = 0
+  state pagingFor = ""
   action search(value: string)
     keyword = value
-  derive needle = keyword.toLowerCase()
-  derive results = item.mappings.filter(m => (m.from + " " + m.to + " " + m.source).toLowerCase().includes(needle))
-  derive chosen = match first(results.filter(m => m.id == selected)) { case some(m) => m.id, case none => match first(results) { case some(m) => m.id, case none => "" } }
+    offset = 0
+    selected = ""
+  action move(value: number)
+    offset = value
+    pagingFor = item.id
+    selected = ""
+  action exitFilter
+    search("")
+    dismiss("")
+  derive needle = keyword.trim().toLowerCase()
+  derive scoped = origin != "" ? item.mappings.filter(m => m.origin == origin) : target == "" ? item.mappings : item.mappings.filter(m => m.to == target)
+  derive results = needle == "" ? scoped : scoped.filter(m => (m.from + " " + m.to + " " + m.target + " " + m.source + " " + m.system).toLowerCase().includes(needle))
+  derive start = pagingFor == item.id and offset < results.length ? offset : 0
+  derive visible = results.slice(start, start + item.mappingLimit)
+  derive targets = sortBy(visible.filter(m => visible.filter(v => v.to == m.to and v.rank < m.rank).length == 0), m => m.rank, "asc")
+  derive shift = (visible.length - targets.length) / 2
+  derive source = match first(visible) { case some(m) => m.source, case none => "" }
+  derive brand = match first(visible) { case some(m) => m.system, case none => "" }
+  derive shared = visible.filter(m => m.source != source or m.system != brand).length == 0
+  derive chosen = match first(visible.filter(m => m.id == selected)) { case some(m) => m.id, case none => match first(visible) { case some(m) => m.id, case none => "" } }
+  derive activeTarget = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.to, case none => "" }
+  derive selectedPosition = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.position, case none => -1 }
+  action selectTarget(value: string)
+    match first(visible.filter(m => m.to == value and m.position > selectedPosition))
+      case some(next)
+        selected = next.id
+      case none
+        match first(visible.filter(m => m.to == value))
+          case some(sourceField)
+            selected = sourceField.id
+          case none
+            selected = ""
   action select(id: string)
     selected = id
   view
-    column gap=15
-      row gap=12 align-items="center" flex-wrap="wrap"
-        text "Source mappings" font="type.strong" flex=1
-        input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" height=36 width=180 padding="0 12px" border-width=0 border-radius=11 background-color="surface.well" color="ink.primary" font="type.row"
+    column gap=12 min-width=0
+      row gap=10 align-items="center" flex-wrap="wrap"
+        column flex=1 gap=4 min-width=156
+          text t("Source mappings") font="type.strong"
+          text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
+        if target != "" or origin != ""
+          button class=PillAction press=exitFilter testId="mapping-clear" gap=5
+            text t("Show all") font="type.meta"
+            image "symbol:close" font-size=11 aria-hidden=true
+        input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" height=34 width=162 padding="0 12px" border-width=0 border-radius=11 background-color="surface.well" color="ink.primary" font="type.row"
+        if results.length > item.mappingLimit
+          text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+          button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
+            image "symbol:back" font-size=14 aria-hidden=true
+          button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
+            image "symbol:forward-chevron" font-size=14 aria-hidden=true
       if item.mappings.length == 0
         text "No field mappings are available for this type." font="type.row" color="ink.muted"
       else if results.length == 0
         text "No matching transformations" font="type.row" color="ink.muted"
       else
-        for m in results.filter(x => x.id == chosen) key=m.id
-          column background-color="surface.well" padding=18 border-radius=18 gap=14
-            text m.source font="type.meta" color="ink.muted"
-            text `${m.from} → ${m.to}` font="type.strong" overflow-wrap="anywhere"
-            text m.rule font="type.row" color="ink.muted" overflow-wrap="anywhere"
-        text "These rules describe field mappings. Record evidence depends on the source." font="type.meta" color="ink.muted"
-        column gap=4
-          for m in results key=m.id
-            button class=RailView press=select(m.id) min-height=54 height="auto" padding="8px 12px" aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? "space.studio" : "transparent")
-              column flex=1 gap=4 align-items="flex-start"
-                text m.to font="type.row" overflow-wrap="anywhere"
-                text m.from color="ink.muted" font="type.meta" overflow-wrap="anywhere"
-              text m.source font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        row class=Well padding=12 min-width=0 align-items="center" testId="mapping-weave" direction="ltr"
+          column class=Island flex=1 padding="0 0 6px"
+            row height=40 padding="0 14px" gap=8 align-items="center"
+              SystemMark(system=(shared ? brand : ""), size=21)
+              text (shared ? (brand == "" ? source : brand + " · " + source) : "Source field") class=RecordLabel font="type.strong"
+            for m in visible key=m.id
+              button class=MappingRow press=select(m.id) aria-label=`${m.source} · ${m.from} to ${m.to}` aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") testId=`mapping-path-${m.position}`
+                if !shared
+                  SystemMark(system=m.system, size=20)
+                column flex=1 min-width=0 gap=2
+                  text m.from class=RecordLabel font="type.tag" color=tagInk(m.tone)
+                  if !shared
+                    text m.source class=RecordLabel color="ink.muted" font="type.meta"
+                view height=8 width=8 border-radius=4 background-color=vizColor(m.tone)
+          column padding="40px 0 6px" flex-shrink=0
+            svg width=96 height=(visible.length * 46) aria-hidden=true pointer-events="none"
+              for m in visible.filter(x => !x.gap) key=m.id
+                path d=wire(visible.filter(v => v.position < m.position).length, shift + targets.filter(v => v.rank < m.rank and v.to != m.to).length) fill="none" stroke=vizColor(m.tone) stroke-width=(m.id == chosen ? 2 : 1.5) opacity=(m.id == chosen ? 1 : 0.55)
+          column class=Island flex=1 padding="0 0 6px"
+            row height=40 padding="0 14px" gap=8 align-items="center"
+              image item.icon font-size=19 color=tagInk(item.tone) aria-hidden=true
+              text item.label class=RecordLabel font="type.strong"
+            for m in targets key=m.id
+              button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
+                view height=8 width=8 border-radius=4 background-color=vizColor(m.tone)
+                text m.target class=RecordLabel font="type.strong" color=tagInk(m.tone) flex=1
+                if m.kind != "" and m.kind != m.target
+                  text m.kind class=RecordLabel font="type.meta" color="ink.muted"
+        for m in visible.filter(x => x.id == chosen) key=m.id
+          row padding="14px 16px" background-color=softColor(m.tone) border-radius=14 gap=12 align-items="center" testId="mapping-detail"
+            row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius=11
+              SystemMark(system=m.system, size=21)
+            column gap=4 flex=1 min-width=0
+              text (m.gap ? "No source mapped" : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
+              text m.rule font="type.row" overflow-wrap="anywhere"
+            text t("Mapping definition") font="type.meta" color=tagInk(m.tone)
 
-component KnowledgeGraph
+style MappingRow
+  display="flex" flex-direction="row" gap=10 align-items="center" height=46 border-width=0 cursor="pointer" padding="0 14px"
+  :hover
+    box-shadow="shadow.control"
+
+component OntologyMap
   props
     catalog: OntologyIndex
+    chooseMode: action
     plan: GraphLayout
     item: ObjectType
     focus: action
@@ -2008,7 +2574,7 @@ component KnowledgeGraph
     search: action
     clearFilters: action
     sample: bool
-  derive matches = catalog.items.filter(t => t.search.includes(term.toLowerCase())).map(t => t.id)
+  derive matches = catalog.items.filter(t => t.search.includes(term.trim().toLowerCase())).map(t => t.id)
   state offset = 0
   state pagingFor = ""
   derive eligible = matches.filter(id => !hidden.includes(id) and (!isolate or item.neighbors.includes(id)))
@@ -2021,16 +2587,16 @@ component KnowledgeGraph
     offset = i
     pagingFor = item.id
   view
-    column class=Island flex=1 min-height=0
-      row gap=12 padding="20px 24px 12px" align-items="center" flex-wrap="wrap"
+    column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
+      row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
+        OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
-          text "Knowledge graph" role="heading" aria-level=1 font="type.stat"
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
         if windows.length > 1
-          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous graph page"
+          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
             image "symbol:back" font-size=15 aria-hidden=true
           text `${index + 1} / ${windows.length}` font="type.meta" color="ink.muted"
-          button class=Tool press=move(index + 1) disabled=(index + 1 >= windows.length) aria-label="Next graph page"
+          button class=Tool press=move(index + 1) disabled=(index + 1 >= windows.length) aria-label="Next map page"
             image "symbol:forward-chevron" font-size=15 aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
@@ -2038,7 +2604,7 @@ component KnowledgeGraph
           text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
-          input value=term input=search aria-label="Filter graph" placeholder="Find objects or fields" flex=1 height=36 padding="0 12px" font="type.row" color="ink.primary" border-width=0 border-radius=12 background-color="surface.well"
+          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" flex=1 height=36 padding="0 12px" font="type.row" color="ink.primary" border-width=0 border-radius=12 background-color="surface.well"
           button class=PillAction press=clearFilters testId="graph-reset"
             text "Reset filters"
         if controls
@@ -2055,23 +2621,23 @@ component KnowledgeGraph
           button class=PillAction press=clearFilters
             text "Show all types"
       else
-        scroll flex=1 min-height=0 min-width=0
+        scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match windows.at(index)
             case none
               text "No objects on this page" font="type.row"
             case some(window)
-              column align-items="center" min-width=908
-                view position="relative" width=908 height=window.height
+              column align-items="center" justify-content="center" min-width=908 min-height="100%"
+                view position="relative" width=908 height=window.height flex-shrink=0
                   for zone in window.islands key=zone.id
-                    view position="absolute" left=zone.x top=zone.y width=426 height=zone.h border-radius=42 background-color=softColor(zone.tone)
+                    view position="absolute" left=zone.x top=zone.y width=426 height=zone.h border-radius=24 background-color=softColor(zone.tone)
                       row gap=8 padding="16px 22px" align-items="center"
                         view width=8 height=8 border-radius=4 background-color=tagInk(zone.tone)
                         text zone.label color=tagInk(zone.tone) font="type.strong"
                         text `${zone.ids.filter(id => visible.includes(id)).length}` color=tagInk(zone.tone) font="type.meta"
                   svg position="absolute" inset=0 width=908 height=window.height aria-hidden=true pointer-events="none"
                     for edge in lines.filter(e => e.start != item.id and e.end != item.id) key=edge.id
-                      path d=edge.d fill="none" stroke="ink.muted" stroke-width=1.3 opacity=0.3
-                      path d=edge.arrow fill="ink.muted" opacity=0.6
+                      path d=edge.d fill="none" stroke="ink.muted" stroke-width=1.2 opacity=0.2
+                      path d=edge.arrow fill="ink.muted" opacity=0.38
                     for edge in lines.filter(e => e.start == item.id or e.end == item.id) key=edge.id
                       path d=edge.d fill="none" stroke=tagInk(item.tone) stroke-width=2 opacity=0.86
                       path d=edge.arrow fill=tagInk(item.tone)
@@ -2083,15 +2649,21 @@ component KnowledgeGraph
                       row width=38 height=38 border-radius=21 border-style="solid" border-width=2 border-color=(node.id == item.id ? tagInk(node.tone) : "surface.island") box-shadow="shadow.control" align-items="center" justify-content="center" background-color=(node.id == item.id ? tagInk(node.tone) : "surface.island")
                         image "symbol:layers" font-size=19 aria-hidden=true color=(node.id == item.id ? "surface.island" : tagInk(node.tone))
                       text node.label padding="3px 8px" border-radius=10 background-color="surface.island" color="ink.primary" font="type.meta" overflow-wrap="anywhere"
-      row padding="14px 22px" gap=12 align-items="center" border-top-width=1 border-top-color="line.hairline" border-top-style="solid" flex-wrap="wrap"
+      row padding="18px 24px" gap=14 align-items="center" border-top-width=1 border-top-color="line.hairline" border-top-style="solid" flex-wrap="wrap"
         if visible.includes(item.id)
-          column gap=3 flex=1
-            text item.label font="type.strong"
-            text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"} · ${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
+          column gap=5 flex=1 min-width=0
+            row gap=9 align-items="center" flex-wrap="wrap"
+              view height=9 width=9 border-radius=5 background-color=vizColor(item.tone)
+              text item.label font="type.strong" testId="map-selection"
+              text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"} · ${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
+            if item.summary != ""
+              text item.summary font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if item.sourceDomain != ""
+              text `Source · ${item.sourceDomain}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           button class=PillAction press=toggleFocus aria-pressed=isolate testId="graph-isolate"
             text (isolate ? "Show network" : "Only neighbors")
-          button class=PrimaryAction press=inspect(item.id) testId="graph-inspect"
-            text "Open object"
+          button class=PrimaryAction align-self="center" press=inspect(item.id) testId="graph-inspect"
+            text "Open type"
         else
           text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"
         if sample
@@ -2099,6 +2671,16 @@ component KnowledgeGraph
 
 component ObjectBrowser
   props
+    recordOwner: string
+    retainedRecord: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+    inspect: action
+    browse: action
+    retryAccess: action
+    expected: string
+    definitions: ObjectType[]
     width: number
     initial: string
   state kind = ""
@@ -2107,7 +2689,16 @@ component ObjectBrowser
   state focus = ""
   state fromType = ""
   state cursors: string[] = []
-  resource pages = objects(kind == "" ? initial : kind, pin, after, focus) as shape Collection[] else empty()
+  derive scopeChanged = pin != "" and pin != expected
+  resource pages = objects(kind == "" or scopeChanged ? initial : kind, expected, scopeChanged ? "" : after, scopeChanged ? "" : focus) as shape Collection[] else empty()
+  action resetScope
+    choose(initial, expected)
+  task resetSelection when true key=(expected + ":" + initial)
+    change(resetScope)
+  action chooseRecordType(id: string, scope: string)
+    if definitions.filter(d => d.id == id).length > 0
+      inspect(id)
+    choose(id, scope)
   action choose(id: string, scope: string)
     kind = id
     pin = scope
@@ -2139,11 +2730,12 @@ component ObjectBrowser
       after = match cursors.at(-1) { case some(cursor) => cursor, case none => "" }
       cursors = cursors.slice(0, cursors.length - 1)
   action retry
-    if after != ""
-      after = ""
-      cursors = []
+    if scopeChanged or focus != "" or after != ""
+      choose(initial, expected)
     else
       refresh pages
+    if expected != ""
+      retryAccess()
   view
     row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 8px 8px 0") gap=8
       if pending(pages)
@@ -2152,6 +2744,9 @@ component ObjectBrowser
       else if failed(pages)
         column class=Island flex=1 align-items="center" justify-content="center" gap=14
           text "Objects unavailable in this workspace" font="type.strong"
+          if kind != "" and kind != initial
+            button class=PillAction press=choose(initial, expected)
+              text t("Back to records")
           button class=PillAction press=retry
             text "Try again"
       else
@@ -2159,11 +2754,22 @@ component ObjectBrowser
           case none
             text "No objects"
           case some(p)
-            if p.types.length == 0
+            if !p.sample and p.pin != expected
+              column class=Island flex=1 align-items="center" justify-content="center" gap=14
+                text "Objects unavailable in this workspace" font="type.strong"
+                button class=PillAction press=retry testId="records-retry"
+                  text "Try again"
+            else if p.denied
+              column class=Island flex=1 align-items="center" justify-content="center" padding=24 gap=14 testId="records-denied"
+                text t("Access required") font="type.stat"
+                text t("Your workspace access lets you see this type, but its records are restricted.") font="type.row" color="ink.muted" text-align="center" max-width=420
+                button class=PillAction press=browse
+                  text t("Browse object types")
+            else if p.types.length == 0
               column class=Island flex=1 align-items="center" justify-content="center"
                 text "No object types in this workspace" font="type.strong"
             else
-              RecordExplorer(page=p, width=width, choose=choose, navigate=navigate, previous=previous, openLinked=openLinked, backType=fromType)
+              RecordExplorer(page=p, definitions=definitions, width=width, choose=chooseRecordType, navigate=navigate, previous=previous, openLinked=openLinked, backType=fromType, selected=(recordOwner == p.id ? retainedRecord : ""), retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord)
 
 component Avatar
   props
@@ -2193,22 +2799,26 @@ style GraphNode
 
 component RecordRow
   props
+    tone: string
     item: Entity
     active: bool
     select: action
   view
-    button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? "space.studio" : "surface.island")
-      view width=3 height=38 border-radius=3 background-color=(active ? "viz.violet" : "transparent")
+    button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? softColor(tone) : "surface.island")
+      view width=3 height=38 border-radius=3 background-color=(active ? vizColor(tone) : "transparent")
       Avatar(item=item, size=36)
       column flex=1 min-width=0 gap=4
         text item.name class=RecordLabel font="type.strong"
         row gap=6 align-items="center" width="100%"
-          view width=6 height=6 flex-shrink=0 border-radius=3 background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
-          text item.state class=RecordLabel font="type.meta" color="ink.muted"
-          text item.id class=RecordLabel font="type.mono" color="ink.muted" margin-left="auto" max-width="48%"
+          if item.state != "Unknown"
+            view width=6 height=6 flex-shrink=0 border-radius=3 background-color=(item.state == "Paid" or item.state == "Active" ? "viz.emerald" : item.state == "Awaiting receipt" ? "viz.amber" : "viz.indigo")
+            text item.stateLabel class=RecordLabel font="type.meta" color="ink.muted"
+          if item.id != item.name
+            text item.id class=RecordLabel font="type.meta" color="ink.muted" margin-left=(item.state == "Unknown" ? "0" : "auto") max-width=(item.state == "Unknown" ? "100%" : "48%")
 
 component RecordExplorer
   props
+    definitions: ObjectType[]
     page: Collection
     width: number
     choose: action
@@ -2216,11 +2826,12 @@ component RecordExplorer
     previous: action
     openLinked: action
     backType: string
-  state selected = ""
+    selected: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
   state linkedClosed = false
-  state focusField = ""
   state query = ""
-  state section = "Overview"
   state chat = false
   state wide = false
   state menu = false
@@ -2235,40 +2846,44 @@ component RecordExplorer
   derive filtered = stage == "" and needle == "" ? page.rows : page.rows.filter(item => (stage == "" or item.state == stage) and (needle == "" or item.search.includes(needle)))
   derive found = reverse ? sortBy(filtered, item => item.index, "desc") : filtered
   derive activeId = selected != "" and found.filter(r => r.key == selected).length > 0 ? selected : small and (backType == "" or linkedClosed) ? "" : match first(found) { case some(first) => first.key, case none => "" }
+  derive heading = match first(definitions.filter(d => d.id == page.id)) { case some(d) => d.label, case none => page.id }
+  derive focused = activeId == "" ? [] : page.rows.filter(r => r.key == activeId)
+  derive section = activeId != "" and activeId == selected ? retainedSection : "Overview"
+  derive focusField = section == "Lineage" ? retainedField : ""
+  derive actual = match first(focused) { case some(r) => r.objectType, case none => page.id }
+  derive current = definitions.filter(d => d.id == actual)
+  derive title = match first(current) { case some(d) => d.label, case none => actual }
+  derive members = match first(current) { case some(d) => d.fields, case none => [] }
   derive showList = !wide and (activeId == "" or (!small and (!chat or width >= 1430)))
   action search(value: string)
     query = value
   action select(id: string)
-    selected = id
+    keepRecord(page.id, id, "Overview", "")
     linkedClosed = id == ""
-    focusField = ""
-    section = "Overview"
     wide = false
     chat = false
   action openSection(value: string)
-    section = value
-    focusField = ""
+    keepRecord(page.id, activeId, value, "")
     if solo
       chat = false
   action openFieldLineage(fieldId: string)
-    focusField = fieldId
-    section = "Lineage"
+    keepRecord(page.id, activeId, "Lineage", fieldId)
     if solo
       chat = false
   action changeType
     menu = !menu
   action openType(type: string)
-    selected = ""
-    focusField = ""
-    section = "Overview"
+    keepRecord(page.id, "", "Overview", "")
+    menu = false
+    graph = false
+    stage = ""
+    query = ""
     choose(type, page.pin)
   action browseLinked(type: string, scope: string, record: string)
-    selected = ""
+    keepRecord(page.id, "", "Overview", "")
     linkedClosed = false
     stage = ""
     query = ""
-    focusField = ""
-    section = "Overview"
     openLinked(type, scope, record)
   action findStage(value: string)
     stageTerm = value
@@ -2298,23 +2913,21 @@ component RecordExplorer
                 button class=PillAction press=openType(backType) testId="back-to-linked-type"
                   text `← ${backType}` font="type.meta"
               if page.types.length > 1
-                button press=changeType border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" align-self="flex-start"
-                  text `${page.id} ⌄` font="type.strong" color=tagInk(page.tone)
+                button press=changeType title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start"
+                  text `${heading} ⌄` text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
               else
-                text (page.sample and page.id == "Order" ? "Orders" : page.id) font="type.strong" color=tagInk(page.tone)
+                text (page.sample and page.id == "Order" ? "Orders" : heading) font="type.strong" color=tagInk(page.tone)
               text (page.sample ? (page.total > 0 ? `Sample · ${formatNumber(page.total, "decimal")}` : "Sample objects") : (page.total > 0 ? `Workspace objects · ${formatNumber(page.total, "decimal")}` : "Workspace objects")) font="type.meta" color="ink.muted"
-            button class=Tool press=flipOrder aria-label="Reverse order"
-              text (reverse ? "↑" : "↓") font-size=18
             if !small and (!page.sample or page.id == "Order")
               button class=PillAction press=toggleGraph aria-pressed=graph testId="toggle-object-graph"
-                text (graph ? "List" : "Graph") font="type.meta"
-            button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
-              image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
+                text (graph ? "List" : page.sample or page.reads.links ? "Links" : t("Model")) font="type.meta"
           if menu
             scroll max-height=220
               for t in page.types key=t.id
-                button class=RailView press=openType(t.id)
-                  text t.id font="type.row" text-align="start" flex=1
+                button class=RailView press=openType(t.id) aria-current=(page.id == t.id ? "true" : "false") padding="8px 12px"
+                  column flex=1 min-width=0 gap=2
+                    text (match first(definitions.filter(d => d.id == t.id)) { case some(d) => d.label, case none => t.id }) font="type.row" text-align="start" overflow-wrap="anywhere"
+                    text t.id font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
           if filters
             column padding="0 14px 12px" gap=6
               input value=stageTerm input=findStage aria-label="Search statuses" placeholder="Find status" height=32 padding="0 10px" color="ink.primary" background-color="surface.well" font="type.row" border-width=0 border-radius=10
@@ -2322,32 +2935,41 @@ component RecordExplorer
                 column gap=2
                   button class=RailView press=setStage("") height=34
                     text "All statuses" font="type.row"
-                  for s in page.states.filter(s => s.id.toLowerCase().includes(stageTerm.toLowerCase())) key=s.id
+                  for s in page.states.filter(s => s.label.toLowerCase().includes(stageTerm.toLowerCase())) key=s.id
                     button class=RailView press=setStage(s.id) height=34
-                      text s.id flex=1 text-align="start" font="type.row"
+                      text s.label flex=1 text-align="start" font="type.row"
                       text `${s.count}` font="type.meta" color="ink.muted"
           row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
             row width=30 height=30 align-items="center" justify-content="center" background-color="surface.well" border-radius=16
               image "symbol:search" font-size=15 color="ink.muted" aria-hidden=true
             input value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0 font="type.row" color="ink.primary" background-color="surface.island" border-width=0
             text `${found.length}` color="ink.muted" font="type.mono" testId="record-count"
+            if found.length > 1
+              button class=Tool press=flipOrder aria-label="Reverse order" aria-pressed=reverse
+                text (reverse ? "↑" : "↓") font-size=18
+            if page.states.length > 1 or stage != ""
+              button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
+                image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
           if stage != ""
             button class=PillAction press=setStage("")
-              text `${stage} ×`
+              text (match first(page.states.filter(s => s.id == stage)) { case some(s) => `${s.label} ×`, case none => `${stage} ×` })
+          if page.incomplete
+            column padding="4px 18px 10px"
+              text t("Some records are unavailable. Only visible records are shown.") font="type.meta" color="ink.muted" role="status" testId="partial-records"
           if found.length == 0
             column flex=1 padding=18
-              text "No matching records" font="type.row" color="ink.muted"
+              text (page.incomplete and page.rows.length == 0 ? t("No visible records on this page.") : "No matching records") font="type.row" color="ink.muted"
           else if page.eager and !graph
             scroll flex=1 min-height=0
               column
                 for item in found key=item.key
-                  RecordRow(item=item, active=(activeId == item.key), select=select)
+                  RecordRow(item=item, tone=page.tone, active=(activeId == item.key), select=select)
           else if !graph
             list appearance="none" virtualized=true estimated-item-height=74 initial-item-count=16 flex=1 min-height=0
               for item in found key=item.key
-                RecordRow(item=item, active=(activeId == item.key), select=select)
+                RecordRow(item=item, tone=page.tone, active=(activeId == item.key), select=select)
           else
-            match first(activeId == "" ? [] : page.rows.filter(r => r.key == activeId))
+            match first(focused)
               case none
                 text "Select an object to explore its connections." font="type.row" color="ink.muted"
               case some(item)
@@ -2359,8 +2981,11 @@ component RecordExplorer
                       text "The recorded sample contains no instance links." font="type.row" color="ink.muted"
                     else if page.sample
                       SampleObjectGraph(page=page, item=item, detail=detail, follow=openSection)
-                    else
+                    else if page.reads.links
                       LiveObjectGraph(page=page, item=item, openLinked=browseLinked)
+                    else
+                      scroll flex=1 min-height=0 padding=18
+                        ModelRelationships(definitions=current, openType=openType)
           if page.after != "" or page.next != ""
             row align-items="center" padding="7px 12px 7px 18px" gap=2 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="record-pager"
               if page.total > 0
@@ -2380,8 +3005,8 @@ component RecordExplorer
       if !small and activeId == ""
         column class=Island flex=1 padding=30 gap=12
           text (page.sample and page.id == "Order" ? "Orders" : page.id) role="heading" aria-level=1 font="type.stat"
-          text (page.rows.length == 0 ? "No records available for this type." : "No records match these filters.") font="type.row" color="ink.muted"
-      match first(activeId == "" ? [] : page.rows.filter(r => r.key == activeId))
+          text (page.incomplete and page.rows.length == 0 ? t("No visible records on this page.") : page.rows.length == 0 ? "No records available for this type." : "No records match these filters.") font="type.row" color="ink.muted"
+      match first(focused)
         case none
           view display="none"
         case some(item)
@@ -2395,7 +3020,7 @@ component RecordExplorer
                     Avatar(item=item, size=46)
                     column flex=1 min-width=100 gap=3
                       text item.name font="type.stat" role="heading" aria-level=1
-                      text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" overflow-wrap="anywhere"
+                      text title font="type.row" color="ink.muted" overflow-wrap="anywhere"
                     if !chat
                       button class=PillAction press=toggleChat gap=7 testId="ask-record"
                         image "assets/norn.png" width=17 height=17 aria-hidden=true
@@ -2408,26 +3033,46 @@ component RecordExplorer
                         text "×" font-size=21
                   row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
                     for tab in detail.tabs key=tab.id
-                      button press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? "ink.violet" : "transparent") background-color="surface.island" color=(section == tab.id ? "ink.violet" : "ink.muted") cursor="pointer"
-                        text tab.id font="type.strong"
+                      button press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
+                        text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id) font="type.strong"
                   scroll flex=1 min-height=0
                     column gap=26 padding=(small ? "22px 16px" : "26px")
                       if section == "Overview" and item.state != "Unknown"
                         row align-items="center" gap=8
                           view width=8 height=8 border-radius=4 background-color="viz.violet"
-                          text item.state font="type.row"
+                          text item.stateLabel font="type.row"
                       if !page.sample and section == "History"
-                        HistoryTimeline(page=page, item=item)
-                      if !page.sample and section == "Lineage"
-                        Evidence(page=page, item=item, section=section, selectedField=focusField)
-                      if page.sample and page.id == "Order" and section == "Lineage" and focusField != ""
-                        for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
-                          for value in overview.values.filter(v => v.id == focusField) key=value.id
-                            column gap=10 padding=16 border-radius=16 background-color="surface.well"
-                              text value.id font="type.meta" color="ink.muted"
-                              text value.value font="type.stat"
-                              text (focusField == "Outstanding" ? "Order value less receipts recorded in the ledger." : "Sample order · " + item.id) font="type.row"
-                      for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or focusField == "" or focusField == "Received" or focusField == "Outstanding")) key=tab.id
+                        if page.reads.history
+                          HistoryTimeline(page=page, item=item)
+                        else
+                          column gap=8
+                            row align-items="center" gap=12
+                              text t("Current version") font="type.strong"
+                              text `${item.version}` font="type.mono" color=tagInk(page.tone)
+                            text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
+                      else if section == "Lineage"
+                        if focusField != ""
+                          FieldTrace(page=page, item=item, detail=detail, field=focusField, definitions=current, history=openSection)
+                        else
+                          if !page.sample and page.reads.lineage
+                            Evidence(page=page, item=item, section=section, selectedField=focusField)
+                          for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
+                            column gap=6
+                              text t("Where did these values come from?") font="type.stat"
+                              if !page.sample and !page.reads.fieldSources
+                                text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
+                                text t("Select a field to inspect its value and any mapping rules.") font="type.row" color="ink.muted"
+                              else
+                                text t("Select a field to see its source and mapping rules.") font="type.row" color="ink.muted"
+                              if overview.values.length == 0
+                                text t("Record value unavailable") font="type.row" color="ink.muted"
+                              for v in overview.values key=v.id
+                                button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
+                                  image "symbol:link" font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                  text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
+                                  text v.value class=RecordLabel max-width="48%" font="type.strong"
+                                  image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
+                      for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
                         column gap=5
                           text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
                           if section == "Overview"
@@ -2440,7 +3085,7 @@ component RecordExplorer
                             row class=Line
                               if page.sample and (section == "History" or section == "Lineage")
                                 view width=9 height=9 border-radius=5 background-color=(section == "History" ? "viz.violet" : "viz.indigo")
-                              text field.id width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
+                              text (match first(members.filter(f => f.id == field.id)) { case some(f) => f.label, case none => field.id }) width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
                               text field.value testId=`detail-field-${field.id}` flex=1 font="type.row" overflow-wrap="anywhere"
                               if section == "Overview"
                                 button class=RailView press=openFieldLineage(field.id) height=30 padding="0 8px" color="ink.muted" testId=`trace-field-${field.id}` aria-label=`Trace ${field.id}`
@@ -2456,8 +3101,11 @@ component RecordExplorer
                       if section == "History" and page.sample and page.id == "Order"
                         text "The sample includes the order date only. No commit time was recorded." font="type.meta" color="ink.muted"
                       if section == "Overview" and !page.sample and !graph
-                        RecordLinks(page=page, item=item, openLinked=browseLinked)
-                      if detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
+                        if page.reads.links
+                          RecordLinks(page=page, item=item, openLinked=browseLinked)
+                        else if small
+                          ModelRelationships(definitions=current, openType=openType)
+                      if page.sample and page.id == "Order" and detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
                         text detail.note font="type.row"
               if chat
                 RecordAssistant(item=item, detail=detail, page=page, solo=solo, close=toggleChat, follow=openSection)
@@ -2511,6 +3159,24 @@ component SampleObjectGraph
             view width=7 height=7 border-radius=5 background-color="viz.amber"
             text "Reported deposit differs from the ledger" font="type.row" color="ink.muted" flex=1
 
+component ModelRelationships
+  props
+    definitions: ObjectType[]
+    openType: action
+  view
+    column gap=12
+      text t("Model relationships") font="type.section" role="heading" aria-level=2
+      text t("Record links aren’t available on this host.") font="type.row" color="ink.muted"
+      for model in definitions key=model.id
+        if model.incoming.length + model.outgoing.length == 0
+          text t("No relationships are defined for this type.") font="type.row" color="ink.muted"
+        else
+          text t("These relationships describe object types. Select a type to see its accessible records.") font="type.row"
+        for edge in model.incoming key=edge.id
+          LinkProperty(edge=edge, inspect=openType, incoming=true)
+        for edge in model.outgoing key=edge.id
+          LinkProperty(edge=edge, inspect=openType, incoming=false)
+
 component LiveObjectGraph
   props
     page: Collection
@@ -2523,7 +3189,7 @@ component LiveObjectGraph
         row align-items="center" gap=8
           text "Object connections" font="type.strong" flex=1
           text "Authorized cell links" font="type.meta" color="ink.muted"
-        text "One hop from the selected object. Open a node to continue through the graph." font="type.meta" color="ink.muted"
+        text "One hop from the selected object. Open a linked record to continue." font="type.meta" color="ink.muted"
         column gap=10 align-items="stretch" max-width=720 align-self="center" width="100%"
           column class=GraphNode gap=4
             text item.name font="type.strong"
@@ -2627,13 +3293,12 @@ component Evidence
     item: Entity
     section: string
     selectedField: string
-  resource facts = evidence(item.objectType, item.id, page.pin, section) as shape Attribute[] else empty()
+  resource facts = evidence(item.objectType, item.id, page.pin, selectedField == "" ? section : "") as shape Attribute[] else empty()
   resource fieldFacts = fieldLineage(item.objectType, item.id, page.pin, selectedField) as shape FieldLineage[] else empty()
   view
     column gap=8
       text section font="type.strong"
       if selectedField != ""
-        text `Selected field · ${selectedField}` font="type.strong" color="ink.violet"
         if pending(fieldFacts)
           LoadingRows(still=true)
         else if failed(fieldFacts)
@@ -2641,7 +3306,7 @@ component Evidence
         else
           match first(fieldFacts)
             case none
-              text "No field attribution is available for this value." font="type.row" color="ink.muted"
+              text t("No source was recorded for this value.") font="type.row" color="ink.muted"
             case some(trace)
               row class=Line
                 text "Source" width="32%" font="type.meta" color="ink.muted"
@@ -2651,13 +3316,13 @@ component Evidence
                 text trace.mapping font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Transform" width="32%" font="type.meta" color="ink.muted"
-                text trace.transform font="type.row" flex=1 overflow-wrap="anywhere"
+                text (trace.transform == "" ? "Unavailable" : trace.transform) font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Source fields" width="32%" font="type.meta" color="ink.muted"
                 text (trace.sourceFields.length > 0 ? trace.sourceFields.join(", ") : "Unavailable") font="type.row" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Observed at source" width="32%" font="type.meta" color="ink.muted"
-                text trace.observedAt font="type.mono" flex=1 overflow-wrap="anywhere"
+                text (trace.observedAt == "" ? "Unavailable" : trace.observedAt) font="type.mono" flex=1 overflow-wrap="anywhere"
               row class=Line
                 text "Recorded by Norn" width="32%" font="type.meta" color="ink.muted"
                 text trace.recordedAt font="type.mono" flex=1 overflow-wrap="anywhere"
@@ -2672,6 +3337,87 @@ component Evidence
           row class=Line
             text fact.id font="type.meta" color="ink.muted" width="32%"
             text fact.value font="type.row" flex=1 overflow-wrap="anywhere"
+
+component FieldTrace
+  props
+    definitions: ObjectType[]
+    page: Collection
+    item: Entity
+    detail: RecordDetail
+    field: string
+    history: action
+  derive label = match first(definitions) { case some(d) => match first(d.fields.filter(f => f.id == field)) { case some(f) => f.label, case none => field }, case none => field }
+  view
+    column gap=16
+      row align-items="center" gap=10 flex-wrap="wrap"
+        text t("Where did this value come from?") font="type.stat" flex=1
+        button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
+          image "symbol:list" font-size=14 aria-hidden=true
+          text t("Other fields") font="type.meta"
+      column gap=10 padding=18 border-radius=16 background-color=softColor(page.tone)
+        row align-items="center" flex-wrap="wrap" gap=12
+          column flex=1 gap=6 min-width=120
+            text label font="type.strong" color=tagInk(page.tone)
+            match first(detail.tabs.filter(t => t.id == "Overview"))
+              case none
+                text t("Record value unavailable") font="type.row" color="ink.muted"
+              case some(overview)
+                match first(overview.values.filter(v => v.id == field))
+                  case none
+                    text t("Record value unavailable") font="type.row" color="ink.muted"
+                  case some(value)
+                    text value.value font="type.hero" overflow-wrap="anywhere" testId="trace-record-value"
+          if page.sample and page.id != "Order"
+            row gap=6 align-items="center" padding="5px 10px" border-radius=18 background-color="surface.island"
+              view height=7 width=7 border-radius=4 background-color="viz.amber"
+              text t("Source unknown") font="type.strong" testId="trace-source-unknown"
+        if page.sample and page.id == "Order" and field == "Outstanding"
+          text "Order value less receipts recorded in the ledger." font="type.row" color="ink.muted"
+        else if page.sample and page.id != "Order"
+          text t("This sample doesn’t say which source supplied this value.") font="type.row"
+      if !page.sample
+        if page.reads.fieldSources
+          Evidence(page=page, item=item, section="Lineage", selectedField=field)
+        else
+          text t("This host doesn’t provide recorded field sources.") color="ink.muted" font="type.row"
+      for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
+        FieldRules(item=definition, field=field)
+      button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
+        image "symbol:back" font-size=14 aria-hidden=true
+        text t("Back to record") font="type.meta"
+      if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
+        button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
+          image "symbol:timer" font-size=14 aria-hidden=true
+          text (!page.sample and !page.reads.history ? t("Current version") : t("View record history")) font="type.meta"
+
+component FieldRules
+  props
+    item: ObjectType
+    field: string
+  state expanded = ""
+  derive rules = item.mappings.filter(m => !m.gap and m.to == item.id + "." + field)
+  action toggle(id: string)
+    expanded = expanded == id ? "" : id
+  view
+    column gap=8
+      row gap=8 align-items="center"
+        text t("Mapping rules") font="type.strong"
+        text `${rules.length}` color="ink.muted" font="type.meta" background-color="surface.well" padding="2px 6px" border-radius=8
+      text t("These rules show how the field can be filled. They don’t identify which rule ran.") font="type.row" color="ink.muted"
+      scroll max-height=262
+        column gap=8 padding="4px 2px"
+          for rule in rules key=rule.id
+            column class=Well
+              button class=SourceTile press=toggle(rule.id) aria-expanded=(expanded == rule.id) testId=`mapping-path-${rule.position}` min-width=0
+                row width=42 height=42 border-radius=12 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
+                  SystemMark(system=rule.system, size=26)
+                column gap=4 flex=1 min-width=0
+                  text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
+                  text rule.source class=RecordLabel font="type.row" color="ink.muted"
+                text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
+                image "symbol:forward-chevron" rotate=(expanded == rule.id ? "90deg" : "0deg") font-size=14 color="ink.muted" aria-hidden=true
+              if expanded == rule.id
+                text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
 
 component HistoryTimeline
   props
@@ -3089,7 +3835,7 @@ component LocalComposer
             view display="none"
           case some(saved)
             text `Added ${saved.title}` font="type.strong" color="ink.emerald"
-            text "Open Operations → Dashboards to try it. Save the page there to keep it." font="type.row"
+            text "Open Work → Dashboards to try it. Save the page there to keep it." font="type.row"
 
 component DashboardDraft
   props
@@ -3189,12 +3935,20 @@ component RecordAssistant
               else if failed(blocks)
                 text "Couldn’t load the answer. Try a new question." font="type.row" color="ink.muted"
               else if blocks.length == 0
-                text "I can show record fields, sources, status counts, history or rules. Try one of the suggestions below." font="type.row"
+                text t("Try asking about this record’s fields, status counts or rules.") font="type.row"
               else
                 if !page.sample and blocks.filter(b => b.kind == "Sources").length > 0
-                  Evidence(page=page, item=item, section="Lineage", selectedField="")
+                  if page.reads.lineage
+                    Evidence(page=page, item=item, section="Lineage", selectedField="")
+                  else
+                    text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
                 else if !page.sample and blocks.filter(b => b.kind == "Fields" and b.target == "History").length > 0
-                  Evidence(page=page, item=item, section="History", selectedField="")
+                  if page.reads.history
+                    HistoryTimeline(page=page, item=item)
+                  else
+                    text t("Current version") font="type.strong"
+                    text `${item.version}` font="type.mono"
+                    text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
                 for block in blocks key=block.id
                   if block.kind == "Summary"
                     text `${item.name} · ${item.state}` font="type.strong"
@@ -3221,7 +3975,7 @@ component RecordAssistant
                             row gap=8 align-items="center"
                               text field.id font="type.meta" color="ink.muted" flex=1 overflow-wrap="anywhere"
                               text field.value font="type.strong" max-width="60%" overflow-wrap="anywhere"
-                  if block.kind == "Link"
+                  if block.kind == "Link" and (page.sample or ((block.target != "Lineage" or page.reads.lineage) and (block.target != "History" or page.reads.history)))
                     button class=PillAction press=follow(block.target) align-self="flex-start"
                       text `Open ${block.target} ↗`
         row flex-wrap="wrap" gap=6
@@ -3229,8 +3983,9 @@ component RecordAssistant
             text "Summarize" font="type.meta"
           button class=PillAction press=ask("Compare status counts")
             text "Status chart" font="type.meta"
-          button class=PillAction press=ask(detail.note == "" ? "Show sources" : "Why is the deposit still outstanding?") testId="ask-sources"
-            text (detail.note == "" ? "Sources" : "Check deposit") font="type.meta"
+          if page.sample or page.reads.lineage
+            button class=PillAction press=ask(detail.note == "" ? "Show sources" : "Why is the deposit still outstanding?") testId="ask-sources"
+              text (detail.note == "" ? "Sources" : "Check deposit") font="type.meta"
         column background-color="surface.island" border-radius=22 box-shadow="shadow.panel" border-color="line.input" border-style="solid" border-width=1 padding=12 gap=13
           input value=draft input=write submit=submit placeholder="Ask about this record" aria-label="Ask about this record" font="type.row" padding=5 color="ink.primary" background-color="surface.island" border-width=0 min-width=0
           row align-items="center" gap=8

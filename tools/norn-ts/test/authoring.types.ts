@@ -1,4 +1,4 @@
-import { E, Norn, P, T, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef } from "../src/v2/index.ts"
+import { E, Norn, P, T, type ActionCtx, type Decimal, type Expr, type LifecycleEndings, type LifecycleOutcome, type ObjectDef, type ObjectView, type WriteShape } from "../src/v2/index.ts"
 
 type Require<T extends true> = T
 const pay = Norn.domain({ namespace: "pay", version: "1.0.0", scope: ["org"], access: "pay.ops" })
@@ -39,6 +39,84 @@ const band = Norn.declassify(a >= b ? "high" : "low", "pay.amount", "classificat
 const amount = Norn.declassify(E.sub(a, b), "pay.amount", "variance")
 const classified = Norn.match([a - b], [{ when: [P.any()], value: "seen" }])
 const hits = Norn.match([a < b], [{ when: [true], value: "under" }], { hitPolicy: "collect" })
+
+const Case = Norn.object(pay, {
+  name: "Case",
+  properties: { id: T.text({ maxBytes: 32 }), revision: T.int({ lo: 1, hi: 10 }) },
+  lifecycle: { states: ["open", "closed"], initial: "open" },
+})
+const Revision = Norn.object(pay, {
+  name: "Revision",
+  properties: { id: T.text({ maxBytes: 32 }), alternate: T.link(Case, "optional") },
+  links: {
+    prior: T.link(Case, "one"),
+    related: T.link(Case, "optional"),
+    next: T.link(Case, "one"),
+    namedInvoice: T.link("pay.Invoice", "one"),
+    unregistered: T.link("pay.External", "one"),
+  },
+})
+const Ticket = Norn.object(pay, {
+  name: "Ticket",
+  consumption: "affine",
+  properties: { id: T.text({ maxBytes: 32 }) },
+})
+const TicketLink = Norn.object(pay, {
+  name: "TicketLink",
+  properties: { id: T.text({ maxBytes: 32 }) },
+  links: { consumed: T.link(Ticket, "one"), produced: T.link(Ticket, "one") },
+})
+const revise = Norn.action(pay, {
+  id: "revise",
+  pins: { prior_case: Case },
+  produces: {
+    revised_case: Case,
+    revision_link: Revision,
+    new_invoice: Invoice,
+    named_external: "pay.External",
+  },
+  input: { id: T.text({ maxBytes: 32 }), link_id: T.text({ maxBytes: 32 }) },
+  decide: ctx => ({
+    write: {
+      revised_case: { id: ctx.input.id, revision: ctx.prior_case.revision + 1, status: "open" },
+      revision_link: {
+        id: ctx.input.link_id,
+        prior: ctx.prior_case,
+        next: ctx.revised_case,
+        related: ctx.revised_case,
+        alternate: ctx.revised_case,
+        namedInvoice: ctx.new_invoice,
+        unregistered: ctx.named_external,
+      },
+      new_invoice: { total: E.dec("1.00"), currency: "EGP" },
+    },
+  }),
+})
+const replaceTicket = Norn.action(pay, {
+  id: "replace_ticket",
+  consumes: { old_ticket: Ticket },
+  produces: { new_ticket: Ticket, link: TicketLink },
+  decide: ({ input, old_ticket, new_ticket }) => ({
+    write: {
+      new_ticket: { id: input.next_id },
+      link: { id: old_ticket.id, consumed: old_ticket, produced: new_ticket },
+    },
+  }),
+})
+const linkByName = Norn.action(pay, {
+  id: "link_by_name",
+  produces: { inv: "pay.Invoice", line: Line },
+  decide: ({ input, inv }) => ({
+    write: {
+      inv: { total: E.dec("2.00"), currency: "EGP" },
+      line: { key: input.key, sequence: 1, currency: "EGP", posted: true, amount: E.dec("2.00"), document: inv },
+    },
+  }),
+})
+type ReviseCtx = Parameters<typeof revise.decide>[0]
+type LegacyCtx = ActionCtx<{ readonly id: typeof Case.properties.id }, { readonly old_ticket: typeof Ticket }, { readonly prior_case: typeof Case }>
+type ProducedCase = ReviseCtx["revised_case"]
+type NextLinkValue = NonNullable<WriteShape<typeof Revision>["next"]>
 
 const Census = Norn.object(pay, {
   name: "Census",
@@ -97,6 +175,14 @@ export type AuthoringContract = [
   Require<PayoutStates extends "pending" | "settled" | "rejected" ? ("pending" | "settled" | "rejected" extends PayoutStates ? true : false) : false>,
   Require<keyof LifecycleEndings<"a" | "b"> extends "a" | "b" ? true : false>,
   Require<"done" extends LifecycleOutcome ? false : true>,
+  Require<Extract<keyof ProducedCase, string> extends never ? true : false>,
+  Require<ProducedCase extends NextLinkValue ? true : false>,
+  Require<ProducedCase extends WriteShape<typeof Revision>["related"] ? true : false>,
+  Require<ProducedCase extends WriteShape<typeof Revision>["alternate"] ? true : false>,
+  Require<ProducedCase extends ObjectView<typeof Case> ? false : true>,
+  Require<LegacyCtx["prior_case"] extends ObjectView<typeof Case> ? true : false>,
+  Require<typeof replaceTicket extends { readonly actionId: "pay.replace_ticket" } ? true : false>,
+  Require<typeof linkByName extends { readonly actionId: "pay.link_by_name" } ? true : false>,
   Require<"census" extends BeginCountBasis["subject"] ? true : false>,
   Require<"person" extends BeginCountBasis["actorField"] ? true : false>,
   Require<"missing" extends BeginCountBasis["actorField"] ? false : true>,
