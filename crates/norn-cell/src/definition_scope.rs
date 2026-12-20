@@ -196,11 +196,13 @@ pub(crate) fn verify_active<E: SqlEngine>(
     HostStore::read_pack_seal(engine, active).map(|_| ())
 }
 
-fn valid_pack_seal(v: &str) -> bool {
+fn valid_binding_digest(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl<E: SqlEngine> HostStore<E> {
+    pub const SOURCE_BINDING: &str = "enterpriseSource";
+
     pub fn pack_seal_binding(&self) -> Result<Option<String>, CellError> {
         Self::read_binding(&self.conn, "packSealPolicy")
     }
@@ -216,13 +218,30 @@ impl<E: SqlEngine> HostStore<E> {
         };
         if active.version == 0
             || active.commit_seq == 0
-            || pin.as_deref().is_some_and(|v| !valid_pack_seal(v))
+            || pin.as_deref().is_some_and(|v| !valid_binding_digest(v))
         {
             return Err(corrupt());
         }
         let rec =
             crate::export_journal::read_record(engine, active.commit_seq)?.ok_or_else(corrupt)?;
         let inst = rec.definition_install.as_ref().ok_or_else(corrupt)?;
+        let source = rec.bindings.get(Self::SOURCE_BINDING);
+        if source.is_some() || inst.diff.get(Self::SOURCE_BINDING).is_some() {
+            let marker = Self::read_binding(engine, Self::SOURCE_BINDING)?;
+            if marker.as_ref() != source
+                || source.is_none_or(|value| !valid_binding_digest(value))
+                || inst
+                    .diff
+                    .get(Self::SOURCE_BINDING)
+                    .and_then(serde_json::Value::as_str)
+                    != marker.as_deref()
+            {
+                return Err(CellError::LedgerCorrupt {
+                    seq: active.commit_seq,
+                    reason: "enterprise source binding disagrees with active install".into(),
+                });
+            }
+        }
         let recorded = inst
             .diff
             .get("packSealPolicy")
@@ -269,27 +288,35 @@ pub(crate) fn check_install_policy<E: SqlEngine>(
     input: &InstalledDefinitionInput,
     provisioning: bool,
 ) -> Result<(), CellError> {
-    let proposed = input
-        .diff
-        .get("packSealPolicy")
-        .map(|v| {
-            v.as_str()
-                .filter(|s| valid_pack_seal(s))
-                .ok_or_else(|| refused("invalid pack seal policy".into()))
-        })
-        .transpose()?;
-    if (provisioning || proposed.is_none()) && input.diff.get("packSealOverride").is_some() {
-        return Err(refused("unexpected pack seal override".into()));
-    }
-    if provisioning {
-        if let Some(value) = proposed {
-            engine.execute(
-                &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
-                params!["binding:packSealPolicy", value],
-            )?;
+    for (key, label) in [
+        ("packSealPolicy", "pack seal policy"),
+        (HostStore::<E>::SOURCE_BINDING, "enterprise source binding"),
+    ] {
+        let proposed = input
+            .diff
+            .get(key)
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| valid_binding_digest(s))
+                    .ok_or_else(|| refused(format!("invalid {label}")))
+            })
+            .transpose()?;
+        if key == "packSealPolicy"
+            && (provisioning || proposed.is_none())
+            && input.diff.get("packSealOverride").is_some()
+        {
+            return Err(refused("unexpected pack seal override".into()));
         }
-    } else if HostStore::read_binding(engine, "packSealPolicy")?.as_deref() != proposed {
-        return Err(refused("pack seal policy missing or changed".into()));
+        if provisioning {
+            if let Some(value) = proposed {
+                engine.execute(
+                    &format!("INSERT INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)"),
+                    params![format!("binding:{key}"), value],
+                )?;
+            }
+        } else if HostStore::read_binding(engine, key)?.as_deref() != proposed {
+            return Err(refused(format!("{label} missing or changed")));
+        }
     }
     Ok(())
 }

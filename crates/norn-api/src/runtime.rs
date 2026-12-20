@@ -284,10 +284,8 @@ fn read_active_pack_metadata<E: SqlEngine>(engine: &E) -> Option<(String, String
     ))
 }
 
-const SOURCE_BINDING: &str = "enterpriseSource";
-
 fn require_ordinary_cell<E: SqlEngine>(engine: &E) -> Result<(), Refusal> {
-    if HostStore::read_binding(engine, SOURCE_BINDING)
+    if HostStore::read_binding(engine, HostStore::<E>::SOURCE_BINDING)
         .map_err(Refusal::host)?
         .is_some()
     {

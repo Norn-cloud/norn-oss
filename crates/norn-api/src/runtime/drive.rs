@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
 
-use super::{HttpRequest, HttpResponse, SOURCE_BINDING, decode_base_artifacts, prepare_base};
+use super::{HttpRequest, HttpResponse, decode_base_artifacts, prepare_base};
 use crate::http_server::{
     WireHost, read_scoped_token_file, validate_headers, wall_clock_ms, wire_router,
 };
 use crate::local_cell::{LocalCell, NativeEngine};
-use crate::principal::enterprise::{Client, Directory, Session, strict_json};
+use crate::principal::enterprise::{
+    Client, Directory, SELECTED_FILES, Session, USER_READ, strict_json,
+};
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 use operation::{Action, Intent};
@@ -27,7 +29,7 @@ mod operation;
 mod source;
 
 const ROLES: &[&str] = &["drive_requester", "drive_reviewer", "drive_cleared"];
-const SCOPES: &[&str] = &["User.Read", "Files.ReadWrite"];
+const SCOPES: &[&str] = &[USER_READ, SELECTED_FILES];
 const PROCESS: &str =
     include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json");
 
@@ -43,6 +45,7 @@ pub struct DriveHost {
     config: Config,
     client: Client,
     serial: Mutex<()>,
+    shutdown: Arc<tokio::sync::Notify>,
     _writer: File,
     clock: fn() -> Option<u64>,
 }
@@ -99,7 +102,7 @@ fn open_cell(
             if active.version != 1
                 || active.receipt_sha256 != input.receipt_sha256
                 || active.canonical_set != input.canonical_set
-                || HostStore::read_binding(&engine, SOURCE_BINDING)
+                || HostStore::read_binding(&engine, HostStore::<NativeEngine>::SOURCE_BINDING)
                     .map_err(Refusal::host)?
                     .as_ref()
                     != Some(&binding)
@@ -110,12 +113,10 @@ fn open_cell(
             }
             HostStore::from_engine(engine, model).map_err(Refusal::host)?
         } else {
-            let mut fresh = HostStore::provision_definitions(engine, model, &input, &scope.key())
-                .map_err(Refusal::host)?;
-            fresh
-                .bind(SOURCE_BINDING, &binding)
-                .map_err(Refusal::host)?;
-            fresh
+            let mut initial = input;
+            initial.diff = json!({(HostStore::<NativeEngine>::SOURCE_BINDING): binding});
+            HostStore::provision_definitions(engine, model, &initial, &scope.key())
+                .map_err(Refusal::host)?
         };
     let cell = LocalCell::from_base_store(store, None, scope.clone(), now, None)?;
     cell.initialize_cell()?;
@@ -145,7 +146,10 @@ impl DriveHost {
         if u64::try_from(config.len()).ok() != Some(metadata.len()) {
             return Err("the drive configuration changed while opening".into());
         }
-        let secret = Zeroizing::new(read_scoped_token_file(secret_file, scope)?);
+        let secret = Zeroizing::new(
+            read_scoped_token_file(secret_file, scope)
+                .map_err(|_error| "expected an owner-only application credential for this scope")?,
+        );
         Self::start(db, scope, &config, app, Client::new(secret), wall_clock_ms)
             .map_err(|error| error.explanation)
     }
@@ -176,6 +180,7 @@ impl DriveHost {
             config,
             client,
             serial: Mutex::new(()),
+            shutdown: Arc::default(),
             _writer: writer,
             clock,
         })
@@ -295,14 +300,19 @@ impl DriveHost {
         response
     }
 
-    pub fn serve(self, addr: SocketAddr) -> Result<(), String> {
+    #[must_use]
+    pub fn shutdown_handle(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.shutdown)
+    }
+
+    pub fn serve(self, addr: SocketAddr, ready: impl FnOnce(SocketAddr)) -> Result<(), String> {
         if !crate::enterprise_delivery::local_listener(
             addr.ip().is_loopback(),
             self.cell.scope() == &self.config.directory.scope,
         ) {
             return Err("the drive listener requires a loopback address".into());
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
@@ -310,14 +320,13 @@ impl DriveHost {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|error| error.to_string())?;
-            axum::serve(listener, Self::router(Arc::new(self)))
+            let shutdown = self.shutdown_handle();
+            ready(listener.local_addr().map_err(|error| error.to_string())?);
+            axum::serve(listener, wire_router(Arc::new(self)))
+                .with_graceful_shutdown(async move { shutdown.notified().await })
                 .await
                 .map_err(|error| error.to_string())
         })
-    }
-
-    fn router(state: Arc<Self>) -> axum::Router {
-        wire_router(state)
     }
 }
 

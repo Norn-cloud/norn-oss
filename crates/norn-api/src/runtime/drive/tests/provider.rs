@@ -16,7 +16,7 @@ use rsa::traits::PublicKeyParts as _;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use super::{AUDIENCE, CLEARED, CLIENT, MAKER, NOW, REQUESTERS, REVIEWERS, TENANT};
+use super::{AUDIENCE, CLEARED, CLIENT, MAKER, NOW, OTHER, REQUESTERS, REVIEWERS, TENANT};
 
 pub(super) const SECRET: &str = "synthetic-client-secret";
 const PATH: &str = "/v1.0/drives/b!demo/items/item-a";
@@ -49,7 +49,19 @@ pub(super) enum Fault {
     None,
     InvalidIssuer,
     AmbiguousKey,
+    ForeignKeyIssuer,
+    UnknownAccountStatus,
     MissingScope,
+    PersonalScopes,
+    DuplicateScope,
+    BareScopes,
+    ForeignScope,
+    UnrequestedScope,
+    NoSelectedAccess,
+    Password,
+    WrongReplyTenant,
+    WrongReadbackTenant,
+    WrongReadbackVersion,
     ExpiringDelegation,
     Disabled,
     Guest,
@@ -119,9 +131,15 @@ impl Provider {
         )
     }
 
-    fn key_set(&self) -> Value {
+    fn key_set(&self, tenant: &str) -> Value {
         let key = self.signing.as_ref();
+        let issuer = if self.fault == Fault::ForeignKeyIssuer {
+            CLIENT
+        } else {
+            tenant
+        };
         let jwk = json!({"kid":"sample","kty":"RSA","use":"sig","alg":"RS256",
+            "issuer":format!("{LOGIN}/{issuer}/v2.0"),
             "n":URL_SAFE_NO_PAD.encode(key.n_bytes()),"e":URL_SAFE_NO_PAD.encode(key.e_bytes())});
         if self.fault == Fault::AmbiguousKey {
             json!({"keys":[jwk,jwk]})
@@ -130,7 +148,7 @@ impl Provider {
         }
     }
 
-    fn exchange(&mut self, body: &[u8]) -> Option<Value> {
+    fn exchange(&mut self, tenant: &str, body: &[u8]) -> Option<Value> {
         self.exchanges = self.exchanges.saturating_add(1);
         let fields = url::form_urlencoded::parse(body).collect::<BTreeMap<_, _>>();
         if fields.get("client_id")? != AUDIENCE
@@ -138,18 +156,33 @@ impl Provider {
             || fields.get("grant_type")? != "urn:ietf:params:oauth:grant-type:jwt-bearer"
             || fields.get("requested_token_use")? != "on_behalf_of"
             || fields.get("scope")?
-                != "https://graph.microsoft.com/User.Read https://graph.microsoft.com/Files.ReadWrite"
+                != "https://graph.microsoft.com/User.Read https://graph.microsoft.com/Files.SelectedOperations.Selected"
         {
             return None;
         }
         let jwt = fields.get("assertion")?;
         let body = URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?;
         let claims: Value = serde_json::from_slice(&body).ok()?;
+        if claims.get("tid")?.as_str()? != tenant {
+            return None;
+        }
         let id = claims.get("oid")?.as_str()?;
-        let scope = if self.fault == Fault::MissingScope {
-            "User.Read"
-        } else {
-            "Files.ReadWrite User.Read"
+        let scope = match self.fault {
+            Fault::MissingScope => "User.Read",
+            Fault::PersonalScopes => "User.Read Files.ReadWrite",
+            Fault::DuplicateScope => {
+                "User.Read Files.SelectedOperations.Selected https://graph.microsoft.com/user.read"
+            }
+            Fault::BareScopes => "Files.SelectedOperations.Selected User.Read",
+            Fault::ForeignScope => {
+                "https://other.invalid/User.Read Files.SelectedOperations.Selected"
+            }
+            Fault::UnrequestedScope => {
+                "Files.SelectedOperations.Selected User.Read Files.ReadWrite.All"
+            }
+            _ => {
+                "https://graph.microsoft.com/user.read https://graph.microsoft.com/Files.SelectedOperations.Selected"
+            }
         };
         let lifetime = if self.fault == Fault::ExpiringDelegation {
             1_u64
@@ -157,7 +190,7 @@ impl Provider {
             3600
         };
         Some(
-            json!({"token_type":"Bearer","access_token":format!("delegated-{id}"),
+            json!({"token_type":"Bearer","access_token":format!("delegated-{tenant}.{id}"),
             "scope":scope, "expires_in":lifetime}),
         )
     }
@@ -183,10 +216,10 @@ impl Provider {
         Some(json!({"value":ids}))
     }
 
-    fn file(&self) -> Value {
+    fn file(&self, tenant: &str) -> Value {
         let mut value = json!({
             "id":"item-a","file":{}, "name":"private.txt","eTag":"\"v1\"",
-            "sharepointIds":{"tenantId":TENANT},"parentReference":{"driveId":"b!demo","id":"parent-a"}
+            "sharepointIds":{"tenantId":tenant},"parentReference":{"driveId":"b!demo","id":"parent-a"}
         });
         if self.effects != 0 {
             value["name"] = json!("reviewed.txt");
@@ -207,12 +240,14 @@ impl Provider {
         if self.fault == Fault::PermissionRemoved {
             return json!({"value":[]});
         }
+        p["hasPassword"] = json!(self.fault == Fault::Password);
         if self.fault == Fault::Link {
             p["link"] = json!({"scope":"anonymous"});
         } else if self.fault == Fault::Expiring {
             p["expirationDateTime"] = json!("2025-01-01T00:00:00Z");
         } else if self.fault == Fault::Unmapped {
-            p["grantedToV2"]["user"]["id"] = json!(REQUESTERS);
+            return json!({"value":[p,{"id":"unknown-id","roles":["read"],
+                "grantedToV2":{"user":{"id":REQUESTERS}}}]});
         } else if self.fault == Fault::Reader {
             p["roles"] = json!(["read"]);
         } else if self.fault == Fault::Partial {
@@ -225,6 +260,33 @@ impl Provider {
         json!({"value":[p]})
     }
 
+    fn identity(&mut self, method: &Method, path: &str, body: &[u8]) -> Option<Value> {
+        let tenant = path.strip_prefix('/')?.split('/').next()?;
+        if !matches!(tenant, TENANT | OTHER) {
+            return None;
+        }
+        if method == Method::GET
+            && path == format!("/{tenant}/v2.0/.well-known/openid-configuration")
+        {
+            let issuer = if self.fault == Fault::InvalidIssuer {
+                CLIENT
+            } else {
+                tenant
+            };
+            return Some(json!({
+                "issuer": format!("{LOGIN}/{issuer}/v2.0"),
+                "jwks_uri": format!("{LOGIN}/{tenant}/discovery/v2.0/keys")
+            }));
+        }
+        if method == Method::GET && path == format!("/{tenant}/discovery/v2.0/keys") {
+            return Some(self.key_set(tenant));
+        }
+        if method == Method::POST && path == format!("/{tenant}/oauth2/v2.0/token") {
+            return self.exchange(tenant, body);
+        }
+        None
+    }
+
     fn respond(
         &mut self,
         method: &Method,
@@ -233,32 +295,21 @@ impl Provider {
         body: &[u8],
     ) -> Option<Value> {
         let path = uri.path();
-        let authorization = headers.get("authorization");
-        if authorization.is_none() {
-            if method == Method::GET
-                && path == format!("/{TENANT}/v2.0/.well-known/openid-configuration")
-            {
-                let issuer = if self.fault == Fault::InvalidIssuer {
-                    CLIENT
-                } else {
-                    TENANT
-                };
-                return Some(
-                    json!({"issuer":format!("{LOGIN}/{issuer}/v2.0"),"jwks_uri":format!("{LOGIN}/{TENANT}/discovery/v2.0/keys")}),
-                );
-            }
-            if method == Method::GET && path == format!("/{TENANT}/discovery/v2.0/keys") {
-                return Some(self.key_set());
-            }
-            if method == Method::POST && path == format!("/{TENANT}/oauth2/v2.0/token") {
-                return self.exchange(body);
-            }
-        }
-        let caller = authorization?
+        let Some(authorization) = headers.get("authorization") else {
+            return self.identity(method, path, body);
+        };
+        let (tenant, caller) = authorization
             .to_str()
             .ok()?
-            .strip_prefix("Bearer delegated-")?;
-        if method == Method::GET && path == "/v1.0/me" {
+            .strip_prefix("Bearer delegated-")?
+            .split_once('.')?;
+        if method == Method::GET
+            && path == "/v1.0/me"
+            && uri.query() == Some("$select=id,accountEnabled,userType")
+        {
+            if self.fault == Fault::UnknownAccountStatus {
+                return Some(json!({"id":caller,"userType":"Member"}));
+            }
             let id = if self.fault == Fault::WrongAccount {
                 CLIENT
             } else {
@@ -277,7 +328,22 @@ impl Provider {
             return self.groups(caller, body);
         }
         if method == Method::GET && path == PATH {
-            return Some(self.file());
+            if uri.query()
+                != Some(
+                    "$select=id,name,eTag,parentReference,sharepointIds,file,deleted,remoteItem,folder",
+                )
+            {
+                return None;
+            }
+            let mut selected = self.file(tenant);
+            if self.effects > 0 {
+                if self.fault == Fault::WrongReadbackTenant {
+                    selected["sharepointIds"]["tenantId"] = json!(CLIENT);
+                } else if self.fault == Fault::WrongReadbackVersion {
+                    selected["eTag"] = json!("\"v3\"");
+                }
+            }
+            return Some(selected);
         }
         if method == Method::GET && path == format!("{PATH}/permissions") {
             return Some(self.permissions(caller));
@@ -300,7 +366,13 @@ impl Provider {
             if self.fault == Fault::AfterWrite {
                 self.fault = Fault::GroupRemoved;
             }
-            return Some(self.file());
+            let mut reply = self.file(tenant);
+            if self.fault == Fault::WrongReplyTenant {
+                reply["sharepointIds"]["tenantId"] = json!(CLIENT);
+            } else {
+                let _omitted = reply.as_object_mut()?.remove("sharepointIds");
+            }
+            return Some(reply);
         }
         None
     }
@@ -316,6 +388,9 @@ async fn handle(
     let Ok(mut provider) = shared.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    if provider.fault == Fault::NoSelectedAccess && uri.path().starts_with(PATH) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if let Some(answer) = provider.respond(&method, &uri, &headers, &body) {
         return Json(answer).into_response();
     }

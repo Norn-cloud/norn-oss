@@ -15,6 +15,8 @@ mod graph;
 pub(crate) use graph::{Client, Delegation};
 
 pub(crate) const MAX_AGE_MS: u64 = 10_000;
+pub(crate) const USER_READ: &str = "User.Read";
+pub(crate) const SELECTED_FILES: &str = "Files.SelectedOperations.Selected";
 const MAX_TOKEN_SECONDS: u64 = 5400;
 const MAX_GROUPS: usize = 20;
 const LOGIN: &str = "https://login.microsoftonline.com";

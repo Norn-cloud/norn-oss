@@ -30,6 +30,7 @@ pub(super) struct Target {
     users: Vec<String>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Item {
     pub(super) name: String,
     pub(super) revision: String,
@@ -101,11 +102,13 @@ fn named_permission(value: &Value) -> Result<(&str, &str, &str), Refusal> {
             "invitation",
             "grantedToIdentitiesV2",
             "grantedToIdentities",
-            "hasPassword",
             "@removed",
         ]
         .iter()
         .any(|key| value.get(*key).is_some())
+        || value
+            .get("hasPassword")
+            .is_some_and(|v| v.as_bool() != Some(false))
         || value
             .get("expirationDateTime")
             .is_some_and(|v| v.as_str() != Some("0001-01-01T00:00:00Z"))
@@ -144,7 +147,19 @@ impl Target {
         format!("/drives/{}/items/{}", self.drive, self.item)
     }
 
-    fn file(&self, tenant: &str, value: &Value) -> Result<Item, Refusal> {
+    fn selected_file(&self, tenant: &str, session: &Session<'_>) -> Result<Item, Refusal> {
+        let value = session.graph.get(&format!("{}?{SELECT}", self.path()))?;
+        if value
+            .pointer("/sharepointIds/tenantId")
+            .and_then(Value::as_str)
+            != Some(tenant)
+        {
+            return Err(denied());
+        }
+        self.file(&value)
+    }
+
+    fn file(&self, value: &Value) -> Result<Item, Refusal> {
         let field = |key| {
             value
                 .pointer(key)
@@ -156,7 +171,6 @@ impl Target {
         if field("/id")? != self.item
             || field("/parentReference/driveId")? != self.drive
             || field("/parentReference/id")? != self.parent
-            || field("/sharepointIds/tenantId")? != tenant
             || !value.get("file").is_some_and(Value::is_object)
             || ["deleted", "remoteItem", "folder"]
                 .iter()
@@ -246,8 +260,14 @@ impl Target {
             &request.revision,
             &json!({"name":request.requested}),
         )?;
-        let item = self.file(tenant, &answer)?;
-        if item.name != request.requested || item.revision == request.revision {
+        let item = self.file(&answer)?;
+        if item.name != request.requested
+            || item.revision == request.revision
+            || answer
+                .get("sharepointIds")
+                .is_some_and(|ids| ids.get("tenantId").and_then(Value::as_str) != Some(tenant))
+            || self.selected_file(tenant, session)? != item
+        {
             return Err(denied());
         }
         Ok(item)
@@ -293,8 +313,7 @@ impl DriveHost {
                 cleared,
             )
         });
-        let value = session.graph.get(&format!("{}?{SELECT}", target.path()))?;
-        let item = target.file(tenant, &value)?;
+        let item = target.selected_file(tenant, session)?;
         let acl = target.permissions(tenant, session)?;
         let now = self.current_time()?;
         session.require_current(now)?;

@@ -53,7 +53,18 @@ pub(super) fn run(args: &DriveArgs) -> Result<(), String> {
     let scope = super::super::local_scope(&args.org, &args.env);
     let app = artifacts(&args.org, &args.env)?;
     let db = prepare_data_dir(&args.data_dir)?;
-    DriveHost::open(&db, &scope, &args.config, &args.client_secret_file, &app)?.serve(addr)
+    let host = DriveHost::open(&db, &scope, &args.config, &args.client_secret_file, &app)?;
+    #[cfg(unix)]
+    {
+        let shutdown = host.shutdown_handle();
+        super::signals::on_signal(
+            || super::log("restart norn serve drive to reload the application credential"),
+            move || shutdown.notify_one(),
+        )?;
+    }
+    host.serve(addr, |bound| {
+        super::log(&format!("norn serve drive listening on http://{bound}"))
+    })
 }
 
 #[test]

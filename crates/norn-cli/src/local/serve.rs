@@ -385,6 +385,14 @@ mod signals {
     use super::ServeState;
 
     pub(super) fn spawn_handler(state: Arc<ServeState>) -> Result<(), String> {
+        let reload = Arc::clone(&state);
+        on_signal(move || reload.reload(), move || state.begin_shutdown())
+    }
+
+    pub(super) fn on_signal(
+        reload: impl Fn() + Send + 'static,
+        shutdown: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
         let mut set = SigSet::empty();
         for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
             set.add(signal);
@@ -395,9 +403,9 @@ mod signals {
             .name("norn-serve-signals".to_owned())
             .spawn(move || {
                 while set.wait() == Ok(Signal::SIGHUP) {
-                    state.reload();
+                    reload();
                 }
-                state.begin_shutdown();
+                shutdown();
             })
             .map_err(|err| format!("failed to start signal thread: {err}"))?;
         Ok(())

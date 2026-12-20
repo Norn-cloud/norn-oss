@@ -4,12 +4,31 @@ use std::time::Duration;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::{LOGIN, MAX_AGE_MS, denied, strict_json};
+use super::{LOGIN, MAX_AGE_MS, SELECTED_FILES, USER_READ, denied, strict_json};
 use crate::http_server::post_quantum_tls_config;
 use crate::refusal::Refusal;
 
 const GRAPH: &str = "https://graph.microsoft.com";
 const MAX_BYTES: u64 = 524_288;
+
+fn exact_scopes(response: &str, requested: &[&str]) -> bool {
+    let mut granted = std::collections::BTreeSet::new();
+    for scope in response.split(' ') {
+        let name = scope
+            .strip_prefix(GRAPH)
+            .and_then(|s| s.strip_prefix('/'))
+            .unwrap_or(scope);
+        let canonical = match name {
+            "user.read" => USER_READ,
+            "files.selectedoperations.selected" => SELECTED_FILES,
+            _ => name,
+        };
+        if !requested.contains(&canonical) || !granted.insert(canonical) {
+            return false;
+        }
+    }
+    granted.len() == requested.len()
+}
 
 enum Origin {
     Microsoft,
@@ -27,7 +46,7 @@ pub(crate) struct Delegation<'a> {
     client: &'a Client,
     authorization: Zeroizing<String>,
     can_read_member: bool,
-    can_write_file: bool,
+    selected_files: bool,
 }
 
 fn read(response: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
@@ -137,20 +156,12 @@ impl Client {
                 .get("expires_in")
                 .and_then(Value::as_u64)
                 .is_none_or(|s| s <= MAX_AGE_MS / 1000)
-            || !scopes.iter().all(|required| {
-                granted
-                    .split_ascii_whitespace()
-                    .any(|scope| scope == *required)
-            })
+            || !exact_scopes(granted, scopes)
         {
             return Err(denied());
         }
-        let can_read_member = granted
-            .split_ascii_whitespace()
-            .any(|scope| scope == "User.Read");
-        let can_write_file = granted
-            .split_ascii_whitespace()
-            .any(|scope| scope == "Files.ReadWrite");
+        let can_read_member = scopes.contains(&USER_READ);
+        let selected_files = scopes.contains(&SELECTED_FILES);
         let Some(Value::String(access)) = body.get_mut("access_token").map(Value::take) else {
             return Err(denied());
         };
@@ -162,7 +173,7 @@ impl Client {
         Ok(Delegation {
             client: self,
             can_read_member,
-            can_write_file,
+            selected_files,
             authorization: Zeroizing::new(format!("Bearer {}", token.as_str())),
         })
     }
@@ -209,7 +220,7 @@ impl Delegation<'_> {
         body: &Value,
     ) -> Result<Value, Refusal> {
         if !crate::enterprise_effect::file_patch(
-            self.can_write_file,
+            self.selected_files,
             !revision.is_empty() && revision != "*",
             body.as_object().map_or(0, serde_json::Map::len),
             body.get("name").is_some_and(Value::is_string),
