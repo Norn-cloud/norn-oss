@@ -22,7 +22,7 @@ import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
-import { createWorkspaceTab, organizationProfile, type OrganizationDirectory } from "./workspace-context.ts"
+import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
@@ -285,11 +285,11 @@ export function organizationDirectory(pin: string): Promise<OrganizationDirector
 }
 
 export function selectOrganization(pin: string, key: string) {
-  return tab.select(pin, key)
+  return tab.select(pin, key).then(sessionResult)
 }
 
 export function switchAccount(pin: string, destination: string) {
-  return tab.select(pin, destination, true)
+  return tab.select(pin, destination, true).then(sessionResult)
 }
 
 async function pickedText(storage: Storage, path: string, limit: number, kind: string) {

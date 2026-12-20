@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { connectors } from "../exact/connectors.ts"
 import { workspace } from "../exact/dashboard.ts"
-import { mountedWork, studioIdentity } from "../exact/operations.ts"
-import { createWorkspaceTab, probeGuestAccess } from "../exact/workspace-context.ts"
+import { mountedWork, ordinary, sampleOrigin, studioIdentity, trySample } from "../exact/operations.ts"
+import { createWorkspaceTab, organizationProfile, probeGuestAccess, sessionResult } from "../exact/workspace-context.ts"
 import type { Send } from "../exact/work-session.ts"
 
 const origin = "https://studio.example.test"
@@ -254,4 +256,85 @@ test("guest access is explicit, scoped, uncached and has a single unavailable st
     expect(await probe({ ...grant, ...invalid })).toEqual(unavailable)
   expect(await probeGuestAccess(async () => new Response("{"), "org_demo", "staging")).toEqual(unavailable)
   expect(await probeGuestAccess(async () => { throw Error("offline") }, "org_demo", "staging")).toEqual(unavailable)
+})
+
+function contractShapeKeys(file: string, name: string) {
+  const source = readFileSync(join(import.meta.dir, "..", "exact", file), "utf8")
+  const match = source.match(new RegExp(`^shape ${name}\\n((?:  .*\\n)+)`, "m"))
+  if (!match) throw Error(`Missing shape ${name} in ${file}`)
+  return match[1]!.trim().split("\n").map(line => line.trim().split(":")[0]!).sort()
+}
+
+test("Exact runtime boundary shapes have exact key sets with zero extra or missing fields", async () => {
+  const profileKeys = contractShapeKeys("app.contract", "Profile")
+  const sessionResultKeys = contractShapeKeys("app.contract", "SessionResult")
+  const directoryKeys = contractShapeKeys("registry.contract", "OrganizationDirectory")
+  const optionKeys = contractShapeKeys("registry.contract", "OrganizationOption")
+  const membershipKeys = contractShapeKeys("work.contract", "Membership")
+
+  const appSource = readFileSync(join(import.meta.dir, "..", "exact", "app.ts"), "utf8")
+  expect(appSource).toContain("return tab.select(pin, key).then(sessionResult)")
+  expect(appSource).toContain("return tab.select(pin, destination, true).then(sessionResult)")
+
+  const { tab, state } = server()
+  const signedIn = await studioIdentity(tab.capture(), "", origin)
+  expect(Object.keys(signedIn).sort()).toEqual(profileKeys)
+  expect(Object.values(signedIn).every(v => v !== undefined)).toBe(true)
+
+  const workBody = {
+    operations: true, studio: true, practice: false, environmentId: "dev", sessionPin: "pin-1",
+    principal: "user:operator", revision: "1",
+    user, organization: { id: "one", name: first.name, role: "Owner" },
+    roles: ["collector"], operationPages: [],
+  }
+  const mounted = await studioIdentity(async path => {
+    if (path === "/api/me") return Response.json({
+      user, organization: { id: "one", name: first.name, role: "Owner", logo: first.logo },
+      environmentId: "dev", workspaceContext: first.context, accessMode: "member",
+      sessionBinding: { revision: "a".repeat(64), authMethod: "password" },
+    })
+    if (path === "/work/api/me") return Response.json(workBody)
+    return new Response("Not found", { status: 404 })
+  }, "", origin)
+  expect(Object.keys(mounted).sort()).toEqual(profileKeys)
+  expect(mounted.designer).toBe(true)
+
+  const signedOut = await studioIdentity(async () => new Response("Unauthorized", { status: 401 }), "", origin)
+  expect(Object.keys(signedOut).sort()).toEqual(profileKeys)
+  expect(signedOut.signedOut).toBe(true)
+
+  const sampleProfile = await studioIdentity(async path => path === "/api/me"
+    ? Response.json({ operations: true, studio: false, practice: true, environmentId: "sample", sessionPin: "s-1",
+      user, organization: null, roles: [], operationPages: [] })
+    : new Response("Not found", { status: 404 }), sampleOrigin, origin)
+  expect(Object.keys(sampleProfile).sort()).toEqual(profileKeys)
+  expect(sampleProfile.sample).toBe(true)
+  const sampleSwitch = await trySample(async (path, init) => {
+    if (path === "/api/me") return Response.json({ operations: true, user: { id: "sam" }, organization: null })
+    if (path === "/api/demo/actors/sam" && init.method === "POST") return Response.json({ ok: true })
+    return new Response("Not found", { status: 404 })
+  }, "sam")
+  expect(Object.keys(sampleSwitch).sort()).toEqual(sessionResultKeys)
+
+  const emptyProfile = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+  expect(Object.keys(emptyProfile).sort()).toEqual(profileKeys)
+
+  const directDir = await tab.directory(signedIn.pin)
+  expect(Object.keys(directDir).sort()).toEqual(directoryKeys)
+  for (const item of directDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
+  const directAccounts = await tab.accounts(signedIn.pin)
+  for (const item of directAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
+
+  const directSelect = await tab.select(signedIn.pin, directDir.items[1]!.key).then(sessionResult)
+  expect(Object.keys(directSelect).sort()).toEqual(sessionResultKeys)
+  const legacySelect = await tab.select(signedIn.pin, directDir.items[0]!.key, true).then(sessionResult)
+  expect(Object.keys(legacySelect).sort()).toEqual(sessionResultKeys)
+
+  const legacy = server()
+  legacy.state.legacy = true
+  const legacyDir = await legacy.tab.directory(pin("one"))
+  expect(Object.keys(legacyDir).sort()).toEqual(directoryKeys)
+  for (const item of legacyDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
+  const legacyAccounts = await legacy.tab.accounts(pin("one"))
+  for (const item of legacyAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
 })

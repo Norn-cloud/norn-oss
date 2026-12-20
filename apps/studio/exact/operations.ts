@@ -58,7 +58,8 @@ async function readProfile(send: Send, sample = false) {
     if (response.ok) data = await response.clone().json()
     return response
   })
-  return {profile: { ...profile, ...organizationProfile(data, sample) }, data}
+  const { accessMode: _accessMode, ...base } = "accessMode" in profile ? profile : { accessMode: "", ...profile }
+  return {profile: { ...base, ...organizationProfile(data, sample) }, data}
 }
 
 function scope(data: unknown) {

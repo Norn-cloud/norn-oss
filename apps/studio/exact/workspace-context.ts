@@ -317,6 +317,8 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   return { capture, directory, select, accounts, recovery: () => fence }
 }
 
+export const sessionResult = ({ confirmed }: { confirmed: boolean }) => ({ confirmed })
+
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
 function guestScope(v: unknown, environmentId: string) {
   if (!record(v)) return
