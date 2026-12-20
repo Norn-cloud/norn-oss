@@ -30,41 +30,48 @@ fn currency_fits_text(max_bytes: u32, declared: &CoreType) -> Result<bool> {
 }
 
 fn narrow_decimal(actual: &CoreType, declared: &CoreType) -> Result<ReadConversion> {
-    let (Some((a, a_unit)), Some((d, d_unit))) = (actual.decimal_parts(), declared.decimal_parts())
+    let (Some((stored, stored_unit)), Some((contract, contract_unit))) =
+        (actual.decimal_parts(), declared.decimal_parts())
     else {
         return Err("incompatible decimal read type".into());
     };
-    if a_unit != d_unit
-        || a.scale != d.scale
-        || a.scale > 18
-        || a.rounding.is_some()
-        || d.rounding.is_some()
+    if stored_unit != contract_unit
+        || stored.scale != contract.scale
+        || stored.scale > 18
+        || stored.rounding.is_some()
+        || contract.rounding.is_some()
     {
         return Err("incompatible decimal read scale, unit or rounding".into());
     }
     let (
         Abs::Dec {
-            scale: sa,
-            lo: alo,
-            hi: ahi,
-            unit: ua,
+            scale: stored_scale,
+            lo: stored_min,
+            hi: stored_max,
+            unit: stored_measure,
         },
         Abs::Dec {
-            scale: sd,
-            lo: dlo,
-            hi: dhi,
-            unit: ud,
+            scale: required_scale,
+            lo: required_min,
+            hi: required_max,
+            unit: required_measure,
         },
     ) = (Abs::of(actual)?, Abs::of(declared)?)
     else {
         return Err("incompatible decimal read type".into());
     };
-    if sa == sd && ua == ud && dlo <= alo && ahi <= dhi {
-        return Ok(if (alo, ahi) == (dlo, dhi) {
-            ReadConversion::Exact
-        } else {
-            ReadConversion::Narrowed
-        });
+    if stored_scale == required_scale
+        && stored_measure == required_measure
+        && required_min <= stored_min
+        && stored_max <= required_max
+    {
+        return Ok(
+            if (stored_min, stored_max) == (required_min, required_max) {
+                ReadConversion::Exact
+            } else {
+                ReadConversion::Narrowed
+            },
+        );
     }
     Err("stored decimal domain exceeds declared read type".into())
 }
@@ -79,17 +86,27 @@ fn narrow_scalar(actual: &CoreType, declared: &CoreType) -> Result<ReadConversio
         return Ok(ReadConversion::Exact);
     }
     if matches!((actual, declared), (CoreType::Int(_), CoreType::Int(_))) {
-        let (Abs::Int { lo: alo, hi: ahi }, Abs::Int { lo: dlo, hi: dhi }) =
-            (Abs::of(actual)?, Abs::of(declared)?)
+        let (
+            Abs::Int {
+                lo: stored_min,
+                hi: stored_max,
+            },
+            Abs::Int {
+                lo: required_min,
+                hi: required_max,
+            },
+        ) = (Abs::of(actual)?, Abs::of(declared)?)
         else {
             return Err("incompatible integer read type".into());
         };
-        if dlo <= alo && ahi <= dhi {
-            return Ok(if (alo, ahi) == (dlo, dhi) {
-                ReadConversion::Exact
-            } else {
-                ReadConversion::Narrowed
-            });
+        if required_min <= stored_min && stored_max <= required_max {
+            return Ok(
+                if (stored_min, stored_max) == (required_min, required_max) {
+                    ReadConversion::Exact
+                } else {
+                    ReadConversion::Narrowed
+                },
+            );
         }
         return Err("stored integer domain exceeds declared read type".into());
     }
@@ -328,7 +345,7 @@ mod tests {
         }
     }
 
-    fn read_law(id: &str, owner: &str, lets: Value, result: u32, output: CoreType) -> Value {
+    fn read_law(id: &str, owner: &str, lets: &Value, result: u32, output: &CoreType) -> Value {
         json!({
             "ruleId": id,
             "ruleVersion": "3",
@@ -530,13 +547,13 @@ mod tests {
         let non_neg = read_law(
             "non_negative_quantity",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": wide_dec, "op": {"kind": "read", "path": {"alias": "self", "property": "quantity"}}},
                 {"id": 1, "ty": wide_dec, "op": {"kind": "const", "value": Literal::Decimal(DecimalLiteral("0".to_owned()))}},
                 {"id": 2, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
             ]),
             2,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         assert!(
             Program::for_row(
@@ -560,7 +577,7 @@ mod tests {
         let single_measure = read_law(
             "single_measure",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": opt_unit, "op": {"kind": "read", "path": {"alias": "self", "property": "unit"}}},
                 {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}},
                 {"id": 2, "ty": opt_cur, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
@@ -572,7 +589,7 @@ mod tests {
                 {"id": 8, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "or", "lhs": 6, "rhs": 7}}
             ]),
             8,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         assert!(
             Program::for_row(
@@ -606,18 +623,18 @@ mod tests {
         let currency_eq = read_law(
             "currency_eq_none",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": opt_cur, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
                 {"id": 1, "ty": opt_cur, "op": {"kind": "const", "value": Literal::None}},
                 {"id": 2, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 1}}
             ]),
             2,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         let currency_unwrap = read_law(
             "currency_unwrap",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": opt_cur, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
                 {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}},
                 {"id": 2, "ty": CoreType::Bool, "op": {"kind": "if", "cond": 1,
@@ -639,36 +656,36 @@ mod tests {
                 }}
             ]),
             2,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         let too_short = read_law(
             "currency_too_short",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": opt(CoreType::Text { max_bytes: 2 }), "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
                 {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}}
             ]),
             1,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         let with_hop = read_law(
             "hop_read",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": "self", "hops": ["owner"], "property": "active"}}}
             ]),
             0,
-            CoreType::Bool,
+            &CoreType::Bool,
         );
         let opt_output = read_law(
             "opt_output",
             "core.Resource",
-            json!([
+            &json!([
                 {"id": 0, "ty": opt_cur, "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
                 {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}}
             ]),
             1,
-            opt(CoreType::Bool),
+            &opt(CoreType::Bool),
         );
         let with_param = json!({
             "ruleId": "with_param",

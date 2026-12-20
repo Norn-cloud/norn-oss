@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::Abs;
 use norn_ir::v2::ty::{CoreType, DecimalTy};
 use norn_ir::{
-    ISO_4217, ObjectTypeName, PropertyAdditivity, PropertyConstraints, PropertyId, PropertyType,
+    ISO_4217, ObjectTypeName, PropertyAdditivity, PropertyConstraints, PropertyType,
     PropertyTypeName, Rounding, RuntimeValue,
 };
 use serde_json::{Map, Value, json};
@@ -151,7 +151,8 @@ fn named_core_type(
     else {
         return None;
     };
-    if ref_name.as_str() != named_ref
+    if !unit_source.is_empty()
+        || ref_name.as_str() != named_ref
         || property.id.as_str() != name
         || property.named_type.as_ref().map(PropertyTypeName::as_str) != Some(named_ref)
         || !matches!(
@@ -181,9 +182,7 @@ fn named_core_type(
     let EffectiveKind::Base(base) = &property.kind else {
         return None;
     };
-    if !compatible(property, &ty)
-        || !matches_effective(inner, base, property, &additivity, &unit_source)
-    {
+    if !compatible(property, &ty) || !matches_effective(inner, base, property, &additivity) {
         return None;
     }
     Some(ty)
@@ -267,27 +266,23 @@ fn matches_effective(
     base: &PropertyType,
     property: &EffectiveProperty,
     additivity: &PropertyAdditivity,
-    unit_source: &[PropertyId],
 ) -> bool {
     match inner {
         CoreType::Bool => {
             matches!(base, PropertyType::Boolean {})
                 && property.unsupported().is_none()
                 && additivity.is_undeclared()
-                && unit_source.is_empty()
                 && only_nullability(&property.constraints)
         }
         CoreType::Date => {
             matches!(base, PropertyType::Date {})
                 && property.unsupported().is_none()
                 && additivity.is_undeclared()
-                && unit_source.is_empty()
                 && only_nullability(&property.constraints)
         }
         CoreType::Int(range) => {
             matches!(base, PropertyType::Integer { .. })
                 && property.unsupported().is_none()
-                && unit_source.is_empty()
                 && range.lo <= range.hi
                 && no_text_constraints(&property.constraints)
                 && Abs::of(inner).is_ok()
@@ -299,8 +294,11 @@ fn matches_effective(
                     scale,
                     rounding,
                     unit: None,
+                    currency_source: None,
+                    per_unit: None,
+                    unit_source,
                     ..
-                } if exact_decimal(inner, spec, scale.0, *rounding, property)
+                } if unit_source.is_empty() && exact_decimal(inner, spec, scale.0, *rounding, property)
             )
         }
         CoreType::Quantity(spec) => {
@@ -310,8 +308,11 @@ fn matches_effective(
                     scale,
                     rounding,
                     unit: Some(unit),
+                    currency_source: None,
+                    per_unit: None,
+                    unit_source,
                     ..
-                } if &spec.unit == unit
+                } if unit_source.is_empty() && &spec.unit == unit
                     && exact_decimal(inner, &spec.amount, scale.0, *rounding, property)
             )
         }
@@ -319,14 +320,11 @@ fn matches_effective(
             matches!(base, PropertyType::Text { format: None })
                 && property.unsupported().is_none()
                 && additivity.is_undeclared()
-                && unit_source.is_empty()
                 && plain_text_within_stored_ceiling(*max_bytes)
                 && text_within_effective_bounds(*max_bytes, &property.constraints)
         }
-        CoreType::Currency => matches_currency_base(base, property, additivity, unit_source),
-        CoreType::Enum { values } => {
-            matches_enum_base(values, base, property, additivity, unit_source)
-        }
+        CoreType::Currency => matches_currency_base(base, property, additivity),
+        CoreType::Enum { values } => matches_enum_base(values, base, property, additivity),
         CoreType::Instant
         | CoreType::Duration
         | CoreType::Option { .. }
@@ -340,9 +338,8 @@ fn matches_currency_base(
     base: &PropertyType,
     property: &EffectiveProperty,
     additivity: &PropertyAdditivity,
-    unit_source: &[PropertyId],
 ) -> bool {
-    if property.unsupported().is_some() || !additivity.is_undeclared() || !unit_source.is_empty() {
+    if property.unsupported().is_some() || !additivity.is_undeclared() {
         return false;
     }
     match base {
@@ -374,13 +371,8 @@ fn matches_enum_base(
     base: &PropertyType,
     property: &EffectiveProperty,
     additivity: &PropertyAdditivity,
-    unit_source: &[PropertyId],
 ) -> bool {
-    if values.is_empty()
-        || property.unsupported().is_some()
-        || !additivity.is_undeclared()
-        || !unit_source.is_empty()
-    {
+    if values.is_empty() || property.unsupported().is_some() || !additivity.is_undeclared() {
         return false;
     }
     match base {
@@ -419,8 +411,10 @@ mod tests {
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
     fn payload(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value {
-        let mut object_type = json!({ "name": name, "properties": stored });
-        let mut object = json!({ "name": name, "properties": typed });
+        let mut object_type = json!({ "name": name });
+        object_type["properties"] = stored;
+        let mut object = json!({ "name": name });
+        object["properties"] = typed;
         if let Some(parent) = extends {
             object_type["extends"] = json!(parent);
             object["extends"] = json!(parent);
@@ -583,6 +577,7 @@ mod tests {
             "demo.Item",
             None,
             json!([
+                { "id": "dynamic", "type": { "kind": "ref", "name": "demo.exact", "unitSource": ["short_text"] }, "constraints": { "min": "0.000000", "max": "10.000000" } },
                 { "id": "ok_refuse", "type": { "kind": "ref", "name": "demo.refuse" }, "constraints": { "min": "0.000000", "max": "10.000000" } },
                 { "id": "round_match", "type": { "kind": "ref", "name": "demo.rounded" }, "constraints": { "min": "0.000000", "max": "10.000000" } },
                 { "id": "round_hidden", "type": { "kind": "ref", "name": "demo.rounded" }, "constraints": { "min": "0.000000", "max": "10.000000" } },
@@ -595,6 +590,7 @@ mod tests {
                 { "id": "bad_currency", "type": { "kind": "ref", "name": "demo.digits" } },
             ]),
             json!({
+                "dynamic": { "named": "demo.exact", "type": exact },
                 "ok_refuse": { "named": "demo.refuse", "type": exact },
                 "round_match": { "named": "demo.rounded", "type": decimal_ty(6, "0.000000", "10.000000", Some(Rounding::HalfEven)) },
                 "round_hidden": { "named": "demo.rounded", "type": exact },

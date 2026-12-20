@@ -541,7 +541,7 @@ mod tests {
         }))
     }
 
-    fn write_const(id: &str, target: &CoreType, ty: &CoreType, literal: Literal) -> Value {
+    fn write_const(id: &str, target: &CoreType, ty: &CoreType, literal: &Literal) -> Value {
         json!({
             "ruleId": id,
             "ruleVersion": "3",
@@ -659,7 +659,7 @@ mod tests {
                 "w.unit_g",
                 &unit_ty,
                 &CoreType::Text { max_bytes: 16 },
-                Literal::Text("g".to_owned()),
+                &Literal::Text("g".to_owned()),
             ),
             "asset",
             "synth.Asset",
@@ -668,7 +668,7 @@ mod tests {
             &unit_ty,
         )?;
         let w_cur_none = Program::for_write(
-            &write_const("w.cur_none", &cur_ty, &cur_ty, Literal::None),
+            &write_const("w.cur_none", &cur_ty, &cur_ty, &Literal::None),
             "asset",
             "synth.Asset",
             &empty,
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(create_core.totality(), Totality::Total);
 
         let w_unit_none = Program::for_write(
-            &write_const("w.unit_none", &unit_ty, &unit_ty, Literal::None),
+            &write_const("w.unit_none", &unit_ty, &unit_ty, &Literal::None),
             "asset",
             "synth.Asset",
             &empty,
@@ -698,7 +698,7 @@ mod tests {
                 "w.cur_usd",
                 &cur_ty,
                 &CoreType::Currency,
-                Literal::Text("USD".to_owned()),
+                &Literal::Text("USD".to_owned()),
             ),
             "asset",
             "synth.Asset",
