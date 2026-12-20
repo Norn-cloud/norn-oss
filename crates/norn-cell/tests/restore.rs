@@ -76,9 +76,45 @@ fn batch(n: u64) -> CommitBatch {
     }
 }
 
+fn expected_fenced_state(store: &HostStore, count: u64) -> BTreeMap<String, Vec<String>> {
+    let mut image = store.read().dump().expect("source state");
+    let requests = &image["_norn_outbox_record"];
+    assert_eq!(u64::try_from(requests.len()), Ok(count));
+    let mut fences = Vec::new();
+    let mut metadata = Vec::new();
+    for raw in requests {
+        let (id, epoch, seq, generation, body): (String, u64, u64, u64, String) =
+            serde_json::from_str(raw).expect("outbox row");
+        assert_eq!((epoch, seq, generation), (0, 1, 0));
+        let request: serde_json::Value = serde_json::from_str(&body).expect("command request");
+        assert_eq!(request["kind"]["kind"], "requested");
+        let record = json!({
+            "generation": 0,
+            "kind": {"commit_seq": count.saturating_add(1), "kind": "restoreFenced"},
+            "operation": request["operation"].as_str().expect("operation"),
+        });
+        fences.push(json!([id, 0, 2, 0, record.to_string()]).to_string());
+        metadata.push(json!([format!("restore:perform_fence:{id}"), "0"]).to_string());
+    }
+    for (table, rows) in [("_norn_meta", metadata), ("_norn_outbox_record", fences)] {
+        let expected = image.get_mut(table).expect("source table");
+        expected.extend(rows);
+        expected.sort();
+    }
+    image
+}
+
 #[hegel::test(cases(4))]
 fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
-    let count = draw(&tc, 2u64..6);
+    check_restore(draw(&tc, 2u64..6));
+}
+
+#[test]
+fn restored_pending_commands_are_fenced_once_in_both_formats() {
+    check_restore(2);
+}
+
+fn check_restore(count: u64) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -116,10 +152,9 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
             store.export_commit_count().expect("n")
         );
         let reopened = HostStore::open(&dst, model(), StoreOptions::default()).expect("open");
-        assert_eq!(
-            reopened.read().dump().expect("r"),
-            store.read().dump().expect("s")
-        );
+        let expected = expected_fenced_state(&store, count);
+        assert_eq!(u64::try_from(report.fenced_commands), Ok(count));
+        assert_eq!(reopened.read().dump().expect("restored state"), expected);
         assert_eq!(
             reopened.read().verify_ledger().expect("h"),
             store.read().verify_ledger().expect("sh")
@@ -153,9 +188,10 @@ fn restore_reproduces_full_state_and_refuses_tampering_or_drift(tc: TestCase) {
         );
         let legacy_restored =
             HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
+        assert_eq!(legacy_report.fenced_commands, report.fenced_commands);
         assert_eq!(
             legacy_restored.read().dump().expect("legacy state"),
-            store.read().dump().expect("source state")
+            expected
         );
 
         let err = super::common::restore_with_source_identity(

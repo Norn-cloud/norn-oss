@@ -155,7 +155,15 @@ fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
 
 #[hegel::test(cases(3))]
 fn malformed_marking_slots_refuse_without_rewriting_storage(tc: TestCase) {
-    let malformed = draw(&tc, "bad[a-z]{0,32}");
+    check_malformed_slots(&draw(&tc, "bad[a-z]{0,32}"));
+}
+
+#[test]
+fn persisted_marking_slots_reject_schema_and_payload_drift_atomically() {
+    check_malformed_slots("bad");
+}
+
+fn check_malformed_slots(malformed: &str) {
     let m = contact_model("value", &[CONTACT]);
     for table in ["_norn_marking_current", "_norn_marking_version"] {
         for defect in ["nullable_world", "wrong_primary_key", "invalid_markings"] {
@@ -185,7 +193,7 @@ fn malformed_marking_slots_refuse_without_rewriting_storage(tc: TestCase) {
                 SqlValue::from(MAIN_WORLD)
             };
             let lbl = if defect == "invalid_markings" {
-                malformed.as_str()
+                malformed
             } else {
                 r#"["pii.contact"]"#
             };
@@ -632,20 +640,73 @@ fn current_marking_counts_track_declassification_and_reject_bad_evidence() {
     assert_eq!(raw_db_state(&engine), before);
 }
 
+fn reveal_policy(roles: &[&str]) -> Json {
+    json!({
+        "irVersion": "0.1",
+        "artifactId": "marking.reveal.policy",
+        "kind": "policy",
+        "namespace": "marking",
+        "name": "Reveal",
+        "version": "1.0.0",
+        "lifecycle": "active",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"},
+        "dependencies": [],
+        "provenance": {"source": "system", "sourcePath": "test"},
+        "payload": {"markingReveals": [{"marking": CONTACT, "roles": roles}]}
+    })
+}
+
+fn assert_refused_install(
+    s: &mut HostStore,
+    candidate: &Model,
+    input: &InstalledDefinitionInput,
+    expected: u64,
+    needle: &str,
+) {
+    let checked = s.check_definitions_in_scope(candidate, input, Some(expected), SCOPE);
+    assert!(
+        matches!(
+            checked,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains(needle) && reason.contains(CONTACT)
+        ),
+        "unexpected check outcome: {checked:?}"
+    );
+    let installed = s.install_definitions(candidate.clone(), input.clone(), Some(expected), SCOPE);
+    assert!(
+        matches!(
+            installed,
+            Err(CellError::DefinitionMigrationRefused(ref reason))
+                if reason.contains(needle) && reason.contains(CONTACT)
+        ),
+        "unexpected install outcome: {installed:?}"
+    );
+}
+
 #[hegel::test(cases(5))]
 fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
+    check_reveal_policy(draw(&tc, 0u16..100));
+}
+
+#[test]
+fn reveal_roles_can_narrow_but_cannot_widen_on_reinstall() {
+    check_reveal_policy(0);
+}
+
+fn check_reveal_policy(number: u16) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let m1 = contact_model("email", &[CONTACT]);
     let m_drop = contact_model("email", &[]);
     let mut s = open(&path, &m1);
     s.bind("scope", SCOPE).expect("scope");
-    let r1 = json!({"irVersion":"0.1","artifactId":"reveal.entity","kind":"entity","namespace":"marking","name":"reveal","version":"1.0.0","lifecycle":"active","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"system","sourcePath":"test"},"payload":{"entityVersion":"2.0","markingReveals":[{"marking":"pii.contact","roles":["auditor"]}]}});
-    let r_wide = json!({"irVersion":"0.1","artifactId":"reveal.entity","kind":"entity","namespace":"marking","name":"reveal","version":"1.0.0","lifecycle":"active","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"system","sourcePath":"test"},"payload":{"entityVersion":"2.0","markingReveals":[{"marking":"pii.contact","roles":["auditor","guest"]}]}});
-    let inp1 = model_install_input("v1", 1, &m1, &[r1]);
+    let r1 = reveal_policy(&["auditor"]);
+    let r_wide = reveal_policy(&["auditor", "guest"]);
+    let r_narrow = reveal_policy(&[]);
+    let inp1 = model_install_input("v1", 1, &m1, std::slice::from_ref(&r1));
     s.install_definitions(m1.clone(), inp1, Some(0), SCOPE)
         .expect("install v1");
-    let id = format!("c-{}", draw(&tc, 0u16..100));
+    let id = format!("c-{number}");
     write(
         &mut s,
         2,
@@ -653,29 +714,60 @@ fn marking_masks_reveal_policies_and_batch_reads_fail_closed(tc: TestCase) {
     );
     let before = dump(&s);
     let drop_in = model_install_input("drop", 3, &m_drop, &[]);
-    assert!(matches!(
-        s.install_definitions(m_drop, drop_in, Some(1), SCOPE),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
+    assert_refused_install(&mut s, &m_drop, &drop_in, 1, "removes effective marking");
     let wide_in = model_install_input("wide", 3, &m1, &[r_wide]);
-    assert!(matches!(
-        s.install_definitions(m1.clone(), wide_in, Some(1), SCOPE),
-        Err(CellError::DefinitionMigrationRefused(_))
-    ));
+    assert_refused_install(&mut s, &m1, &wide_in, 1, "widens reveal roles");
     assert_eq!(dump(&s), before);
+    let narrow_in = model_install_input("narrow", 4, &m1, &[r_narrow]);
+    s.install_definitions(m1.clone(), narrow_in, Some(1), SCOPE)
+        .expect("install narrow");
+    let after_narrow = dump(&s);
+    let rewide_in = model_install_input("rewide", 5, &m1, &[r1]);
+    assert_refused_install(&mut s, &m1, &rewide_in, 2, "widens reveal roles");
+    assert_eq!(dump(&s), after_narrow);
+    let reader = s.read();
+    let record = reader
+        .object(MAIN_WORLD, CONTACT_TYPE, &id)
+        .expect("read")
+        .expect("record");
+    let expected = Some(BTreeMap::from([(
+        "email".to_owned(),
+        vec![CONTACT.to_owned()],
+    )]));
     let budgets = norn_cell::test_door::BatchBudgets {
         evidence_bytes: Some(norn_cell::test_door::RECORD_READ_EVIDENCE_BYTES),
         receipt_prefetch_bytes: None,
     };
-    let (res, _fb) = norn_cell::test_door::with_batch_budgets(budgets, || {
-        labels(&s, CONTACT_TYPE, &id, None, "email")
+    let (res, fb) = norn_cell::test_door::with_batch_budgets(budgets, || {
+        reader
+            .effective_markings_batch(MAIN_WORLD, &[&record])
+            .expect("batch")
     });
-    assert_eq!(res, vec![CONTACT]);
-    let (res2, _fb2, _st) = norn_cell::test_door::with_batch_budgets_charged(budgets, || {
-        labels(&s, CONTACT_TYPE, &id, None, "email")
+    assert_eq!(res, vec![expected.clone()]);
+    assert_eq!(fb.budget_point_reads, 0);
+    let (res2, _fb2, st) = norn_cell::test_door::with_batch_budgets_charged(budgets, || {
+        reader
+            .effective_markings_batch(MAIN_WORLD, &[&record])
+            .expect("batch")
     });
-    assert_eq!(res2, vec![CONTACT]);
+    assert_eq!(res2, vec![expected.clone()]);
+    assert!(st.rows > 0 && st.max_bytes <= norn_cell::test_door::RECORD_READ_EVIDENCE_BYTES);
+    let forced_fallback = norn_cell::test_door::BatchBudgets {
+        evidence_bytes: Some(0),
+        receipt_prefetch_bytes: None,
+    };
+    let (fallback, fallback_fb, fallback_st) =
+        norn_cell::test_door::with_batch_budgets_charged(forced_fallback, || {
+            reader
+                .effective_markings_batch(MAIN_WORLD, &[&record])
+                .expect("fallback batch")
+        });
+    assert_eq!(fallback, vec![expected]);
+    assert!(fallback_fb.budget_point_reads > 0);
+    assert_eq!(fallback_st.rows, 0);
+    assert_eq!(labels(&s, CONTACT_TYPE, &id, None, "email"), vec![CONTACT]);
     drop(s);
+    drop(open(&path, &m1));
     let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
     eng.execute(
         "UPDATE _norn_marking_current SET markings = 'not-json'",

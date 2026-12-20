@@ -540,6 +540,49 @@ fn upgrade_typed_index_columns<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
     Ok(())
 }
 
+fn check_marking_slot_schema<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    for (table, version_key) in [(MARKING_CURRENT, 0), (MARKING_VERSION, 5)] {
+        let expected = [
+            ("world", false, 1),
+            ("object_type", false, 2),
+            ("subject", true, 3),
+            ("property", false, 4),
+            ("version", true, version_key),
+            ("markings", false, 0),
+        ];
+        let rows = conn.query(
+            r#"SELECT t.name, c.name, c.type, c."notnull", c.pk, c.hidden
+               FROM main.sqlite_schema AS t JOIN pragma_table_xinfo(t.name, 'main') AS c
+               WHERE t.type = 'table' AND t.name = ?1 ORDER BY c.cid"#,
+            params![table],
+        )?;
+        let invalid = || CellError::StoreFormat {
+            found: format!("invalid marking slot schema for {table}"),
+            expected: STORE_FORMAT.to_owned(),
+        };
+        if rows.len() != expected.len() {
+            return Err(invalid());
+        }
+        for (raw, (column, numeric, position)) in rows.into_iter().zip(expected) {
+            let row = SqlRow(raw);
+            if !crate::marking_evidence::same_migrated_column(
+                table,
+                column,
+                numeric,
+                &row.get::<String>(0)?,
+                &row.get::<String>(1)?,
+                &row.get::<String>(2)?,
+            ) || row.get::<i64>(3)? != 1
+                || row.get::<i64>(4)? != position
+                || row.get::<i64>(5)? != 0
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
     let ledger_exists = conn
         .query_optional(
@@ -558,5 +601,5 @@ pub(crate) fn init_core_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> 
     {
         conn.execute_batch(stmt)?;
     }
-    Ok(())
+    check_marking_slot_schema(conn)
 }
