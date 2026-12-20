@@ -501,7 +501,11 @@ fn lowercase_schema_identifiers_reject_uppercase_without_restricting_mappings() 
         .get_mut("terms")
         .and_then(Value::as_array_mut)
         .ok_or("commerce terms")?;
-    terms.last_mut().ok_or("added term")?["termId"] = json!("norn.example.party");
+    let id = terms
+        .last_mut()
+        .and_then(|term| term.get_mut("termId"))
+        .ok_or("added term")?;
+    *id = json!(id.as_str().ok_or("term id")?.to_ascii_lowercase());
     validate_ontology_pack(&serde_json::from_value(bad_term)?).map_err(|why| format!("{why:?}"))?;
 
     for (path, bad, expected_path) in [
@@ -581,17 +585,15 @@ fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() ->
     check(&[shared_w1, shared_b1], &[], "payload.packId");
 
     let mut self_contained = commerce;
+    let party = self_contained
+        .pointer("/payload/terms/0/termId")
+        .ok_or("party term")?
+        .clone();
     *self_contained
         .pointer_mut("/payload/shapes/5/fields/8/targetTermId")
-        .ok_or("measurement unit")? = json!("norn.company.party");
+        .ok_or("measurement unit")? = party;
     let site =
         |work, unit| scoped_pack(&self_contained, "norn.ontology-pack.site", None, work, unit);
-    let global = site(None, None)?;
-    let installed = [w1.clone(), b1];
-    check(from_ref(&global), &installed, "payload.terms");
-    let separate = [site(Some("w1"), Some("b2"))?, site(Some("w2"), Some("b1"))?];
-    assert_eq!(super::check_set(&separate, &installed), []);
-
     let ctx = EntityArtifactSetContext {
         base: from_ref(&w1),
         registry: &std::collections::BTreeSet::new(),
@@ -603,6 +605,12 @@ fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() ->
             .any(|d| d.code == REGISTRY)
     );
     assert!(check_artifact_set(from_ref(&w2), &ctx).is_empty());
+
+    let global = site(None, None)?;
+    let installed = [w1, b1];
+    check(from_ref(&global), &installed, "payload.terms");
+    let separate = [site(Some("w1"), Some("b2"))?, site(Some("w2"), Some("b1"))?];
+    assert_eq!(super::check_set(&separate, &installed), []);
     Ok(())
 }
 

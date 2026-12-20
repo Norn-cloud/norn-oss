@@ -11,9 +11,14 @@ fn item(output: &Output) -> &ObjectDecl {
     output
         .definitions
         .iter()
-        .find_map(|def| match &def.payload {
-            Payload::Object(object) if object.name.0 == "lab.Item" => Some(object.as_ref()),
-            _ => None,
+        .find_map(|def| {
+            if let Payload::Object(object) = &def.payload
+                && object.name.0 == "lab.Item"
+            {
+                Some(object.as_ref())
+            } else {
+                None
+            }
         })
         .unwrap_or_else(|| panic!("missing lab.Item"))
 }
