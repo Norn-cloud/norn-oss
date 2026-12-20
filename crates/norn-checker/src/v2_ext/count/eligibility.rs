@@ -106,30 +106,56 @@ pub(super) fn declaration(object: &Value) -> Result<CountEligibility, String> {
     Ok(spec)
 }
 
-pub(in crate::v2_ext) fn check_owner(object: &Value, payload: &Value) -> Result<(), String> {
-    if object.get("countEligibility").is_none() {
-        return Ok(());
+pub(super) fn unmarked<'a>(
+    catalog: &crate::EffectiveCatalog,
+    object: &Value,
+    fields: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let ty = at(object, "/name").as_str().ok_or("missing count type")?;
+    let entity = catalog
+        .object_type_named(ty)
+        .and_then(Result::ok)
+        .ok_or_else(|| format!("count needs a resolved entity for {ty}"))?;
+    if !entity.markings.is_empty() || !array(at(object, "/markings")).is_empty() {
+        return Err(format!("count eligibility needs an unmarked entity {ty}"));
     }
-    declaration(object)?;
-    let identity = array(at(payload, "/objectType/identity"))
-        .iter()
-        .flat_map(|key| array(at(key, "/properties")));
-    let unique = array(at(object, "/unique")).iter().flat_map(array);
-    for id in identity.chain(unique) {
-        let Some(name) = id.as_str() else {
-            return Err("count eligibility needs named identity properties".into());
-        };
+    let clear = |name: &str| {
         let declared = member(at(object, "/properties"), name);
-        if declared.is_null()
-            || !array(at(declared, "/markings")).is_empty()
-            || array(at(payload, "/objectType/properties"))
-                .iter()
-                .any(|prop| at(prop, "/id") == name && !array(at(prop, "/markings")).is_empty())
-        {
+        !declared.is_null()
+            && array(at(declared, "/markings")).is_empty()
+            && entity.property(name).is_some_and(|p| p.markings.is_empty())
+    };
+    for name in fields {
+        if !clear(name) {
+            return Err(format!(
+                "count eligibility needs an unmarked property {ty}.{name}"
+            ));
+        }
+    }
+    let identity = entity
+        .keys
+        .iter()
+        .flat_map(|key| &key.components)
+        .map(|id| id.as_str());
+    let unique = array(at(object, "/unique"))
+        .iter()
+        .flat_map(array)
+        .map(|name| name.as_str().unwrap_or_default());
+    for name in identity.chain(unique) {
+        if !clear(name) {
             return Err(format!(
                 "count eligibility needs an unmarked identity property {name}"
             ));
         }
     }
     Ok(())
+}
+
+pub(in crate::v2_ext) fn check_owner(
+    catalog: &crate::EffectiveCatalog,
+    object: &Value,
+) -> Result<CountEligibility, String> {
+    let owner = declaration(object)?;
+    unmarked(catalog, object, owner.fields())?;
+    Ok(owner)
 }

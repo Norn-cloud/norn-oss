@@ -279,6 +279,23 @@ fn live_count_eligibility_enforces_mandates_and_records_once() {
 }
 
 #[test]
+fn live_count_branch_roles_keep_enum_case_independent_of_session_roles()
+-> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("count-role-enum")?;
+    let source = include_str!("../../tests/fixtures/v2/count_eligibility.ts")
+        .replace(r#""cashier""#, r#""Cashier""#);
+    let scenario = include_str!("../../tests/fixtures/v2/count_eligibility.scenario.json")
+        .replace(r#""role": "cashier""#, r#""role": "Cashier""#);
+    assert!(source.contains(r#"branchRoles: ["Cashier"]"#));
+    assert!(scenario.contains(r#""roles": ["cashier"]"#));
+    ws.write("count_eligibility.ts", &source)?;
+    let path = ws.write("count_eligibility.scenario.json", &scenario)?;
+    let run = execute_test(&args_for(vec![path]));
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<(), Box<dyn Error>>
 {
     let ws = TempWorkspace::new("count-grant")?;

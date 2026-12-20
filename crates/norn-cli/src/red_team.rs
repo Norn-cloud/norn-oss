@@ -749,6 +749,12 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (mutated, code, expected, label) in [
             (
+                source.replace(r#"roleField: "role""#, r#"roleField: "Role""#),
+                "NORN-V2-LITERAL",
+                "invalid count binding name Role",
+                "field names must still be identifiers",
+            ),
+            (
                 source.replace(
                     r#"beginAction: "survey.begin_count","#,
                     r#"beginAction: "survey.open_visit","#,
@@ -847,6 +853,18 @@ mod tests {
 
         for (mutated, label, codes, topics) in [
             (
+                source.replace(r#"branchRoles: ["cashier"]"#, r#"branchRoles: ["Cashier"]"#),
+                "role case must match its enumeration",
+                &["v2.core.admit"][..],
+                &["count branch roles must be distinct members"][..],
+            ),
+            (
+                source.replace(r#"branchRoles: ["cashier"]"#, r#"branchRoles: ["cashier", "cashier"]"#),
+                "duplicate branch role",
+                &["v2.core.admit"][..],
+                &["count branch roles must be distinct members"][..],
+            ),
+            (
                 source.replace(
                     r#"id: "open_visit","#,
                     r#"id: "open_visit", timers: [{ id: "count", after: "PT1H", action: "survey.begin_count" }],"#,
@@ -903,6 +921,132 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn mark_entity_member(
+        docs: &mut [serde_json::Value],
+        ty: &str,
+        field: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let entity = docs
+            .iter_mut()
+            .find(|doc| {
+                doc.pointer("/payload/objectType/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(ty)
+            })
+            .and_then(|doc| doc.pointer_mut("/payload/objectType"))
+            .ok_or("missing entity")?;
+        let marked = match field {
+            Some(name) => entity
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_array_mut)
+                .and_then(|props| {
+                    props.iter_mut().find(|prop| {
+                        prop.get("id").and_then(serde_json::Value::as_str) == Some(name)
+                    })
+                })
+                .ok_or("missing entity field")?,
+            None => entity,
+        };
+        marked
+            .as_object_mut()
+            .ok_or("marking target")?
+            .insert("markings".into(), json!(["survey.private"]));
+        Ok(())
+    }
+
+    #[test]
+    fn count_eligibility_checks_the_effective_entity_and_its_identity_in_both_orders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use norn_checker::v2_ext;
+        use norn_ir::ArtifactEnvelope;
+        const OWNER: &str = "authority.Authorization";
+        const SUBJECT: &str = "survey.Visit";
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts")
+            .replace(", note: row => row.governance_note", "");
+        let base: Vec<ArtifactEnvelope> =
+            serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())?;
+        let encoded = fixture_envelopes("count_eligibility.ts", &source)?;
+        let stripped = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(
+            &encoded,
+            &json!({"base":base}).to_string(),
+        )?;
+        let docs: Vec<serde_json::Value> = serde_json::from_str(&stripped)?;
+        let check =
+            |set: &[serde_json::Value],
+             reason: Option<&str>|
+             -> Result<(), Box<dyn std::error::Error>> {
+                let mut candidates: Vec<ArtifactEnvelope> = serde_json::from_value(json!(set))?;
+                for _ in 0..2 {
+                    let findings = v2_ext::check(&candidates, &base);
+                    match reason {
+                        Some(expected) => assert!(
+                            findings.iter().any(|d| d.code == v2_ext::codes::CORE_ADMIT
+                                && d.message.contains(expected)),
+                            "missing {expected}: {findings:?}"
+                        ),
+                        None => assert!(findings.is_empty(), "{findings:?}"),
+                    }
+                    candidates.reverse();
+                }
+                Ok(())
+            };
+        check(&docs, None)?;
+        for (ty, fields) in [
+            (
+                OWNER,
+                &[
+                    "principal",
+                    "issued_by",
+                    "company",
+                    "branch",
+                    "status",
+                    "grant_scope",
+                    "role",
+                    "valid_from",
+                    "valid_to",
+                ][..],
+            ),
+            (
+                SUBJECT,
+                &[
+                    "company",
+                    "branch",
+                    "counted_by",
+                    "status",
+                    "visit_ref",
+                    "drawer_code",
+                ][..],
+            ),
+        ] {
+            let mut marked = docs.clone();
+            mark_entity_member(&mut marked, ty, None)?;
+            check(&marked, Some(ty))?;
+            for &name in fields {
+                let mut changed = docs.clone();
+                mark_entity_member(&mut changed, ty, Some(name))?;
+                check(&changed, Some(name))?;
+            }
+        }
+        let mut metadata = docs;
+        mark_entity_member(&mut metadata, OWNER, Some("governance_note"))?;
+        check(&metadata, None)?;
+        metadata
+            .iter_mut()
+            .find(|doc| {
+                doc.pointer("/payload/objectType/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(OWNER)
+            })
+            .and_then(|doc| doc.pointer_mut("/payload/objectType/identity"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("identity")?
+            .push(json!({"name":"note_key","properties":["governance_note"]}));
+        check(
+            &metadata,
+            Some("unmarked identity property governance_note"),
+        )
     }
 
     #[test]

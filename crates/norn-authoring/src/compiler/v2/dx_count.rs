@@ -144,7 +144,7 @@ pub(super) fn eligibility(scope: &Scope, node: P<Node>) -> Result<CountEligibili
     let branch_roles = scope
         .list(spec.require("branchRoles")?)?
         .into_iter()
-        .map(|role| identifier(scope, role))
+        .map(|role| scope.string(role).map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(CountEligibility {
         begin_action: qualified_action(scope, &spec, "beginAction")?,

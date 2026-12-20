@@ -352,7 +352,12 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
     })
 }
 
-pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Result<(), String> {
+pub(super) fn check(
+    world: &World,
+    action: &Value,
+    basis: DecisionBasis,
+    catalog: &crate::EffectiveCatalog,
+) -> Result<(), String> {
     let count = declaration(action, basis)?;
     let binding = &count.binding;
     let field = |ty: &str, name: &str, kind: &str| {
@@ -370,7 +375,28 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
         .get(&count.authority)
         .ok_or("unknown count authority")?;
     if binding.eligibility.is_some() {
-        let owner = eligibility::declaration(authority)?;
+        let owner = check_owner(catalog, authority)?;
+        let subject = world
+            .objects
+            .get(&count.subject)
+            .ok_or("unknown count subject")?;
+        let keys = binding
+            .source
+            .iter()
+            .flat_map(|source| source.key.values())
+            .map(String::as_str);
+        eligibility::unmarked(
+            catalog,
+            subject,
+            [
+                owner.subject_company_field.as_str(),
+                &owner.subject_branch_field,
+                &owner.actor_field,
+                "status",
+            ]
+            .into_iter()
+            .chain(keys),
+        )?;
         let contract =
             serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
         if !owner.permits(&contract, basis, binding) {

@@ -297,6 +297,7 @@ fn the_persisted_day_applies_to_fresh_counts_preflight_and_retries() -> Test {
     use super::{LocalCell, PackInput, boot_durable_cell, boot_err, prepare_data_dir};
     use norn_api::{LocalActor, PolicyObjectAccess, actions::v2, policy::with_actor};
     const BEFORE: u64 = 1_768_521_599_999;
+    const BASE_INSTALL: u64 = BEFORE.saturating_sub(1);
     const MIDNIGHT: u64 = 1_768_521_600_000;
 
     let dir = TempWorkspace::new("authority-day")?;
@@ -304,7 +305,7 @@ fn the_persisted_day_applies_to_fresh_counts_preflight_and_retries() -> Test {
     let open = |pack| {
         boot_durable_cell(
             ("org_demo", "dev"),
-            Some(BEFORE),
+            Some(BASE_INSTALL),
             &db,
             &["foundation".into()],
             pack,
@@ -391,16 +392,12 @@ fn the_persisted_day_applies_to_fresh_counts_preflight_and_retries() -> Test {
     expired(&reopened)
 }
 
+fn extract(start: &str, end: &str) -> Test<&'static str> {
+    let (_, tail) = MODEL.split_once(start).ok_or("start of declaration")?;
+    Ok(tail.split_once(end).ok_or("end of declaration")?.0)
+}
+
 fn ordinary_authority() -> Test<String> {
-    let extract = |start: &str, end: &str| -> Test<&'static str> {
-        let (_, tail) = MODEL
-            .split_once(start)
-            .ok_or("start of authority declaration")?;
-        Ok(tail
-            .split_once(end)
-            .ok_or("end of authority declaration")?
-            .0)
-    };
     let domain = extract("export const authority =", "const drawerCode =")?;
     let fields = extract("export const Authorization =", "  countEligibility: {")?;
     let refusal = extract(
@@ -490,4 +487,140 @@ fn a_new_issuer_policy_needs_an_empty_type_but_allows_unrelated_upgrades() -> Te
     cell.call(USER, ROLE, RECORD, &count(RECORD, "own"), 200)?;
     protected(&cell, "active")?;
     Ok(())
+}
+
+fn sibling_models() -> Test<(String, String)> {
+    let (head, policies) = MODEL
+        .split_once("export const governance =")
+        .ok_or("governance")?;
+    let fields = extract(
+        "export const Authorization =",
+        "  },\n  lifecycle: { states: [\"active\"",
+    )?;
+    let fields = fields.replace("\"Authorization\"", "\"BackupAuthorization\"");
+    let backup = format!(
+        "export const BackupAuthorization ={fields}    status: T.enum([\"active\", \"suspended\", \"revoked\"]),\n  }},"
+    );
+    let owner = extract("  countEligibility: {", "export const Reading =")?;
+    let visit = extract("export const Visit =", "export const Drawer =")?;
+    let reading = extract("export const Reading =", "export const invalid =")?;
+    let workflow = extract("export const openVisit =", "export const mandates =")?;
+    let actions = format!(
+        "  countEligibility: {{{owner}export const Visit ={visit}export const Reading ={reading}export const openVisit ={workflow}"
+    ).replace("Visit", "BackupVisit")
+        .replace("Reading", "BackupReading")
+        .replace("eligibility: Authorization", "eligibility: BackupAuthorization")
+        .replace("const beginCount =", "const beginBackupCount =")
+        .replace("const recordCount =", "const recordBackupCount =")
+        .replace("open_visit", "open_backup_visit")
+        .replace("begin_count", "begin_backup_count")
+        .replace("record_count", "record_backup_count");
+    let grant = extract("export const grantAuthority =", "export const reviseNote =")?;
+    let stamp = extract("        auth: {", "\n        },")?;
+    let both = grant
+        .replace("grant_authority", "grant_both")
+        .replace(
+            "produces: { auth: Authorization }",
+            "produces: { auth: Authorization, backup: BackupAuthorization }",
+        )
+        .replace(
+            "        auth: {",
+            &format!("        backup: {{{stamp}\n        }},\n        auth: {{"),
+        );
+    assert_eq!(both.matches("issued_by: ctx.actor.id").count(), 2);
+    let grants = policies.replace("[grantAuthority,", "[grantAuthority, grantBoth,")
+        .replace("openVisit, beginCount, recordCount]", "openVisit, beginCount, recordCount, openBackupVisit, beginBackupCount, recordBackupCount]");
+    assert_eq!(grants.matches("grantBoth").count(), 2);
+    assert_eq!(grants.matches("recordBackupCount").count(), 3);
+    let combined = format!(
+        "{head}{backup}\n{actions}export const grantBoth ={both}export const governance ={grants}"
+    );
+    let retired = format!("{head}{backup}\n}})\n\nexport const governance ={policies}");
+    Ok((combined, retired))
+}
+
+#[test]
+fn retiring_a_sibling_count_owner_preserves_an_unchanged_grant() -> Test {
+    let (combined, retired) = sibling_models()?;
+    let dir = TempWorkspace::new("count-retire-sibling")?;
+    let cell = SignedCell::open(&dir, Some(&combined))?;
+    let drawer = json!({"ids":{"drawer":"d"},"idempotencyKey":"drawer",
+        "input":{"code":"drawer","label":"Desk","company":"co","branch":"east"}});
+    cell.call(
+        "issuer",
+        &["registrar"],
+        "/v2/actions/survey.register_drawer",
+        &drawer.to_string(),
+        200,
+    )?;
+    let denied_pair = json!({"ids":{"auth":"own","backup":"spare"},"idempotencyKey":"pair-denied","input":{
+        "principal":"user:another","company":"co","branch":"east","role":"cashier",
+        "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
+    }});
+    let denied = cell.call(
+        USER,
+        ROLE,
+        "/v2/actions/authority.grant_both",
+        &denied_pair.to_string(),
+        403,
+    )?;
+    assert!(denied.get("receiptHash").is_none());
+    let pair = json!({"ids":{"auth":"own","backup":"spare"},"idempotencyKey":"pair","input":{
+        "principal":"user:counter","company":"co","branch":"east","role":"cashier",
+        "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
+    }});
+    cell.call(
+        "issuer",
+        &["registrar"],
+        "/v2/actions/authority.grant_both",
+        &pair.to_string(),
+        200,
+    )?;
+    let other = json!({"ids":{"auth":"other"},"idempotencyKey":"other","input":{
+        "principal":"user:another","company":"co","branch":"east","role":"cashier",
+        "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
+    }});
+    cell.call(
+        "issuer",
+        &["registrar"],
+        "/v2/actions/authority.grant_authority",
+        &other.to_string(),
+        200,
+    )?;
+    let open = json!({"ids":{"drawer":"d","visit":"v"},"idempotencyKey":"open","input":{"visit_ref":"ref"}});
+    cell.call(
+        USER,
+        ROLE,
+        "/v2/actions/survey.open_visit",
+        &open.to_string(),
+        200,
+    )?;
+    let body = count(BEGIN, "own");
+    let begun = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    let receipt = begun.get("receiptHash").ok_or("begin receipt")?;
+    drop(cell);
+
+    let cell = SignedCell::open(&dir, Some(&retired))?;
+    let retry = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    assert_eq!(retry.get("receiptHash"), Some(receipt));
+    let revoked = cell.call(USER, &[], BEGIN, &body, 403)?;
+    assert!(revoked.get("receiptHash").is_none());
+    cell.call(USER, ROLE, RECORD, &count(RECORD, "own"), 200)?;
+    effects(&cell)?;
+    protected(&cell, "active")?;
+    for path in [
+        "/v1/objects/authority.BackupAuthorization",
+        "/v1/objects/authority.BackupAuthorization/spare",
+    ] {
+        cell.call(USER, ROLE, path, "", 403)?;
+    }
+    amend_private_note(&cell, "active")?;
+    let replay = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    assert_eq!(replay.get("receiptHash"), Some(receipt));
+    drop(cell);
+    reject_upgrade(&dir, &combined)?;
+
+    let changed = retired.replace("branchRoles: [\"cashier\"]", "branchRoles: [\"workshop\"]");
+    assert_ne!(changed, retired);
+    reject_upgrade(&dir, &changed)
 }
