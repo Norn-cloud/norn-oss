@@ -302,6 +302,8 @@ impl DefinitionsTemplate {
     }
 }
 
+const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
+
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -557,20 +559,21 @@ impl HostedCell {
 
     fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
         let verified = host.authorizer.verified_principal(actor)?;
-        let clearance: BTreeSet<_> = self
+        let clearance = self
             .shared
             .defs
-            .properties
-            .values()
-            .flatten()
-            .filter(|marking| host.reveals(actor, &marking.0))
+            .catalog
+            .declared_ids()
+            .filter(|marking| {
+                marking.as_str() != UNKNOWN_LINEAGE && host.reveals(actor, marking.as_str())
+            })
             .cloned()
             .collect();
         Some(Principal {
             subject: verified.subject,
             kind: verified.actor_kind,
             roles: verified.roles,
-            clearance: clearance.into_iter().collect(),
+            clearance,
         })
     }
 
@@ -773,7 +776,7 @@ impl HostedCell {
             consumed,
             caller.now_ms,
             |key, version, properties| {
-                let unknown = || "norn.unknown-lineage".to_owned();
+                let unknown = || UNKNOWN_LINEAGE.to_owned();
                 let Some(mut occurrence) = reader.fact_occurrence_markings(
                     MAIN_WORLD,
                     key.object_type.as_str(),
