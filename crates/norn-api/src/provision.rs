@@ -523,7 +523,7 @@ pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBas
     let mut base = Vec::new();
     for value in values {
         let artifact: ArtifactEnvelope = norn_ir::runtime::decode(&value).map_err(Refusal::host)?;
-        let in_base = if ids.is_empty() {
+        let in_base = if first.admission_receipt.is_none() {
             kernel_set::is_reserved(&artifact.artifact_id)
         } else {
             ids.contains(&artifact.artifact_id)
@@ -531,6 +531,11 @@ pub fn first_revision_base<E: SqlEngine>(host: &DevHost<E>) -> Result<TrustedBas
         if in_base {
             base.push(value);
         }
+    }
+    if first.admission_receipt.is_some() && base.len() != ids.len() {
+        return Err(Refusal::host(
+            "first revision does not contain its receipted base",
+        ));
     }
     TrustedBase::from_values(base).map_err(Refusal::host)
 }
