@@ -22,7 +22,10 @@ import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
-import { workspace, accountProfile, changeSession, memberships, requireShellRead, savedDashboard } from "./dashboard.ts"
+import { createWorkspaceTab, organizationProfile, type OrganizationDirectory } from "./workspace-context.ts"
+import type { Send } from "./work-session.ts"
+export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
+import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
@@ -224,7 +227,7 @@ function studioEntry<T extends { id: string }>(entry: T, fallback = "neutral") {
   return { ...entry, tone: "tone" in entry && typeof entry.tone === "string" ? entry.tone : fallback }
 }
 
-async function startRun(flow: string, id: string, pin: string) {
+async function startRun(send: Send, flow: string, id: string, pin: string) {
   let requested = false
   let sent = false
   let refusal: {code?: unknown; message?: unknown} | undefined
@@ -254,12 +257,40 @@ async function startRun(flow: string, id: string, pin: string) {
   }
 }
 
-function send(path: string, init: RequestInit) {
-  const endpoint = studioPath(operationsOrigin, path)
-  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
+const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
+const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+  undefined, path => studioPath(operationsOrigin, path))
+
+export async function session() {
+  const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+  if (preview) return empty
+  try {
+    const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
+    if (!tab.recovery()) return profile
+  } catch (error) {
+    if (!tab.recovery()) throw error
+  }
+  const recovery = tab.recovery()!
+  const signedOut = recovery.reason === "UNAUTHORIZED"
+  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+    pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
 }
 
-const workSend = operationsOrigin || preview ? send : mountedWork(send)
+export function accounts(pin: string) {
+  return tab.accounts(pin)
+}
+
+export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
+  return tab.directory(pin)
+}
+
+export function selectOrganization(pin: string, key: string) {
+  return tab.select(pin, key)
+}
+
+export function switchAccount(pin: string, destination: string) {
+  return tab.select(pin, destination, true)
+}
 
 async function pickedText(storage: Storage, path: string, limit: number, kind: string) {
   if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/."))
@@ -272,7 +303,7 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
   if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
@@ -288,6 +319,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
+  const send = tab.capture()
+  const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
@@ -330,18 +363,21 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
-  if (name === "inspectImport") return importRecords(storage,...args as [string,string,string,string,string],"")
-  if (name === "recordImport" && args[5]) return importRecords(storage,...args as [string,string,string,string,string,string])
+  if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
+  if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
   if (name === "profile" && args.length === 0) {
-    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }
-    if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return studioIdentity(send,operationsOrigin,"https://studio.example.invalid")
+    if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
+    return session()
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return memberships(send, args[0])
+    return accounts(args[0])
+  if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
+    return organizationDirectory(args[0])
+  if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return changeSession(send, args[0], args[1])
+    return switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
@@ -396,7 +432,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return automationCatalog(send, args[0], args[1]).then(result => [result])
   if (name === "startAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
-    return startRun(args[0], args[1], args[2])
+    return startRun(send, args[0], args[1], args[2])
   if (name === "readAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return readAutomationRun(send, args[0], args[1])
   if (name === "proposeDashboard" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")

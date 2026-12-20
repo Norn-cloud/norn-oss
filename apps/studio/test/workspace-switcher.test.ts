@@ -1,0 +1,257 @@
+import { expect, test } from "bun:test"
+import { connectors } from "../exact/connectors.ts"
+import { workspace } from "../exact/dashboard.ts"
+import { mountedWork, studioIdentity } from "../exact/operations.ts"
+import { createWorkspaceTab, probeGuestAccess } from "../exact/workspace-context.ts"
+import type { Send } from "../exact/work-session.ts"
+
+const origin = "https://studio.example.test"
+const header = "x-norn-workspace-context"
+const projection = "x-norn-session-projection"
+const discovery = "/api/workspaces?contexts=1"
+const user = { id: "operator", name: "Operator", email: "operator@example.test" }
+const pin = (id: string | null) => JSON.stringify([user.id, id])
+const first = { id: "one", name: "بيت النور", deployment: origin, environmentId: "dev", role: "Owner",
+  accessMode: "member", hasCell: true, status: "available", context: "v1.private.first", logo: "/brand/one.svg" }
+const second = { ...first, id: "two", name: "Second", context: "v1.private.second", logo: "https://static.example.test/two.png" }
+const guest = { ...first, accessMode: "guest", context: "v1.private.guest", role: "" }
+const practice = { ...first, accessMode: "practice", environmentId: "trial", context: "v1.private.practice" }
+const entries = [first, second, guest, practice]
+
+function tabStorage() {
+  const values = new Map<string, string>()
+  return { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) }, contents: () => [...values.values()].join("") }
+}
+
+function server(rows: unknown[] = entries) {
+  const calls: { path: string; headers: Headers; method: string }[] = []
+  const state = {
+    override: undefined as Send | undefined,
+    rows,
+    active: first.id,
+    legacy: false,
+  }
+  const send: Send = async (path, init) => {
+    const headers = new Headers(init.headers)
+    const context = headers.get(header)
+    calls.push({ path, headers, method: init.method ?? "GET" })
+    expect(init).toMatchObject({ credentials: "same-origin", redirect: "error", cache: "no-store" })
+    expect(path).not.toContain("v1.private.")
+    if (path === discovery || path === "/api/workspaces") {
+      expect(context).toBeNull()
+      expect([...headers]).toHaveLength(0)
+      expect(init.method ?? "GET").toBe("GET")
+      return Response.json(state.legacy ? { workspaces: [first, second].map(({ id, name }) => ({ id, name, active: state.active === id })) }
+        : { contextVersion: 1, workspaces: state.rows })
+    }
+    if (path === "/api/auth/sign-out") {
+      expect(context).toBeNull()
+      expect(init.method).toBe("POST")
+      return Response.json({ success: true })
+    }
+    if (state.legacy && path === "/api/workspaces/two/activate") {
+      expect(context).toBeNull()
+      expect(init.method).toBe("POST")
+      state.active = second.id
+      return Response.json({ activeOrganizationId: second.id })
+    }
+    if (state.override) return state.override(path, init)
+    const selected = entries.find(item => context ? item.context === context : item.id === state.active)!
+    if (path === "/api/me" || path === "/work/api/me") {
+      const { id, name, logo, role, environmentId } = selected
+      return Response.json({ user, organization: { id, name, logo, role: role || "reader" }, environmentId,
+        sessionBinding: { revision: (id === first.id ? "a" : "b").repeat(64), authMethod: "password" },
+        ...(context && path === "/api/me" ? { workspaceContext: context } : {}) })
+    }
+    if (path === "/api/connectors/status") return Response.json({ gateway: "https://personal.example.test", linked: true })
+    return Response.json({ id: selected.id })
+  }
+  const storage = tabStorage()
+  return { calls, state, send, storage, tab: createWorkspaceTab(send, origin, storage) }
+}
+
+test("discovery preserves distinct scopes, validates deployment and logos, and keeps missing cells visible", async () => {
+  const missing = { ...first, id: "missing", environmentId: null, hasCell: false, context: undefined, status: "unavailable" }
+  const unsafe = ["javascript:alert(1)", "data:image/svg+xml,test", "//other.test", "/\\other.test", "http://x.test", "https://user@x.test"]
+  const { tab, calls } = server([...entries, missing, { ...first, id: "empty", context: undefined },
+    ...["pending", "expired", "revoked"].map(status => ({ ...first, id: status, status })),
+    ...unsafe.map((logo, i) => ({ ...first, id: "unsafe-" + i, logo, role: undefined })),
+    ...["https://other.test", "http://studio.example.test", origin + "/path", origin + ":8443", undefined]
+      .map(deployment => ({ ...first, deployment }))])
+  const directory = await tab.directory(pin("one"))
+  expect(calls[0]!.path).toBe(discovery)
+  expect(directory.direct).toBe(true)
+  expect(directory.items).toHaveLength(9 + unsafe.length)
+  expect(new Set(directory.items.map(item => item.key)).size).toBe(directory.items.length)
+  expect(JSON.stringify(directory)).not.toContain("v1.private.")
+  expect(directory.items[0]).toMatchObject({ initials: "با", logo: first.logo, contextNote: "dev · Owner" })
+  expect(directory.items[1]!.logo).toBe(second.logo)
+  expect(directory.items[2]).toMatchObject({ role: "", accessMode: "guest", status: "unavailable", contextNote: "Guest · Unavailable" })
+  await expect(tab.select(pin("one"), directory.items[2]!.key)).rejects.toThrow("Unavailable workspace")
+  expect(directory.items[3]!.contextNote).toContain("Practice")
+  expect(directory.items[4]).toMatchObject({ active: false, hasCell: false, environment: "", status: "unavailable", contextNote: "Cell unavailable" })
+  for (const item of directory.items.slice(4, 9)) {
+    expect(item.status).not.toBe("available")
+    await expect(tab.select(pin("one"), item.key)).rejects.toThrow("Unavailable workspace")
+  }
+  for (const item of directory.items.slice(9)) expect(item).toMatchObject({ logo: "", role: "" })
+  await expect(tab.select(pin("one"), "one", true)).rejects.toThrow("Unavailable workspace")
+  expect(calls.some(call => call.method === "POST")).toBe(false)
+})
+
+test("direct A to B to A confirms before exposing a profile, scopes all transports, restores this tab and signs out", async () => {
+  const { tab, calls, state, send, storage } = server()
+  const directory = await tab.directory(pin("one"))
+  let current = pin("one")
+  for (const row of [first, second, first]) {
+    const key = directory.items[entries.indexOf(row)]!.key
+    calls.length = 0
+    expect(await tab.select(current, key)).toEqual({ confirmed: true, direct: true, notice: "" })
+    expect(calls.map(call => call.path)).toEqual([discovery, "/api/me"])
+    current = pin(row.id)
+    const scoped = tab.capture()
+    const profile = await studioIdentity(scoped)
+    expect(profile).toMatchObject({ pin: current, org: row.name, orgLogo: row.logo, orgMode: "member", orgDirect: true,
+      orgTone: directory.items[entries.indexOf(row)]!.tone, orgContext: "dev · Owner" })
+    expect(JSON.stringify(profile)).not.toContain("v1.private.")
+    expect(await tab.directory(current)).toMatchObject({ selectedKey: key, currentName: row.name, currentLogo: row.logo })
+    const work = mountedWork(scoped)
+    await work("/api/me", {})
+    await work("/api/host/v1/objects", {})
+    for (const path of ["/api/host/v1/actions", "/api/connectors/link"]) {
+      await scoped(path, { method: "POST", headers: { "content-type": "application/json", "x-norn-expected-org": row.id } })
+      const headers = calls.at(-1)!.headers
+      expect(headers.get("x-norn-expected-org")).toBe(row.id)
+      expect(headers.get("x-norn-expected-env")).toBe(row.environmentId)
+      expect(headers.get("content-type")).toBe("application/json")
+    }
+    await expect(scoped("/api/host/v1/actions", { method: "POST", headers: { "x-norn-expected-env": "other" } })).rejects.toThrow()
+    expect(await connectors(scoped, profile.workspacePin)).toMatchObject({ enabled: false, linked: false, apps: [] })
+    expect(calls.some(call => call.path.includes("/activate") || call.path.includes("/inventory"))).toBe(false)
+    for (const call of calls.filter(call => call.path !== discovery)) {
+      expect(call.headers.get(header)).toBe(row.context)
+      expect(call.headers.get(projection)).toBe("1")
+    }
+    expect(storage.contents()).toContain(row.context)
+    expect(state.active).toBe("one")
+  }
+  const restored = createWorkspaceTab(send, origin, storage)
+  expect((await studioIdentity(restored.capture())).orgDirect).toBe(true)
+  expect(calls.at(-1)!.headers.get(header)).toBe(first.context)
+  await restored.select(current, "")
+  expect(calls.at(-1)!.path).toBe("/api/auth/sign-out")
+  expect(storage.contents()).toBe("")
+})
+
+test("one login supports independent tabs, revisions, mode changes and in-flight request fencing", async () => {
+  const { tab, send, state } = server()
+  const other = createWorkspaceTab(send, origin, tabStorage())
+  const { items } = await tab.directory(pin("one"))
+  await Promise.all([tab.select(pin("one"), items[0]!.key), other.select(pin("one"), items[1]!.key)])
+  const [a, b] = await Promise.all([workspace(tab.capture(), ""), workspace(other.capture(), "")])
+  expect(a.active).toMatchObject({ org: "one", revision: "a".repeat(64) })
+  expect(b.active).toMatchObject({ org: "two", revision: "b".repeat(64) })
+  const pending = Promise.withResolvers<Response>()
+  state.override = () => pending.promise
+  const late = a.request("/api/host/v1/objects")
+  state.override = undefined
+  await tab.select(pin("one"), items[3]!.key)
+  pending.resolve(Response.json({ previous: "private" }))
+  await expect(late).rejects.toThrow("Workspace changed")
+  await expect(a.confirm()).rejects.toThrow("Workspace changed")
+  await expect(workspace(tab.capture(), a.pin)).rejects.toThrow("Workspace changed")
+  expect((await tab.directory(pin("one"))).selectedKey).toBe(items[3]!.key)
+  await b.confirm()
+})
+
+test("failed confirmation never retries without a context, reveals destination data or persists a stale selection", async () => {
+  for (const change of [{ workspaceContext: undefined }, { workspaceContext: first.context }, { organization: first },
+    { user: { id: "other" } }, { environmentId: "other" }, { accessMode: "guest" }]) {
+    const { tab, calls, state, storage } = server()
+    const { items } = await tab.directory(pin("one"))
+    await tab.select(pin("one"), items[0]!.key)
+    state.override = async () => Response.json({ user, organization: second, workspaceContext: second.context, environmentId: "dev", ...change })
+    calls.length = 0
+    await expect(tab.select(pin("one"), items[1]!.key)).rejects.toThrow()
+    expect(storage.contents()).not.toContain("v1.private.")
+    await expect(studioIdentity(tab.capture())).rejects.toThrow()
+    expect(calls.filter(c => c.path === "/api/me").map(c => c.headers.get(header))).toEqual([second.context])
+    expect(await tab.directory(pin(null))).toMatchObject({ currentName: "", selectedKey: "" })
+  }
+})
+
+test("account errors clear the tab, preserve a notice through reload and require explicit rediscovery", async () => {
+  for (const [status, code] of [[400, "CONTEXT_INVALID"], [401, "UNAUTHORIZED"], [403, "WORKSPACE_ACCESS_DENIED"],
+    [409, "WORKSPACE_CHANGED"], [409, "WORKSPACE_UNAVAILABLE"]] as const) {
+    const { tab, calls, send, state, storage } = server()
+    const { items } = await tab.directory(pin("one"))
+    await tab.select(pin("one"), items[0]!.key)
+    calls.length = 0
+    state.override = async () => Response.json({ code, message: "private" }, { status })
+    await expect(studioIdentity(tab.capture())).rejects.toThrow()
+    expect(calls.map(c => c.headers.get(header))).toEqual([first.context])
+    expect(tab.recovery()?.reason).toBe(code)
+    expect(storage.contents()).not.toContain("v1.private.")
+    const next = createWorkspaceTab(send, origin, storage)
+    await expect(next.capture()("/api/host/v1/objects", {})).rejects.toThrow()
+    state.override = undefined
+    const directory = await next.directory(pin(null))
+    expect(directory.notice).not.toBe("")
+    expect(directory.notice).not.toContain("private")
+    expect(directory.items.every(item => !item.active)).toBe(true)
+    expect(directory.currentName).toBe("")
+    expect(calls.map(c => c.path)).toEqual(["/api/me", discovery])
+    await next.select(pin(null), items[1]!.key)
+    expect(calls.slice(-2).map(c => c.path)).toEqual([discovery, "/api/me"])
+    expect(next.recovery()).toBeUndefined()
+  }
+})
+
+test("unversioned discovery keeps legacy activation and checks the account again", async () => {
+  const { tab, state, calls } = server()
+  state.legacy = true
+  const directory = await tab.directory(pin("one"))
+  expect(directory).toMatchObject({ direct: false, selectedKey: "one" })
+  expect(directory.items.every(item => !item.direct)).toBe(true)
+  expect(await tab.select(pin("one"), "two")).toEqual({ confirmed: true, direct: false, notice: "" })
+  expect(calls.filter(c => c.method === "POST").map(c => c.path)).toEqual(["/api/workspaces/two/activate"])
+  expect(calls.every(call => !call.headers.has(header))).toBe(true)
+  expect(state.active).toBe("two")
+})
+
+test("guest access is explicit, scoped, uncached and has a single unavailable state", async () => {
+  const now = Math.floor(Date.now() / 1000)
+  const proposal = { kind: "proposal", artifactId: "archive.Record.entity", viewId: "archive.summary", version: 2 }
+  const grant = { orgId: "org_demo", environmentId: "staging", grantId: "review-1", generation: 1, revision: 1, expiresAt: now + 60,
+    scope: proposal }
+  const evidence = { kind: "evidence", objectType: "archive.Record", objectId: "entry-1", version: 1, fields: ["reference"] }
+  const unavailable = { available: false, reason: "unavailable" }
+  let calls = 0
+  const probe = (body: unknown, status = 200, orgId = grant.orgId, environmentId = grant.environmentId) => probeGuestAccess(async (path, init) => {
+    calls++
+    expect(path).toBe("/v1/guest/access?orgId=" + encodeURIComponent(orgId) + "&environmentId=" + encodeURIComponent(environmentId))
+    expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" })
+    expect(new Headers(init.headers).get("cache-control")).toBe("no-store")
+    return Response.json(body, { status })
+  }, orgId, environmentId)
+  expect(await probe(grant)).toEqual({ available: true, ...grant })
+  expect(await probe({ ...grant, scope: evidence, revision: 4 })).toEqual({ available: true, ...grant, scope: evidence, revision: 4 })
+  expect(calls).toBe(2)
+  // Proposal scope is restricted to staging; non-staging proposal must fail closed while evidence still works.
+  expect(await probe({ ...grant, environmentId: "prod" }, 200, grant.orgId, "prod")).toEqual(unavailable)
+  expect(await probe({ ...grant, environmentId: "prod", scope: evidence }, 200, grant.orgId, "prod"))
+    .toEqual({ available: true, ...grant, environmentId: "prod", scope: evidence })
+  for (const status of [400, 401, 403, 404, 500]) expect(await probe(grant, status)).toEqual(unavailable)
+  for (const invalid of [{ orgId: "other" }, { environmentId: "other" }, { grantId: "" }, { expiresAt: now },
+    { expiresAt: now - 1 }, { generation: 0 }, { revision: -1 }, { generation: 1.5 }, { revision: "3" },
+    { scope: null }, { scope: {} },
+    { scope: { kind: "proposal", artifactId: "archive.Record.entity", viewId: "archive.summary" } },
+    { scope: { ...proposal, version: 0 } }, { scope: { ...proposal, version: -1 } }, { scope: { ...proposal, version: 1.5 } },
+    { scope: { ...proposal, version: "2" } },
+    { scope: { ...evidence, fields: [1] } }])
+    expect(await probe({ ...grant, ...invalid })).toEqual(unavailable)
+  expect(await probeGuestAccess(async () => new Response("{"), "org_demo", "staging")).toEqual(unavailable)
+  expect(await probeGuestAccess(async () => { throw Error("offline") }, "org_demo", "staging")).toEqual(unavailable)
+})

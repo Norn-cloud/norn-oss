@@ -2,8 +2,8 @@ use glyph, IconAction, IconControl, PillAction, PrimaryAction, TextField from ".
 use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
-use EntryOption, WorkspacePicker, WorkSpace, WorkApp, Membership from "./work.contract"
-use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, PanelControl, SpaceRail, StatusPill, vizColor, Well from "./registry.contract"
+use EntryOption, WorkspacePicker, WorkSpace, WorkApp from "./work.contract"
+use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, vizColor, Well from "./registry.contract"
 
 use ReviewAlert, ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 
@@ -238,6 +238,12 @@ shape Profile
   name: string
   email: string
   org: string
+  orgLogo: string
+  orgInitials: string
+  orgTone: string
+  orgContext: string
+  orgMode: string
+  orgDirect: bool
   pin: string
 
 shape SessionResult
@@ -320,6 +326,78 @@ component App
   derive confirmed = match changed { case some(result) => result.confirmed, case none => false }
   task reset when changing and confirmed and !pending(changed) and !failed(changed)
     after(1, restartSession)
+  state organizationsOpen = false
+  state switchTarget = ""
+  state switchProblem = ""
+  state editorDirty = false
+  state reentering = false
+  mutation switched as shape SwitchResult then appliedSwitch
+  derive orgName = identity.org != "" ? identity.org : c.work.local or identity.sample ? t("Sample workspace") : "Norn"
+  derive orgCanSwitch = !identity.signedOut and identity.pin != ""
+  derive hasUnsaved = draftAction != "" or (editorDirty and usingApps and identity.designer)
+  action openOrganizations
+    if !changing
+      switchProblem = ""
+      switchTarget = ""
+      organizationsOpen = true
+      showModal("org-switcher")
+  action closedOrganizations
+    organizationsOpen = false
+  action dismissOrganizations
+    close("org-switcher")
+  action organizationSettings
+    close("org-switcher")
+    openPreferences()
+  action settingsOrganizations
+    close("preferences")
+    openOrganizations()
+  action retryOrganizations
+    switchProblem = ""
+    switchTarget = ""
+    if failed(identity)
+      refresh identity
+  action noteUnsaved(value: bool)
+    editorDirty = value
+  action chooseOrganization(key: string)
+    if !pending(switched) and !changing
+      switchProblem = ""
+      switchTarget = key
+      send switched = selectOrganization(identity.pin, key)
+  action enterOrganization
+    close("org-switcher")
+    showSpaces = false
+    peeking = false
+    selected = ""
+    scope = ""
+    reviewing = ""
+    lastTicket = ""
+    agentReply = ""
+    invalidDestination = false
+    editorDirty = false
+    resetSessionView()
+    nav = open(nav, "/")
+    refresh identity
+  action appliedSwitch
+    match switched
+      case some(result)
+        if !result.confirmed
+          switchProblem = result.notice != "" ? result.notice : t("The organization didn’t confirm the switch. Try again.")
+        else if result.direct
+          enterOrganization()
+        else
+          close("org-switcher")
+          if usingApps and identity.org != ""
+            nav = open(nav, "/")
+          changing = true
+          reentering = true
+      case none
+        switchProblem = t("Couldn’t switch organization. Check your connection, then try again.")
+        refresh identity
+  task reenter when reentering
+    after(1, restartSession)
+  action signOutEverywhere
+    close("org-switcher")
+    switchAccount(identity.pin, "")
   action toggleRail
     if floating
       peeking = !peeking
@@ -659,13 +737,20 @@ component App
           if pending(identity)
             text t("Loading…") role="status" padding=24 font="type.row"
           else
-            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, updateSession=switchAccount)
+            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=orgCanSwitch, switchOrganization=settingsOrganizations)
+      dialog id="org-switcher" close=closedOrganizations closedby="any" aria-label=t("Switch organization") testId="org-switcher" width=340 max-width="92vw" padding=0 margin-top=52 margin-bottom="auto" margin-inline="10px auto" max-height="88vh" overflow-x="hidden" overflow-y="auto" border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
+        @media (max-width: 819px)
+          width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
+        if organizationsOpen
+          OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, settings=organizationSettings, signOut=signOutEverywhere)
       if pending(identity) or (current(identity) and !failed(identity) and mountedPin != identity.workspacePin)
         ShellLoading(still=viewport.prefersReducedMotion)
       else if failed(identity)
         ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
           button class=PrimaryAction press=restartSession align-self="center" testId="workspace-retry"
             text t("Try again")
+          button class=PillAction press=openOrganizations testId="workspace-switch-organization"
+            text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
       else if identity.signedOut
@@ -678,7 +763,7 @@ component App
         else
           ShellLoading(still=viewport.prefersReducedMotion)
       else if accountOnly
-        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount)
+        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount, switchOrganization=openOrganizations)
       else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !scoped))
         ShellLoading(still=viewport.prefersReducedMotion)
       else if !usingApps and nav.tab == "studio" and !studioActive
@@ -697,10 +782,16 @@ component App
           if identity.designer
             button class=PillAction press=openPublished("@studio")
               text t("Studio apps")
+          if orgCanSwitch
+            button class=PillAction press=openOrganizations testId="studio-switch-organization"
+              text t("Switch organization")
           button class=PillAction press=openPreferences
             text t("Settings")
       else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
-        ShellState(title=t("This workspace has no available apps for this account."), detail=t("Ask a workspace designer for access, or switch workspace in Settings."), urgent=false, tid="apps-unavailable")
+        ShellState(title=t("This workspace has no available apps for this account."), detail=t("Ask a workspace designer for access, or switch organization."), urgent=false, tid="apps-unavailable")
+          if orgCanSwitch
+            button class=PrimaryAction press=openOrganizations align-self="center" testId="apps-switch-organization"
+              text t("Switch organization")
           button class=PillAction press=accountHome
             text t("Back to workspace")
           button class=PillAction press=openPreferences
@@ -712,10 +803,13 @@ component App
           if identity.designer
             button class=PillAction press=openPublished("@studio") testId="return-studio"
               text t("Open Studio")
+          if orgCanSwitch
+            button class=PillAction press=openOrganizations testId="app-switch-organization"
+              text t("Switch organization")
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
-        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, org=identity.org, account=identity.name, testing=identity.testing, work=openPublished)
+        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
-        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, org=identity.org, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
+        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
         column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
           for t in nav.tabs key=t.name
@@ -725,7 +819,7 @@ component App
                   if !current(c)
                     LoadingRows(still=viewport.prefersReducedMotion)
                   else if t.name == "operations"
-                    SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
+                    SpaceRail(orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, sample=(c.work.local and (identity.pin == "" or identity.sample)), items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
                       if showingViews and chosenView == "" and current(readings) and !pending(readings) and !failed(readings)
                         match first(readings)
                           case some(catalogPage)
@@ -733,7 +827,7 @@ component App
                           case none
                             text t("No views available") font="type.meta" color="space.caption"
                   else
-                    SpaceRail(settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
+                    SpaceRail(orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, sample=(c.work.local and (identity.pin == "" or identity.sample)), items=studioPages, pins=studioPins, title=c.title, spaces=shellSpaces, selected=data, destination=data, space=t.name, pick=chooseData, switchSpace=switchSpace)
               column role="tabpanel" id=`panel-${t.name}` aria-label=(t.name == "studio" ? "@space.studio.label" : "@space.operations.label") position="relative" z-index=1 flex=1 min-width=0 min-height=0 inert=overlay
                 for e in t.stack key=e.id
                   column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
@@ -741,14 +835,13 @@ component App
                       header
                         text t("Order details") role="heading" aria-level=2
                     if e.id == top(nav).id and nav.tab == t.name
-                      if identity.appPin != ""
-                        row gap=8 padding="8px 12px" align-items="center" justify-content="flex-end"
-                          if identity.workApps.length > 0
-                            button class=PillAction press=openPublished("@inbox") testId="open-my-work"
-                              text t("My work")
-                          if identity.designer
-                            button class=PillAction press=openPublished("@studio") testId="open-studio-apps"
-                              text t("Studio apps")
+                      if (identity.appPin != "" and (!compact or e.name == "order")) or (compact and exploring)
+                        row gap=8 padding="8px 12px" align-items="center" flex-shrink=0
+                          if compact and exploring
+                            OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact-explorer")
+                          view flex=1
+                          if identity.appPin != ""
+                            ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
                       row flex=1 min-height=0 background-color=tint
                         if exploring
                           ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
@@ -758,6 +851,12 @@ component App
                         else
                           scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(exploring ? "none" : "flex")
                             column class=Canvas
+                              if compact and e.name != "order"
+                                row gap=8 align-items="center" testId="shell-header"
+                                  OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
+                                  view flex=1
+                                  if identity.appPin != ""
+                                    ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
                               if compact and c.work.local
                                 text t("Sample workspace · Local changes only") font="type.meta" color="ink.muted"
                               if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
@@ -874,6 +973,19 @@ component App
               button class=PillAction press=retryCatalog
                 text t("Try again")
 
+component ShellLinks
+  props
+    work: bool
+    studio: bool
+    open: action
+  view
+    if work
+      button class=PillAction press=open("@inbox") testId="open-my-work"
+        text t("My work")
+    if studio
+      button class=PillAction press=open("@studio") testId="open-studio-apps"
+        text t("Studio apps")
+
 component ShellState
   props
     title: string
@@ -949,12 +1061,10 @@ component Preferences
     accent: string
     setAccent: action
     setAppearance: action
-    updateSession: action
+    orgName: string
+    canSwitch: bool
+    switchOrganization: action
   resource language = exactPage() as shape Language
-  resource options = accounts(profile.pin) when profile.pin != "" as shape Membership[] else empty()
-  state confirming = false
-  action confirm
-    confirming = !confirming
   action useLanguage(tag: string)
     setLocale(tag)
   view
@@ -970,27 +1080,15 @@ component Preferences
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name == "" ? t("Local preview") : profile.name) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if canSwitch
+          button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
+            OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
+            text orgName font="type.strong" flex=1 min-width=0 text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+            text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
+            image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
         if showHome
           button class=SettingChoice press=accountHome testId="workspace-home"
             text t("Back to workspace") font="type.strong"
-        if profile.pin != ""
-          column gap=6
-            if !profile.sample and profile.environment != ""
-              text `Environment · ${profile.environment}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            text t("Workspaces") font="type.meta" color="ink.muted"
-            if pending(options)
-              text t("Loading…") role="status" font="type.row"
-            else if failed(options)
-              text t("Workspaces unavailable") role="alert" font="type.row"
-            else
-              for option in options key=option.id
-                button class=SettingChoice press=updateSession(profile.pin, option.id) disabled=option.active aria-current=(option.active ? "true" : "false") background-color=(option.active ? "surface.well" : "transparent") flex="none" height=40
-                  image "symbol:layers" font-size=16 color="ink.violet" aria-hidden=true
-                  text option.name font="type.row" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" text-align="start"
-                  if profile.sample
-                    text (option.managed ? t("Studio") : option.practice ? t("Practice") : t("Empty sample")) font="type.meta" color="ink.muted"
-                  if option.active
-                    image "symbol:checkmark" font-size=16 color="ink.violet" aria-hidden=true
         column gap=12
           row align-items="center" gap=8
             image "symbol:moon" font-size=16 color="ink.muted" aria-hidden=true
@@ -1014,24 +1112,32 @@ component Preferences
             for tag in ["@panel.language.options"] key=tag
               button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
                 text "@panel.language.label" font="type.row" font-weight=(language.lang == tag ? 500 : 400) color=(language.lang == tag ? "ink.primary" : "ink.muted")
-        if profile.sample and profile.pin != ""
-          button class=PillAction press=updateSession(profile.pin, "") align-self="flex-start"
-            text t("Change sample person")
-        else if profile.pin != ""
-          if profile.accountUrl != ""
-            text t("Signing out ends your Norn session across this browser.") font="type.meta" color="ink.muted"
-          if confirming
-            column gap=10
-              text t("Sign out to use another account?") font="type.row"
-              row gap=8 justify-content="flex-end"
-                button class=PillAction press=confirm
-                  text t("Cancel")
-                button class=PrimaryAction press=updateSession(profile.pin, "")
-                  text t("Sign out")
-          else
-            button class=PillAction press=confirm gap=8 align-self="flex-start"
-              image "symbol:sign-out" font-size=15 aria-hidden=true
-              text t("Switch account")
+
+component OrganizationSwitcher
+  props
+    pin: string
+    accountName: string
+    accountEmail: string
+    sample: bool
+    signedIn: bool
+    settling: bool
+    offline: bool
+    hasUnsaved: bool
+    busy: bool
+    target: string
+    problem: string
+    select: action
+    retry: action
+    dismiss: action
+    settings: action
+    signOut: action
+  resource directory = organizationDirectory(pin) when pin != "" as shape OrganizationDirectory else empty()
+  action again
+    retry()
+    if pin != ""
+      refresh directory
+  view
+    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=dismiss, settings=settings, signOut=signOut)
 
 component LoadingRows
   props
@@ -1216,7 +1322,7 @@ component OrderChart
           button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=-2
-            column width="55%" max-width=72 height=bar.height border-radius="8px 8px 0 0" overflow="hidden"
+            column width="55%" max-width=72 height=bar.height gap=(bar.share > 0 and bar.share < 100 ? 1 : 0) border-radius="8px 8px 0 0" overflow="hidden"
               view flex-grow=(100 - bar.share) flex-basis=0 background-color="viz.remainder"
               view flex-grow=bar.share flex-basis=0 background-color="viz.indigo"
             text bar.label color="ink.muted" font="type.meta"

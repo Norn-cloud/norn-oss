@@ -1,5 +1,6 @@
 import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
+import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
@@ -40,7 +41,7 @@ export async function trySample(send: Send, actor: unknown) {
   return { confirmed: true }
 }
 
-async function readProfile(send: Send) {
+async function readProfile(send: Send, sample = false) {
   let data: unknown
   const profile = await signInProfile(async (path,init) => {
     const response = await send(path,{...init,headers:{"x-norn-session-projection":"1"}})
@@ -57,7 +58,7 @@ async function readProfile(send: Send) {
     if (response.ok) data = await response.clone().json()
     return response
   })
-  return {profile, data}
+  return {profile: { ...profile, ...organizationProfile(data, sample) }, data}
 }
 
 function scope(data: unknown) {
@@ -86,8 +87,8 @@ function workEntry(profile: Profile, data: Record<string,unknown>, sample: boole
 }
 
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin) {
-  const {profile, data} = await readProfile(send)
   const sample = origin === sampleOrigin
+  const {profile, data} = await readProfile(send, sample)
   const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? JSON.stringify(selected) : ""

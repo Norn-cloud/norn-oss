@@ -1,4 +1,4 @@
-use Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk from "./registry.contract"
+use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource, shortHash from "./review.contract"
 
@@ -411,6 +411,7 @@ component WorkspacePicker
     account: string
     sample: bool
     choose: action
+    switchOrganization: action
   resource options = accounts(pin) as shape Membership[] else empty()
   action enter(id: string)
     choose(pin, id)
@@ -423,6 +424,8 @@ component WorkspacePicker
           row align-items="center" gap=12 flex-wrap="wrap"
             image "assets/norn.png" height=32 width=32 aria-hidden=true
             text "Norn Work" font="type.strong" flex=1
+            button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
+              text t("Switch organization")
             button class=WorkButton press=choose(pin, "")
               text (sample ? "Change" : "Sign out")
           column gap=7
@@ -456,7 +459,14 @@ component WorkSpace
     groups: PublishedSpace[]
     tint: string
     pin: string
-    org: string
+    orgName: string
+    orgInitials: string
+    orgLogo: string
+    orgTone: string
+    orgContext: string
+    orgCanSwitch: bool
+    orgOpen: bool
+    openOrganizations: action
     account: string
     testing: string
     sample: bool
@@ -487,21 +497,19 @@ component WorkSpace
             if page != "@inbox" and apps.length > 0
               button class=WorkPrimary press=pick("@inbox")
                 text "Open My work"
-            button class=WorkButton press=settings
-              text "Switch workspace"
+            if orgCanSwitch
+              button class=WorkButton press=openOrganizations
+                text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, org=org, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
           row align-items="center" gap=12 padding=0 padding-inline="11 17" min-height=54 flex-shrink=0
             @media (max-width: 819px)
               min-height=41 padding="max(4px, env(safe-area-inset-top)) 0 0" padding-inline=12 gap=6
             row align-items="center" flex=1 min-width=0 gap=7
-              button class=WorkLink press=settings title=org aria-label=("Workspace settings · " + org) min-width=0 color="ink.primary" gap=8 padding="4px 5px"
-                row align-items="center" justify-content="center" width=23 height=23 flex-shrink=0 border-radius=7 background-color="surface.well"
-                  image "symbol:layers" font-size=13 aria-hidden=true
-                text org font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-              if !compact
-                text "/" font="type.row" color="ink.faint"
-                text group.title color="ink.muted" font="type.row" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              if compact
+                OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
+              else
+                text group.title color="ink.primary" font="type.strong" padding="0 6px" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
             if !compact and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
               row role="group" aria-label="Apps in this space" gap=2 padding=3 border-radius=12 min-width=0 max-width="45%"
                 for tab in group.pages key=tab.id
@@ -534,16 +542,18 @@ component WorkSpace
                       if spaces.map(s => s.id).includes("studio")
                         button class=WorkPrimary press=switchSpace("studio")
                           text "Open Studio"
-                      button class=WorkButton press=settings
-                        text "Switch workspace"
+                      if orgCanSwitch
+                        button class=WorkButton press=openOrganizations
+                          text t("Switch organization")
                     else
                       text "Page unavailable" font="type.stat" role="heading" aria-level=1
                       text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted" text-align="center"
                       row gap=9 flex-wrap="wrap" justify-content="center"
                         button class=WorkPrimary press=pick("@inbox")
                           text "Open My work"
-                        button class=WorkButton press=settings
-                          text "Switch workspace"
+                        if orgCanSwitch
+                          button class=WorkButton press=openOrganizations
+                            text t("Switch organization")
                 case some(app)
                   WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
 

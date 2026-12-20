@@ -3,7 +3,7 @@ import { memberDuties, sessionBinding } from "./studio-schema.ts"
 import { timestamp } from "./work-items.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
-type Scope = { org: string; env: string; user: string; role: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
+type Scope = { org: string; env: string; user: string; role: string; accessMode?: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
 type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
 type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -88,10 +88,12 @@ async function sessionData(send: Transport, path: string, write = false, token =
 }
 
 export async function accountProfile(send: Transport) {
-  const { user, organization, operations, sessionPin } = await sessionData(send, "/api/me")
+  const { user, organization, operations, sessionPin, environmentId, accessMode } = await sessionData(send, "/api/me")
   if (!record(user) || (organization !== null && !record(organization))) throw Error("Invalid session")
   const name = text(user.name || user.email)
   return {
+    environment: typeof environmentId === "string" ? environmentId : "",
+    accessMode: typeof accessMode === "string" ? accessMode : "",
     name, email: text(user.email), org: organization ? text(organization.name) : "",
     pin: JSON.stringify([text(user.id), organization ? text(organization.id) : null, ...(operations === true ? [text(sessionPin)] : [])]),
   }
@@ -100,6 +102,10 @@ export async function accountProfile(send: Transport) {
 export async function memberships(send: Transport, pin: string) {
   if (!pin) throw Error("Missing session")
   const { workspaces } = await sessionData(send, "/api/workspaces")
+  return legacyMemberships(send, pin, workspaces)
+}
+
+export async function legacyMemberships(send: Transport, pin: string, workspaces: unknown) {
   if (!Array.isArray(workspaces) || (await accountProfile(send)).pin !== pin) throw Error("Session changed")
   const seen = new Set<string>()
   const active = JSON.parse(pin)[1]
@@ -112,13 +118,17 @@ export async function memberships(send: Transport, pin: string) {
   })
 }
 
+export async function signOut(send: Transport, token = "") {
+  const result = await sessionData(send, "/api/auth/sign-out", true, token)
+  if (result.success !== true) throw Error("Sign out unconfirmed")
+}
+
 export async function changeSession(send: Transport, pin: string, destination: string) {
   if (!pin) throw Error("Missing session")
   const [actor,,token] = JSON.parse(pin)
   if (destination === "") {
     if ((await accountProfile(send)).pin !== pin) throw Error("Session changed")
-    const result = await sessionData(send, "/api/auth/sign-out", true, token)
-    if (result.success !== true) throw Error("Sign out unconfirmed")
+    await signOut(send, token)
   } else {
     const choices = await memberships(send, pin)
     if (!choices.some(w => w.id === destination && !w.active)) throw Error("Unavailable workspace")
@@ -185,6 +195,7 @@ export function workspaceScope(me: unknown): Scope {
   const features = record(me.studioFeatures) ? me.studioFeatures : {}
   const assistant = features.recordAssistant === true ? features.dashboardDrafts === true ? "drafts" : "cards" : undefined
   return { org: text(me.organization.id), env: text(me.environmentId), user: text(me.user.id), role: text(me.organization.role),
+    ...(me.workspaceContext && typeof me.accessMode === "string" ? {accessMode:me.accessMode} : {}),
     ...(binding ? {revision:binding.revision} : {}), ...(features.browserTools === true ? {browserTools:true} : {}),
     ...(assistant ? {assistant} : {}) }
 }

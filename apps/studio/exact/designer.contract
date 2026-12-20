@@ -1,4 +1,4 @@
-use Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well from "./registry.contract"
+use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
@@ -119,7 +119,15 @@ shape StudioResult
 component Designer
   props
     pin: string
-    org: string
+    orgName: string
+    orgInitials: string
+    orgLogo: string
+    orgTone: string
+    orgContext: string
+    orgCanSwitch: bool
+    orgOpen: bool
+    openOrganizations: action
+    noteUnsaved: action
     account: string
     testing: string
     compact: bool
@@ -206,9 +214,13 @@ component Designer
   derive withDirectory = directory and !compact
   derive fullHeight = withDirectory or splitCanvas
   derive modified = edited.length > 0
+  action tellUnsaved
+    noteUnsaved(modified)
+  task announceUnsaved when true key=modified
+    change(tellUnsaved)
   derive values = edited.length > 0 ? edited : panel.fields
   derive firstAppId = match first(panel.apps) { case some(a) => a.id, case none => "" }
-  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => org }
+  derive title = match first(panel.apps.filter(a => a.id == panel.app)) { case some(a) => a.label, case none => orgName }
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = panel.graphs.length > 0 and (mapped.length > 0 or trial)
@@ -371,7 +383,7 @@ component Designer
         error = true
         notice = t("Couldn’t confirm the change. Reload before retrying.")
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=panel.section, items=panel.rail.pages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, org=org, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=panel.section, items=panel.rail.pages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel)
           column padding=28 align-items="flex-start" gap=16
@@ -386,6 +398,8 @@ component Designer
             @media (max-width: 819px)
               min-height=52 padding="max(4px, env(safe-area-inset-top)) 12px 0" gap=7
             row flex=1 min-width=0 align-items="center" gap=4
+              if compact
+                OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=(panel.apps.length > 0), raised=true, choose=openOrganizations, tid="org-compact")
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 7px" gap=8 min-width=0
                   image "symbol:layers" font-size=16 color="ink.primary" aria-hidden=true
@@ -394,11 +408,8 @@ component Designer
                 if !compact and editorWidth >= 1024
                   text "/" font="type.row" color="ink.faint"
                   text t("Studio") font="type.row" color="ink.muted" padding="0 5px"
-              else
-                text org font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                if !compact
-                  text "/" font="type.row" color="ink.faint" padding="0 6px"
-                  text t("Studio") font="type.row" color="ink.muted"
+              else if !compact
+                text t("Studio") font="type.strong" padding="0 6px"
             if panel.apps.length > 0 and !tabsBelow and !compact
               StudioSections(rail=panel.rail, section=panel.section, busy=busy, pickTool=pickTool)
             row align-items="center" justify-content="flex-end" flex=(compact ? "none" : "1") gap=9
