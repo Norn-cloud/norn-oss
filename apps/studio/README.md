@@ -135,7 +135,11 @@ packaged preview for local use. Without this option, preview packaging
 prefers the same complete cache and falls back to the pinned Rust toolchain
 on a build host. Native preparation is separate. Run
 `bun scripts/check-studio-tools.ts` to exercise the missing-cache refusals
-against the pinned checkout with a disposable home.
+against the pinned checkout with a disposable home. Pass the directory of a
+trusted installed set as its only argument to exercise fresh and repeated
+staging alongside a newer set for a different revision. Studio selects a
+complete match, isolates the tools for each invocation, and creates the
+web project without probing native build prerequisites.
 
 ```sh
 bun run stage

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { lstat } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { lstat, mkdir, readdir, readFile, symlink, unlink } from "node:fs/promises"
+import { isAbsolute, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 const sdk = (file:string) => import(pathToFileURL(resolve(file)).href)
@@ -34,10 +34,49 @@ async function reader(revision:string) {
   return selected.path
 }
 
+async function select(revision:string, home:string) {
+  const { hostTriple } = await sdk("scripts/tools.mjs")
+  const triple = hostTriple()
+  const cache = join(".cache","exact","tools",triple)
+  const directory = resolve(process.env.HOME!,cache)
+  const isolated = join(home,cache)
+  await mkdir(isolated,{recursive:true})
+  const entries = await readdir(directory,{withFileTypes:true}).catch((error: NodeJS.ErrnoException)=>{
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  const candidates: {path:string;built:number}[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.includes(".")) continue
+    const path = join(directory,entry.name)
+    try {
+      const manifest = JSON.parse(await readFile(join(path,"manifest.json"),"utf8"))
+      if (manifest.commit === revision && manifest.triple === triple && manifest.source === "built" &&
+          manifest.verifiedBuild === true && Number.isSafeInteger(manifest.built))
+        candidates.push({path,built:manifest.built})
+    } catch { continue }
+  }
+  process.env.HOME = home
+  const exact = join(isolated,"pinned")
+  let problem:unknown = Error("Missing or stale contract for "+triple)
+  for (const {path} of candidates.sort((a,b)=>b.built-a.built)) {
+    await symlink(path,exact,"dir")
+    try { return await reader(revision) }
+    catch (error) {
+      problem = error
+      await unlink(exact)
+    }
+  }
+  throw problem
+}
+
 try {
   const revision = process.argv[2]
   if (!revision || !/^[0-9a-f]{40}$/.test(revision)) throw Error("Missing Exact checkout revision")
-  console.log(await reader(revision))
+  const home = process.argv[3]
+  if (!home || !isAbsolute(home) || !process.env.HOME || (await readdir(home)).length)
+    throw Error("Expected an empty private tool directory")
+  console.log(await select(revision,home))
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Exact tools unavailable")
   process.exitCode = 1
