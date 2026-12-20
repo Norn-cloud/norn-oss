@@ -33,6 +33,8 @@ const decodeObject=Schema.decodeUnknownSync(Schema.Struct({
   presentation:Presentation,
 }))
 
+const readScope=Schema.decodeUnknownOption(Schema.Struct({orgId:Schema.NonEmptyString,environmentId:Schema.NonEmptyString}),
+  {onExcessProperty:"error"})
 const Read=Schema.decodeUnknownSync(Schema.Struct({path:Path}))
 const Holder=Schema.Struct({anyOf:Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1))})
 const Role=Schema.Struct({role:Holder})
@@ -103,8 +105,7 @@ export function installedView(artifacts:Artifacts,source:string,id:string,roles?
   const sources=artifacts.filter(artifact=>artifact.artifactId===source+".entity")
   const entity=sources[0]
   if (!entity || sources.length!==1 || entity.payload.objectType?.name!==source ||
-      !entity.scope?.orgId || !entity.scope.environmentId ||
-      !isDeepStrictEqual(entity.scope,{orgId:entity.scope.orgId,environmentId:entity.scope.environmentId})) throw Error("Missing installed page source")
+      readScope(entity.scope)._tag==="None") throw Error("Missing installed page source")
   const object=decodeObject(extensions(entity)?.object)
   if (object.name!==source || !isDeepStrictEqual(object.scope,["org","environment"]))
     throw Error("Invalid widget owner scope")

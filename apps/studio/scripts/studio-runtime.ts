@@ -33,19 +33,22 @@ type Trial = Installation & {
   timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
 }
 
+export async function readCatalog(origin:string,target:Target,bearer:string):Promise<InstalledCatalog> {
+  const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
+  const result=await fetch(origin + "/v1/definitions?" + query,{
+    method:"GET",headers:{authorization:"Bearer "+bearer},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
+  })
+  if (!result.ok) throw Error("Could not read the installed cell definitions.")
+  const data=await result.json() as InstalledCatalog & {admitted:boolean}
+  if (!data.admitted || !Number.isSafeInteger(data.version) || !Array.isArray(data.artifacts) ||
+      !/^[0-9a-f]{64}$/.test(data.receiptSha256)) throw Error("The cell did not return admitted definitions.")
+  return data
+}
+
 export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
-  async function catalog(): Promise<InstalledCatalog> {
-    const result = await fetch(origin + "/v1/definitions?" + query,{
-      method:"GET",headers:{authorization:"Bearer " + sign(null)},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
-    })
-    if (!result.ok) throw Error("Could not read the installed cell definitions.")
-    const data = await result.json() as InstalledCatalog & {admitted:boolean}
-    if (!data.admitted || !Number.isSafeInteger(data.version) || !Array.isArray(data.artifacts) ||
-        !/^[0-9a-f]{64}$/.test(data.receiptSha256)) throw Error("The cell did not return admitted definitions.")
-    return data
-  }
+  const catalog=()=>readCatalog(origin,target,sign(null))
   const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog)
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()

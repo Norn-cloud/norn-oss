@@ -103,19 +103,52 @@ function collectApps(manifest:typeof project.Type,installed?:unknown) {
   return [...names]
 }
 
-export function catalogManifest(dir:string) {
-  return appSources(readProject(resolve(dir,"../norn.json")),readLock(dir))
+const viewPack=/^[a-z][a-z0-9-]{0,51}$/
+
+function reportIds(dir:string,manifest:typeof project.Type,installed?:unknown) {
+  const bases=new Set(manifest.basePacks)
+  const ids=new Set<string>()
+  const add=(id:string,target:string)=>{
+    if (viewPack.test(id) && target==="packs/"+id && !bases.has(target) && !bases.has(target+"/src")) ids.add(id)
+  }
+  for(const path of manifest.sources) {
+    const id=/^packs\/([^/]+)\/src$/.exec(path)?.[1]
+    if (id) add(id,"packs/"+id)
+  }
+  if (installed!==undefined) {
+    const {packs}=Schema.decodeUnknownSync(lock)(installed)
+    for (const [id,entry] of Object.entries(packs)) if (entry.packKind==="source-v2") add(id,entry.target)
+  }
+  return [...ids].sort().filter(id=>{
+    const folder=resolve(dir,"../packs",id)
+    if (!lstatSync(folder,{throwIfNoEntry:false})) return false
+    const file=resolve(projectDir(folder),"studio.json")
+    if (!lstatSync(file,{throwIfNoEntry:false})) return false
+    const spec:unknown=JSON.parse(projectFile(file))
+    return typeof spec==="object" && !!spec && "format" in spec && spec.format==="norn-studio-views/1"
+  })
 }
 
-export function appSources(manifest:typeof project.Type,installed?:unknown) {
+export function viewPackIds(dir:string) {
+  return reportIds(dir,readProject(resolve(dir,"../norn.json")),readLock(dir))
+}
+
+export function catalogManifest(dir:string) {
+  const manifest=readProject(resolve(dir,"../norn.json")), installed=readLock(dir)
+  return appSources(manifest,installed,reportIds(dir,manifest,installed))
+}
+
+export function appSources(manifest:typeof project.Type,installed?:unknown,reports:readonly string[]=[]) {
   const {format,name,scope}=manifest
-  const names=collectApps(manifest,installed)
+  const names=[...new Set([...collectApps(manifest,installed),...reports])]
   if (!names.length) throw Error("Choose at least one typed app pack for the Work catalog.")
   return {format,name,scope,foundation:true,strictAnchoring:true,sources:names.map(id=>"packs/"+id+"/src")}
 }
 
 export function packIds(dir:string) {
-  return collectApps(readProject(resolve(dir,"../norn.json")),readLock(dir))
+  const manifest=readProject(resolve(dir,"../norn.json")),installed=readLock(dir)
+  const reports=new Set(reportIds(dir,manifest,installed))
+  return collectApps(manifest,installed).filter(id=>!reports.has(id))
 }
 
 function declaredApps(sources:readonly string[]) {
@@ -133,12 +166,24 @@ export function packPath(dir:string,id:string) {
 }
 
 export function checkPackProject(dir:string,id:string) {
+  return inspectPack(dir,id,packPath(dir,id),false)
+}
+
+export function checkViewProject(dir:string,id:string) {
+  if (!viewPack.test(id)) throw Error("Invalid report pack name.")
+  return inspectPack(dir,id,resolve(dir,"../packs",id),true)
+}
+
+function inspectPack(dir:string,id:string,root:string,report:boolean) {
   const packsRoot=projectDir(resolve(dir,"../packs"))
-  const path=projectDir(packPath(dir,id))
+  const path=projectDir(root)
   if (relative(packsRoot,path)!==id) throw Error("Install Studio app packs at packs/<id>.")
-  const {name,sources}=readProject(resolve(path,"norn.json"))
-  if (name!==id || sources.length!==1 || sources[0]!=="src")
-    throw Error("An app pack must declare its name and typed source directory.")
+  const manifest=resolve(path,"norn.json")
+  if (!report || lstatSync(manifest,{throwIfNoEntry:false})) {
+    const {name,sources}=readProject(manifest)
+    if (name!==id || sources.length!==1 || sources[0]!=="src")
+      throw Error("An app pack must declare its name and typed source directory.")
+  }
   const files=new Set<string>()
   const folders=new Set(["src","exact","scenarios"])
   function inspect(folder:string,relativePath:string) {
@@ -154,7 +199,7 @@ export function checkPackProject(dir:string,id:string) {
         inspect(child,key)
       } else {
         const valid=key==="norn.json" || key==="studio.json" ||
-          (relativePath==="src" && key.endsWith(".norn.ts")) ||
+          (relativePath==="src" && key.endsWith(report ? ".ts" : ".norn.ts")) ||
           (relativePath==="exact" && key.endsWith(".screen.ts")) ||
           (relativePath==="scenarios" && key.endsWith(".json"))
         if (!entry.isFile() || !valid) throw Error("Unexpected app pack file "+key)

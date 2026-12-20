@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
-import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
+import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
+import { installedReports } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
@@ -248,6 +249,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
   const versionedReveal = canRevealVersion(binary)
+  let reports:ReturnType<typeof installedReports>
   const server = Bun.serve({
     hostname: host,
     port,
@@ -333,9 +335,23 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
       const currentPages=() => managed?.pages ??
         (workspace && userRoles.length && options.pages ? options.pages(workspace.id,userRoles) : [])
+      const viewPages=async ()=>{
+        if (!reports || !activeUser || !workspace || !session || !userRoles.length || managed?.testing) return []
+        const cell=cells.get(workspace.id)
+        if (!cell) throw Error("Workspace not ready")
+        const token=signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
+        const catalog=await readCatalog(cell.origin,workspace,token)
+        const pages=reports(workspace,catalog,userRoles)
+        const work=new Set(currentPages().map(page=>page.id))
+        if (pages.some(page=>work.has(page.id))) throw Error("Report and Work pages need distinct ids.")
+        return pages
+      }
       if (profile && session) {
+        const pages=await viewPages().catch(()=>null)
+        if (!pages) return denied(503)
         const assignees = await cashiers()
-        if (assignees?.length && !await sameAccount()) return denied(403)
+        if ((pages.length || assignees?.length) && !await sameAccount()) return denied(403)
+        if (pages.length && runtime && runtime.context(session)?.revision!==currentRevision) return json({status:"stale"},409)
         return json({
           user: session.user,
           organization: session.organization,
@@ -353,6 +369,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
           operationPages: currentPages(),
+          ...(pages.length ? {viewPages:pages} : {}),
         })
       }
 
@@ -372,9 +389,15 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
-        if (!userRoles.length || (runtime && !managed?.allowed(endpoint))) return denied(403)
-        if (!runtime && endpoint.startsWith("/v1/views/") &&
-            !currentPages().some(page=>page.widgets?.some(widget=>endpoint==="/v1/views/"+widget.view))) return denied(403)
+        if (!userRoles.length) return denied(403)
+        if (endpoint.startsWith("/v1/views/")) {
+          const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
+          if (!currentPages().some(page=>page.widgets?.some(links))) {
+            const pages=await viewPages().catch(()=>null)
+            if (!pages) return denied(503)
+            if (!pages.some(page=>page.widgets.some(links))) return denied(403)
+          }
+        } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
         if (runtime?.blocked() && !managed?.testing) return json({status:"stale"},409)
         const currentRoles = JSON.stringify(userRoles)
         const stillCurrent = async () => {
@@ -487,6 +510,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let project: ReturnType<typeof hostedProject>
   try {
     if (studio && options.definitions) project=hostedProject(root,options.definitions,binary)
+    const definitions=project?.dir ?? options.definitions
+    if (definitions) reports=installedReports(definitions)
     for (const workspace of options.workspaces) {
       if (!Object.keys(workspace.sourcePaths).every(namespace => safeSegment(namespace))) throw Error("Invalid typed source registry")
       const cell = await launchCell(options,workspace,issuer,binary)
