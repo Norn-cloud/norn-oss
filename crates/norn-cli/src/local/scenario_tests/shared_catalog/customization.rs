@@ -158,7 +158,7 @@ fn delivery_changes_share_catalog_identity_and_refuse_invalid_proposals() -> Res
                 &json!({"fields":{"handling_days":0,"code":"DL-01"}}),
             ),
         ]);
-        run_catalog(&with_delivery(assignment), steps)?;
+        run_catalog(&with_delivery(assignment), &steps)?;
     }
     Ok(())
 }

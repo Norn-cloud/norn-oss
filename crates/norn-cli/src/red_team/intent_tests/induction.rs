@@ -172,7 +172,10 @@ fn assert_checked_proof(
         assert_eq!(constraint["on"], "cap.Counter");
         assert_eq!(constraint["status"], "checked-proof");
     } else {
-        assert!(records.is_empty());
+        assert_eq!(
+            report.pointer("/obligations/intent/records"),
+            Some(&json!([]))
+        );
     }
     let analysis = &object["analysis"];
     assert_eq!(analysis["method"], "affine-induction");

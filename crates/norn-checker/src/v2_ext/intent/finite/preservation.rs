@@ -1,8 +1,11 @@
+mod aliases;
+mod refusals;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
-use norn_ir::v2::core::{BinOp, Op, UnOp};
-use norn_ir::{SliceDeclaration, SliceKey};
+use norn_ir::SliceDeclaration;
+use norn_ir::v2::core::{BinOp, Op, RulePayloadV3, UnOp};
 use serde_json::{Value, json};
 
 use super::super::{Writer, program::FUEL_ERROR};
@@ -13,8 +16,40 @@ use super::{
 };
 use crate::obligations::{GENERATOR_PROFILE, exact_commitment};
 use crate::receipt::ArtifactSetRef;
+use crate::v2_ext::decode;
 
 const STEPS: u64 = 1024;
+
+struct Group<'a> {
+    members: &'a [ResourceBinding],
+    slice: &'a [SliceDeclaration],
+    inputs: &'a Shape,
+    action: &'a Value,
+}
+
+impl Group<'_> {
+    fn guard(&self, rule: &RulePayloadV3, row: &Shape) -> Option<Program> {
+        let mut alias = None;
+        crate::v2_ext::each_op(&rule.program, &mut |op| {
+            if let Op::Read { path } = op {
+                alias = Some(path.alias.as_str());
+            }
+        });
+        let owner = self
+            .members
+            .iter()
+            .find(|m| alias.is_none_or(|a| m.name == a))?;
+        Program::for_proposal(
+            rule.clone(),
+            self.slice,
+            owner,
+            self.inputs,
+            row,
+            &CoreType::Bool,
+        )
+        .ok()
+    }
+}
 
 struct Context<'a> {
     fields: Shape,
@@ -92,7 +127,7 @@ impl<'a> Context<'a> {
         fuel: &mut TurnFuel,
     ) -> Result<Value> {
         let action = at(site.extension, "/action");
-        let (binding, slice) = direct_binding(self.subject.name, site, action)?;
+        let targets = aliases::Targets::load(self.subject.name, site, action)?;
         let mut inputs = input_shape(action)?;
         if let Some(raw) = action.get("systemParams") {
             let system: Shape =
@@ -105,21 +140,44 @@ impl<'a> Context<'a> {
             }
             inputs.extend(system);
         }
-        let load = |entry: &Value, expected: &CoreType| {
-            Program::for_proposal(
-                at(entry, "/rule"),
-                &slice,
-                &binding,
-                &inputs,
-                &self.fields,
-                expected,
-            )
-        };
-        let mut writes = BTreeMap::new();
-        for entry in array(at(action, "/writes")) {
-            if at(entry, "/binding").as_str() != Some(binding.name.as_str()) {
-                continue;
+        let mut proofs = Vec::new();
+        for members in &targets.groups {
+            if !proofs.is_empty() {
+                fuel.charge(STEPS).map_err(|_err| FUEL_ERROR)?;
             }
+            let group = Group {
+                members,
+                slice: &targets.slice,
+                inputs: &inputs,
+                action,
+            };
+            proofs.push(self.case(law, target, keys, &group, fuel)?);
+        }
+        aliases::bundle(proofs)
+    }
+
+    fn case(
+        &self,
+        law: &str,
+        target: &Program,
+        keys: &BTreeSet<&str>,
+        group: &Group<'_>,
+        fuel: &mut TurnFuel,
+    ) -> Result<Value> {
+        let binding = group
+            .members
+            .first()
+            .ok_or("missing proposal binding")?
+            .clone();
+        let mut writes = BTreeMap::new();
+        for entry in array(at(group.action, "/writes")) {
+            let Some(owner) = group
+                .members
+                .iter()
+                .find(|m| at(entry, "/binding").as_str() == Some(m.name.as_str()))
+            else {
+                continue;
+            };
             let key = at(entry, "/property")
                 .as_str()
                 .ok_or("unnamed assignment")?;
@@ -128,7 +186,15 @@ impl<'a> Context<'a> {
             }
             limited(entry, &["binding", "objectType", "property", "rule"])?;
             let ty = self.fields.get(key).ok_or("unknown assignment type")?;
-            if writes.insert(key.to_owned(), load(entry, ty)?).is_some() {
+            let rhs = Program::for_proposal(
+                decode(at(entry, "/rule"))?,
+                group.slice,
+                owner,
+                group.inputs,
+                &self.fields,
+                ty,
+            )?;
+            if writes.insert(key.to_owned(), rhs).is_some() {
                 return Err(format!("repeated assignment to {key}"));
             }
         }
@@ -146,20 +212,25 @@ impl<'a> Context<'a> {
             );
         }
         projection::check_size(&row)?;
-        let guards = array(at(action, "/preconditions"));
+        let guards = array(at(group.action, "/preconditions"));
+        let mut sources = refusals::Sources::default();
         let refusals = if writes.is_empty() {
             Vec::new()
         } else {
-            guards
-                .iter()
-                .take(MAX_RULES)
-                .filter_map(|g| load(g, &CoreType::Bool).ok())
-                .filter(linear_guard)
-                .collect()
+            let mut used = Shape::new();
+            for rule in writes.values() {
+                rule.include_inputs(&mut used)?;
+            }
+            let scale = projection::extend_scale(projection::extend_scale(None, &row)?, &used)?;
+            sources.collect(guards, fuel, |rule| {
+                group
+                    .guard(rule, &row)
+                    .filter(|guard| linear_guard(guard, scale))
+            })?
         };
         let proposal = Action {
             binding,
-            inputs,
+            inputs: group.inputs.clone(),
             writes,
             refusals,
             lifecycle: None,
@@ -174,28 +245,45 @@ impl<'a> Context<'a> {
                 "checkedFields".to_owned(),
                 json!(row.keys().collect::<Vec<_>>()),
             );
+            let (omitted, weakened) = sources.counts(guards.len(), &projected.refusals);
+            data.insert("omittedRefusals".to_owned(), json!(omitted));
+            data.insert("weakenedRefusals".to_owned(), json!(weakened));
             data.insert(
-                "omittedRefusals".to_owned(),
-                json!(guards.len().saturating_sub(projected.refusals.len())),
+                "bindings".to_owned(),
+                json!(group.members.iter().map(|b| &b.name).collect::<Vec<_>>()),
             );
         }
         Ok(proof)
     }
 }
 
-fn linear_guard(guard: &Program) -> bool {
+fn linear_guard(guard: &Program, scale: Option<u8>) -> bool {
+    let mut inputs = Shape::new();
+    if guard.include_inputs(&mut inputs).is_err()
+        || projection::extend_scale(scale, &inputs).is_err()
+    {
+        return false;
+    }
     guard
         .total_program()
-        .is_ok_and(|program| linear_block(&program.body))
+        .is_ok_and(|program| linear_block(&program.body, scale))
 }
 
-fn linear_block(block: &norn_ir::v2::core::Block) -> bool {
+fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
     block.lets.iter().all(|term| {
+        if !super::condition::exact_type(&term.ty)
+            || term
+                .ty
+                .decimal_parts()
+                .is_some_and(|(dec, _)| dec.scale > 18 || scale.is_some_and(|s| dec.scale != s))
+        {
+            return false;
+        }
         if let Op::If {
             then, otherwise, ..
         } = &term.op
         {
-            return linear_block(then) && linear_block(otherwise);
+            return linear_block(then, scale) && linear_block(otherwise, scale);
         }
         matches!(
             &term.op,
@@ -221,78 +309,6 @@ fn linear_block(block: &norn_ir::v2::core::Block) -> bool {
                 }
         )
     })
-}
-
-fn direct_binding(
-    name: &str,
-    site: &Writer<'_>,
-    action: &Value,
-) -> Result<(ResourceBinding, Vec<SliceDeclaration>)> {
-    let bindings: Vec<ResourceBinding> =
-        serde_json::from_value(at(action, "/contract/bindings").clone())
-            .map_err(|why| why.to_string())?;
-    let mut relevant = bindings
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.object_type.0 == name);
-    let (index, binding) = relevant.next().ok_or("no direct row binding")?;
-    let mut names = BTreeSet::new();
-    if relevant.next().is_some()
-        || !bindings.iter().all(|b| names.insert(&b.name))
-        || binding.mode == BindingMode::Consume
-        || site.creates != (binding.mode == BindingMode::Produce)
-        || site.updates != (binding.mode == BindingMode::Pin)
-        || at(action, "/acceptReceipt/binding").as_str() == Some(binding.name.as_str())
-        || array(at(action, "/ownedRows"))
-            .iter()
-            .any(|entry| at(entry, "/childType").as_str() == Some(name))
-    {
-        return Err("need an unambiguous direct constructor or update".into());
-    }
-    let slice: Vec<SliceDeclaration> = action
-        .get("slice")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|why| why.to_string())?
-        .unwrap_or_default();
-    let mut aliases = BTreeSet::new();
-    if !slice.iter().all(|s| aliases.insert(&s.name)) {
-        return Err("duplicate action slice alias".into());
-    }
-    if let Some((pos, entry)) = slice
-        .iter()
-        .enumerate()
-        .find(|(_, e)| e.name == binding.name)
-    {
-        if entry.object_type != binding.object_type
-            || entry.optional
-            || binding.mode != BindingMode::Pin
-        {
-            return Err("expected a non-optional pin on the declared type".into());
-        }
-        if let SliceKey::Link { from, link } = &entry.key {
-            let origin = bindings
-                .iter()
-                .take(index)
-                .find(|b| b.name == *from && b.mode != BindingMode::Produce)
-                .ok_or("link source must be bound before the target")?;
-            if from.is_empty()
-                || link.is_empty()
-                || !slice.iter().take(pos).any(|s| {
-                    s.name == *from
-                        && s.object_type == origin.object_type
-                        && s.key == SliceKey::TriggerObject
-                        && !s.optional
-                })
-            {
-                return Err("expected a direct link from a non-optional trigger".into());
-            }
-        } else if entry.key != SliceKey::TriggerObject {
-            return Err("expected a direct or linked pin".into());
-        }
-    }
-    Ok((binding.clone(), slice))
 }
 
 pub(in super::super) fn assess(

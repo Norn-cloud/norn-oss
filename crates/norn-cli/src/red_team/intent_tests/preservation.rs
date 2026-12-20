@@ -81,6 +81,26 @@ fn check_entry(entry: &Value, writers: &[&str], proved: bool) -> Result<Option<S
             .eq(writers.iter().copied())
     );
     for proof in proofs.values() {
+        let cases = match proof.get("aliasCases") {
+            Some(many) => many.as_array().ok_or("expected alias cases")?.as_slice(),
+            None => std::slice::from_ref(proof),
+        };
+        let mut total = 0_u64;
+        for case in cases {
+            assert!(s(case, "/certificate").is_some_and(|id| id.starts_with("sha256:")));
+            assert!(case.get("omittedRefusals").is_some_and(Value::is_u64));
+            assert!(case.get("weakenedRefusals").is_some_and(Value::is_u64));
+            assert!(!arr(case, "/bindings")?.is_empty());
+            assert!(!arr(case, "/checkedFields")?.is_empty());
+            total = total
+                .checked_add(
+                    case.get("branches")
+                        .and_then(Value::as_u64)
+                        .ok_or("branches")?,
+                )
+                .ok_or("branch count overflow")?;
+        }
+        assert_eq!(proof.get("branches").and_then(Value::as_u64), Some(total));
         assert!(s(proof, "/certificate").is_some_and(|id| id.starts_with("sha256:")));
         assert!(
             proof
@@ -101,7 +121,10 @@ pub(super) fn check_row(
     proved: bool,
 ) -> Result<Option<String>> {
     let report = check(source, true)?;
-    assert!(arr(&report, "/obligations/intent/records")?.is_empty());
+    assert_eq!(
+        report.pointer("/obligations/intent/records"),
+        Some(&json!([]))
+    );
     let row = find(&report, "/obligations/intent/objects", "/objectType", name)?;
     assert_eq!(s(row, "/status"), Some("unknown"));
     assert_eq!(row.get("laws"), Some(&json!(laws)));
@@ -130,7 +153,7 @@ fn check_bin(source: &str, proved: bool) -> Result<Option<String>> {
     check_row(source, "inv.Bin", &LAWS, &WRITERS, DIRECT, proved)
 }
 
-fn assert_no_proof_policy_grant(source: &str) -> Result<()> {
+pub(super) fn assert_no_proof_policy_grant(source: &str) -> Result<()> {
     let ctx = context();
     let raw = fixture_envelopes("inv.ts", source)?;
     let candidates = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&raw, &ctx)?;

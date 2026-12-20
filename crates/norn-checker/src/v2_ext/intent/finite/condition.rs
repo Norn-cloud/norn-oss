@@ -12,10 +12,25 @@ use crate::v2_ext::env;
 
 const MAX_BINDINGS: u32 = 192;
 const MAX_DEPTH: usize = 64;
-type Slots = BTreeMap<String, ValueId>;
+#[derive(Clone)]
+struct Slot {
+    id: ValueId,
+    range: Abs,
+}
+
+impl Slot {
+    fn substitute(&self, ty: &CoreType) -> Result<ValueId> {
+        if !exact_type(ty) || !crate::ifc::v2::admission::within(&self.range, &Abs::of(ty)?) {
+            return Err("incompatible writer substitution".into());
+        }
+        Ok(self.id)
+    }
+}
+
+type Slots = BTreeMap<String, Slot>;
 type Scope = BTreeMap<ValueId, ValueId>;
 
-fn exact_type(ty: &CoreType) -> bool {
+pub(super) fn exact_type(ty: &CoreType) -> bool {
     matches!(
         ty,
         CoreType::Bool
@@ -37,23 +52,22 @@ struct Bindings<'a> {
 #[derive(Default)]
 struct Formula {
     params: IdxVec<ParamId, Param>,
-    types: Vec<CoreType>,
+    allocated: u32,
     terms: Vec<Let>,
 }
 
 impl Formula {
-    fn alloc(&mut self, ty: CoreType) -> Result<ValueId> {
-        let slot = u32::try_from(self.types.len()).map_err(|why| why.to_string())?;
-        if slot >= MAX_BINDINGS {
+    fn alloc(&mut self) -> Result<ValueId> {
+        if self.allocated >= MAX_BINDINGS {
             return Err("writer condition exceeds the binding limit".into());
         }
-        let id = ValueId::from_raw(slot);
-        self.types.push(ty);
+        let id = ValueId::from_raw(self.allocated);
+        self.allocated = self.allocated.saturating_add(1);
         Ok(id)
     }
 
     fn bind(&mut self, ty: CoreType, op: Op) -> Result<ValueId> {
-        let id = self.alloc(ty.clone())?;
+        let id = self.alloc()?;
         self.terms.push(Let { id, ty, op });
         Ok(id)
     }
@@ -69,18 +83,15 @@ impl Formula {
                 })
                 .map_err(|why| why.to_string())?;
             let slot = self.bind(ty.clone(), Op::Param { param })?;
-            slots.insert(key.clone(), slot);
+            slots.insert(
+                key.clone(),
+                Slot {
+                    id: slot,
+                    range: Abs::of(ty)?,
+                },
+            );
         }
         Ok(slots)
-    }
-
-    fn substitute(&self, id: ValueId, ty: &CoreType) -> Result<ValueId> {
-        let slot = usize::try_from(id.raw()).map_err(|why| why.to_string())?;
-        let source = self.types.get(slot).ok_or("unknown condition variable")?;
-        if !exact_type(ty) || !crate::ifc::v2::admission::within(&Abs::of(source)?, &Abs::of(ty)?) {
-            return Err("incompatible writer substitution".into());
-        }
-        Ok(id)
     }
 
     fn lower_block(
@@ -104,7 +115,7 @@ impl Formula {
                     .row
                     .get(path.property.as_str())
                     .ok_or("row read before initialization")?;
-                self.substitute(*slot, &term.ty)?
+                slot.substitute(&term.ty)?
             } else if let Op::Param { param } = &term.op {
                 let key = bindings
                     .program
@@ -112,13 +123,13 @@ impl Formula {
                     .get(*param)
                     .ok_or("unknown parameter")?;
                 let slot = bindings.input.get(&key.name).ok_or("missing proof input")?;
-                self.substitute(*slot, &term.ty)?
+                slot.substitute(&term.ty)?
             } else {
                 if !exact_type(&term.ty) {
                     return Err("unsupported binding type in writer condition".into());
                 }
                 let op = self.lower_op(&term.op, bindings, &mapped, depth)?;
-                let id = self.alloc(term.ty.clone())?;
+                let id = self.alloc()?;
                 lets.push(Let {
                     id,
                     ty: term.ty.clone(),
@@ -249,14 +260,20 @@ pub(super) fn condition<'a>(
         row
     };
     let input = formula.variables(&action.inputs)?;
-    for &refusal in &action.refusals {
+    for &(_, refusal) in &action.refusals {
         let guard = formula.append(refusal, &before, &input)?;
         hypotheses.push(formula.not(guard)?);
     }
     let mut after = before.clone();
     for (&field, &rule) in &action.writes {
         let value = formula.append(rule, &before, &input)?;
-        after.insert(field.to_owned(), value);
+        after.insert(
+            field.to_owned(),
+            Slot {
+                id: value,
+                range: rule.range().clone(),
+            },
+        );
     }
     if after.keys().ne(shape.keys()) {
         return Err("constructor leaves a field uninitialized".into());

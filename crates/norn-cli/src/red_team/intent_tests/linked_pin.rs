@@ -137,6 +137,22 @@ fn linked_pin_direct_reads_prove_local_law_and_decline_cross_row_law() -> Result
     }
     assert!(check_row(&guarded, "rec.Item", &LAWS, &WRITERS, DIRECT, true)?.is_some());
 
+    let stronger = linked_source(
+        Some(
+            "Norn.refuseIf(!ctx.item.depot.active || ctx.item.base + ctx.input.delta > ctx.item.limit, overLimit)",
+        ),
+        "ctx.item.base + ctx.input.delta",
+    );
+    assert!(check_row(&stronger, "rec.Item", &LAWS, &WRITERS, DIRECT, true)?.is_some());
+    let partial = direct_entry(&compile_envelopes(&stronger, &ctx)?, &ctx)?;
+    assert_eq!(
+        partial.pointer("/writerCertificates/rec.fulfill/weakenedRefusals"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        partial.pointer("/writerCertificates/rec.fulfill/omittedRefusals"),
+        Some(&json!(0))
+    );
     let unguarded = linked_source(None, "ctx.item.base + ctx.input.delta");
     assert!(check_row(&unguarded, "rec.Item", &LAWS, &WRITERS, DIRECT, false)?.is_none());
     Ok(())
@@ -154,7 +170,7 @@ fn linked_pin_declines_hops_alias_substitution_and_cross_row_predicates() -> Res
             "ctx.item.base + ctx.input.delta",
         ),
         (
-            "Norn.refuseIf(!ctx.item.depot.active || ctx.item.base + ctx.input.delta > ctx.item.limit, overLimit)",
+            "Norn.refuseIf(!ctx.item.depot.active && ctx.item.base + ctx.input.delta > ctx.item.limit, overLimit)",
             "ctx.item.base + ctx.input.delta",
         ),
         (
@@ -178,7 +194,11 @@ fn linked_pin_declines_slice_and_binding_mismatches() -> Result<()> {
     let ctx = context();
     let base = compile_envelopes(&source, &ctx)?;
     let baseline = direct_entry(&base, &ctx)?;
-    assert_eq!(s(&baseline, "/status"), Some("checked-implication"));
+    assert_eq!(
+        s(&baseline, "/status"),
+        Some("checked-implication"),
+        "{baseline}"
+    );
 
     for (pointers, field, replacement) in [
         (

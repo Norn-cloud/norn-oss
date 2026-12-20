@@ -248,14 +248,13 @@ impl Program {
     }
 
     pub(super) fn for_proposal(
-        value: &Value,
+        mut rule: RulePayloadV3,
         slice: &[SliceDeclaration],
         binding: &ResourceBinding,
         inputs: &Shape,
         row: &Shape,
         expected: &CoreType,
     ) -> Result<Self> {
-        let mut rule = decode(value)?;
         if rule.slice != slice {
             return Err(format!("{} needs the action's exact slice", rule.rule_id));
         }
@@ -322,6 +321,10 @@ impl Program {
         valid
             .then_some(())
             .ok_or_else(|| format!("unbound input in {}", self.id))
+    }
+
+    pub(super) fn range(&self) -> &Abs {
+        self.facts.admitted().range()
     }
 
     pub(super) fn total_program(&self) -> Result<&norn_ir::v2::core::CoreProgram> {

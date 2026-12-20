@@ -178,10 +178,10 @@ fn shared_catalog_extends_foundation_and_enforces_workflow_and_pins() -> Result<
     let viewer = json!({ "userId": "v1", "roles": ["viewer"] });
     let mut steps = seed_steps(&clerk);
     steps.extend(workflow_steps(&clerk, &viewer));
-    run_catalog(CATALOG_TS, steps)
+    run_catalog(CATALOG_TS, &steps)
 }
 
-fn run_catalog(definition: &str, steps: Vec<Value>) -> Result<(), Box<dyn Error>> {
+fn run_catalog(definition: &str, steps: &[Value]) -> Result<(), Box<dyn Error>> {
     let ws = TempWorkspace::new("shared-catalog")?;
     let source = ws.write("catalog.ts", definition)?;
     let scenario =

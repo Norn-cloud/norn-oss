@@ -53,7 +53,7 @@ pub(super) fn model(
         .collect())
 }
 
-fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
+pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
     for ty in fields.values() {
         let next = if matches!(
             ty,
@@ -80,7 +80,7 @@ fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
 pub(super) struct Projection<'a> {
     pub(super) creates: bool,
     pub(super) inputs: Shape,
-    pub(super) refusals: Vec<&'a Program>,
+    pub(super) refusals: Vec<(usize, &'a Program)>,
     pub(super) writes: BTreeMap<&'a str, &'a Program>,
     pub(super) scale: u32,
 }
@@ -97,16 +97,19 @@ impl<'a> Projection<'a> {
         }
         let mut scale = extend_scale(extend_scale(None, row)?, &inputs)?;
         let mut refusals = Vec::new();
-        for guard in &action.refusals {
+        for (index, guard) in action.refusals.iter().enumerate() {
             if !guard.read_fields().all(|key| row.contains_key(key)) {
                 continue;
             }
             let mut used = Shape::new();
             guard.include_inputs(&mut used)?;
-            if let Ok(compatible) = extend_scale(scale, &used) {
+            let additional = used.keys().filter(|k| !inputs.contains_key(*k)).count();
+            if inputs.len().saturating_add(additional) <= MAX_FIELDS
+                && let Ok(compatible) = extend_scale(scale, &used)
+            {
                 scale = compatible;
                 inputs.extend(used);
-                refusals.push(guard);
+                refusals.push((index, guard));
             }
         }
         Ok(Self {

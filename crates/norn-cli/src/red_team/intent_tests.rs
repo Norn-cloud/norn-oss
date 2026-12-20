@@ -274,6 +274,7 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
 }
 
 mod admission_summary;
+mod alias_groups;
 mod base_writer;
 mod catalog;
 mod currency;
@@ -284,6 +285,7 @@ mod lifecycle;
 mod linked_pin;
 mod metadata;
 mod preservation;
+mod refusal_parts;
 
 fn aggregate(artifacts: &mut [Value]) -> Result<&mut Value> {
     artifacts

@@ -66,7 +66,10 @@ export const access = Norn.access(mix, {{ id: "access", roles: ["editor"], grant
 }
 
 fn blend_row(report: &Value) -> Result<(&Value, Vec<&str>)> {
-    assert!(arr(report, "/obligations/intent/records")?.is_empty());
+    assert_eq!(
+        report.pointer("/obligations/intent/records"),
+        Some(&json!([]))
+    );
     let row = arr(report, "/obligations/intent/objects")?
         .iter()
         .find(|entry| s(entry, "/objectType") == Some("mix.Blend"))
