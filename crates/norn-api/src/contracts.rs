@@ -31,6 +31,11 @@ impl Modify for ContractSchemas {
                 "NornAction",
             ))
             .chain(project_schemars_components(
+                schemars::schema_for!(norn_ir::SourceRecordRef),
+                "NornIrSourceRecordRef",
+                "NornIr",
+            ))
+            .chain(project_schemars_components(
                 schemars::schema_for!(norn_ir::LimitProfileRef),
                 "NornIrLimitProfileRef",
                 "NornIr",
