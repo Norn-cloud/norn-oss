@@ -1,4 +1,5 @@
 #![deny(clippy::default_numeric_fallback)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

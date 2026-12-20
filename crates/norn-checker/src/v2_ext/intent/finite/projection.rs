@@ -231,11 +231,11 @@ impl<'a> Projection<'a> {
                 .filter_map(|(candidate, &keep)| keep.then_some(candidate.scale).flatten())
                 .min()
         });
-        let relevant = if target_scale != scale {
+        let relevant = if target_scale == scale {
+            initial
+        } else {
             scale = target_scale;
             relevant_mask(&candidates, &inputs, scale)
-        } else {
-            initial
         };
         let mut refusals = Vec::new();
         for (candidate, keep) in candidates.into_iter().zip(relevant) {
