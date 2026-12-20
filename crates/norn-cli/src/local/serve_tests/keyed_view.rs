@@ -49,8 +49,15 @@ fn run(check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test
     let scratch = TempWorkspace::new("view-lookup")?;
     let db = prepare_data_dir(&scratch.path().join("data"))?;
     let pack = PackInput::Source(scratch.write("archive.ts", ARCHIVE)?);
-    let cell = boot_durable_cell(("org_demo", "dev"), None, &db, &[], Some(&pack), None)
-        .map_err(boot_err)?;
+    let cell = boot_durable_cell(
+        ("org_demo", "dev"),
+        None,
+        &db,
+        &["foundation".into()],
+        Some(&pack),
+        None,
+    )
+    .map_err(boot_err)?;
     let call = |role: &str, path: &str, body: &str, status: u16| -> Test<Value> {
         let auth = signed(&issuer, role)?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
