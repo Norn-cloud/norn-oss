@@ -31,6 +31,7 @@ pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
     pub const MIGRATION_REFUSED: &str = "defs.migration_refused";
+    pub const COUNT_ELIGIBILITY_RETIRED: &str = "defs.count_eligibility_retired";
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
     pub const LIVE_DATA_UNCHECKED: &str = "defs.live_data_unchecked";
@@ -315,6 +316,52 @@ fn authorize_write<E: SqlEngine>(
     }
 }
 
+fn count_owner_name(artifact: &ArtifactEnvelope) -> Option<&str> {
+    let norn_ir::ArtifactPayload::Entity(entity) = &artifact.payload else {
+        return None;
+    };
+    entity
+        .0
+        .get("extensions")?
+        .as_object()?
+        .get(norn_ir::V2_EXTENSION_SLOT)?
+        .as_object()?
+        .get("object")?
+        .as_object()?
+        .get("countEligibility")?
+        .as_object()?;
+    entity
+        .0
+        .get("objectType")?
+        .as_object()?
+        .get("name")?
+        .as_str()
+}
+
+fn count_retirements(
+    before: &[ArtifactEnvelope],
+    after: &[ArtifactEnvelope],
+) -> Vec<RefusalDiagnostic> {
+    let mut retired: std::collections::BTreeSet<_> =
+        before.iter().filter_map(count_owner_name).collect();
+    if retired.is_empty() {
+        return Vec::new();
+    }
+    for kept in after.iter().filter_map(count_owner_name) {
+        retired.remove(kept);
+    }
+    retired.into_iter().map(|name| RefusalDiagnostic {
+        code: codes::COUNT_ELIGIBILITY_RETIRED.to_owned(),
+        severity: "warning".to_owned(),
+        message: format!(
+            "Removing countEligibility from {name} retires this authority. Restoring even the same declaration is refused while rows exist. For a temporary pause, keep the declaration and restrict access to the count actions."
+        ),
+        law: None,
+        span: None,
+        witness: None,
+    }).collect()
+}
+
 fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
@@ -395,7 +442,9 @@ fn prepare_change<E: SqlEngine>(
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
-        admission_diagnostics(tenant, &after_artifacts, &admitted)?
+        let mut findings = admission_diagnostics(tenant, &after_artifacts, &admitted)?;
+        findings.extend(count_retirements(&before_artifacts, &after_artifacts));
+        findings
     } else {
         Vec::new()
     };

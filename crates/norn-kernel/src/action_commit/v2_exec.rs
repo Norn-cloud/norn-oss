@@ -59,6 +59,7 @@ pub(crate) mod values;
 
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
 pub use bind::{claim_key, is_claim_slot, legacy_family_claim_keys};
+pub use issuance::ActionWriteProof;
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -486,16 +487,7 @@ where
             || receipt_binding == Some(row.name.as_str())
     };
     let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
-    record.attribution.rule_binding = if let Some(grant) = &eligibility {
-        Some(grant.rule_binding().to_owned())
-    } else {
-        issuance::binding(
-            policy,
-            &call.scope,
-            &call.actor,
-            written.iter().map(|row| &row.key),
-        )?
-    };
+    record.attribution.rule_binding = grant.map(|source| source.rule_binding().to_owned());
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
     }
@@ -577,6 +569,14 @@ where
     };
     if replay_only {
         return Err(ActionRefusal::TargetNotFound);
+    }
+    if grant.is_none() {
+        issuance::attest(
+            policy,
+            &call.scope,
+            &mut record,
+            written.iter().map(|row| &row.key),
+        )?;
     }
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()

@@ -1,18 +1,56 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue;
-use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
+use norn_ir::canonical::domain_hash_hex;
 use norn_ir::function::Digest;
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::decision::CountEligibility;
 
-use crate::cell_host::{ActionWriteProof, FactVersion};
+use crate::cell_host::FactVersion;
 
 use super::super::host_failure;
 use super::{
-    ActionCall, ActionRefusal, Bound, CellHost, FactExpectation, FactKey, JsonObject, Refused,
-    V2AttemptContext, V2Policy, mandate::text, unwired,
+    ActionCall, ActionCallRecord, ActionRefusal, Bound, CellHost, FactExpectation, FactKey,
+    JsonObject, Refused, V2AttemptContext, V2Policy, mandate::text, unwired,
 };
+
+const ISSUANCE: &str = "$countIssuance";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionWriteProof {
+    receipt_hash: String,
+    actor: String,
+    witnesses: Vec<Digest>,
+    written: Vec<FactKey>,
+}
+
+impl ActionWriteProof {
+    #[must_use]
+    pub fn from_record(
+        record: ActionCallRecord,
+        receipt_hash: String,
+        written: Vec<FactKey>,
+    ) -> Option<Self> {
+        if record.effect_kind() != Some("v2") || record.rule_binding().is_some() {
+            return None;
+        }
+        let witnesses = decode_witnesses(record.principal_inputs?.values.get(ISSUANCE)?)?;
+        Some(Self {
+            receipt_hash,
+            actor: record.actor,
+            witnesses,
+            written,
+        })
+    }
+}
+
+fn decode_witnesses(encoded: &RuntimeValue) -> Option<Vec<Digest>> {
+    let witnesses: Vec<Digest> = norn_ir::runtime::decode(encoded).ok()?;
+    (!witnesses.is_empty()
+        && witnesses.iter().all(Digest::is_well_formed)
+        && witnesses.is_sorted_by(|left, right| left < right))
+    .then_some(witnesses)
+}
 
 fn owner_witness<X>(
     scope: &BTreeMap<String, String>,
@@ -28,14 +66,14 @@ fn owner_witness<X>(
     .map_err(|error| unwired(&error.to_string()))
 }
 
-pub(super) fn binding<'a, X>(
+fn witnesses<'a, X>(
     policy: &V2Policy,
     scope: &BTreeMap<String, String>,
     actor: &str,
     written: impl Iterator<Item = &'a FactKey>,
-) -> Result<Option<String>, Refused<X>> {
+) -> Result<Vec<Digest>, Refused<X>> {
     if policy.count_owners.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let mut groups = BTreeMap::new();
     for key in written {
@@ -46,17 +84,30 @@ pub(super) fn binding<'a, X>(
             keys.insert(key);
         }
     }
-    if groups.is_empty() {
-        return Ok(None);
-    }
-    let witnesses = groups
+    let mut witnesses = groups
         .into_values()
         .map(|(owner, keys)| owner_witness(scope, actor, owner, &keys))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    let encoded = canonical_json_of(&witnesses).map_err(|error| unwired(&error.to_string()))?;
-    String::from_utf8(encoded)
-        .map(Some)
-        .map_err(|error| unwired(&error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    witnesses.sort_unstable();
+    Ok(witnesses)
+}
+
+pub(super) fn attest<'a, X>(
+    policy: &V2Policy,
+    scope: &BTreeMap<String, String>,
+    record: &mut ActionCallRecord,
+    written: impl Iterator<Item = &'a FactKey>,
+) -> Result<(), Refused<X>> {
+    let issued = witnesses(policy, scope, &record.actor, written)?;
+    if issued.is_empty() {
+        return Ok(());
+    }
+    let encoded = norn_ir::runtime::encode(&issued).map_err(|error| unwired(&error))?;
+    let inputs = record.principal_inputs.get_or_insert_default();
+    if inputs.values.insert(ISSUANCE.to_owned(), encoded).is_some() {
+        return Err(unwired("count issuance already recorded"));
+    }
+    Ok(())
 }
 
 fn authenticate<X>(
@@ -84,14 +135,7 @@ fn authenticate<X>(
         .filter(|key| key.object_type == source.key.object_type)
         .collect();
     let expected = owner_witness(scope, &proof.actor, owner, &keys)?;
-    let encoded = RuntimeValue::from_json_text(&proof.rule_binding)
-        .map_err(|_encoding| ActionRefusal::TargetNotFound)?;
-    let witnesses: Vec<Digest> =
-        norn_ir::runtime::decode(&encoded).map_err(|_encoding| ActionRefusal::TargetNotFound)?;
-    if !witnesses.iter().all(Digest::is_well_formed)
-        || !witnesses.is_sorted_by(|left, right| left < right)
-        || !witnesses.contains(&expected)
-    {
+    if !proof.witnesses.contains(&expected) {
         return Err(ActionRefusal::TargetNotFound);
     }
     Ok(proof.receipt_hash)
@@ -212,14 +256,15 @@ fn joint_issuance_survives_retirement_without_extending_trust() {
     let scope = BTreeMap::from([("orgId".to_owned(), "org_example".to_owned())]);
     let actor = "user:issuer";
     let written = vec![first.key.clone(), ordinary.key.clone(), retired.key.clone()];
-    let rule_binding = binding::<()>(&policy, &scope, actor, written.iter().rev())
-        .expect("issuance")
-        .expect("grant witnesses");
+    let issued = witnesses::<()>(&policy, &scope, actor, written.iter().rev()).expect("issuance");
+    assert_eq!(issued.len(), 2);
+    let encoded = norn_ir::runtime::encode(&issued).expect("encode grants");
+    assert_eq!(decode_witnesses(&encoded).as_ref(), Some(&issued));
     let proof = ActionWriteProof {
         receipt_hash: "issued".to_owned(),
         actor: actor.to_owned(),
         written,
-        rule_binding,
+        witnesses: issued,
     };
     let check = |policy: &V2Policy, source: &FactExpectation, proof| {
         authenticate::<()>(policy, &scope, source, actor, Some(proof))
@@ -240,26 +285,63 @@ fn joint_issuance_survives_retirement_without_extending_trust() {
             Err(ActionRefusal::TargetNotFound)
         ));
     }
-    let single = binding::<()>(&policy, &scope, actor, [&first.key].into_iter())
-        .expect("single authority")
-        .expect("witness");
-    let digest: Vec<String> = serde_json::from_str(&single).expect("digests");
-    let valid = digest.first().expect("single digest");
-    for rule_binding in [
-        valid.clone(),
-        "[]".to_owned(),
-        format!(r#"["{valid}","{valid}"]"#),
-        format!(r#"["{valid}","not-a-digest"]"#),
+    let single = witnesses::<()>(&policy, &scope, actor, [&first.key].into_iter())
+        .expect("single authority");
+    let valid = single.first().expect("single digest").as_str();
+    let mut reversed = proof.witnesses.clone();
+    reversed.reverse();
+    let reversed = norn_ir::runtime::encode(&reversed).expect("reversed");
+    assert!(decode_witnesses(&reversed).is_none());
+    for invalid in [
+        RuntimeValue::from(valid),
+        RuntimeValue::Array(Vec::new()),
+        RuntimeValue::Array(vec![RuntimeValue::from(valid), RuntimeValue::from(valid)]),
+        RuntimeValue::Array(vec![
+            RuntimeValue::from(valid),
+            RuntimeValue::from("not-a-digest"),
+        ]),
     ] {
-        let invalid = ActionWriteProof {
-            rule_binding,
-            ..proof.clone()
-        };
-        assert!(matches!(
-            check(&policy, &first, invalid),
-            Err(ActionRefusal::TargetNotFound)
-        ));
+        assert!(decode_witnesses(&invalid).is_none());
     }
+}
+
+#[test]
+fn retiring_all_grants_preserves_issuer_replay_and_keeps_count_identity_separate() {
+    let call: ActionCallRecord = serde_json::from_str(
+        r#"{"actionId":"desk.issue","effectKind":"v2","object":{"objectType":"desk.Grant","key":"one"},"input":{},"actor":"user:issuer","turn":"one","transition":"issue","from":"","to":"active"}"#,
+    ).expect("issuance call");
+    let mut policy = V2Policy::default();
+    let mut stored = call.clone();
+    let scope = BTreeMap::from([("orgId".to_owned(), "org_example".to_owned())]);
+    policy
+        .count_owners
+        .insert(call.object.object_type.clone(), sample_grant_owner());
+    attest::<()>(&policy, &scope, &mut stored, std::iter::once(&call.object)).expect("grant proof");
+    assert_eq!(stored.rule_binding(), None);
+    assert_ne!(stored.principal_inputs, call.principal_inputs);
+    let slot = crate::cell_host::FactState {
+        version: FactVersion(1),
+        values: Some(stored.to_values()),
+    };
+    policy.count_owners.clear();
+    let mut retry = call.clone();
+    attest::<()>(&policy, &scope, &mut retry, std::iter::once(&call.object)).expect("retired");
+    assert_eq!(retry, call);
+    assert!(matches!(
+        super::super::replay::<()>(&slot, &retry, "original"),
+        Ok(Some(super::super::ActionOutcome::Replayed { record })) if record == stored
+    ));
+    let proof =
+        |source| ActionWriteProof::from_record(source, "receipt".into(), vec![call.object.clone()]);
+    assert!(proof(stored.clone()).is_some());
+    assert!(proof(retry.clone()).is_none());
+    retry.attribution.rule_binding = Some("different-count".to_owned());
+    assert!(matches!(
+        super::super::replay::<()>(&slot, &retry, "original"),
+        Err(ActionRefusal::IdempotencyConflict { .. })
+    ));
+    stored.attribution.rule_binding = retry.attribution.rule_binding;
+    assert!(proof(stored).is_none());
 }
 
 #[test]
@@ -281,8 +363,7 @@ fn validate_each_issued_authority_against_its_action_witness() {
     let proof = ActionWriteProof {
         receipt_hash: "original receipt".to_owned(),
         actor: actor.to_owned(),
-        rule_binding: binding::<()>(&policy, &scope, actor, grants.into_iter())
-            .expect("binding")
+        witnesses: witnesses::<()>(&policy, &scope, actor, grants.into_iter())
             .expect("signed grants"),
         written: vec![source.key.clone(), other, second.clone()],
     };

@@ -425,6 +425,7 @@ fn reject_upgrade(dir: &TempWorkspace, source: &str) -> Test {
     let message = error.to_string();
     assert!(message.contains("defs.migration_refused"), "{message}");
     assert!(message.contains("countEligibility"), "{message}");
+    assert!(message.contains("empty authority type"), "{message}");
     Ok(())
 }
 
@@ -528,20 +529,155 @@ fn sibling_models() -> Test<(String, String)> {
             &format!("        backup: {{{stamp}\n        }},\n        auth: {{"),
         );
     assert_eq!(both.matches("issued_by: ctx.actor.id").count(), 2);
-    let grants = policies.replace("[grantAuthority,", "[grantAuthority, grantBoth,")
-        .replace("openVisit, beginCount, recordCount]", "openVisit, beginCount, recordCount, openBackupVisit, beginBackupCount, recordBackupCount]");
+    let standby = backup.replace("BackupAuthorization", "StandbyAuthorization");
+    let issue_standby = grant
+        .replace("grant_authority", "grant_standby")
+        .replace("Authorization", "StandbyAuthorization");
+    let grants = policies
+        .replace("[grantAuthority,", "[grantAuthority, grantBoth, grantStandby,")
+        .replace(
+            "openVisit, beginCount, recordCount]",
+            "openVisit, beginCount, recordCount, openBackupVisit, beginBackupCount, recordBackupCount]",
+        );
     assert_eq!(grants.matches("grantBoth").count(), 2);
+    assert_eq!(grants.matches("grantStandby").count(), 2);
     assert_eq!(grants.matches("recordBackupCount").count(), 3);
-    let combined = format!(
-        "{head}{backup}\n{actions}export const grantBoth ={both}export const governance ={grants}"
+    let writers = format!(
+        "export const grantBoth ={both}export const grantStandby ={issue_standby}export const governance ={grants}"
     );
-    let retired = format!("{head}{backup}\n}})\n\nexport const governance ={policies}");
+    let (declaration, workflow) = actions
+        .split_once("export const BackupVisit =")
+        .ok_or("sibling workflow")?;
+    let combined = format!(
+        "{head}{backup}\n{declaration}{standby}\n}})\n\nexport const BackupVisit ={workflow}{writers}"
+    );
+    let rebound = actions.replace(
+        "eligibility: BackupAuthorization",
+        "eligibility: StandbyAuthorization",
+    );
+    assert_eq!(
+        rebound.matches("eligibility: StandbyAuthorization").count(),
+        2
+    );
+    let retired = format!("{head}{backup}\n}})\n\n{standby}\n{rebound}{writers}");
     Ok((combined, retired))
+}
+
+fn change_source(cell: &SignedCell, dir: &TempWorkspace, source: &str) -> Test<Vec<Value>> {
+    let pack = super::PackInput::Source(dir.write("change.ts", source)?);
+    let packs =
+        crate::local::load_boot_packs("org_demo", "dev", &["foundation".into()], Some(&pack), None)
+            .map_err(super::boot_err)?;
+    let owner = &["owner"];
+    let mut submission = json!({"artifacts": packs.app_artifacts});
+    let path = "/v1/cell/definitions:plan";
+    let plan = cell.call("issuer", owner, path, &submission.to_string(), 200)?;
+    let version = plan
+        .get("baseVersion")
+        .and_then(Value::as_u64)
+        .ok_or("base version")?;
+    let request = submission.as_object_mut().ok_or("request")?;
+    request.insert("expectedVersion".to_owned(), json!(version));
+    request.insert("impactContext".to_owned(), json!("a".repeat(64)));
+    let impact = cell.call("issuer", owner, path, &submission.to_string(), 200)?;
+    assert!(impact.get("checkedObjects").is_none());
+    let snapshot = impact.get("impactSnapshot").ok_or("impact snapshot")?;
+    submission
+        .as_object_mut()
+        .ok_or("apply")?
+        .insert("expectedSnapshot".to_owned(), snapshot.clone());
+    let applied = cell.call(
+        "issuer",
+        owner,
+        "/v1/cell/definitions:apply",
+        &submission.to_string(),
+        200,
+    )?;
+    let warnings = |report: &Value| -> Test<Vec<Value>> {
+        let entries = report
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .ok_or("diagnostics")?;
+        Ok(entries
+            .iter()
+            .filter(|entry| {
+                entry.get("code").and_then(Value::as_str) == Some("defs.count_eligibility_retired")
+            })
+            .cloned()
+            .collect())
+    };
+    let expected = warnings(&plan)?;
+    assert_eq!(warnings(&impact)?, expected);
+    assert_eq!(
+        warnings(applied.get("plan").ok_or("applied plan")?)?,
+        expected
+    );
+    Ok(expected)
+}
+
+const ISSUE_BOTH: &str = "/v2/actions/authority.grant_both";
+
+fn check_issuer_retry(cell: &SignedCell, pair: &Value, original: &Value) -> Test {
+    let body = pair.to_string();
+    let registrar = &["registrar"];
+    let preview = cell.call(
+        "issuer",
+        registrar,
+        &format!("{ISSUE_BOTH}/preflight"),
+        &body,
+        200,
+    )?;
+    assert_eq!(preview, json!({"ok":true}));
+    let ack = cell.call("issuer", registrar, ISSUE_BOTH, &body, 200)?;
+    assert_eq!(ack.get("receiptHash"), Some(original));
+    assert_eq!(ack.get("output"), Some(&json!({})));
+    let denied = cell.call("issuer", &[], ISSUE_BOTH, &body, 403)?;
+    assert!(denied.get("receiptHash").is_none());
+    let other = cell.call("another-issuer", registrar, ISSUE_BOTH, &body, 409)?;
+    assert!(other.get("receiptHash").is_none());
+    for path in ["/input/governance_note", "/ids/backup"] {
+        let mut changed = pair.clone();
+        *changed.pointer_mut(path).ok_or("missing fixture field")? = json!("changed");
+        let conflict = cell.call("issuer", registrar, ISSUE_BOTH, &changed.to_string(), 409)?;
+        assert_eq!(
+            conflict.pointer("/refusal/code"),
+            Some(&json!("action.idempotency_conflict"))
+        );
+        assert!(conflict.get("receiptHash").is_none());
+    }
+    cell.call(
+        "issuer",
+        registrar,
+        "/v1/objects/authority.BackupAuthorization/changed",
+        "",
+        404,
+    )?;
+    let retry = cell.call("issuer", registrar, ISSUE_BOTH, &body, 200)?;
+    assert_eq!(retry, ack);
+    Ok(())
+}
+
+fn retire_and_restore_empty(combined: &str, retired: &str) -> Test<Vec<Value>> {
+    let dir = TempWorkspace::new("count-retire-empty")?;
+    let cell = SignedCell::open(&dir, Some(combined))?;
+    let warnings = change_source(&cell, &dir, retired)?;
+    let reverse = change_source(&cell, &dir, combined)?;
+    let [retirement] = reverse.as_slice() else {
+        return Err("only standby should retire on empty rollback".into());
+    };
+    assert!(
+        retirement
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains("authority.StandbyAuthorization"))
+    );
+    Ok(warnings)
 }
 
 #[test]
 fn retiring_a_sibling_count_owner_preserves_an_unchanged_grant() -> Test {
     let (combined, retired) = sibling_models()?;
+    let empty = retire_and_restore_empty(&combined, &retired)?;
     let dir = TempWorkspace::new("count-retire-sibling")?;
     let cell = SignedCell::open(&dir, Some(&combined))?;
     let drawer = json!({"ids":{"drawer":"d"},"idempotencyKey":"drawer",
@@ -557,25 +693,14 @@ fn retiring_a_sibling_count_owner_preserves_an_unchanged_grant() -> Test {
         "principal":"user:another","company":"co","branch":"east","role":"cashier",
         "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
     }});
-    let denied = cell.call(
-        USER,
-        ROLE,
-        "/v2/actions/authority.grant_both",
-        &denied_pair.to_string(),
-        403,
-    )?;
+    let denied = cell.call(USER, ROLE, ISSUE_BOTH, &denied_pair.to_string(), 403)?;
     assert!(denied.get("receiptHash").is_none());
     let pair = json!({"ids":{"auth":"own","backup":"spare"},"idempotencyKey":"pair","input":{
         "principal":"user:counter","company":"co","branch":"east","role":"cashier",
         "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
     }});
-    cell.call(
-        "issuer",
-        &["registrar"],
-        "/v2/actions/authority.grant_both",
-        &pair.to_string(),
-        200,
-    )?;
+    let issued = cell.call("issuer", &["registrar"], ISSUE_BOTH, &pair.to_string(), 200)?;
+    let acknowledgment = issued.get("receiptHash").ok_or("missing issuer receipt")?;
     let other = json!({"ids":{"auth":"other"},"idempotencyKey":"other","input":{
         "principal":"user:another","company":"co","branch":"east","role":"cashier",
         "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"active"
@@ -598,9 +723,24 @@ fn retiring_a_sibling_count_owner_preserves_an_unchanged_grant() -> Test {
     let body = count(BEGIN, "own");
     let begun = cell.call(USER, ROLE, BEGIN, &body, 200)?;
     let receipt = begun.get("receiptHash").ok_or("begin receipt")?;
+    let warnings = change_source(&cell, &dir, &retired)?;
+    assert_eq!(warnings, empty);
+    let [warning] = warnings.as_slice() else {
+        return Err(format!("expected one retirement warning: {warnings:?}").into());
+    };
+    assert_eq!(warning.get("severity"), Some(&json!("warning")));
+    let message = warning
+        .get("message")
+        .and_then(Value::as_str)
+        .ok_or("retirement warning")?;
+    assert!(
+        message.contains("authority.BackupAuthorization") && message.contains("while rows exist")
+    );
+    assert!(warning.get("witness").is_none());
     drop(cell);
 
-    let cell = SignedCell::open(&dir, Some(&retired))?;
+    let cell = SignedCell::open(&dir, None)?;
+    check_issuer_retry(&cell, &pair, acknowledgment)?;
     let retry = cell.call(USER, ROLE, BEGIN, &body, 200)?;
     assert_eq!(retry.get("receiptHash"), Some(receipt));
     let revoked = cell.call(USER, &[], BEGIN, &body, 403)?;
@@ -619,6 +759,12 @@ fn retiring_a_sibling_count_owner_preserves_an_unchanged_grant() -> Test {
     assert_eq!(replay.get("receiptHash"), Some(receipt));
     drop(cell);
     reject_upgrade(&dir, &combined)?;
+    let cell = SignedCell::open(&dir, None)?;
+    check_issuer_retry(&cell, &pair, acknowledgment)?;
+    let original = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    assert_eq!(original.get("receiptHash"), Some(receipt));
+    effects(&cell)?;
+    drop(cell);
 
     let changed = retired.replace("branchRoles: [\"cashier\"]", "branchRoles: [\"workshop\"]");
     assert_ne!(changed, retired);

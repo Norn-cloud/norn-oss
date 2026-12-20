@@ -519,23 +519,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
         else {
             return Ok(None);
         };
-        if record.effect_kind() != Some("v2") {
-            return Ok(None);
-        }
-        Ok(record
-            .attribution
-            .rule_binding
-            .map(|rule_binding| ActionWriteProof {
-                receipt_hash: receipt.hash.clone(),
-                actor: record.actor,
-                rule_binding,
-                written: receipt
-                    .body
-                    .written
-                    .iter()
-                    .map(|w| FactKey::new(w.object_type.as_str(), w.key.as_str()))
-                    .collect(),
-            }))
+        let written = receipt
+            .body
+            .written
+            .iter()
+            .map(|w| FactKey::new(w.object_type.as_str(), w.key.as_str()))
+            .collect();
+        Ok(ActionWriteProof::from_record(
+            record,
+            receipt.hash.clone(),
+            written,
+        ))
     }
 
     pub fn receipt_for_fact_version(

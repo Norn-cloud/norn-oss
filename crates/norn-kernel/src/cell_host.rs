@@ -525,13 +525,7 @@ pub enum LinkMarkingsLookup {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionWriteProof {
-    pub receipt_hash: String,
-    pub actor: String,
-    pub rule_binding: String,
-    pub written: Vec<FactKey>,
-}
+pub use crate::action_commit::v2_exec::ActionWriteProof;
 
 pub trait CellHost {
     type Event;

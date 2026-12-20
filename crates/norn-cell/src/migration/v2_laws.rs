@@ -103,7 +103,7 @@ fn check_count_owners<E: SqlEngine>(
             && super::table_has_rows(engine, &table.table)?
         {
             return Err(refused(format!(
-                "cannot add or change countEligibility on populated authority type {}",
+                "cannot add, restore or change countEligibility on populated authority type {}. Review and reissue grants on an empty authority type.",
                 name.as_str()
             )));
         }
