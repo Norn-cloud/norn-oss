@@ -255,17 +255,22 @@ mod confidential_outcome {
     use norn_api::actions::confidential::{opaque_receipt, should_redact_outcome};
     use norn_api::actions::{ActionCallOutcome as O, ActionCommit, ActionReceipt};
     use norn_api::{
-        authz::{AccessRequest, Authorizer, ReadRequest},
+        authz::{AccessRequest, Authorizer, ReadRequest, read_denied},
         host::DevHost,
+        object_routes::get_queried_object,
+        policy::{LocalActor, PolicyEngine, PolicyObjectAccess, with_actor},
         refusal::Refusal,
+        scope::ScopeQuery,
     };
-    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine};
+    use norn_cell::{
+        HostStore, Model, SqliteCell, StoreOptions, engine::NativeEngine, flow_run::RunStarter,
+    };
     use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
     use norn_kernel::action_commit::v2_exec::V2Policy;
     use norn_kernel::{
         ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
         ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, DecisionTurn, FactEvent,
-        LogicalTime, TypeCatalog, World, commit_action,
+        LogicalTime, Refusable, TypeCatalog, World, commit_action,
     };
     use serde_json::{Value, json};
 
@@ -318,10 +323,13 @@ mod confidential_outcome {
         }
     }
 
-    struct TreasuryPolicyAuthz<'a>(&'a V2Policy);
+    struct TreasuryPolicyAuthz<'a> {
+        policy: &'a V2Policy,
+        actor_release: bool,
+    }
     impl ActionAuthorizer for TreasuryPolicyAuthz<'_> {
         fn v2_policy(&self) -> Option<&V2Policy> {
-            Some(self.0)
+            Some(self.policy)
         }
         fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
             Authorizer::action(&TreasuryAuthz, r)
@@ -337,6 +345,63 @@ mod confidential_outcome {
         }
         fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
             Authorizer::reveal(&TreasuryAuthz, actor, marking_id)
+        }
+        fn declassifies_marking(&self, actor: &str, marking_id: &str) -> bool {
+            self.actor_release && actor == "cashier" && marking_id == "treasury.blind_count"
+        }
+    }
+
+    struct ServedCountAuthz;
+    impl Authorizer for ServedCountAuthz {
+        fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            let principal = request.access.principal();
+            let resource = request.access.resource();
+            let authorized_role = principal
+                .roles
+                .iter()
+                .any(|role| matches!(role.as_str(), "cashier" | "supervisor"));
+            if authorized_role && resource.object_type.starts_with("treasury.") {
+                Ok(())
+            } else {
+                Err(read_denied())
+            }
+        }
+        fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action(&TreasuryAuthz, request)
+        }
+        fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Authorizer::action_read(&TreasuryAuthz, request)
+        }
+        fn action_read_type(
+            &self,
+            request: &ActionReadTypeAuthzRequest<'_>,
+        ) -> Result<(), ActionDenial> {
+            Authorizer::action_read_type(&TreasuryAuthz, request)
+        }
+        fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
+            Some(RunStarter {
+                accountable_person: Some(actor.to_owned()),
+                subject: actor.to_owned(),
+                actor_kind: "user".into(),
+                roles: vec![
+                    match actor {
+                        "supervisor" => "supervisor",
+                        "cashier" => "cashier",
+                        _ => "outsider",
+                    }
+                    .into(),
+                ],
+                role_table: String::new(),
+            })
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            actor == "supervisor" && marking == "treasury.blind_count"
+        }
+        fn declassify(&self, actor: &str, marking: &str) -> bool {
+            actor == "cashier" && marking == "treasury.blind_count"
         }
     }
 
@@ -430,7 +495,10 @@ mod confidential_outcome {
         f.cell.advance_to(LogicalTime::from_millis(10_000));
         let model = f.cell.owner().model().clone();
         let catalog = TypeCatalog::new(model.object_types());
-        let authz = TreasuryPolicyAuthz(&f.policy);
+        let authz = TreasuryPolicyAuthz {
+            policy: &f.policy,
+            actor_release: false,
+        };
         let outcome = commit_action(&mut f.cell, &catalog, &call, &authz).map_err(|err| {
             #[expect(
                 clippy::wildcard_enum_match_arm,
@@ -475,6 +543,548 @@ mod confidential_outcome {
 
     fn jstr(v: &impl serde::Serialize) -> String {
         serde_json::to_string(v).unwrap()
+    }
+
+    struct CountFixture {
+        cell: ActionCell,
+        policy: V2Policy,
+        actor_release: bool,
+        begin: ActionRoot,
+        reconcile: ActionRoot,
+    }
+
+    fn count_bundle(policy_release: bool) -> (String, Vec<ArtifactEnvelope>, Model, V2Policy) {
+        let mut docs: Vec<Value> = serde_json::from_str(include_str!(
+            "../../norn-checker/tests/fixtures/v2/treasury.json"
+        ))
+        .unwrap();
+        if policy_release {
+            let grant: Value = serde_json::from_str(include_str!(
+                "../../../verification/assurance/treasury-release.json"
+            ))
+            .unwrap();
+            docs.iter_mut()
+                .find(|doc| {
+                    doc.get("artifactId").and_then(Value::as_str)
+                        == Some("treasury.cash_office.policy")
+                })
+                .and_then(|doc| doc.pointer_mut("/payload/rules"))
+                .and_then(Value::as_array_mut)
+                .unwrap()
+                .push(grant);
+        }
+        let canonical = serde_json::to_string(&docs).unwrap();
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(Value::Array(docs)).unwrap();
+        let policy = V2Policy::from_artifacts(&arts).unwrap();
+        let declared = norn_api::kernel_set::kernel_model(&arts).unwrap();
+        let model = norn_api::kernel_set::prepare_action_model_for(&declared, &arts).unwrap();
+        (canonical, arts, model, policy)
+    }
+
+    fn count_store_on(
+        engine: NativeEngine,
+        policy_release: bool,
+    ) -> (HostStore<NativeEngine>, Vec<ArtifactEnvelope>, V2Policy) {
+        let (canonical, arts, model, policy) = count_bundle(policy_release);
+        let install = crate::cell_fixture::retained(canonical, "treasury-v2", 1);
+        let mut store =
+            HostStore::provision_definitions(engine, model, &install, "org_demo/dev").unwrap();
+        let mut batch = writes(
+            "org_demo/dev".into(),
+            2,
+            vec![
+                put_row(
+                    "treasury.CashDrawer",
+                    "drawer-1",
+                    [
+                        (
+                            "expected_balance",
+                            norn_ir::Decimal::parse("1000.00").unwrap().into(),
+                        ),
+                        ("currency", "USD".into()),
+                    ],
+                ),
+                put_row(
+                    "treasury.CashShift",
+                    "shift-1",
+                    [
+                        ("opened_on", "2026-01-01".into()),
+                        ("status", "open".into()),
+                    ],
+                ),
+            ],
+        );
+        batch.links.push(norn_cell::LinkChange::Add {
+            object_type: "treasury.CashShift".into(),
+            link: "drawer".into(),
+            source: "shift-1".into(),
+            target: "drawer-1".into(),
+            values: BTreeMap::new(),
+            target_type: Some("treasury.CashDrawer".into()),
+        });
+        store.commit(&batch).unwrap();
+        (store, arts, policy)
+    }
+
+    fn count_store(
+        policy_release: bool,
+    ) -> (HostStore<NativeEngine>, Vec<ArtifactEnvelope>, V2Policy) {
+        count_store_on(NativeEngine::open_in_memory().unwrap(), policy_release)
+    }
+
+    fn count_fixture(policy_release: bool, actor_release: bool) -> CountFixture {
+        let (store, arts, policy) = count_store(policy_release);
+        let action = |id: &str| {
+            arts.iter()
+                .find(|a| a.artifact_id == format!("treasury.{id}.action"))
+                .unwrap()
+                .payload
+                .to_json_value()
+                .decode()
+                .unwrap()
+        };
+        CountFixture {
+            cell: SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).unwrap(),
+            policy,
+            actor_release,
+            begin: action("begin_count"),
+            reconcile: action("reconcile_count"),
+        }
+    }
+
+    fn served_count_host() -> DevHost<NativeEngine> {
+        let (store, _, _) = count_store(true);
+        dev_host(store, demo_scope(), ServedCountAuthz).unwrap()
+    }
+
+    fn send_served_count_action(
+        host: &DevHost<NativeEngine>,
+        actor: &LocalActor,
+        action: &str,
+        body: &str,
+    ) -> (http::StatusCode, Value) {
+        with_actor(Some(actor), || {
+            norn_api::actions::v2::serve(
+                host,
+                Some(&actor.user_id),
+                &PolicyObjectAccess,
+                ("POST", &format!("/v2/actions/{action}"), body),
+                10_000,
+            )
+        })
+        .unwrap()
+    }
+
+    fn count_action(f: &mut CountFixture, amount: Option<&str>) -> Result<ActionOutcome, String> {
+        let model = f.cell.owner().model().clone();
+        let catalog = model.action_catalog();
+        count_with_catalog(f, amount, &catalog)
+    }
+
+    fn count_with_catalog(
+        f: &mut CountFixture,
+        amount: Option<&str>,
+        catalog: &TypeCatalog<'_>,
+    ) -> Result<ActionOutcome, String> {
+        let (id, action, args) = if let Some(counted) = amount {
+            (
+                "reconcile_count",
+                &f.reconcile,
+                json!({
+                    "ids": {"shift": "shift-1", "drawer": "drawer-1", "count": "count-1"},
+                    "input": {"counted": counted}
+                }),
+            )
+        } else {
+            (
+                "begin_count",
+                &f.begin,
+                json!({"ids": {"shift": "shift-1"}}),
+            )
+        };
+        let call = ActionCall {
+            action,
+            action_artifact_id: &format!("treasury.{id}.action"),
+            action_version: "2.0.0",
+            scope: BTreeMap::from([
+                ("orgId".into(), "org_demo".into()),
+                ("environmentId".into(), "dev".into()),
+            ]),
+            actor: "cashier".into(),
+            approved_intent: None,
+            input: serde_json::from_value(args).map_err(|error| error.to_string())?,
+            idempotency_key: id.into(),
+            object_type: None,
+            turn: DecisionTurn {
+                id: format!("turn-{id}"),
+                now: LogicalTime::from_millis(10_000),
+                world: World::Main,
+                consumes: None,
+            },
+            trace: None,
+        };
+        f.cell.advance_to(call.turn.now);
+        commit_action(
+            &mut f.cell,
+            catalog,
+            &call,
+            &TreasuryPolicyAuthz {
+                policy: &f.policy,
+                actor_release: f.actor_release,
+            },
+        )
+        .map_err(|e| e.refusal().code)
+    }
+
+    fn count_stage(f: &CountFixture, stage: &str) {
+        let read = f.cell.owner().read();
+        let shift = read
+            .object("main", "treasury.CashShift", "shift-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(shift.values["status"].as_str(), Some(stage));
+        let drawer = read
+            .object("main", "treasury.CashDrawer", "drawer-1")
+            .unwrap()
+            .unwrap();
+        assert_amount(&drawer.values["expected_balance"], "1000");
+        let count = read
+            .object("main", "treasury.CashCount", "count-1")
+            .unwrap();
+        assert_eq!(count.is_some(), stage == "closed");
+        let shifts = read
+            .link_targets("main", "treasury.CashCount", "shift", "count-1", 2, 1024)
+            .unwrap()
+            .unwrap();
+        if stage == "closed" {
+            assert_eq!(shifts, ["shift-1"]);
+            let markings = read
+                .effective_markings("main", "treasury.CashCount", "count-1", None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                markings.get("variance").cloned().unwrap_or_default(),
+                vec!["treasury.blind_count".to_owned()]
+            );
+            assert!(markings.get("counted").is_some_and(Vec::is_empty));
+            assert!(markings.get("band").is_some_and(Vec::is_empty));
+        } else {
+            assert_eq!(shifts.len(), 0);
+        }
+    }
+
+    fn assert_amount(actual: &RuntimeValue, expected: &str) {
+        let amount = actual
+            .as_decimal()
+            .copied()
+            .unwrap_or_else(|| norn_ir::Decimal::parse(actual.as_str().unwrap()).unwrap());
+        assert_eq!(amount, norn_ir::Decimal::parse(expected).unwrap());
+    }
+
+    fn counting(policy: bool, actor: bool) -> CountFixture {
+        let mut f = count_fixture(policy, actor);
+        let started = count_action(&mut f, None);
+        assert!(
+            matches!(started, Ok(ActionOutcome::Committed { .. })),
+            "{started:?}"
+        );
+        count_stage(&f, "counting");
+        f
+    }
+
+    #[test]
+    fn treasury_release_requires_both_policy_and_actor_and_leaves_no_refused_writes() {
+        for (policy, actor, code) in [
+            (false, false, "ifc.v2.flow"),
+            (false, true, "ifc.v2.flow"),
+            (true, false, "ifc.v2.uncleared"),
+        ] {
+            let mut f = counting(policy, actor);
+            let refused = count_action(&mut f, Some("1000.01")).unwrap_err();
+            assert_eq!(refused, code);
+            count_stage(&f, "counting");
+        }
+        let mut f = count_fixture(true, true);
+        let refused = count_action(&mut f, Some("1000.00")).unwrap_err();
+        assert_eq!(refused, "treasury.shift_not_counting");
+        count_stage(&f, "open");
+    }
+
+    #[test]
+    fn treasury_count_link_requires_lineage_bound_to_the_installed_settings() {
+        let mut f = counting(true, true);
+        let model = f.cell.owner().model().clone();
+        assert_ne!(model.setting_artifacts().len(), 0);
+        let stripped = model.action_catalog().with_settings(&[]);
+        let refused = count_with_catalog(&mut f, Some("950.00"), &stripped).unwrap_err();
+        assert_eq!(refused, "commit.classified_link_mutation");
+        count_stage(&f, "counting");
+        let retried = count_action(&mut f, Some("950.00"));
+        assert!(
+            matches!(retried, Ok(ActionOutcome::Committed { .. })),
+            "{retried:?}"
+        );
+        count_stage(&f, "closed");
+        let replay = count_action(&mut f, Some("950.00"));
+        assert!(
+            matches!(replay, Ok(ActionOutcome::Replayed { .. })),
+            "{replay:?}"
+        );
+        count_stage(&f, "closed");
+    }
+
+    #[test]
+    fn treasury_commits_only_exact_and_minor_variance_at_both_thresholds() {
+        for (observed, variance, band) in [
+            ("949.99", "-50.01", "major"),
+            ("950.00", "-50.00", "minor"),
+            ("999.99", "-0.01", "minor"),
+            ("1000.00", "0.00", "exact"),
+            ("1000.01", "0.01", "minor"),
+            ("1050.00", "50.00", "minor"),
+            ("1050.01", "50.01", "major"),
+        ] {
+            let mut f = counting(true, true);
+            let result = count_action(&mut f, Some(observed));
+            if band == "major" {
+                let refused = result.unwrap_err();
+                assert_eq!(refused, "treasury.variance_out_of_band");
+                count_stage(&f, "counting");
+                continue;
+            }
+            let ActionOutcome::Committed { receipt, .. } = result.unwrap() else {
+                panic!("expected committed count at {observed}");
+            };
+            assert!(receipt.seq.0 > 0);
+            count_stage(&f, "closed");
+            let count = f
+                .cell
+                .owner()
+                .read()
+                .object("main", "treasury.CashCount", "count-1")
+                .unwrap()
+                .unwrap();
+            assert_amount(&count.values["counted"], observed);
+            assert_amount(&count.values["variance"], variance);
+            assert_eq!(count.values["band"].as_str(), Some(band));
+        }
+    }
+
+    fn commit_served_count(host: &DevHost<NativeEngine>, actor: &LocalActor) {
+        for (action, body) in [
+            (
+                "treasury.begin_count",
+                json!({"ids":{"shift":"shift-1"},"idempotencyKey":"served-begin"}),
+            ),
+            (
+                "treasury.reconcile_count",
+                json!({"ids":{"shift":"shift-1","drawer":"drawer-1","count":"count-1"},"input":{"counted":"950.00"},"idempotencyKey":"served-reconcile"}),
+            ),
+        ] {
+            let body = body.to_string();
+            let (status, response) = send_served_count_action(host, actor, action, &body);
+            assert!(status.is_success(), "{status}: {response}");
+            assert_eq!(response["ok"], true);
+            assert!(
+                response["receiptHash"]
+                    .as_str()
+                    .is_some_and(|handle| !handle.is_empty())
+            );
+            let output = response["output"].as_object().unwrap();
+            assert!(
+                output
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "shift" | "count"))
+            );
+            assert!(
+                output
+                    .values()
+                    .all(|row| row.as_object().is_some_and(|values| values
+                        .keys()
+                        .all(|name| matches!(name.as_str(), "counted" | "band" | "status"))))
+            );
+            assert!(!response.to_string().contains("1000.00"));
+            assert!(!response.to_string().contains("-50.00"));
+            let replay = send_served_count_action(host, actor, action, &body);
+            assert_eq!(replay, (status, response));
+        }
+    }
+
+    #[test]
+    fn served_treasury_count_hides_marked_values_until_a_governed_read() {
+        let host = served_count_host();
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        commit_served_count(&host, &actor);
+
+        let query = ScopeQuery {
+            org_id: Some("org_demo".into()),
+            environment_id: Some("dev".into()),
+        };
+        let hidden = with_actor(Some(&actor), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("cashier"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        let hidden_values = hidden.values.as_ref().unwrap();
+        assert_amount(&hidden_values["counted"], "950.00");
+        assert_eq!(hidden_values["band"].as_str(), Some("minor"));
+        assert_eq!(hidden_values["variance"].as_str(), Some("•••"));
+        assert!(hidden.masked.contains_key("variance"));
+
+        let supervisor = LocalActor::new("supervisor", vec!["supervisor".into()]);
+        let visible = with_actor(Some(&supervisor), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("supervisor"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        let visible_values = visible.values.as_ref().unwrap();
+        assert_amount(&visible_values["counted"], "950.00");
+        assert_eq!(visible_values["variance"].as_str(), Some("•••"));
+        assert_eq!(visible_values["band"].as_str(), Some("minor"));
+        assert!(
+            visible
+                .masked
+                .get("variance")
+                .is_some_and(|mask| mask.revealable)
+        );
+
+        let revealed = with_actor(Some(&supervisor), || {
+            norn_api::privacy::reveal(
+                &host,
+                &query,
+                Some("supervisor"),
+                ("treasury.CashCount", "count-1"),
+                &norn_api::privacy::NornRevealRequest {
+                    property: "variance".into(),
+                    purpose: Some("review completed cash count".into()),
+                    idempotency_key: "supervisor-variance".into(),
+                    expected_version: Some(
+                        visible
+                            .version
+                            .and_then(std::num::NonZeroU64::new)
+                            .expect("current count version"),
+                    ),
+                },
+                &PolicyObjectAccess,
+            )
+        })
+        .unwrap();
+        assert_amount(&revealed.value, "-50.00");
+        assert_eq!(revealed.receipt.actor, "supervisor");
+        assert_eq!(revealed.receipt.property, "variance");
+        assert_eq!(revealed.receipt.markings, ["treasury.blind_count"]);
+        assert!(revealed.receipt.commit_seq > 0);
+
+        let outsider = LocalActor::new("outsider", vec!["outsider".into()]);
+        let refused = with_actor(Some(&outsider), || {
+            get_queried_object(
+                &host,
+                &query,
+                Some("outsider"),
+                "treasury.CashCount",
+                "count-1",
+                &PolicyObjectAccess,
+            )
+        });
+        assert_eq!(refused.err().unwrap().code, read_denied().code);
+    }
+
+    #[test]
+    fn policy_engine_tracks_installed_receipt_refresh_and_cell_isolation() {
+        use http::StatusCode;
+        let policy_host = |store| {
+            let policy = PolicyEngine::new();
+            policy.refresh(&store).unwrap();
+            (
+                dev_host(store, demo_scope(), policy.clone()).unwrap(),
+                policy,
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy_engine.sqlite");
+        let (store, _, _) = count_store_on(
+            NativeEngine::open(&path, StoreOptions::default()).unwrap(),
+            false,
+        );
+        let (host, policy) = policy_host(store);
+        assert_eq!(
+            policy.authority_identity(),
+            Some((1, "treasury-v2".to_owned()))
+        );
+        let cashier = LocalActor::new("cashier", vec!["cashier".to_owned()]);
+        let post =
+            |h: &DevHost<NativeEngine>, act, req| send_served_count_action(h, &cashier, act, req);
+        let begin = json!({"ids":{"shift":"shift-1"},"idempotencyKey":"pe-begin"}).to_string();
+        let reconcile = json!({
+            "ids":{"shift":"shift-1","drawer":"drawer-1","count":"count-1"},
+            "input":{"counted":"950.00"},
+            "idempotencyKey":"pe-reconcile"
+        })
+        .to_string();
+        let (status, body) = post(&host, "treasury.begin_count", &begin);
+        assert_eq!((status, &body["ok"]), (StatusCode::OK, &json!(true)));
+
+        let (updated_json, _, updated_model, _) = count_bundle(true);
+        let installed = host
+            .install_definitions(
+                updated_model.clone(),
+                crate::cell_fixture::retained(updated_json, "treasury-v2-release", 10_000),
+                Some(1),
+            )
+            .unwrap();
+        assert_eq!(installed.version, 2);
+        let (stale_status, stale_body) = post(&host, "treasury.reconcile_count", &reconcile);
+        assert_eq!(
+            stale_status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{stale_body}"
+        );
+        assert_eq!(
+            stale_body["refusal"]["code"],
+            norn_api::refusal::codes::HOST_ERROR
+        );
+
+        let reopened = HostStore::open(&path, updated_model, StoreOptions::default()).unwrap();
+        policy.refresh(&reopened).unwrap();
+        drop(reopened);
+        assert_eq!(
+            policy.authority_identity(),
+            Some((2, "treasury-v2-release".to_owned()))
+        );
+        let (ok_status, ok_body) = post(&host, "treasury.reconcile_count", &reconcile);
+        assert_eq!((ok_status, &ok_body["ok"]), (StatusCode::OK, &json!(true)));
+
+        let (peer_host, peer_policy) = policy_host(count_store(true).0);
+        let (blocked_host, blocked_policy) = policy_host(count_store(false).0);
+        assert_eq!(
+            peer_policy.authority_identity(),
+            blocked_policy.authority_identity()
+        );
+        with_actor(Some(&cashier), || {
+            assert!(peer_policy.declassify("cashier", "treasury.blind_count"));
+            assert!(!blocked_policy.declassify("cashier", "treasury.blind_count"));
+        });
+        commit_served_count(&peer_host, &cashier);
+        assert_eq!(
+            post(&blocked_host, "treasury.begin_count", &begin).0,
+            StatusCode::OK
+        );
+        let (denied_status, denied_body) =
+            post(&blocked_host, "treasury.reconcile_count", &reconcile);
+        assert_eq!(denied_status, StatusCode::FORBIDDEN, "{denied_body}");
+        assert_eq!(denied_body["refusal"]["code"], "ifc.v2.flow");
     }
 
     #[hegel::test(crate::hegel_cases(8))]

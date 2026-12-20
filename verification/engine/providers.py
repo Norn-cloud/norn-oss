@@ -1,0 +1,364 @@
+import re
+from pathlib import Path
+
+from controls import BRIDGES
+
+
+PROVIDERS = [
+    {
+        "id": "GRID-CLASSIFICATION-REVISION",
+        "bridge": "grid",
+        "link": "durable->authority",
+        "assumption": "the slots and count describe this object and revision",
+        "claim": "Target claim remains open. Prove marking classification matches the requested object revision.",
+        "producers": [
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "HostReader::classified_records"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "classified_record"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "HostReader::decode_current_marking_group"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "HostReader::effective_markings_for_record"},
+            {"domain": "durable", "path": "crates/norn-cell/src/history.rs", "symbol": "HostReader::current_record_matches"},
+            {"domain": "durable", "path": "crates/norn-cell/src/history.rs", "symbol": "HostReader::current_snapshot_hash"},
+            {"domain": "durable", "path": "crates/norn-cell/src/history.rs", "symbol": "HostReader::proven_snapshot"},
+            {"domain": "durable", "path": "crates/norn-cell/src/migration.rs", "symbol": "installed_column_default"},
+            {"domain": "durable", "path": "crates/norn-cell/src/write.rs", "symbol": "Writer::capture_value_commitment"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::observation_is_quarantined_for"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::observation_type_is_quarantined_for"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::review_subjects"},
+            {"domain": "durable", "path": "crates/norn-cell/src/model.rs", "symbol": "Model::chain"},
+            {"domain": "durable", "path": "crates/norn-cell/src/model.rs", "symbol": "Model::interface_aliases"},
+            {"domain": "durable", "path": "crates/norn-cell/src/review_subjects.rs", "symbol": "quarantined_for_subjects"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+        "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
+        "open": "The live projection is checked against a stored commitment at runtime. SQL, canonical encoding, receipt integrity, the marking contents and schema evolution remain open.",
+    },
+    {
+        "id": "GRID-CURRENT-AUTHORITY",
+        "bridge": "grid",
+        "link": "durable->authority",
+        "assumption": "the supplied permissions, review subjects and type hierarchy are current",
+        "claim": "Target claim remains open. Prove disclosure uses the current caller authority and quarantine state.",
+        "producers": [
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "permitted"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "mapped"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "RowVisibilityCache::decide"},
+            {"domain": "authority", "path": "crates/norn-api/src/host.rs", "symbol": "DevHost::read_permitted"},
+            {"domain": "authority", "path": "crates/norn-api/src/authz.rs", "symbol": "ReadRequest::matches_physical_scope"},
+            {"domain": "authority", "path": "crates/norn-api/src/authz.rs", "symbol": "DevHost::read_unconditional"},
+            {"domain": "authority", "path": "crates/norn-api/src/policy.rs", "symbol": "current_actor"},
+            {"domain": "authority", "path": "crates/norn-api/src/policy.rs", "symbol": "PolicyEngine::evaluate_read"},
+            {"domain": "authority", "path": "crates/norn-api/src/policy.rs", "symbol": "PolicyObjectAccess::access"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/read_binding.rs", "symbol": "mapped_read_matches"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/read_binding.rs", "symbol": "scoped_read_matches"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/read_binding.rs", "symbol": "policy_read_matches"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/row_visibility.rs", "symbol": "disclose_matching_rows"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "actor_clearance"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "issue_authority"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "disclosed_batch"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "HostStore::classified_for_read"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "Projection::permits_identity"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "Projection::permits"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "CallerAuthority::permits_label"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::flows_to"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLevel::rank"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::join"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/flow_core.rs", "symbol": "flows"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/flow_core.rs", "symbol": "covers"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/row_visibility.rs", "symbol": "decide"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::observation_is_quarantined_for"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::observation_type_is_quarantined_for"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::quarantined_object_types"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "quarantine_count_within"},
+            {"domain": "durable", "path": "crates/norn-cell/src/observation_quality.rs", "symbol": "HostReader::review_subjects"},
+            {"domain": "durable", "path": "crates/norn-cell/src/model.rs", "symbol": "Model::chain"},
+            {"domain": "durable", "path": "crates/norn-cell/src/model.rs", "symbol": "Model::interface_aliases"},
+            {"domain": "durable", "path": "crates/norn-cell/src/review_subjects.rs", "symbol": "quarantined_for_subjects"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+        "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "exact_grid_observations"},
+        "open": "Runtime checks bind the actor and the same classified record. The policy decision, clearance derivation, catalog contents, completeness of the held subtype scan and active policy epoch still need implementation proofs.",
+    },
+    {
+        "id": "GRID-DISCLOSURE-INPUTS",
+        "bridge": "grid",
+        "link": "durable->authority",
+        "assumption": "the supplied exact reveal grants, clearance and required label sequences match the active catalog, identity properties, normalization and read role for this row",
+        "claim": "Target claim remains open. Prove disclosure inputs faithfully extract occurrence, identity-property and action-call labels and issue normalized read clearance against the active catalog.",
+        "producers": [
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "actor_clearance"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "issue_authority"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/cell_disclosure.rs", "symbol": "disclosed_batch"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "catalog"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "GovernedReadView::may_count"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "Projection::project_classified"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "CallerAuthority::check"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "CallerAuthority::permits_scope"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "Projection::permits_identity"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "Projection::permits"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "CallerAuthority::permits_label"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::new"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::from_marking"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::join"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLabel::flows_to"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "ClassificationLevel::rank"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/mod.rs", "symbol": "has_ancestor"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/flow_core.rs", "symbol": "flows"},
+            {"domain": "authority", "path": "crates/norn-checker/src/ifc/flow_core.rs", "symbol": "covers"},
+            {"domain": "durable", "path": "crates/norn-cell/src/model.rs", "symbol": "Model::identity_properties"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/objects.rs", "symbol": "HostReader::identity_properties"},
+            {"domain": "durable", "path": "crates/norn-cell/src/review_subjects.rs", "symbol": "contains_exact"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "HostStore::classified_for_read"},
+        "model": {"path": "verification/engine/marking_to_grid.rs", "symbol": "occurrence_permitted"},
+        "open": "Extraction of occurrence, identity-property and action-call required labels, actor clearance issuance, compartment ancestor normalization, disclosure role enforcement (Read vs Export/Mirror) and completeness of the active marking catalog and declared identity properties remain open.",
+    },
+    {
+        "id": "GRID-FIELD-POLICIES",
+        "bridge": "fields",
+        "link": "durable->authority",
+        "assumption": "the pending fields and mask policies describe the same classified row, caller and revision supplied to grid disclosure",
+        "claim": "Prove the current policy and grants for every property are applied to exactly the selected row.",
+        "producers": [
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "HostReader::classified_records"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "HostStore::classified_for_read"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/disclosure.rs", "symbol": "project_listed_row"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "resolve_markings"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "mask_kind"},
+            {"domain": "authority", "path": "crates/norn-api/src/host.rs", "symbol": "DevHost::reveals"},
+            {"domain": "authority", "path": "crates/norn-api/src/host.rs", "symbol": "DevHost::pseudonym_key"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/projection_core.rs", "symbol": "project_fields"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "project"},
+        "model": {"path": "verification/engine/grid_to_fields.rs", "symbol": "exact_grid_field_release"},
+        "open": "Row and property iteration, the active catalog, key and grant provenance, formatting and wire assembly still require correspondence proofs.",
+    },
+    {
+        "id": "SEARCH-CURRENT-DISCLOSURE",
+        "bridge": "search",
+        "link": "authority->derived",
+        "assumption": "the supplied row and field evidence is current",
+        "claim": "Target claim remains open. Prove governed search binds the current cell projection to its indexed candidate.",
+        "producers": [
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "read_projection"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "search_disclosure"},
+            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::index_segment"},
+            {"domain": "authority", "path": "crates/norn-cell-rivet/src/access.rs", "symbol": "SearchDisclosure::bind"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/types.rs", "symbol": "VisibilitySet::bind_projection"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/types.rs", "symbol": "VisibilitySet::bound_document"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/scoring.rs", "symbol": "resolve_latest_authorized"},
+            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "resolve_live_doc_refs"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/revision_core.rs", "symbol": "selects_live_revision"},
+            {"domain": "derived", "path": "crates/norn-cell/src/search/visibility_core.rs", "symbol": "include_bound_document"},
+        ],
+        "consumer": {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::governed_query"},
+        "model": {"path": "verification/engine/marking_to_search.rs", "symbol": "include_row"},
+        "open": "The cell projection, indexed document, evidence tuple and query candidate have not been proved to retain one identity and revision through binding.",
+    },
+    {
+        "id": "SEARCH-QUERY-ELIGIBILITY",
+        "bridge": "search",
+        "link": "authority->derived",
+        "assumption": "the predicate and restricted-field flags match the query",
+        "claim": "Target claim remains open. Prove search eligibility matches the caller predicate and selected corpus.",
+        "producers": [
+            {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::governed_query"},
+        ],
+        "consumer": {"domain": "derived", "path": "crates/norn-cell-rivet/src/search_actor.rs", "symbol": "SearchActorService::query_against_manifest"},
+        "model": {"path": "verification/engine/marking_to_search.rs", "symbol": "include_row"},
+        "open": "The model predicates, field restrictions, selected corpus, ranking, pagination and returned hits have not been proved equivalent for every query.",
+    },
+]
+
+REQUIRED_PRODUCERS = {
+    "GRID-CLASSIFICATION-REVISION": {
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::classified_records"),
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "classified_record"),
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::decode_current_marking_group"),
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::effective_markings_for_record"),
+        ("durable", "crates/norn-cell/src/history.rs", "HostReader::current_record_matches"),
+        ("durable", "crates/norn-cell/src/history.rs", "HostReader::current_snapshot_hash"),
+        ("durable", "crates/norn-cell/src/history.rs", "HostReader::proven_snapshot"),
+        ("durable", "crates/norn-cell/src/migration.rs", "installed_column_default"),
+        ("durable", "crates/norn-cell/src/write.rs", "Writer::capture_value_commitment"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::observation_is_quarantined_for"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::observation_type_is_quarantined_for"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::review_subjects"),
+        ("durable", "crates/norn-cell/src/model.rs", "Model::chain"),
+        ("durable", "crates/norn-cell/src/model.rs", "Model::interface_aliases"),
+        ("durable", "crates/norn-cell/src/review_subjects.rs", "quarantined_for_subjects"),
+    },
+    "GRID-CURRENT-AUTHORITY": {
+        ("authority", "crates/norn-api/src/object_routes.rs", "permitted"),
+        ("authority", "crates/norn-api/src/object_routes.rs", "mapped"),
+        ("authority", "crates/norn-api/src/object_routes.rs", "RowVisibilityCache::decide"),
+        ("authority", "crates/norn-api/src/host.rs", "DevHost::read_permitted"),
+        ("authority", "crates/norn-api/src/authz.rs", "ReadRequest::matches_physical_scope"),
+        ("authority", "crates/norn-api/src/authz.rs", "DevHost::read_unconditional"),
+        ("authority", "crates/norn-api/src/policy.rs", "current_actor"),
+        ("authority", "crates/norn-api/src/policy.rs", "PolicyEngine::evaluate_read"),
+        ("authority", "crates/norn-api/src/policy.rs", "PolicyObjectAccess::access"),
+        ("authority", "crates/norn-api/src/privacy/read_binding.rs", "mapped_read_matches"),
+        ("authority", "crates/norn-api/src/privacy/read_binding.rs", "scoped_read_matches"),
+        ("authority", "crates/norn-api/src/privacy/read_binding.rs", "policy_read_matches"),
+        ("authority", "crates/norn-api/src/privacy/row_visibility.rs", "disclose_matching_rows"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "actor_clearance"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "issue_authority"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "disclosed_batch"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "HostStore::classified_for_read"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "Projection::permits_identity"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "Projection::permits"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "CallerAuthority::permits_label"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::flows_to"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLevel::rank"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::join"),
+        ("authority", "crates/norn-checker/src/ifc/flow_core.rs", "flows"),
+        ("authority", "crates/norn-checker/src/ifc/flow_core.rs", "covers"),
+        ("authority", "crates/norn-api/src/privacy/row_visibility.rs", "decide"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::observation_is_quarantined_for"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::observation_type_is_quarantined_for"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::quarantined_object_types"),
+        ("authority", "crates/norn-api/src/object_routes.rs", "quarantine_count_within"),
+        ("durable", "crates/norn-cell/src/observation_quality.rs", "HostReader::review_subjects"),
+        ("durable", "crates/norn-cell/src/model.rs", "Model::chain"),
+        ("durable", "crates/norn-cell/src/model.rs", "Model::interface_aliases"),
+        ("durable", "crates/norn-cell/src/review_subjects.rs", "quarantined_for_subjects"),
+    },
+    "GRID-DISCLOSURE-INPUTS": {
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "actor_clearance"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "issue_authority"),
+        ("authority", "crates/norn-api/src/privacy/cell_disclosure.rs", "disclosed_batch"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "catalog"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "GovernedReadView::may_count"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "Projection::project_classified"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "CallerAuthority::check"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "CallerAuthority::permits_scope"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "Projection::permits_identity"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "Projection::permits"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "CallerAuthority::permits_label"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::new"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::from_marking"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::join"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLabel::flows_to"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "ClassificationLevel::rank"),
+        ("authority", "crates/norn-checker/src/ifc/mod.rs", "has_ancestor"),
+        ("authority", "crates/norn-checker/src/ifc/flow_core.rs", "flows"),
+        ("authority", "crates/norn-checker/src/ifc/flow_core.rs", "covers"),
+        ("durable", "crates/norn-cell/src/model.rs", "Model::identity_properties"),
+        ("durable", "crates/norn-cell/src/read/objects.rs", "HostReader::identity_properties"),
+        ("durable", "crates/norn-cell/src/review_subjects.rs", "contains_exact"),
+    },
+    "GRID-FIELD-POLICIES": {
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::classified_records"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "HostStore::classified_for_read"),
+        ("authority", "crates/norn-api/src/object_routes.rs", "held_marked_disclosed"),
+        ("authority", "crates/norn-api/src/privacy/disclosure.rs", "project_listed_row"),
+        ("authority", "crates/norn-api/src/privacy.rs", "resolve_markings"),
+        ("authority", "crates/norn-api/src/privacy.rs", "mask_kind"),
+        ("authority", "crates/norn-api/src/host.rs", "DevHost::reveals"),
+        ("authority", "crates/norn-api/src/host.rs", "DevHost::pseudonym_key"),
+        ("authority", "crates/norn-api/src/privacy/projection_core.rs", "project_fields"),
+    },
+    "SEARCH-CURRENT-DISCLOSURE": {
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "read_projection"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosure"),
+        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::index_segment"),
+        ("authority", "crates/norn-cell-rivet/src/access.rs", "SearchDisclosure::bind"),
+        ("derived", "crates/norn-cell/src/search/types.rs", "VisibilitySet::bind_projection"),
+        ("derived", "crates/norn-cell/src/search/types.rs", "VisibilitySet::bound_document"),
+        ("derived", "crates/norn-cell/src/search/scoring.rs", "resolve_latest_authorized"),
+        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "resolve_live_doc_refs"),
+        ("derived", "crates/norn-cell/src/search/revision_core.rs", "selects_live_revision"),
+        ("derived", "crates/norn-cell/src/search/visibility_core.rs", "include_bound_document"),
+    },
+    "SEARCH-QUERY-ELIGIBILITY": {
+        ("derived", "crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::governed_query"),
+    },
+}
+
+
+REQUIRED_BINDINGS = {
+    "GRID-FIELD-POLICIES": ("crates/norn-api/src/privacy.rs", "project", "exact_grid_field_release"),
+    "GRID-CLASSIFICATION-REVISION": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
+    "GRID-CURRENT-AUTHORITY": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
+    "GRID-DISCLOSURE-INPUTS": ("crates/norn-cell/src/disclosure/mod.rs", "HostStore::classified_for_read", "occurrence_permitted"),
+    "SEARCH-CURRENT-DISCLOSURE": ("crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::governed_query", "include_row"),
+    "SEARCH-QUERY-ELIGIBILITY": ("crates/norn-cell-rivet/src/search_actor.rs", "SearchActorService::query_against_manifest", "include_row"),
+}
+
+
+def _node(item, name, node, network, layers):
+    if not isinstance(node, dict) or set(node) != {"domain", "path", "symbol"}:
+        raise ValueError(f"{item['id']}: malformed {name}")
+    path, symbol, domain = node["path"], node["symbol"], node["domain"]
+    if (not isinstance(path, str) or not path or path.startswith("/")
+            or ".." in Path(path).parts or not isinstance(symbol, str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*", symbol)
+            or domain not in layers or domain not in network["domains"]):
+        raise ValueError(f"{item['id']}: malformed {name}")
+    if path not in network["domains"][domain]["inputs"]:
+        raise ValueError(f"{item['id']}: {name} absent from {domain} input inventory")
+    functions = network.get("production_functions", {}).get(path)
+    if not isinstance(functions, list) or functions.count(symbol) != 1:
+        raise ValueError(f"{item['id']}: missing or ambiguous production {name} {path}::{symbol}")
+
+
+def validate(controls, network, layers, registry=None):
+    registry = PROVIDERS if registry is None else registry
+    if not isinstance(registry, list) or not registry:
+        raise ValueError("provider registry must be a nonempty list")
+    expected = {(key, assumption) for key, bridge in controls["handoffs"].items()
+                for assumption in bridge["assumptions"]}
+    assigned = {(item.get("bridge"), item.get("assumption")) for item in registry
+                if isinstance(item, dict)}
+    if assigned != expected or len(assigned) != len(registry):
+        raise ValueError("provider registry does not own every bridge assumption exactly once")
+    seen = set()
+    result = []
+    for item in registry:
+        if not isinstance(item, dict):
+            raise ValueError("malformed provider obligation")
+        identifier, key, link = item.get("id"), item.get("bridge"), item.get("link")
+        if (not isinstance(identifier, str) or not re.fullmatch(r"[A-Z][A-Z0-9-]+", identifier)
+                or identifier in seen or key not in controls["handoffs"]
+                or link not in network["links"]):
+            raise ValueError("duplicate or unbound provider obligation")
+        seen.add(identifier)
+        bridge = BRIDGES.get(key)
+        if bridge is None or link != bridge.link or link != controls["handoffs"][key]["link"]:
+            raise ValueError(f"{identifier}: bridge and interface link differ")
+        if identifier not in REQUIRED_PRODUCERS:
+            raise ValueError(f"{identifier}: no registered producer contract")
+        if (not isinstance(item.get("claim"), str) or not item["claim"].strip()
+                or not isinstance(item.get("open"), str) or not item["open"].strip()
+                or not isinstance(item.get("assumption"), str) or not item["assumption"].strip()
+                or item.get("status", "open") != "open"):
+            raise ValueError(f"{identifier}: missing claim or open boundary")
+        producers = item.get("producers")
+        if not isinstance(producers, list) or not producers:
+            raise ValueError(f"{identifier}: no producer endpoints")
+        model = item.get("model")
+        if (not isinstance(model, dict) or set(model) != {"path", "symbol"}
+                or model.get("path") != bridge.path
+                or model.get("symbol") not in bridge.queries
+                or model.get("symbol") not in controls["handoffs"][key]["queries"]):
+            raise ValueError(f"{identifier}: model endpoint is not a checked bridge query")
+        producer_keys = {(node.get("domain"), node.get("path"), node.get("symbol"))
+                         for node in producers if isinstance(node, dict)}
+        _node(item, "consumer", item.get("consumer"), network, layers)
+        edge = network["links"][link]
+        if (edge["provider"] + "->" + edge["consumer"] != link
+                or item["consumer"]["domain"] != edge["consumer"]
+                or any(domain not in (edge["provider"], edge["consumer"]) for domain, _, _ in producer_keys)):
+            raise ValueError(f"{identifier}: endpoints differ from the interface")
+        if len(producer_keys) != len(producers) or REQUIRED_PRODUCERS[identifier] != producer_keys:
+            raise ValueError(f"{identifier}: missing required provider endpoint")
+        for index, producer in enumerate(producers):
+            _node(item, f"producer:{index}", producer, network, layers)
+        consumer = item["consumer"]
+        if (consumer["path"], consumer["symbol"], model["symbol"]) != REQUIRED_BINDINGS[identifier]:
+            raise ValueError(f"{identifier}: unrelated consumer or proof query")
+        result.append({**item, "status": "open", "evidence": "structural", "behavior": "unknown"})
+    if seen != set(REQUIRED_PRODUCERS) or seen != set(REQUIRED_BINDINGS):
+        raise ValueError("provider obligations differ from required producers")
+    return result

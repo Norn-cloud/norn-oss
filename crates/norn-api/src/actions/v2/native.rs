@@ -316,9 +316,7 @@ fn execute<E: SqlEngine>(
         cell.advance_to(call.turn.now);
     }
     let model = cell.owner().model().clone();
-    let catalog = model
-        .type_catalog()
-        .with_governing_laws(model.law_artifacts());
+    let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
         host.scope(),

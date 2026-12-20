@@ -79,6 +79,15 @@
       ]
     },
     {
+      "name": "feature-reachability-retail-actions",
+      "call": "featureReachability",
+      "artifacts": [
+        "fixtures/ir/retail-sku-v2.entity.json",
+        "fixtures/ir/retail-reorder.action.json",
+        "fixtures/ir/retail-cancel-reorder.action.json"
+      ]
+    },
+    {
       "name": "retail-with-unknown-supertype",
       "call": "checkArtifactSet",
       "artifacts": [

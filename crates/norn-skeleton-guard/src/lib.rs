@@ -1,4 +1,5 @@
 mod ascent;
+pub mod assurance;
 pub mod ast_guards;
 mod baseline_shrink;
 mod boundaries;

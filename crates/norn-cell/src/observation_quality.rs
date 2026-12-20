@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 struct CachedFields {
     identity: (u64, String),
-    fields: Arc<EvidenceFields>,
+    subjects: Arc<[String]>,
 }
 
 #[derive(Default, Debug)]
@@ -43,7 +43,7 @@ pub(crate) fn effective_fields(model: &crate::Model, fields: &EvidenceFields) ->
 }
 
 impl<E: SqlEngine> HostReader<'_, E> {
-    fn observation_fields(&self) -> Result<Arc<EvidenceFields>, CellError> {
+    pub(crate) fn review_subjects(&self) -> Result<Arc<[String]>, CellError> {
         let Some(identity) = self.active_definitions_identity()? else {
             return Ok(Arc::default());
         };
@@ -55,18 +55,63 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 .map_err(|_error| CellError::Engine("observation cache poisoned".into()))
         };
         if let Some(entry) = lock()?.as_ref().filter(|entry| entry.identity == identity) {
-            return Ok(Arc::clone(&entry.fields));
+            return Ok(Arc::clone(&entry.subjects));
         }
         let installed = self
             .installed_definitions(Some(identity.0))?
             .filter(|d| d.receipt_sha256 == identity.1)
             .ok_or(CellError::ComputeRefused("object.snapshot_moved"))?;
-        let fields = Arc::new(fields(&installed.canonical_set)?);
+        let subjects = fields(&installed.canonical_set)?
+            .into_keys()
+            .map(|ty| ty.as_str().to_owned())
+            .collect::<Arc<[String]>>();
         *lock()? = Some(CachedFields {
             identity,
-            fields: Arc::clone(&fields),
+            subjects: Arc::clone(&subjects),
         });
-        Ok(fields)
+        Ok(subjects)
+    }
+
+    pub(crate) fn observation_is_quarantined_for(
+        &self,
+        subjects: &[String],
+        row: &ObjectRecord,
+    ) -> bool {
+        self.observation_type_is_quarantined_for(subjects, &row.object_type)
+    }
+
+    fn observation_type_is_quarantined_for(&self, subjects: &[String], name: &str) -> bool {
+        if subjects.is_empty() {
+            return false;
+        }
+        let chain = self.model.chain(name).unwrap_or_default();
+        crate::review_subjects::quarantined_for_subjects(
+            name,
+            chain,
+            &self.model.interface_aliases(name),
+            subjects,
+        )
+    }
+
+    pub fn quarantined_object_types(
+        &self,
+        parent: &str,
+    ) -> Result<std::collections::BTreeSet<String>, CellError> {
+        self.check_live()?;
+        let subjects = self.review_subjects()?;
+        if subjects.is_empty() {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        Ok(self
+            .model
+            .object_types()
+            .map(|definition| definition.name.as_str())
+            .filter(|name| {
+                self.model.is_a(name, parent)
+                    && self.observation_type_is_quarantined_for(&subjects, name)
+            })
+            .map(str::to_owned)
+            .collect())
     }
 
     pub fn observation_is_quarantined(
@@ -89,14 +134,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let fields = self.observation_fields()?;
+        let subjects = self.review_subjects()?;
         Ok(rows
             .iter()
-            .map(|row| {
-                fields.keys().any(|ty| {
-                    ty.as_str() == row.object_type || self.model.is_a(&row.object_type, ty.as_str())
-                })
-            })
+            .map(|row| self.observation_is_quarantined_for(&subjects, row))
             .collect())
     }
 }

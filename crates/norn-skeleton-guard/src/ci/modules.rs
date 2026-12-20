@@ -44,7 +44,7 @@ impl<'ast> Visit<'ast> for ModTreeCollector {
         self.nodes.push(ModNode {
             name: node.ident.to_string(),
             test_only: has_cfg_test(&node.attrs),
-            nonproduction: !crate::production_ast::production(&node.attrs),
+            nonproduction: !crate::production_ast::runtime(&node.attrs),
             direct_paths,
             conditional_paths,
             children,

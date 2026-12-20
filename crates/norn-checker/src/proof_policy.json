@@ -1,0 +1,56 @@
+{
+  "format": "norn/proof-policy@2",
+  "minimum": "unbounded-composition",
+  "laws": {
+    "admission-soundness": {
+      "theorem": "admission_soundness",
+      "domain": "all admitted programs and all reachable states",
+      "requires": [
+        "admitted-initial-state",
+        "forbidden-journey"
+      ],
+      "promise": "The checker admits only well-formed programs and every reachable state respects their laws.",
+      "counterexample": "Accept a certificate issued for a different program."
+    },
+    "execution-refinement": {
+      "theorem": "execution_refinement",
+      "domain": "all histories, outputs and resulting states across all layers",
+      "requires": [
+        "cross-feature-composition",
+        "refinement"
+      ],
+      "promise": "Every execution agrees with the independent specification, including stored state, refusals, crashes and retries.",
+      "counterexample": "Consume a right twice after a lost reply."
+    },
+    "information-flow": {
+      "theorem": "observer_noninterference",
+      "domain": "all observers and pairs of histories with equivalent public inputs and permitted releases",
+      "requires": [
+        "cross-feature-composition",
+        "forbidden-journey",
+        "observation-equivalence"
+      ],
+      "promise": "An observer learns only what policy permits, including counts, rank, errors, caches and later reads.",
+      "counterexample": "Omit a search filter, read with an old grant or drop a marking on disk."
+    },
+    "feature-completeness": {
+      "theorem": "feature_completeness",
+      "domain": "each promised feature and role from every eligible reachable state, with a nonempty witness",
+      "requires": [
+        "eligible-completeness",
+        "positive-witness"
+      ],
+      "promise": "Every eligible user can reach the advertised result through the advertised client.",
+      "counterexample": "Deny every request or remove the only working client action."
+    },
+    "progress": {
+      "theorem": "accepted_progress",
+      "domain": "every accepted request on every fair infinite execution, with a fair continuation",
+      "requires": [
+        "fair-progress"
+      ],
+      "promise": "Every call terminates and accepted work reaches a permitted outcome under the stated scheduling assumptions.",
+      "counterexample": "Reuse exhausted fuel, lose an outbox item or starve a runnable job."
+    }
+  }
+}

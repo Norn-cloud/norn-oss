@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::{MarkingCatalog, Projected, project};
 use crate::host::DevHost;
+use crate::object_routes::{ObservedRow, RowIdentity, RowValues};
 use crate::objects::{
     NornAppliedQuery, NornObjectPage, NornObjectQueryPage, NornObjectRecord, NornQueriedRecord,
     NornQueryTotal,
@@ -77,38 +78,53 @@ sealed_projection_eq!(
     pub struct DisclosedObjectQueryPage(NornObjectQueryPage);
 );
 
-pub(crate) struct DisclosedListed {
-    row: ObjectRecord,
-    readable: bool,
-    projected: Projected,
+pub(crate) enum DisclosedListed {
+    Withheld(RowIdentity),
+    Projected {
+        row: ObjectRecord,
+        projected: Projected,
+    },
 }
 
 impl DisclosedListed {
     pub(crate) fn id(&self) -> &str {
-        &self.row.id
+        match self {
+            Self::Withheld(identity) => &identity.id,
+            Self::Projected { row, .. } => &row.id,
+        }
     }
 
     pub(crate) const fn comparable_values(&self) -> Option<&BTreeMap<String, RuntimeValue>> {
-        if self.readable {
-            Some(&self.row.values)
-        } else {
-            None
+        match self {
+            Self::Withheld(_) => None,
+            Self::Projected { row, .. } => Some(&row.values),
         }
     }
 
     pub(crate) fn to_queried(&self) -> DisclosedQueriedObject {
-        DisclosedQueriedObject {
-            inner: NornQueriedRecord {
-                object_type: self.row.object_type.clone(),
-                id: self.row.id.clone(),
-                scope: self.row.scope.clone(),
-                version: self.readable.then_some(self.row.version),
-                values: self.readable.then(|| self.row.values.clone()),
-                withheld: !self.readable,
-                withheld_properties: self.projected.withheld.clone(),
-                masked: self.projected.masked.clone(),
+        let inner = match self {
+            Self::Withheld(identity) => NornQueriedRecord {
+                object_type: identity.object_type.clone(),
+                id: identity.id.clone(),
+                scope: identity.scope.clone(),
+                version: None,
+                values: None,
+                withheld: true,
+                withheld_properties: Vec::new(),
+                masked: BTreeMap::new(),
             },
-        }
+            Self::Projected { row, projected } => NornQueriedRecord {
+                object_type: row.object_type.clone(),
+                id: row.id.clone(),
+                scope: row.scope.clone(),
+                version: Some(row.version),
+                values: Some(row.values.clone()),
+                withheld: false,
+                withheld_properties: projected.withheld.clone(),
+                masked: projected.masked.clone(),
+            },
+        };
+        DisclosedQueriedObject { inner }
     }
 }
 
@@ -116,9 +132,11 @@ pub(crate) fn project_object<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
-    mut row: ObjectRecord,
+    identity: RowIdentity,
+    values: RowValues,
+    markings: &BTreeMap<String, Vec<String>>,
 ) -> DisclosedObject {
+    let mut row = identity.with_values(values);
     let projected = project(host, actor, catalog, markings, &mut row);
     DisclosedObject {
         inner: NornObjectRecord::projected(row, projected),
@@ -144,39 +162,18 @@ pub(crate) fn project_object_page(
 pub(crate) fn project_listed_row<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
-    readable: bool,
-    catalog: Option<&MarkingCatalog>,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
-    mut row: ObjectRecord,
-) -> DisclosedListed {
-    if !readable {
-        row.values.clear();
-        return DisclosedListed {
-            row,
-            readable: false,
-            projected: Projected::default(),
-        };
+    catalog: &MarkingCatalog,
+    observed: ObservedRow,
+) -> Option<DisclosedListed> {
+    match observed {
+        ObservedRow::Quarantined => None,
+        ObservedRow::Withheld(identity) => Some(DisclosedListed::Withheld(identity)),
+        ObservedRow::Projected(identity, values, markings) => {
+            let mut row = identity.with_values(values);
+            let projected = project(host, actor, catalog, &markings, &mut row);
+            Some(DisclosedListed::Projected { row, projected })
+        }
     }
-    let projected = match catalog {
-        Some(catalog) => project(host, actor, catalog, markings, &mut row),
-        None => project(host, actor, &super::built_in_catalog(), None, &mut row),
-    };
-    DisclosedListed {
-        row,
-        readable: true,
-        projected,
-    }
-}
-
-pub(crate) fn project_queried_object<E: SqlEngine>(
-    host: &DevHost<E>,
-    actor: &str,
-    readable: bool,
-    catalog: Option<&MarkingCatalog>,
-    markings: Option<&BTreeMap<String, Vec<String>>>,
-    row: ObjectRecord,
-) -> DisclosedQueriedObject {
-    project_listed_row(host, actor, readable, catalog, markings, row).to_queried()
 }
 
 pub(crate) fn project_object_query_page(

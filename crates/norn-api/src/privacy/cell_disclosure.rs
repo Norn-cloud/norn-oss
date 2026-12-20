@@ -1,27 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::classification::ClassificationLabel;
-use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole, GovernedReadView};
+use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureRole};
 use norn_cell::{HostStore, engine::SqlEngine};
 
-use super::{MarkingCatalog, declares};
+use super::MarkingCatalog;
 use crate::host::DevHost;
+use crate::refusal::Refusal;
 
 fn actor_clearance<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-) -> ClassificationLabel {
-    catalog.iter().fold(
-        ClassificationLabel::default(),
-        |clearance, (id, marking)| {
-            if host.reveals(actor, id) {
-                clearance.join(&ClassificationLabel::from_marking(marking))
-            } else {
-                clearance
-            }
-        },
-    )
+) -> (ClassificationLabel, Vec<String>) {
+    let mut clearance = ClassificationLabel::default();
+    let mut reveals = Vec::new();
+    for (id, marking) in catalog.iter() {
+        if id == marking.id.as_str() && host.reveals(actor, id) {
+            clearance = clearance.join(&ClassificationLabel::from_marking(marking));
+            reveals.push(id.clone());
+        }
+    }
+    (clearance, reveals)
 }
 
 fn issue_authority<E: SqlEngine>(
@@ -39,52 +39,53 @@ fn issue_authority<E: SqlEngine>(
     })
 }
 
-pub(crate) fn object_disclosed<E: SqlEngine>(
-    host: &DevHost<E>,
-    store: &HostStore<E>,
-    actor: &str,
-    catalog: &MarkingCatalog,
-    (object_type, id): (&str, &str),
-) -> bool {
-    if !declares(catalog) {
-        return true;
+fn disclosure_refusal(error: norn_cell::CellError) -> Refusal {
+    if let norn_cell::CellError::ComputeRefused(code) = &error {
+        match *code {
+            "disclosure.unavailable" => return crate::authz::read_denied(),
+            "object.snapshot_moved" => return crate::object_routes::snapshot_moved(),
+            "object.snapshot_unavailable" => return crate::object_routes::snapshot_unavailable(),
+            _ => {}
+        }
     }
-    let scope_key = host.scope().key();
-    let authority = issue_authority(
-        store,
-        &scope_key,
-        actor,
-        DisclosureRole::Read,
-        actor_clearance(host, actor, catalog),
-    );
-    visible(&store.caller_store().read(&authority), object_type, id)
+    Refusal::host(error)
 }
 
-fn visible<E: SqlEngine>(view: &GovernedReadView<'_, E>, object_type: &str, id: &str) -> bool {
-    matches!(view.object(object_type, id), Ok(Some(_)))
-}
+type Evidence = super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>;
 
 pub(crate) fn disclosed_batch<E: SqlEngine>(
     host: &DevHost<E>,
     store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    checks: &[(bool, &str, &str)],
-) -> Vec<bool> {
-    if !declares(catalog) || checks.iter().all(|(needed, _, _)| !*needed) {
-        return vec![true; checks.len()];
-    }
+    records: &[&norn_cell::ObjectRecord],
+) -> Result<Vec<Evidence>, Refusal> {
     let scope_key = host.scope().key();
-    let authority = issue_authority(
-        store,
-        &scope_key,
-        actor,
-        DisclosureRole::Read,
-        actor_clearance(host, actor, catalog),
-    );
-    let governed = store.caller_store().read(&authority);
-    checks
-        .iter()
-        .map(|&(needed, object_type, id)| !needed || visible(&governed, object_type, id))
-        .collect()
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    let checks = store
+        .classified_for_read(&authority, &reveals, records)
+        .map_err(disclosure_refusal)?;
+    Ok(checks
+        .into_iter()
+        .map(|check| {
+            let record = check.record;
+            let occurrence = record.scope == scope_key && check.markings.is_some();
+            super::row_visibility::RowEvidence {
+                object_type: record.object_type.clone(),
+                id: record.id.clone(),
+                scope: record.scope.clone(),
+                version: record.version,
+                held: check.held,
+                occurrence,
+                markings: check.markings,
+            }
+        })
+        .collect())
 }

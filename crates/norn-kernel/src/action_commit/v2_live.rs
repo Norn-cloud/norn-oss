@@ -1,53 +1,5 @@
-use std::collections::BTreeMap;
-
-use norn_checker::ifc::v2::lattice::LabelCatalog;
-use norn_ir::v2::claims::ClaimDelta;
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
-
-use crate::cell_host::CellHost;
-
-use super::types::{ActionCallRecord, ActionRefusal};
-use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
-
-pub(super) fn admit<H: CellHost + ?Sized>(
-    host: &H,
-    now_ms: u64,
-    record: &ActionCallRecord,
-) -> Result<Option<V2Admitted>, ActionRefusal<H::Error>> {
-    if !host.supports_v2_commit() {
-        return Ok(None);
-    }
-    let bottom = LabelExpr::Static {
-        label: LabelSet::default(),
-    };
-    let summary = IfcSummary {
-        commit_pc: bottom.clone(),
-        write_set_pc: bottom,
-        writes: Vec::new(),
-        implicit_reads: Vec::new(),
-        declassify: Vec::new(),
-        endorse: Vec::new(),
-    };
-    let authorize = |_: &ActionCallRecord| Ok(());
-    check_v2_commit(&V2CommitPlan {
-        host,
-        recorded: None,
-        record,
-        authorize: &authorize,
-        summary: &summary,
-        catalog: &LabelCatalog::default(),
-        clearance: &LabelSet::default(),
-        sinks: &BTreeMap::new(),
-        rows: &BTreeMap::new(),
-        links: &BTreeMap::new(),
-        delta: &ClaimDelta::default(),
-        claim_reads: &[],
-        laws: &[],
-        now_ms,
-    })
-    .map(Some)
-    .map_err(refusal)
-}
+use super::types::ActionRefusal;
+use super::v2_commit::V2Stop;
 
 pub(super) fn refusal<X>(stop: V2Stop<X>) -> ActionRefusal<X> {
     match stop {

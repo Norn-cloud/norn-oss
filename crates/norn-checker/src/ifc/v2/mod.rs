@@ -1,4 +1,5 @@
 pub mod admission;
+mod coverage_core;
 pub mod lattice;
 pub mod summary;
 

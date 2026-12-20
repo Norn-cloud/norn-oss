@@ -53,6 +53,12 @@ pub fn check_artifact_set_json(
         .receipt
         .canonical_json_and_sha256()
         .map_err(receipt_error)?;
+    let feature_reachability = crate::feature_reachability_for_admission(
+        sources.artifacts(),
+        checked.receipt.admitted,
+        &sha256,
+        &checked.receipt.artifact_set,
+    );
     let receipt_str = String::from_utf8(receipt_bytes).map_err(receipt_error)?;
     let diagnostics_str = crate::abi_json(diagnostics_to_json(&checked.diagnostics));
     let format_str = serde_json::to_string(CHECK_FORMAT).map_err(receipt_error)?;
@@ -77,6 +83,8 @@ pub fn check_artifact_set_json(
     output.push_str(&receipt_str);
     output.push_str(",\"receiptSha256\":");
     output.push_str(&sha_str);
+    output.push_str(",\"featureReachability\":");
+    output.push_str(&feature_reachability);
     let risks = norn_checker::v2_ext::rule_fuel_risks(sources.artifacts());
     if !risks.is_empty() {
         output.push_str(",\"ruleFuelRisks\":");
@@ -111,6 +119,19 @@ fn refused(findings: &[Diagnostic]) -> String {
         "diagnostics": diagnostics_to_json(findings),
         "receipt": null,
         "receiptSha256": null,
+        "featureReachability": {
+            "format": norn_checker::FEATURE_REACHABILITY_FORMAT,
+            "proofPolicy": norn_checker::grades::proof_policy(),
+            "status": "admission_refused",
+            "certificateReplayed": false,
+            "admitted": false,
+            "featureCount": 0,
+            "features": [],
+            "actions": [],
+            "actionCount": 0,
+            "semanticCoverage": "unknown",
+            "uncoveredSurfaces": ["artifact_decoding", "semantic_reachability", "ifc_end_to_end"],
+        },
     }))
 }
 

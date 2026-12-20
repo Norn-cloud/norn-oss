@@ -84,7 +84,10 @@ pub(crate) fn verify_record(
         if let Some(entry) = record.entries.first()
             && let Some(boundary) = super::boundary_marker(entry, &record.receipt.body)?
         {
-            expected.events.insert(0, super::boundary_event(boundary)?);
+            expected.events.insert(
+                0,
+                super::boundary_event_for(&record.store_format, boundary)?,
+            );
         }
         for req in requests.iter() {
             expected.events.push(super::transition_event(req)?);

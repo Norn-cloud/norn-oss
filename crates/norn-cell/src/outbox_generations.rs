@@ -10,9 +10,7 @@ use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::outbox_ledger;
 use crate::read::{HostReader, to_i64, to_u64};
-use crate::store::{
-    At, CommitOutcome, EffectRow, HostStore, MAIN_WORLD, OutboxCommand, SystemWrite,
-};
+use crate::store::{At, CommitOutcome, EffectRow, HostStore, MAIN_WORLD, SystemWrite};
 use crate::system::{META, OUTBOX, PERFORM_CLAIM, RUN};
 use crate::write::Writer;
 
@@ -140,24 +138,17 @@ fn write_result_and_run<E: SqlEngine>(
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "replays ConsumedInput::Result fields from restore_input"
-)]
 pub(crate) fn restore_consumed_result<E: SqlEngine>(
     store: &mut HostStore<E>,
     record: &ExportRecord,
-    position: u64,
-    commit_seq: u64,
-    command: &OutboxCommand,
-    result: Option<&Value>,
-    runs: &[crate::RunRecord],
+    row: &crate::export_journal::JournalResult,
     mismatch: &dyn Fn() -> CellError,
 ) -> Result<(), CellError> {
-    let (head, result) = (
-        crate::history::replayed_result(store, position)?.ok_or_else(mismatch)?,
-        result.ok_or_else(mismatch)?,
-    );
+    let (position, commit_seq) = (row.position, row.commit_seq);
+    let command = &row.command;
+    let result = &row.result;
+    let runs = row.runs.as_slice();
+    let head = crate::history::replayed_result(store, position)?.ok_or_else(mismatch)?;
     if head.position != position || head.commit_seq != commit_seq || head.command != *command {
         return Err(mismatch());
     }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::RuntimeValue as Value;
 use norn_projections::sqlite_ddl::{
@@ -38,6 +38,14 @@ pub use links::{
 };
 pub use objects::ObjectRecord;
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
+
+#[derive(Debug, Clone)]
+pub struct ClassifiedRecord<'r> {
+    pub record: &'r ObjectRecord,
+    pub held: bool,
+    pub markings: Option<BTreeMap<String, Vec<String>>>,
+    pub(crate) occurrence: BTreeSet<String>,
+}
 
 const DEF_COLS: &str = "\"version\",\"receipt_sha256\",\"canonical_set\",\"model_hash\",\"ddl_hash\",\"installed_at\",\"commit_seq\"";
 

@@ -1,0 +1,270 @@
+use super::{body, fail, parse, same_body};
+use crate::Violation;
+use std::path::Path;
+
+mod catalog;
+
+fn label_flow(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "flows_to",
+        "{
+            flow_core::flows(
+                self.level.rank(),
+                self.local_only,
+                &self.compartments,
+                destination.level.rank(),
+                destination.local_only,
+                &destination.compartments,
+            )
+        }",
+    )
+}
+
+fn clearance(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "actor_clearance",
+        "{
+    let mut clearance = ClassificationLabel::default();
+    let mut reveals = Vec::new();
+    for (id, marking) in catalog.iter() {
+        if id == marking.id.as_str() && host.reveals(actor, id) {
+            clearance = clearance.join(&ClassificationLabel::from_marking(marking));
+            reveals.push(id.clone());
+        }
+    }
+    (clearance, reveals)
+}",
+    ) && super::disclosure::keyed_occurrences(file)
+        && same_body(
+            file,
+            "issue_authority",
+            "{
+            store.issue_caller_authority(AuthorityGrants {
+                principal: principal.to_owned(),
+                clearance,
+                roles: BTreeMap::from([(role, BTreeSet::from([scope_key.to_owned()]))]),
+                declassifications: BTreeSet::new(),
+            })
+        }",
+        )
+}
+
+fn cell_permission(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "permits_label",
+        "{
+            (!label.local_only() || role == DisclosureRole::Read)
+                && label.flows_to(&self.grants.clearance)
+        }",
+    ) && same_body(
+        file,
+        "permits",
+        r#"{
+        ids.into_iter().all(|id| {
+            id != "norn.unknown-lineage"
+                && self.reveals.is_none_or(|grants| crate::review_subjects::contains_exact(grants, id))
+                && self.catalog.get(&MarkingId(id.to_owned())).is_some_and(|marking| {
+                    marking.id.as_str() == id
+                        && self.authority.permits_label(self.role, &ClassificationLabel::from_marking(marking),)
+                })
+        })
+    }"#,
+    )
+}
+
+fn marking_mapping(file: &syn::File) -> bool {
+    same_body(
+        file,
+        "from_marking",
+        "{
+            let level = match marking.severity {
+                MarkingSeverity::Low => ClassificationLevel::Low,
+                MarkingSeverity::Moderate => ClassificationLevel::Moderate,
+                MarkingSeverity::High => ClassificationLevel::High,
+                MarkingSeverity::Critical => ClassificationLevel::Critical,
+            };
+            Self::new(
+                level,
+                [marking.id.0.clone()],
+                flow_core::covers(\"local_only\", marking.id.as_str())
+                    || flow_core::covers(\"local_only\", &marking.category),
+            )
+        }",
+    ) && same_body(
+        file,
+        "rank",
+        "{
+            match self {
+                Self::Public => 0,
+                Self::Low => 1,
+                Self::Moderate => 2,
+                Self::High => 3,
+                Self::Critical => 4,
+            }
+        }",
+    )
+}
+
+pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    let flow = parse(root, "crates/norn-checker/src/ifc/mod.rs")?;
+    let labels = parse(root, "crates/norn-checker/src/ifc/flow_core.rs")?;
+    if !label_flow(&flow)
+        || !marking_mapping(&flow)
+        || body(&labels, "flows").is_none()
+        || body(&labels, "paths_flow").is_none()
+        || body(&labels, "has_grant").is_none()
+        || body(&labels, "covers").is_none()
+    {
+        fail(
+            findings,
+            "classification flow",
+            "each required compartment must have a boundary-matched grant and obey level and local-only ordering",
+        );
+    }
+    let authority = parse(root, "crates/norn-api/src/privacy/cell_disclosure.rs")?;
+    if !clearance(&authority) {
+        fail(
+            findings,
+            "actor classification clearance",
+            "caller clearance must join only markings the actor is allowed to reveal and retain the requested role and scope",
+        );
+    }
+    let projection = parse(root, "crates/norn-cell/src/disclosure/mod.rs")?;
+    if !cell_permission(&projection) {
+        fail(
+            findings,
+            "classification release",
+            "release must deny unknown markings and check every record marking against the caller clearance",
+        );
+    }
+    catalog::check(root, findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parsed;
+    use super::{cell_permission, clearance, label_flow, marking_mapping};
+
+    fn rejects(source: &str, name: &str, old: &str, new: &str, check: fn(&syn::File) -> bool) {
+        let mutant = source.replacen(old, new, 1);
+        assert_ne!(source, mutant, "{name}");
+        assert!(!check(&parsed(&mutant)), "{name}");
+    }
+
+    #[test]
+    fn classification_flow_uses_both_labels_and_ordering() {
+        let source = include_str!("../../../../../../crates/norn-checker/src/ifc/mod.rs");
+        assert!(label_flow(&parsed(source)));
+        rejects(
+            source,
+            "missing source compartments",
+            "&self.compartments",
+            "&destination.compartments",
+            label_flow,
+        );
+        rejects(
+            source,
+            "wrong clearance",
+            "&destination.compartments,",
+            "&self.compartments,",
+            label_flow,
+        );
+        rejects(
+            source,
+            "drop source local only",
+            "self.local_only,",
+            "false,",
+            label_flow,
+        );
+        rejects(
+            source,
+            "drop destination level",
+            "destination.level.rank(),",
+            "self.level.rank(),",
+            label_flow,
+        );
+        let rank_source = source.replace("Self::Critical => 4,", "Self::Critical => 3,");
+        assert!(
+            !marking_mapping(&parsed(&rank_source)),
+            "critical level ordering"
+        );
+    }
+
+    #[test]
+    fn marking_severity_and_locality_reach_the_flow_label() {
+        let source = include_str!("../../../../../../crates/norn-checker/src/ifc/mod.rs");
+        assert!(marking_mapping(&parsed(source)));
+        rejects(
+            source,
+            "drop marking identity",
+            "[marking.id.0.clone()]",
+            "[]",
+            marking_mapping,
+        );
+        rejects(
+            source,
+            "drop category locality",
+            "|| flow_core::covers(\"local_only\", &marking.category)",
+            "|| false",
+            marking_mapping,
+        );
+    }
+
+    #[test]
+    fn clearance_requires_actor_grant_and_flow_is_role_limited() {
+        let source =
+            include_str!("../../../../../../crates/norn-api/src/privacy/cell_disclosure.rs");
+        assert!(clearance(&parsed(source)));
+        rejects(
+            source,
+            "grant all actors",
+            "host.reveals(actor, id)",
+            "true",
+            clearance,
+        );
+        rejects(
+            source,
+            "grant wrong actor",
+            "host.reveals(actor, id)",
+            "host.reveals(\"other\", id)",
+            clearance,
+        );
+        rejects(
+            source,
+            "change read role",
+            "DisclosureRole::Read,",
+            "DisclosureRole::Export,",
+            clearance,
+        );
+    }
+
+    #[test]
+    fn unknown_and_unmarked_lineage_cannot_authorize_release() {
+        let source = include_str!("../../../../../../crates/norn-cell/src/disclosure/mod.rs");
+        assert!(cell_permission(&parsed(source)));
+        rejects(
+            source,
+            "permit unknown lineage",
+            "id != \"norn.unknown-lineage\"",
+            "true",
+            cell_permission,
+        );
+        rejects(
+            source,
+            "skip marking clearance",
+            "ClassificationLabel::from_marking(marking)",
+            "ClassificationLabel::default()",
+            cell_permission,
+        );
+        rejects(
+            source,
+            "drop exact grant check",
+            "crate::review_subjects::contains_exact(grants, id)",
+            "true",
+            cell_permission,
+        );
+    }
+}
