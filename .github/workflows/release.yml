@@ -124,6 +124,7 @@ jobs:
       NORN_TEST_TIER: heavy
       NORN_TEST_PROFILE: release
       HEGEL_TEST_CASES: "2000"
+      HEGEL_SEED: "${{ github.run_id }}"
       PROPTEST_CASES: "2000"
       PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
     steps:
@@ -157,16 +158,44 @@ jobs:
           tool: nextest@0.9.152,wasm-bindgen@0.2.129,mold@3.0.0
           fallback: none
       - name: Run full-workspace heavy Rust property, Hegel, simulation, DST, and DPOR suites
+        id: heavy
         run: |
           set -euo pipefail
           bun scripts/ci/test-tiers.ts verify-parity
-          bun scripts/ci/rust-nextest.ts all
+          bun scripts/ci/rust-nextest.ts all 2>&1 | python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" heavy "$HEGEL_SEED"
       - name: Run 2,000-seed norn-vopr release sweep (PRAGMA synchronous = FULL)
+        id: vopr
+        if: ${{ !cancelled() && steps.heavy.outcome != 'skipped' }}
         run: |
           set -euo pipefail
-          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only \
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only --success-output immediate \
             -p norn-cell --test suites \
-            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
+            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)' 2>&1 | \
+            python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" vopr "$HEGEL_SEED"
+      - name: Kill and reopen SQLite at every commit point
+        id: recovery
+        if: ${{ !cancelled() && steps.vopr.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/simulation"
+          python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"
+      - name: Check 100,000 distinct in-memory contention histories against the account model
+        id: memory
+        if: ${{ !cancelled() && steps.recovery.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only --success-output immediate \
+            -p norn-cell --test suites \
+            -E 'test(/^vopr::memory_nightly_100000_histories$/)' 2>&1 | \
+            python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" memory "$HEGEL_SEED"
+      - name: Retain simulation coverage and replay traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: simulation-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/simulation
+          if-no-files-found: error
+          retention-days: 14
       - name: Build native binaries and checker WASM for heavy TS authoring suites
         run: |
           set -euo pipefail

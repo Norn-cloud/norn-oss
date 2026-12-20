@@ -748,6 +748,7 @@ enum Target<'a> {
 }
 
 pub(super) struct TargetGate<'a> {
+    pub(super) model: crate::commit::CommitModel<'a, 'a>,
     pub(super) gate: &'a Gate<'a>,
     pub(super) clearance: Clearance<'a>,
 }
@@ -770,14 +771,8 @@ fn set_link<H: CellHost + ?Sized>(
         Target::Id(id) => {
             let key = FactKey::new(declared.as_str(), id.clone());
             if !bound.iter().any(|row| row.key == key) {
-                let state = host.load(&key).map_err(super::super::host_failure)?;
                 let name = format!("{}.{}", decl.from, decl.link);
-                access.gate.check(&name, &key, state.values.as_ref())?;
-                target_cleared(host, &key, &state, access.clearance)?;
-                staged.reads.push(FactExpectation {
-                    key: key.clone(),
-                    expected: state.version,
-                });
+                staged.reads.push(target_read(host, access, &name, &key)?);
             }
             key
         }
@@ -796,7 +791,11 @@ fn set_link<H: CellHost + ?Sized>(
     view.log
         .borrow_mut()
         .insert((source.clone(), decl.link.clone()), current.clone());
-    for old in current.iter().filter(|old| old.key.target != target) {
+    let canonical_target = access.model.canonical(&target);
+    for old in current
+        .iter()
+        .filter(|old| access.model.canonical(&old.key.target) != canonical_target)
+    {
         let key = LinkKey::new(source.clone(), decl.link.clone(), old.key.target.clone());
         let expected = host
             .load_link(&key)
@@ -823,32 +822,53 @@ fn set_link<H: CellHost + ?Sized>(
     Ok(())
 }
 
-fn target_cleared<H: CellHost + ?Sized>(
+fn target_read<H: CellHost + ?Sized>(
     host: &H,
-    key: &FactKey,
-    state: &crate::cell_host::FactState,
-    (policy, labels, clearance): Clearance<'_>,
-) -> Result<(), Refused<H::Error>> {
-    let mut label = policy.object_label(labels, &key.object_type);
-    if state.exists() {
-        let path = liveness_path("$link_target");
-        let rows = BTreeMap::from([(path.clone(), (key.clone(), state.version))]);
-        let links = BTreeMap::new();
-        let snapshot = HostSnapshot {
-            host,
-            rows: &rows,
-            links: &links,
-        };
-        let occurrence = instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(
-            |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal))),
-        )?;
-        label = labels.join(&label, &occurrence);
+    access: &TargetGate<'_>,
+    name: &str,
+    declared: &FactKey,
+) -> Result<FactExpectation, Refused<H::Error>> {
+    let state = host.load(declared).map_err(super::super::host_failure)?;
+    access.gate.check(name, declared, state.values.as_ref())?;
+    let mut key = declared.clone();
+    if host.supports_reference_reads() {
+        let limit = norn_ir::ResourceLimitProfile::norn_limits_v1()
+            .slice
+            .max_canonical_bytes;
+        let identity = host
+            .load_reference(declared, limit)
+            .map_err(super::super::host_failure)?
+            .filter(|fact| fact.state.version == state.version && fact.state.exists())
+            .and_then(|fact| fact.concrete_type)
+            .filter(|ty| access.model.is_a(ty, &declared.object_type))
+            .ok_or(super::ActionRefusal::TargetNotFound)?;
+        if identity != declared.object_type {
+            key.object_type = identity;
+            access.gate.check(name, &key, state.values.as_ref())?;
+        }
     }
-    if labels.flows_to(&label, clearance) {
-        Ok(())
-    } else {
-        Err(super::ActionRefusal::TargetNotFound)
+    let (policy, labels, clearance) = access.clearance;
+    let label = labels.join(
+        &policy.object_label(labels, &declared.object_type),
+        &policy.object_label(labels, &key.object_type),
+    );
+    let path = liveness_path("$link_target");
+    let rows = BTreeMap::from([(path.clone(), (key.clone(), state.version))]);
+    let links = BTreeMap::new();
+    let snapshot = HostSnapshot {
+        host,
+        rows: &rows,
+        links: &links,
+    };
+    let occurrence = instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels)
+        .map_err(|refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal))))?;
+    if !labels.flows_to(&labels.join(&label, &occurrence), clearance) {
+        return Err(super::ActionRefusal::TargetNotFound);
     }
+    Ok(FactExpectation {
+        key,
+        expected: state.version,
+    })
 }
 
 fn binding<'b, X>(bound: &'b [Bound], name: &str) -> Result<&'b Bound, Refused<X>> {

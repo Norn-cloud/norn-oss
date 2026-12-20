@@ -318,6 +318,16 @@ impl DporExplorer {
     ) -> DporReport<T> {
         let lengths: Vec<usize> = actors.iter().map(Vec::len).collect();
         let total_naive_interleavings = naive_interleavings(&lengths);
+        if self.max_traces == 0 {
+            return DporReport {
+                traces_explored: 0,
+                total_naive_interleavings,
+                races_detected: 0,
+                backtrack_points: 0,
+                truncated: true,
+                outcomes: Vec::new(),
+            };
+        }
         let mut state = SearchState {
             max_traces: self.max_traces,
             pc: vec![0_usize; actors.len()],
@@ -408,34 +418,35 @@ impl<'a, T> SearchState<'a, T> {
         initials
     }
 
-    fn detect_races_on_trace(&mut self) {
-        for k in 0..self.trace.len() {
-            let Some(ev_k) = self.trace.get(k) else {
+    fn detect_races_for_last(&mut self) {
+        let Some(k) = self.trace.len().checked_sub(1) else {
+            return;
+        };
+        let Some(ev_k) = self.trace.get(k) else {
+            return;
+        };
+        let (actor_k, fp_k) = (ev_k.actor, ev_k.footprint);
+        for i in (0..k).rev() {
+            let Some(ev_i) = self.trace.get(i) else {
                 continue;
             };
-            let (actor_k, fp_k) = (ev_k.actor, ev_k.footprint);
-            for i in (0..k).rev() {
-                let Some(ev_i) = self.trace.get(i) else {
-                    continue;
-                };
-                if ev_i.actor == actor_k || !ev_i.footprint.conflicts(fp_k) {
-                    continue;
-                }
-                if (i.saturating_add(1)..k)
-                    .any(|m| self.happens_before(i, m) && self.happens_before(m, k))
-                {
-                    continue;
-                }
-                self.races_detected = self.races_detected.saturating_add(1);
-                let initials = self.race_initials(i, k);
-                if let Some(frame_i) = self.frames.get_mut(i)
-                    && initials.is_disjoint(&frame_i.backtrack)
-                    && initials.is_disjoint(&frame_i.sleep)
-                    && let Some(&actor_id) = initials.iter().next()
-                    && frame_i.backtrack.insert(actor_id)
-                {
-                    self.backtrack_points = self.backtrack_points.saturating_add(1);
-                }
+            if ev_i.actor == actor_k || !ev_i.footprint.conflicts(fp_k) {
+                continue;
+            }
+            if (i.saturating_add(1)..k)
+                .any(|m| self.happens_before(i, m) && self.happens_before(m, k))
+            {
+                continue;
+            }
+            self.races_detected = self.races_detected.saturating_add(1);
+            let initials = self.race_initials(i, k);
+            if let Some(frame_i) = self.frames.get_mut(i)
+                && initials.is_disjoint(&frame_i.backtrack)
+                && initials.is_disjoint(&frame_i.sleep)
+                && let Some(&actor_id) = initials.iter().next()
+                && frame_i.backtrack.insert(actor_id)
+            {
+                self.backtrack_points = self.backtrack_points.saturating_add(1);
             }
         }
     }
@@ -475,7 +486,6 @@ impl<'a, T> SearchState<'a, T> {
                 self.truncated = true;
                 return;
             }
-            self.detect_races_on_trace();
             let sched: Vec<(usize, usize)> =
                 self.trace.iter().map(|ev| (ev.actor, ev.step)).collect();
             self.outcomes.push(run_trace(&sched));
@@ -497,8 +507,7 @@ impl<'a, T> SearchState<'a, T> {
                 !f.done.contains(p) && !f.sleep.contains(p) && self.next_fp(actors, *p).is_some()
             })
         }) {
-            if self.traces_explored >= self.max_traces {
-                self.truncated = true;
+            if self.truncated {
                 break;
             }
             let Some(fp_p) = self.next_fp(actors, p) else {
@@ -516,6 +525,7 @@ impl<'a, T> SearchState<'a, T> {
                     .collect()
             });
             self.push_event(p, step_idx, fp_p, actors.len());
+            self.detect_races_for_last();
             if let Some(slot) = self.pc.get_mut(p) {
                 *slot = slot.saturating_add(1);
             }

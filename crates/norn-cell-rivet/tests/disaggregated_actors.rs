@@ -7,6 +7,8 @@
     reason = "integration test helpers and assertions"
 )]
 
+#[path = "disaggregated_actors/history.rs"]
+mod history;
 mod signed;
 
 use std::collections::BTreeMap;
