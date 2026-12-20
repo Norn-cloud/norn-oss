@@ -164,7 +164,7 @@ shape FileResult
 
 style WorkButton
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  gap=7 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius=999 cursor="pointer"
+  gap=7 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.pill" cursor="pointer"
   font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
@@ -320,7 +320,7 @@ component WorkMark
     initials: string
     large: bool
   view
-    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius=24 background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.border") border-width=1 border-style="solid" aria-hidden=true
+    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius=24 background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
       if initials == ""
         image "symbol:document" font-size=(large ? 18 : 14) color="ink.muted" aria-hidden=true
       else
@@ -524,7 +524,7 @@ component WorkSpace
                 view width=6 height=6 border-radius=3 background-color="viz.gold" aria-hidden=true
                 text (sample ? "Local sample" : "Practice workspace") color="ink.muted" font="type.meta"
               if !compact
-                view width=1 height=15 background-color="line.border" margin="0 5px"
+                view width=1 height=15 background-color="line.hairline" margin="0 5px"
                 button class=WorkLink press=settings aria-label=("Account · " + account) min-width=0
                   image "symbol:person" font-size=14 aria-hidden=true
                   text account font="type.meta" white-space="nowrap" text-overflow="ellipsis" overflow="hidden"
@@ -1091,7 +1091,7 @@ component WorkBlocks
     if blocks.length > 0
       row gap=12 flex-wrap="wrap" testId="work-blocks"
         for block in blocks key=block.id
-          column flex=(block.kind == "instruction" or block.kind == "list" ? "1 1 100%" : "1 1 0") min-width=136 gap=4 padding="12px 15px" border-radius=12 background-color="surface.well"
+          column flex=(block.kind == "instruction" or block.kind == "list" ? "1 1 100%" : "1 1 0") min-width=136 gap=4 padding="12px 15px" border-radius="radius.well" background-color="surface.well" border-width=1 border-style="solid" border-color="line.well"
             text block.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text block.value font=(block.kind == "instruction" or block.kind == "list" ? "type.row" : "type.stat") overflow-wrap="anywhere"
             if block.detail != ""
@@ -1132,9 +1132,9 @@ component WorkTimeline
     if entries.length == 0
       text "No events to show." font="type.row" color="ink.muted"
     else
-      column gap=0 padding="1px 16px" background-color="surface.subtle" border-radius=14 border-color="line.hairline" border-width=1 border-style="solid"
+      column gap=0 padding="1px 16px" background-color="surface.subtle" border-radius="radius.well" border-color="line.hairline" border-width=1 border-style="solid"
         for event in entries key=event.id
-          row gap=11 align-items="flex-start" padding="13px 0" border-top-width=(event.id == "0" ? 0 : 1) border-top-style="solid" border-top-color="line.border"
+          row gap=11 align-items="flex-start" padding="13px 0" border-top-width=(event.id == "0" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
             view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=(event.id == "0" ? "ink.primary" : "viz.neutral") aria-hidden=true
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
@@ -1225,7 +1225,7 @@ component WorkRecordLabel
             text ("· With " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 style WorkHighlightBox
-  flex="1 1 152px" min-width=112 max-width="100%" gap=6 padding="17px 19px" border-radius=15 box-sizing="border-box" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
+  flex="1 1 152px" min-width=112 max-width="100%" gap=6 padding="16px 18px" border-radius="radius.well" box-sizing="border-box" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
   @media (max-width: 819px)
     padding="12px 13px"
 
@@ -1533,7 +1533,7 @@ component WorkSteps
           button class=WorkIcon press=close disabled=busy aria-label="Close" title="Close" background-color="surface.well"
             image "symbol:close" font-size=14 aria-hidden=true
       if summarized
-        column gap=0 min-width=0 max-width=737 padding="4px 14px" border-radius=10 background-color="surface.well" role="group" aria-label="Checked values" testId="work-checked-values"
+        column gap=0 min-width=0 max-width=737 padding="4px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.well" role="group" aria-label="Checked values" testId="work-checked-values"
           if step.inputs.length > 0
             for arg in step.inputs key=arg.key
               row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"

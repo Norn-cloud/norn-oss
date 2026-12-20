@@ -417,6 +417,7 @@ async function checkPreview(url: string) {
     await text("Deposit history").waitFor()
     await page.getByTestId("back-orders").click()
     await button("Studio").click()
+    await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-explorer").waitFor()
     await currentPin("studio-lake", 5)
     for (const id of ["lake", "ontology", "mapper", "flows", "connections"]) {
@@ -674,6 +675,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("discard-what-if").click()
     await page.getByTestId("what-if-baseline").waitFor({ state: "detached" })
     await button("Open Data lake").click()
+    await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-Orders").click()
     await text("ORD-1040").waitFor()
     await capture("bulk")

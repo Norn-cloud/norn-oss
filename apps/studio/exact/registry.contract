@@ -211,8 +211,9 @@ style Segment
   display="flex" align-items="center" justify-content="center" cursor="pointer"
   border-radius="radius.segment" min-height="segment.desktop" padding="0 11px" border-width=0
   flex-shrink=0 white-space="nowrap" color="ink.primary"
+  transition="background-color 140ms ease, box-shadow 140ms ease"
   :focus-visible
-    outline="2px solid currentColor" outline-offset=-2
+    outline="2px solid rail.focus" outline-offset=-2
   @media (max-width: 639px)
     padding="0 9px" min-height="segment.compact"
 
@@ -345,11 +346,11 @@ style SpaceChoice
     outline="2px solid rail.focus" outline-offset=-2
 
 style Favorite
-  box-shadow="shadow.control"
-  display="flex" flex-direction="column" flex=1 min-width=0 height=36 align-items="center" justify-content="center"
-  cursor="pointer" border-width=0 border-radius="radius.card"
+  display="flex" flex-direction="column" flex-shrink=0 min-width=0 height=36 align-items="center" justify-content="center"
+  cursor="pointer" border-width=0 border-radius="radius.card" background-color="transparent"
+  transition="background-color 120ms ease, box-shadow 120ms ease"
   :hover
-    background-color="rail.current"
+    background-color="fill.hover"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
   :disabled
@@ -696,18 +697,18 @@ component SpaceRail
       else
         row position="relative" height=32 align-items="center" testId=`search-shell-${space}`
           input id=`jump-${space}` value=query input=search placeholder=(choosing ? t("Find a space") : t("Search")) aria-label=(choosing ? t("Find a space") : t("Search workspace"))
-            class=TextField width="100%" height="100%" padding-inline-start=24 padding-inline-end=41 background-color="rail.wash"
+            class=TextField width="100%" height="100%" padding-inline-start=26 padding-inline-end=58 background-color="rail.wash"
             ::placeholder
               color="space.caption"
             :focus-visible
               background-color="rail.current"
-          image glyph("search") position="absolute" inset-inline-start=7 pointer-events="none" class=IconSmall color="space.caption" aria-hidden=true
+          image glyph("search") position="absolute" inset-inline-start=9 pointer-events="none" class=IconSmall color="space.caption" aria-hidden=true
           if query != ""
             button class=RailAction position="absolute" inset-inline-end=0 padding=0 press=clearSearch aria-label=t("Clear search") width=32 justify-content="center"
               image glyph("close") class=IconSmall color="space.caption" aria-hidden=true
           else
-            button class=RailAction position="absolute" inset-inline-end=2 padding=0 press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") width=45 justify-content="center"
-              text formatShortcut("Mod+K") testId=`shortcut-key-${space}` font="type.meta" color="space.caption"
+            button class=RailAction position="absolute" inset-inline-end=4 height=24 padding=0 press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius=6
+              text formatShortcut("Mod+K") testId=`shortcut-key-${space}` font="type.meta" font-size=11 color="space.caption" padding="1px 5px" border-radius=5 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border"
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
           if !choosing and query == ""
@@ -715,10 +716,10 @@ component SpaceRail
               row align-items="center" gap=6 padding="2px 6px 4px"
                 image "assets/norn.png" width=14 height=14 object-fit="contain" aria-hidden=true
                 text title font="type.meta" color="space.caption" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=5 padding="0 0 4px"
+            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=4 padding="0 0 6px"
               for pin in pins key=pin.id
                 button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
-                  flex-basis=(narrow ? "38px" : "31%") flex-grow=(narrow or pins.length < 3 ? 1 : 0) padding=0 background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash")
+                  flex-basis=(narrow ? "38px" : "36px") flex-grow=(narrow ? 1 : 0) padding=0 background-color=(pin.pageIds.includes(destination) ? "surface.island" : "transparent") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
                   PinMark(pin=pin)
                   if pin.badge != ""
                     row position="absolute" top=0 inset-inline-end=0 padding="1px 5px" background-color="action.fill" border-radius=8
@@ -740,7 +741,7 @@ component SpaceRail
                   text t("Done") font="type.meta" color="space.caption"
             for destination in destinations key=destination.id
               button class=RailView press=visit(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
-                background-color=(space == destination.id ? "rail.current" : "transparent")
+                background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
                 image iconSource(destination.icon) class=IconControl color=tagInk(destination.tone) aria-hidden=true
                 text destination.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if space == destination.id
@@ -750,7 +751,7 @@ component SpaceRail
           if !choosing and (!narrow or !sectionTabs)
             for item in matches key=item.id
               button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")
-                background-color=(selected == item.id ? "rail.current" : "transparent")
+                background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
                 image iconSource(item.icon) class=IconControl color=tagInk(item.tone) aria-hidden=true
                 if !narrow
                   text item.label font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -767,7 +768,7 @@ component SpaceRail
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "2px 0")
           if !narrow
             button class=RailAction press=settings aria-label=t("Account") flex=1 height=36 gap=6 padding="0 3px" min-width=0
-              row width=24 height=24 align-items="center" justify-content="center" border-radius=12 background-color="rail.current"
+              row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=12 background-color="rail.current" box-shadow="shadow.control"
                 image glyph("person") class=IconControl color="ink.primary" aria-hidden=true
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"

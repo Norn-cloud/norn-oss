@@ -505,7 +505,7 @@ component ReviewReferences
             text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 style ProvenancePanel
-  min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.border" border-radius="radius.well"
+  min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well"
   box-sizing="border-box" background-color="surface.island" box-shadow="shadow.island"
 
 style ProvenanceHead

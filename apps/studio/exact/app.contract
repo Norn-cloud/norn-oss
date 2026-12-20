@@ -3,7 +3,7 @@ use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use EntryOption, WorkspacePicker, WorkSpace, WorkApp from "./work.contract"
-use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, labelDirection, vizColor, Well from "./registry.contract"
+use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, labelDirection, vizColor, Shell, Well from "./registry.contract"
 
 use ReviewAlert, ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ObjectGovernance, ObjectGovernanceData from "./object-governance.contract"
@@ -1886,8 +1886,11 @@ component Studio
   state query = ""
   state mappingQuery = ""
   state draft = false
+  state lakeView = ""
+  state traceView = "fields"
   derive lake = page == "@route.datasets"
   derive trace = page == "@route.lineage"
+  derive weave = lake ? (lakeView == "weave" or (lakeView == "" and (expected == "" or inventory.length == 0))) : (trace and traceView == "weave")
   derive datasets = inventory.filter(d => query == "" or d.id.toLowerCase().includes(query.toLowerCase()) or d.caption.toLowerCase().includes(query.toLowerCase()) or d.title.toLowerCase().includes(query.toLowerCase()))
   derive visible = lake ? datasets : inventory
   derive chosen = match first(visible.filter(d => d.id == dataset)) { case some(d) => d.id, case none => match first(visible) { case some(d) => d.id, case none => "" } }
@@ -1911,24 +1914,41 @@ component Studio
     draft = !draft
   action datasetsPage
     query = ""
+    lakeView = "datasets"
     pick("@route.datasets")
+  action showView(id: string)
+    if lake
+      lakeView = id
+    else
+      traceView = id
   view
-    column gap=22 testId="studio"
+    column gap=20 testId="studio"
       row align-items="center" gap=12 flex-wrap="wrap"
-        column flex=1 gap=6
-          Title(label=page, level=1, grow=false, tid="data-title")
+        column flex="1 1 240px" gap=6 min-width=0
+          row align-items="center" gap=10 flex-wrap="wrap"
+            Title(label=page, level=1, grow=false, tid="data-title")
+            if expected == ""
+              SampleChip()
           text (lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules") font="type.row" color="ink.muted"
-        if expected == ""
-          SampleChip()
-        if lake and inventory.length > 0
-          column width=230 max-width="100%"
-            ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
-        else if !lake
+        if !lake
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
       if lake or trace
+        row align-items="center" gap=12 flex-wrap="wrap" min-height=38
+          row class=SegmentTrack role="tablist" aria-label="Data view" testId="data-view"
+            if lake
+              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
+              SectionTab(label="Workspace datasets", active=!weave, choose=showView("datasets"), tid="data-view-datasets")
+            else
+              SectionTab(label="Field lineage", active=!weave, choose=showView("fields"), tid="data-view-fields")
+              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
+          view flex=1 min-width=0
+          if lake and !weave and inventory.length > 0
+            column width=230 max-width="100%"
+              ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
+      if weave
         ProvenanceWeave()
-      if inventory.length == 0
+      else if inventory.length == 0
         PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
       else if visible.length == 0
         PageNotice(title=t("No matching datasets"), detail=t("Try a different name or clear the search."), urgent=false, tid="datasets-no-match")
@@ -1937,25 +1957,25 @@ component Studio
       else
         row gap=26 align-items="flex-start" flex-wrap="wrap" testId="dataset-explorer"
           column gap=6 width=220 min-width=190
-            text "Datasets" font="type.meta" color="ink.muted" padding="0 12px 6px"
+            text "Datasets" font="type.meta" color="ink.faint" padding="0 12px 4px"
             scroll max-height=455
-              column gap=4
+              column gap=2
                 for item in visible key=item.id
                   ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document"), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
-            text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.muted" padding="12px 12px 0"
+            text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.faint" padding="10px 12px 0"
           for ds in visible.filter(d => d.id == chosen) key=ds.id
             column flex="1 1 415px" min-width=0 gap=18
               if lake
-                row align-items="center" flex-wrap="wrap" gap=18 padding=18 background-color="surface.well" border-radius=18
-                  column flex=1 gap=6
-                    text (ds.kind == "definition" ? ds.caption : ds.title) role="heading" aria-level=2 font="type.strong"
+                row class=Shell align-items="center" flex-wrap="wrap" gap=18 padding="16px 18px" box-shadow="shadow.island"
+                  column flex=1 gap=6 min-width=0
+                    text (ds.kind == "definition" ? ds.caption : ds.title) role="heading" aria-level=2 font="type.row" color="ink.muted"
                     text ds.summary testId=`summary-${ds.id}` font="type.stat" letter-spacing=(arabic ? "0" : "-0.03em")
                     text (ds.kind == "definition" ? `${ds.columns} mapping rules` : `${ds.count} ${ds.count == 1 ? "row" : "rows"} · ${ds.columns} ${ds.columns == 1 ? "column" : "columns"}`) font="type.meta" color="ink.muted"
                   row width=180 align-items="flex-end" height=66 gap=5
                     for mark in ds.marks key=mark.id
-                      view flex=1 height=mark.size border-radius=5 background-color=tagInk(ds.tone) title=`${mark.id} · ${mark.value}`
-                row align-items="center" gap=10
-                  text "Mapped fields" font="type.strong" flex=1
+                      view flex=1 height=mark.size border-radius=4 background-color=tagInk(ds.tone) opacity=0.86 title=`${mark.id} · ${mark.value}`
+                row align-items="center" gap=8 flex-wrap="wrap"
+                  text "Mapped fields" font="type.section" flex=1
                   if ds.explanation != ""
                     button class=PillAction press=toggleDraft
                       text (draft ? "Close draft" : "Try changes")
@@ -1966,29 +1986,42 @@ component Studio
                 else
                   HairlineTable()
                     for m in ds.mappings key=m.id
-                      button press=openField(m.id) testId=`dataset-map-${m.id}` display="flex" flex-direction="row" align-items="center" gap=14 padding="13px 10px" border-width=0 text-align="start" color="ink.primary" background-color="transparent" cursor="pointer"
+                      button press=openField(m.id) testId=`dataset-map-${m.id}` display="flex" flex-direction="row" align-items="center" gap=14 padding="12px 10px" border-width=0 text-align="start" color="ink.primary" background-color="transparent" cursor="pointer"
+                        :hover
+                          background-color="fill.hover"
                         :focus-visible
                           outline="2px solid rail.focus" outline-offset=-2
                         text m.from flex=1 font="type.mono" color="ink.muted" direction="ltr"
-                        text "→" font="type.row" color="ink.muted"
+                        text "→" font="type.row" color="ink.faint" aria-hidden=true
                         text m.to flex=1 font="type.row"
-                        text m.zen font="type.meta" color="ink.muted"
-                  text (ds.kind == "definition" ? (expected == "" ? "Sample definition only. No records are included." : "Select an object to inspect its authorized records and history.") : "Source records") font="type.strong"
+                        text m.zen font="type.meta" color="ink.faint"
+                      view height=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+                  text (ds.kind == "definition" ? (expected == "" ? "Sample definition only. No records are included." : "Select an object to inspect its authorized records and history.") : "Source records") font="type.section"
                   if ds.kind == "definition" and expected != ""
                     button class=PillAction press=pick("@route.ontology") align-self="flex-start"
                       text "Open ontology"
                   scroll max-height=360
                     column gap=8
                       for record in ds.records key=record.id
-                        row gap=6 flex-wrap="wrap" padding=10 border-radius=12 background-color="surface.well"
+                        row class=Well gap=8 flex-wrap="wrap" padding="10px 12px" border-radius="radius.card"
                           for cell in record.cells key=cell.id
-                            column gap=4 flex=1 min-width=82
-                              text cell.id font="type.meta" color="ink.muted"
+                            column gap=3 flex=1 min-width=82
+                              text cell.id font="type.meta" color="ink.faint"
                               text cell.value font="type.row" overflow-wrap="anywhere"
               else
                 FieldExplorer(ds=ds, live=(expected != ""), trace=trace, selected=selected, selectField=selectField, query=mappingQuery, search=searchMappings, pick=pick)
-      if draft and lake and chosen != ""
+      if draft and lake and !weave and chosen != ""
         SheetEditor(label=chosen)
+
+component SectionTab
+  props
+    label: string
+    active: bool
+    choose: action
+    tid: string
+  view
+    button class=Segment role="tab" aria-selected=active press=choose testId=tid background-color=(active ? "segment.active" : "transparent") box-shadow=(active ? "shadow.control" : "none")
+      text label font="type.row" font-weight=(active ? 500 : 400) color=(active ? "ink.primary" : "ink.muted")
 
 component FieldExplorer
   props
@@ -2009,7 +2042,7 @@ component FieldExplorer
   view
     column gap=16 testId="mapping-explorer"
       row align-items="center" gap=10 flex-wrap="wrap"
-        text `${ds.file} → ${ds.target}` flex=1 font="type.strong" min-width=0 overflow-wrap="anywhere"
+        text `${ds.file} → ${ds.target}` flex=1 font="type.section" min-width=0 overflow-wrap="anywhere"
         if ds.fields.length > 0
           column width=190 max-width="100%"
             ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
@@ -2026,12 +2059,12 @@ component FieldExplorer
                 text f.label font="type.strong" flex=1 testId="selected-field" overflow-wrap="anywhere"
                 button class=PillAction press=inspectField(f.id) testId="record-lineage"
                   text (trace ? "View mapping" : "Lineage →")
-              column gap=0 padding=16 border-radius=18 background-color="surface.well"
+              column class=Well gap=0 padding=16 border-radius="radius.panel"
                 ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
-                  view width=2 height=24 margin-inline-start=14 background-color="line.border"
-                  text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.muted"
-                column gap=8 padding=14 border-radius=12 background-color="surface.island" box-shadow="shadow.control"
+                  view width=1 height=24 margin-inline-start=14 background-color="line.input"
+                  text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.faint"
+                column gap=8 padding="12px 14px" border-radius="radius.card" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
                   text `${f.from} → ${f.to}` font="type.mono" color="ink.indigo" overflow-wrap="anywhere" direction="ltr"
                   text f.rule font="type.row"
               if trace
@@ -2093,7 +2126,7 @@ component SheetEditor
             text draft.file flex=1 font="type.strong"
             text draft.target font="type.strong"
           for mapping in draft.fields key=mapping.id
-            button aria-pressed=(selected == mapping.index) border-width=(selected == mapping.index ? 2 : 1) box-sizing="border-box" press=selectOutput(mapping.index) testId=`bind-${mapping.id}` display="flex" flex-direction="row" align-items="center" gap=8 border-radius=10 border-style="solid" border-color=(selected == mapping.index ? "viz.indigo" : "line.hairline") padding=14 cursor="pointer" background-color="surface.island"
+            button aria-pressed=(selected == mapping.index) border-width=(selected == mapping.index ? 2 : 1) box-sizing="border-box" press=selectOutput(mapping.index) testId=`bind-${mapping.id}` display="flex" flex-direction="row" align-items="center" gap=8 border-radius="radius.card" border-style="solid" border-color=(selected == mapping.index ? "viz.indigo" : "line.hairline") padding="12px 14px" cursor="pointer" background-color="surface.island"
               :focus-visible
                 outline="2px solid rail.focus" outline-offset=-2
               text mapping.from flex=1 font="type.mono" text-align="start" color="ink.primary" direction="ltr"
@@ -2622,29 +2655,29 @@ component ObjectSpace
                         if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
                           row gap=10 flex-wrap="wrap"
                             for src in item.datasets key=src.id
-                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.border") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.well") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
-                                row width=44 height=44 border-radius=13 background-color="surface.island" box-shadow="shadow.control" align-items="center" justify-content="center"
-                                  SystemMark(system=src.system, size=27)
-                                column flex=1 min-width=0 gap=4
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                                row width=38 height=38 flex-shrink=0 border-radius="radius.card" background-color=(sourceId == src.id ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color="line.well" align-items="center" justify-content="center"
+                                  SystemMark(system=src.system, size=22)
+                                column flex=1 min-width=0 gap=2
                                   text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
-                                  text (src.system == "" ? "Source dataset" : src.source) font="type.row" color="ink.muted" class=RecordLabel
-                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
-                                image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=14 color="ink.muted" aria-hidden=true
+                                  text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
+                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
+                                image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
                         if tab == "Relationships"
                           TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                           if item.previewFields.length > 0
                             column gap=2
-                              row gap=8 align-items="center"
-                                text "Fields" font="type.strong"
-                                text `${item.fields.length}` font="type.meta" color="ink.muted" flex=1
+                              row gap=8 align-items="center" padding-bottom=2
+                                text "Fields" font="type.section"
+                                text `${item.fields.length}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" flex=1
                                 if item.fields.length > item.previewFields.length
                                   button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
-                                    text "View all" font="type.meta"
-                                    image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                                    text "View all" font="type.meta" color="ink.muted"
+                                    image "symbol:forward-chevron" font-size=11 color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
                           ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
                         else if tab == "Fields"
-                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.strong" testId="field-count"
+                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.section" testId="field-count"
                           TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
                         else
                           for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
@@ -2665,10 +2698,10 @@ component SystemMark
       image "symbol:document" font-size=size color="ink.muted" aria-hidden=true
 
 style SourceTile
-  display="flex" flex-direction="row" flex="1 1 240px" align-items="center" min-width=0 max-width="100%" box-sizing="border-box" gap=12 cursor="pointer" padding="14px 16px"
-  color="ink.primary" border-width=1 border-style="solid" border-color="line.border" border-radius=16 background-color="surface.well"
+  display="flex" flex-direction="row" flex="1 1 240px" align-items="center" min-width=0 max-width="100%" box-sizing="border-box" gap=12 cursor="pointer" padding="11px 14px"
+  color="ink.primary" border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control"
   :hover
-    box-shadow="shadow.control" background-color="surface.raised"
+    background-color="surface.subtle"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
 
@@ -2676,7 +2709,7 @@ fn mappingSummary(total: number, gaps: number): string = gaps == 0 ? `${total} $
 
 component SampleChip
   view
-    text t("Sample data") font="type.meta" color="ink.muted" flex-shrink=0 white-space="nowrap" padding="4px 8px" border-radius="radius.search" background-color="surface.well"
+    text t("Sample data") font="type.meta" color="ink.muted" flex-shrink=0 white-space="nowrap" padding="2px 8px" border-radius="radius.pill" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
 
 component TypeFact
   props
@@ -2696,21 +2729,21 @@ component TypeFields
   view
     column
       for f in fields key=f.id
-        row class=Line gap=14
+        row class=Line gap=14 min-height=32 padding="8px 2px"
           text f.label font="type.row" flex=1 overflow-wrap="anywhere"
           if technical
-            text f.id font="type.mono" color="ink.muted" flex=1 overflow-wrap="anywhere" direction="ltr"
+            text f.id font="type.mono" color="ink.faint" flex=1 overflow-wrap="anywhere" direction="ltr"
           if f.marking != ""
-            row gap=5 align-items="center" padding="2px 8px" border-radius="radius.pill" background-color=softColor(f.markingTone) flex-shrink=0
-              view width=6 height=6 border-radius=3 background-color=vizColor(f.markingTone) aria-hidden=true
-              text f.marking font="type.meta" color=tagInk(f.markingTone) white-space="nowrap"
-          text (technical ? f.type : f.kind) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            row gap=6 align-items="center" min-height=22 padding="0 8px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" flex-shrink=0
+              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(f.markingTone) aria-hidden=true
+              text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
+          text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0
             button class=RailView press=trace(typeId + "." + f.id) min-height=32 height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
               @media (max-width: 819px)
                 min-height=44
-              text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta"
-              image "symbol:forward-chevron" font-size=11 aria-hidden=true
+              text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
+              image "symbol:forward-chevron" font-size=11 color="ink.faint" aria-hidden=true
 
 component TypeRelationships
   props
@@ -2728,7 +2761,7 @@ component TypeRelationships
     if item.incoming.length + item.outgoing.length > 0
       column gap=12
         row align-items="center" gap=10 flex-wrap="wrap"
-          text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" flex=1
+          text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex=1
           if canDraw
             button class=RailView min-height=32 height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
               @media (max-width: 819px)
@@ -2736,12 +2769,12 @@ component TypeRelationships
               image (details ? "symbol:layers" : "symbol:list") font-size=14 aria-hidden=true
               text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
         if canDraw and !details
-          column class=Well padding="18px 0" align-items="center" overflow="hidden" background-image="radial-gradient(ellipse 52% 105% at 50% 50%, viz.indigo.soft, transparent 95%)"
+          column padding="20px 0" align-items="center" overflow="hidden" border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
             view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
               TypeNeighbors(nodes=scene.incoming, inspect=inspect, incoming=true, height=scene.height)
               TypeNeighbors(nodes=scene.outgoing, inspect=inspect, incoming=false, height=scene.height)
               view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius=21 background-color=softColor(item.tone) pointer-events="none"
-              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.panel" testId="type-center"
+              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
                 row gap=8 align-items="center"
                   row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
                     image item.icon font-size=16 color=tagInk(item.tone) aria-hidden=true
@@ -2792,20 +2825,20 @@ component TypeNeighbors
   view
     svg position="absolute" inset=0 width=680 height=height aria-hidden=true pointer-events="none" testId=(incoming ? "incoming-links" : "outgoing-links")
       for node in nodes key=node.id
-        path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.5 opacity=0.65
+        path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.25 opacity=0.55
         path d=node.arrow fill=tagInk(node.tone)
     for node in nodes key=node.id
-      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius=13 box-shadow="shadow.control" background-color="surface.island" overflow="visible"
+      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius="radius.well" border-color="line.hairline" box-shadow="shadow.panel" background-color="surface.island" overflow="visible"
         row gap=7 align-items="center" min-width=0
           row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
             image node.icon color=tagInk(node.tone) font-size=16 aria-hidden=true
           text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
-        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.muted" text-align="start"
+        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
           for role in node.roles key=role.id
-            text role.label class=RecordLabel flex-shrink=0 padding="2px 6px" border-radius=12 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
+            text role.label class=RecordLabel flex-shrink=0 padding="1px 7px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
           if node.extra > 0
-            text `+${node.extra}` font="type.meta" color="ink.muted" background-color="surface.well"
+            text `+${node.extra}` font="type.meta" color="ink.faint" padding="0 6px" border-radius="radius.pill" background-color="surface.island"
 
 fn wire(start: number, end: number): string = `M0 ${start * 46 + 23} C48 ${start * 46 + 23} 48 ${end * 46 + 23} 96 ${end * 46 + 23}`
 
@@ -3955,45 +3988,54 @@ component MappingPipeline
   action compare
     editing = !editing
   view
-    column gap=16
+    column gap=16 testId="mapping-pipelines"
       row align-items="center" gap=12
-        text "Mapping pipelines" font="type.strong" flex=1
-        text "Local samples" font="type.meta" color="ink.muted"
-      column gap=24 padding=24 border-radius=18 background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
+        text "Mapping pipelines" role="heading" aria-level=2 font="type.section" flex=1
+        text "Local samples" font="type.meta" color="ink.faint"
+      column gap=12 padding=16 border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
         for ds in datasets key=ds.id
           row align-items="center" gap=0
-            button class=GraphNode aria-pressed=(chosen == ds.id) border-width=(chosen == ds.id ? 2 : 1) box-sizing="border-box" press=select(ds.id) flex=1 border-color=(chosen == ds.id ? "viz.indigo" : "line.border") display="flex" flex-direction="column" gap=7 align-items="flex-start" background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
-              row align-items="center" gap=9
-                image "assets/lake.svg" width=23 height=23 aria-hidden=true
-                text ds.file font="type.strong" overflow-wrap="anywhere"
-              text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.muted"
-            view width="8%" height=2 background-color=(chosen == ds.id ? "viz.indigo" : "line.border")
-            button class=GraphNode aria-pressed=(chosen == ds.id) border-width=(chosen == ds.id ? 2 : 1) box-sizing="border-box" press=select(ds.id) flex=1 border-color=(chosen == ds.id ? "viz.violet" : "line.border") display="flex" flex-direction="column" gap=7 align-items="flex-start" background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
-              row align-items="center" gap=9
-                image "assets/mapper.svg" width=23 height=23 aria-hidden=true
-                text "Map fields" font="type.strong"
-              text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.muted"
-            view width="8%" height=2 background-color=(chosen == ds.id ? "viz.emerald" : "line.border")
-            button class=GraphNode aria-pressed=(chosen == ds.id) border-width=(chosen == ds.id ? 2 : 1) box-sizing="border-box" press=select(ds.id) flex=1 border-color=(chosen == ds.id ? "viz.emerald" : "line.border") display="flex" flex-direction="column" gap=7 align-items="flex-start" background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
-              row align-items="center" gap=9
-                image "assets/ontology.svg" width=23 height=23 aria-hidden=true
-                text ds.target font="type.strong"
-              text "Destination" font="type.meta" color="ink.muted"
+            button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.indigo" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
+              image "assets/lake.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              column gap=2 min-width=0 flex=1
+                text ds.file font="type.strong" class=RecordLabel direction="ltr"
+                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" text-align="start"
+            view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
+            button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
+              image "assets/mapper.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              column gap=2 min-width=0 flex=1
+                text "Map fields" font="type.strong" class=RecordLabel
+                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" text-align="start"
+            view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
+            button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
+              image "assets/ontology.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              column gap=2 min-width=0 flex=1
+                text ds.target font="type.strong" class=RecordLabel
+                text "Destination" font="type.meta" color="ink.faint" text-align="start"
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
-          text `${ds.id} · field rules` font="type.strong" flex=1 direction="ltr"
+          text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
           if ds.explanation != ""
             button class=PillAction press=compare
               text (editing ? "View rules" : "Test mapping")
         if !editing
-          for f in ds.fields key=f.id
-            row gap=16 align-items="center" padding="8px 0"
-              text f.from font="type.mono" color="ink.muted" width="22%" direction="ltr"
-              text "→" font="type.row" color="ink.muted"
-              text f.to font="type.strong" width="25%"
-              text f.rule font="type.meta" color="ink.muted" flex=1
+          HairlineTable()
+            for f in ds.fields key=f.id
+              row class=Line gap=16 flex-wrap="nowrap"
+                text f.from font="type.mono" color="ink.muted" width="22%" overflow-wrap="anywhere" direction="ltr"
+                text "→" font="type.row" color="ink.faint" aria-hidden=true
+                text f.to font="type.strong" width="25%" overflow-wrap="anywhere"
+                text f.rule font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
       if editing and chosen != ""
         SheetEditor(label=chosen)
+
+style PipelineStage
+  display="flex" flex-direction="row" align-items="center" gap=10 flex=1 min-width=0 min-height=52 box-sizing="border-box" padding="9px 12px" cursor="pointer"
+  border-radius="radius.well" border-width=1 border-style="solid" background-color="surface.island" color="ink.primary"
+  :hover
+    background-color="surface.subtle"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
 
 component Automation
   props
@@ -4064,17 +4106,24 @@ component Automation
   view
     column gap=20 min-width=0 testId="automation"
       row gap=12 align-items="center" flex-wrap="wrap"
-        column flex=1 gap=4
-          text "Automations" role="heading" aria-level=1 font="type.stat"
-          text (expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs") font="type.meta" color="ink.muted"
-        if expected == ""
-          button class=PillAction press=selectSection(section == "Flows" ? "Forks" : "Flows") testId="automation-worlds"
-            text (section == "Flows" ? "Forks and simulation" : "Workflows")
-        else
-          button class=PillAction press=selectSection(section == "Lab" ? "Flows" : "Lab") testId="automation-lab"
-            text (section == "Lab" ? "Installed flows" : "Pipeline & guard lab")
+        column flex="1 1 240px" gap=6 min-width=0
+          row align-items="center" gap=10 flex-wrap="wrap"
+            Title(label="Automations", level=1, grow=false, tid="automation-title")
+            if expected == ""
+              SampleChip()
+          text (expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs") font="type.row" color="ink.muted"
+        row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
+          if expected == ""
+            SectionTab(label="Workflow DAG", active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
+            SectionTab(label="Mapping pipelines", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
+            SectionTab(label="Forks & simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+          else
+            SectionTab(label="Installed flows", active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
+            SectionTab(label="Workflow DAG", active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
+      else if expected == "" and section == "Mappings"
+        MappingPipeline(datasets=datasets.filter(d => d.kind != "definition"))
       else if expected != "" and section == "Lab"
         PipelineShowcase(initialPipeline="")
       else
@@ -4087,12 +4136,12 @@ component Automation
             case none
               if expected == ""
                 PipelineShowcase(initialPipeline="")
-                MappingPipeline(datasets=datasets.filter(d => d.kind != "definition"))
               else
                 PageNotice(title=t("No flow definitions are installed in this workspace."), detail="", urgent=false, tid="automation-empty")
                   button class=PillAction press=retryCatalog
                     text t("Refresh")
-                PipelineShowcase(initialPipeline="")
+                  button class=PillAction press=selectSection("Lab") testId="automation-open-dag"
+                    text "View workflow DAG"
             case some(c)
               if c.pin != expected
                 ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-scope-error", actionTid="automation-scope-retry")
@@ -4102,16 +4151,16 @@ component Automation
                     text t("Refresh")
               else
                 row gap=12 min-height=0 flex=1 flex-wrap="wrap" align-items="stretch"
-                  column width=300 min-width=0 max-width="100%" box-sizing="border-box" gap=4 padding=16 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border"
-                    text "Installed flows" font="type.strong" padding-bottom=8
+                  column width=300 min-width=0 max-width="100%" box-sizing="border-box" gap=4 padding=12 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                    text "Installed flows" font="type.meta" color="ink.faint" padding="2px 8px 6px"
                     scroll max-height=430
                       for flow in c.flows key=flow.id
-                        button aria-pressed=(activeFlow == flow.id) border-width=(activeFlow == flow.id ? 2 : 1) box-sizing="border-box" press=choose(flow.id) testId=`flow-${flow.id}` display="flex" flex-direction="column" align-items="flex-start" gap=4 padding=12 border-style="solid" border-color=(activeFlow == flow.id ? "viz.violet" : "line.hairline") border-radius="radius.row" background-color=(activeFlow == flow.id ? "space.studio.selected" : "surface.island") color="ink.primary" cursor="pointer"
+                        button aria-pressed=(activeFlow == flow.id) border-width=(activeFlow == flow.id ? 2 : 1) box-sizing="border-box" press=choose(flow.id) testId=`flow-${flow.id}` display="flex" flex-direction="column" align-items="flex-start" gap=3 padding="9px 10px" margin-bottom=2 border-style="solid" border-color=(activeFlow == flow.id ? "viz.violet" : "transparent") border-radius="radius.card" background-color=(activeFlow == flow.id ? "space.studio" : "transparent") color="ink.primary" cursor="pointer"
                           :focus-visible
                             outline="2px solid rail.focus" outline-offset=-2
                           text flow.title font="type.strong"
                           text `${flow.id} · ${flow.version}` font="type.meta" color="ink.muted" direction="ltr"
-                  column flex="1 1 320px" min-width=0 box-sizing="border-box" gap=18 padding=22 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
+                  column flex="1 1 320px" min-width=0 box-sizing="border-box" gap=16 padding=20 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
                     match first(c.flows.filter(flow => flow.id == activeFlow))
                       case none
                         view display="none"
@@ -4124,7 +4173,7 @@ component Automation
                             text (pending(launched) ? "Starting…" : flow.canStart ? "Start in main" : "Start unavailable")
                         input class=TextField disabled=pending(launched) direction="ltr" value=startRunId input=changeStartRunId placeholder="Stable run ID" aria-label="Stable run ID for safe retries" width="100%"
                         text "Keep this run ID if you retry after an unclear response. The cell returns the existing run for the same ID." font="type.meta" color="ink.muted"
-                        text "Declared flow order and function calls" font="type.strong"
+                        text "Declared flow order and function calls" font="type.section"
                         if flow.steps.length == 0
                           text "This flow has no displayable steps." font="type.row" color="ink.muted"
                         else
@@ -4132,7 +4181,7 @@ component Automation
                             for step in flow.steps key=step.id
                               row gap=12 min-height=64 align-items="stretch"
                                 column width=18 align-items="center"
-                                  view width=9 height=9 border-radius=5 background-color="viz.violet" margin-top=6
+                                  view width=7 height=7 border-radius="radius.pill" background-color="viz.violet" margin-top=7
                                   view flex=1 width=1 background-color="line.hairline"
                                 column flex=1 gap=4 padding-bottom=14
                                   text step.label font="type.strong"
@@ -4163,8 +4212,8 @@ component Automation
                                     text `${step.kind} · ${step.status}` font="type.meta" color="ink.muted"
                           case none
                             view display="none"
-                  column gap=8 padding=18 min-width=0 box-sizing="border-box" width="100%" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border"
-                    text "Open a run" font="type.strong"
+                  column gap=10 padding="16px 20px" min-width=0 box-sizing="border-box" width="100%" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                    text "Open a run" font="type.section"
                     row gap=8 flex-wrap="wrap"
                       input class=TextField value=runId input=changeRunId placeholder="Run ID" aria-label="Run ID" flex="1 1 180px" min-width=0 direction="ltr"
                       button class=PillAction press=loadRun(c.pin) disabled=(runId == "" or pending(opened)) testId="load-run"
@@ -4197,7 +4246,7 @@ component Automation
                 text `Page ${cursors.length + 1}` font="type.meta" color="ink.muted"
                 button class=PillAction press=nextPage(c.next) disabled=(c.next == "" or c.next == after or cursors.includes(c.next) or pending(catalog)) testId="flows-next"
                   text "Next"
-              text "Fork creation and promotion are unavailable in this cell. A started run belongs to main." font="type.meta" color="ink.muted"
+              text "Fork creation and promotion are unavailable in this cell. A started run belongs to main." font="type.meta" color="ink.faint"
 
 shape Comparison
   valid: bool
