@@ -10,6 +10,12 @@ Native `norn` CLI for compiling (`@norn/authoring/v2` typed Core: `RuleIR v3`, `
 - **Packs and cells:** `norn add <pack> --from <repo>`, `norn pack diff|update <pack>`, `norn cell plan|apply|backup|restore|verify-proof`, `norn dev`, `norn serve`, and `norn perform`.
 - **Agent surface:** `norn mcp` exposes bounded read-only tools over stdio; `norn capabilities` lists the available operations and schemas.
 
+## Checking rule cost
+
+For action rules and integrity invariants, `norn check` reports a conservative upper bound when it exceeds the runtime limit of 10,000 units per rule. The JSON and compact formats include `ruleFuelRisks` with the artifact, action if applicable, rule, JSON pointer, bound, budget, potential traps and output range status. These estimates live outside the admission receipt.
+
+An `unproved` estimate leaves capacity for the full input range unknown. A short list or a branch that skips work can still succeed. Use a scenario with representative maximum inputs to reproduce a runtime `core.fuel` refusal. Proof search limits and view evaluation have separate budgets.
+
 ## Compare evidence offline
 
 From the repository root, run `norn completeness fixtures/completeness/commerce.json`.

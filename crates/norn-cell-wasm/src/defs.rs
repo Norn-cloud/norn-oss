@@ -18,7 +18,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::authz::AuthzKeys;
 
-pub const FUEL_BUDGET: u64 = 10_000;
+pub use norn_core::fuel::V2_RULE_FUEL as FUEL_BUDGET;
 
 crate::string_error!(DefsError);
 

@@ -85,6 +85,11 @@ pub fn check_artifact_set_json(
     output.push_str(&sha_str);
     output.push_str(",\"featureReachability\":");
     output.push_str(&feature_reachability);
+    let risks = norn_checker::v2_ext::rule_fuel_risks(sources.artifacts());
+    if !risks.is_empty() {
+        output.push_str(",\"ruleFuelRisks\":");
+        output.push_str(&crate::abi_json(serde_json::Value::Array(risks)));
+    }
     output.push('}');
     Ok(output)
 }
