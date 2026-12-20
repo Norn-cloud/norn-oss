@@ -128,7 +128,7 @@ fn malformed_display_sources_are_not_silently_discarded() -> TestResult<()> {
         let result = v2::compile_source("/tickets.ts", &invalid, &v2::Options::default())
             .map_err(|e| format!("{e:?}"))?;
         assert!(
-            matches!(result, v2::Outcome::Err { diagnostics } if diagnostics.iter().any(|d| d.code=="NORN-V2-LITERAL")),
+            matches!(result, v2::Outcome::Err { diagnostics } if diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL")),
             "{after}"
         );
     }

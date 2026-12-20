@@ -135,6 +135,17 @@ pub(crate) fn check_scoped(
     let world = World::from_declared(&declared);
     let mut out = Vec::new();
     let mut named: BTreeSet<&str> = BTreeSet::new();
+    let mut refusal_owners = BTreeMap::new();
+    for (artifact, payload) in declared.iter().take(candidate_start) {
+        for item in array(at(payload, "/extensions/norn.v2~11.0.0/refusals")) {
+            if let Some(code) = item.get("code").and_then(Value::as_str) {
+                refusal_owners.insert(
+                    (crate::entity_scopes::scope_key(&artifact.scope), code),
+                    item,
+                );
+            }
+        }
+    }
     for (artifact, payload) in declared.get(candidate_start..).unwrap_or(&[]) {
         if !is_v2_candidate(artifact, payload) {
             continue;
@@ -156,7 +167,7 @@ pub(crate) fn check_scoped(
         for (suffix, msg) in law_flow::bad_timezones(ext) {
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
-        check_refusals(&mut site, ext);
+        check_refusals(&mut site, ext, artifact, &mut refusal_owners);
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action, None);
         }
@@ -1254,7 +1265,12 @@ const REFUSAL_CATEGORIES: [&str; 7] = [
 ];
 const REFUSAL_FIELDS: [&str; 4] = ["code", "category", "message", "payload"];
 
-fn check_refusals(site: &mut Site<'_>, ext: &Value) {
+fn check_refusals<'a>(
+    site: &mut Site<'_>,
+    ext: &'a Value,
+    artifact: &ArtifactEnvelope,
+    owners: &mut BTreeMap<(crate::entity_scopes::ScopeKey, &'a str), &'a Value>,
+) {
     let Some(raw) = ext.get("refusals") else {
         return;
     };
@@ -1289,7 +1305,15 @@ fn check_refusals(site: &mut Site<'_>, ext: &Value) {
         }
         match object.get("code").and_then(Value::as_str) {
             Some(code) if !code.trim().is_empty() && code.trim() == code => {
-                if !seen.insert(code.to_owned()) {
+                let key = (crate::entity_scopes::scope_key(&artifact.scope), code);
+                if owners.insert(key, item).is_some_and(|prior| prior != item) {
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &base,
+                        format!("conflicting refusal declarations for {code}"),
+                    );
+                }
+                if !seen.insert(code) {
                     site.push(
                         codes::CORE_ADMIT,
                         &format!("{base}/code"),
@@ -1297,7 +1321,7 @@ fn check_refusals(site: &mut Site<'_>, ext: &Value) {
                     );
                 }
             }
-            _ => site.push(
+            Some(_) | None => site.push(
                 codes::CORE_ADMIT,
                 &format!("{base}/code"),
                 "refusal code must be a non-empty string without outer whitespace".to_owned(),
@@ -1305,7 +1329,7 @@ fn check_refusals(site: &mut Site<'_>, ext: &Value) {
         }
         match object.get("category").and_then(Value::as_str) {
             Some(category) if REFUSAL_CATEGORIES.contains(&category) => {}
-            _ => site.push(
+            Some(_) | None => site.push(
                 codes::CORE_ADMIT,
                 &format!("{base}/category"),
                 "refusal category must be a valid norn/refusal@2 category".to_owned(),

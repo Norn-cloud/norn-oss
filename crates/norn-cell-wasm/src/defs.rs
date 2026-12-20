@@ -233,7 +233,7 @@ pub struct GuardDef {
     pub payload: BTreeMap<String, RulePayloadV3>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefusalDef {
     pub code: String,
@@ -379,6 +379,15 @@ impl Definitions {
                     }
                 }
                 DefinitionWire::Refusal(refusal) => {
+                    if refusals
+                        .get(&refusal.code)
+                        .is_some_and(|existing| existing != &refusal)
+                    {
+                        return Err(error(
+                            "refusal",
+                            format!("conflicting declarations for {}", refusal.code),
+                        ));
+                    }
                     refusals.insert(refusal.code.clone(), refusal);
                 }
                 DefinitionWire::Action(action) => decls.push(*action),

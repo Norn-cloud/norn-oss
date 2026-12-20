@@ -54,23 +54,52 @@ fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
     fixed
 }
 
-fn labelled_or_fixed(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
-    let mut keys = fixed_currencies(view);
-    let groups: BTreeSet<_> = view.group_by.iter().collect();
-    for column in &view.select {
-        if let ViewValue::Field { path } = &column.value
-            && path.hops.is_empty()
-            && groups.contains(&path.property)
-            && !view
-                .presentation
-                .as_ref()
-                .and_then(|display| display.fields.get(&column.name))
-                .is_some_and(|field| field.hidden || field.technical)
-        {
-            keys.insert(&path.property);
+struct Labels<'a> {
+    fixed_currencies: BTreeSet<&'a PropertyId>,
+    grouped: BTreeSet<&'a PropertyId>,
+    visible_summary: BTreeSet<&'a PropertyId>,
+    summary: BTreeSet<&'a str>,
+}
+
+impl<'a> Labels<'a> {
+    fn new(view: &'a ViewIrV2) -> Self {
+        let display = view.presentation.as_ref();
+        let summary: BTreeSet<_> = display
+            .and_then(|p| p.summary_columns.as_ref())
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .chain(display.and_then(|p| p.title_property.as_deref()))
+            .collect();
+        let groups: BTreeSet<_> = view.group_by.iter().collect();
+        let mut grouped = BTreeSet::new();
+        let mut visible_summary = BTreeSet::new();
+        for column in &view.select {
+            if let ViewValue::Field { path } = &column.value
+                && path.hops.is_empty()
+                && groups.contains(&path.property)
+                && !display
+                    .and_then(|p| p.fields.get(&column.name))
+                    .is_some_and(|field| field.hidden || field.technical)
+            {
+                grouped.insert(&path.property);
+                if summary.contains(column.name.as_str()) {
+                    visible_summary.insert(&path.property);
+                }
+            }
+        }
+        Self {
+            fixed_currencies: fixed_currencies(view),
+            grouped,
+            visible_summary,
+            summary,
         }
     }
-    keys
+
+    fn includes(&self, column: &str, dimension: &PropertyId) -> bool {
+        self.grouped.contains(dimension)
+            && (!self.summary.contains(column) || self.visible_summary.contains(dimension))
+    }
 }
 
 fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
@@ -170,10 +199,11 @@ pub(super) fn check(
             continue;
         };
         if *fun == AggFn::Avg && average_of(field).as_ref() != Some(&column.ty) {
-            site.push(codes::CORE_ADMIT,&col_at, format!(
-                "{}: avg {} needs a required integer or decimal and its matching optional decimal result with the same unit",
-                view.view_id, column.name
-            ));
+            site.push(
+                codes::CORE_ADMIT,
+                &col_at,
+                format!("{}: avg {} needs a required integer or decimal with a compatible result type and unit", view.view_id, column.name)
+            );
         }
         let EffectiveKind::Base(ty) = &field.kind else {
             continue;
@@ -189,17 +219,18 @@ pub(super) fn check(
                 ),
             );
         }
-        if *fun == AggFn::Avg
-            && let PropertyType::Decimal { unit_source, .. } = ty
-            && unit_source
-                .iter()
-                .any(|key| !keys.get_or_init(|| labelled_or_fixed(view)).contains(key))
+        if let PropertyType::Decimal { unit_source, .. } = ty
+            && unit_source.iter().any(|key| {
+                !keys
+                    .get_or_init(|| Labels::new(view))
+                    .includes(&column.name, key)
+            })
         {
             site.push(
                 metric::INVALID_MEASURE,
                 &at,
                 format!(
-                    "{}: group by and display every unit dimension before averaging {root}.{id}",
+                    "{}: group by and display every unit dimension before aggregating {root}.{id}",
                     view.view_id
                 ),
             );
@@ -231,7 +262,8 @@ pub(super) fn check(
             continue;
         }
         let code = &path.property;
-        if !keys.get_or_init(|| labelled_or_fixed(view)).contains(code) {
+        let labels = keys.get_or_init(|| Labels::new(view));
+        if !labels.fixed_currencies.contains(code) && !labels.includes(&column.name, code) {
             site.push(metric::CURRENCY_SOURCE_MISMATCH, &at, format!("{}: group by and select {root}.{} or filter it to one currency before aggregating {root}.{id}", view.view_id, code.as_str()));
         }
     }

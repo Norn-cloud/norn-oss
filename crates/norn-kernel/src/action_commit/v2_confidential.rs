@@ -574,6 +574,13 @@ mod tests {
                 Ok(ActionOutcome::Replayed { .. })
             ));
         }
+        check_recorded_message(record, &alpha)
+    }
+
+    fn check_recorded_message(
+        record: ActionCallRecord,
+        alpha: &BTreeSet<String>,
+    ) -> serde_json::Result<()> {
         let declared: Vec<super::RefusalDecl> = serde_json::from_value(serde_json::json!([
             {
                 "code": "demo.denied",
@@ -586,8 +593,8 @@ mod tests {
                 record: record.clone(),
             },
             OutcomeClearance::Cleared,
-            &alpha,
-            Some(&alpha),
+            alpha,
+            Some(alpha),
             &declared,
         );
         assert!(matches!(
@@ -603,8 +610,8 @@ mod tests {
                 record: record.clone(),
             },
             OutcomeClearance::Uncleared,
-            &alpha,
-            Some(&alpha),
+            alpha,
+            Some(alpha),
             &declared,
         );
         assert!(matches!(uncleared, Ok(ActionOutcome::Replayed { .. })));
@@ -618,8 +625,8 @@ mod tests {
         let hidden = replay_for_caller::<()>(
             ActionOutcome::Replayed { record },
             OutcomeClearance::Cleared,
-            &alpha,
-            Some(&alpha),
+            alpha,
+            Some(alpha),
             &hidden_decl,
         );
         assert!(matches!(

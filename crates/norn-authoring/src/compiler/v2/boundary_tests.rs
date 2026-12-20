@@ -1223,11 +1223,9 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [useA, useB] }
     );
 }
 
-#[test]
-fn refusal_message_emits_only_when_declared_and_rejects_malformed_copy() {
-    let source = |spec: &str| {
-        format!(
-            r#"import {{ Norn, T }} from "@norn/authoring/v2"
+fn refusal_source(spec: &str) -> String {
+    format!(
+        r#"import {{ Norn, T }} from "@norn/authoring/v2"
 export const app = Norn.domain({{
   namespace: "desk",
   version: "1.0.0",
@@ -1254,8 +1252,12 @@ export const close = Norn.action(app, {{
   }}),
 }})
 export const ops = Norn.access(app, {{ id: "ops", grants: {{ clerk: [close] }} }})"#
-        )
-    };
+    )
+}
+
+#[test]
+fn refusal_message_emits_only_when_declared() {
+    let source = refusal_source;
     let without_message = expect_ok(
         &[(
             "/desk/app.ts",
@@ -1308,7 +1310,11 @@ export const ops = Norn.access(app, {{ id: "ops", grants: {{ clerk: [close] }} }
         present_policy["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"],
         expected_present
     );
+}
 
+#[test]
+fn refusal_rejects_malformed_copy() {
+    let source = refusal_source;
     let too_long = format!(
         "{{ code: \"already_closed\", message: \"{}\" }}",
         "x".repeat(norn_ir::v2::refusal::MAX_REFUSAL_MESSAGE_BYTES.saturating_add(1))

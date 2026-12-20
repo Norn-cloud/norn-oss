@@ -127,6 +127,17 @@ fn v2_checker_admits_valid_refusal_message_and_fails_closed_on_malformed_refusal
             "message".into(),
             json!("Variance exceeds the allowed threshold for this shift."),
         );
+    let conflict: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(with_valid.clone()).expect("different copies");
+    assert!(
+        norn_checker::v2_ext::check(&conflict, &[])
+            .iter()
+            .any(|d| d.message.contains("conflicting refusal declarations"))
+    );
+    let definition = with_valid.pointer(ptr).expect("action copy").clone();
+    *with_valid
+        .pointer_mut("/6/payload/extensions/norn.v2~11.0.0/refusals/2")
+        .expect("policy copy") = definition;
     let arts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_value(with_valid).expect("valid artifacts");
     let diags = norn_checker::v2_ext::check(&arts, &[]);

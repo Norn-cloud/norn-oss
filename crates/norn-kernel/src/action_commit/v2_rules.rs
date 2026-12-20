@@ -454,8 +454,19 @@ impl V2Policy {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ActionExt {
     pub(super) action: ActionDecl,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_refusals")]
     pub(super) refusals: Vec<RefusalDecl>,
+}
+
+fn unique_refusals<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<RefusalDecl>, D::Error> {
+    let items = Vec::<RefusalDecl>::deserialize(input)?;
+    let mut codes = BTreeSet::new();
+    if items.iter().any(|decl| !codes.insert(&decl.code)) {
+        return Err(serde::de::Error::custom("duplicate action refusal code"));
+    }
+    Ok(items)
 }
 
 #[derive(Deserialize)]

@@ -44,6 +44,31 @@ Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
 - [Late fee](../../tools/norn-ts/templates/agent-v2/accepted.ts): Core rule (`norn-core/1`).
 - [Domain examples](../../fixtures/authoring_v2/domain_examples): inferred inputs, guard revisions, schema upgrades.
 
+### Display names, scores and refusal messages
+
+Give an object a `title`, `description`, `titleProperty`, `summaryColumns` and `fields` where the default display would hide its meaning. On a view, use the names in `select`. Set `technical: true` for evidence keys and `hidden: true` to omit a field from normal presentation. These settings affect display only. Keep the marking and the read policy on every protected property. Titles and summaries use visible scalar fields.
+
+```ts
+export const byTeam = Norn.view(desk, {
+  id: "by_team", from: Review, groupBy: ["team"],
+  select: { team: row => row.team, score: Agg.avg("rating"), reviews: Agg.count() },
+  title: "Customer ratings", titleProperty: "team", summaryColumns: ["score", "reviews"],
+  fields: { score: { label: "Mean rating" } },
+})
+export const closed = Norn.refusal(desk, {
+  code: "closed", status: "conflict", message: "This review is already closed.",
+})
+export const reasons = Norn.lexicon(desk, {
+  id: "reasons",
+  entries: [{ target: { kind: "refusal", code: "desk.closed" },
+    label: { en: "This review is already closed.", ar: "هذه المراجعة مغلقة بالفعل." } }],
+})
+```
+
+`Agg.avg` accepts required integer and decimal properties. It divides the exact total by the number of admitted rows and rounds once, half to even, to at least six decimal places or the input precision if higher. An empty ungrouped average is null. A grouped result has one row per present group. Keep currency and unit columns beside the measure, including in summaries. For ratios, aggregate the operands first.
+
+Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages.
+
 ### Bounded list comparisons
 
 Use [the list query example](../../crates/norn-cli/tests/fixtures/v2/list_queries.ts) to compare ordered inputs and keep grouped evidence consistent. The runtime budget remains 10,000 units per action rule.

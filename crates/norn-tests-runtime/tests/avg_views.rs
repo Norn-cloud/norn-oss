@@ -231,10 +231,16 @@ fn avg_compiles_types_and_rejects_invalid_targets() -> TestResult<()> {
     assert_eq!(check_codes(&docs)?, Vec::<String>::new());
     let scalar = SURVEY_SOURCE.replace(r#", unit: { system: "ucum", code: "kg" }"#, "");
     assert_ne!(scalar, SURVEY_SOURCE);
-    assert_eq!(
-        check_codes(&compile_envelopes(&scalar)?)?,
-        Vec::<String>::new()
-    );
+    let scalar_docs = compile_envelopes(&scalar)?;
+    assert_eq!(check_codes(&scalar_docs)?, Vec::<String>::new());
+    let scalar_view = find_view(&scalar_docs, "survey.summary")?;
+    let avg_mass = scalar_view
+        .select
+        .iter()
+        .find(|c| c.name == "avg_mass")
+        .ok_or("missing mass")?;
+    assert!(matches!(&avg_mass.ty, CoreType::Option { inner }
+        if matches!(inner.as_ref(), CoreType::Decimal(d) if d.scale == 6)));
 
     let summary = find_view(&docs, "survey.summary")?;
     let col_ty = |name: &str| {
@@ -539,6 +545,11 @@ fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
             "metric.validation.invalid_measure",
         ),
         (
+            r#"summaryColumns:["avg"],"#,
+            json!({}),
+            "metric.validation.currency_source_mismatch",
+        ),
+        (
             "",
             json!({"perUnit":{"system":"ucum","code":"kg"}}),
             "v2.core.admit",
@@ -567,6 +578,9 @@ fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
             .and_then(|fee| fee.get_mut("type"))
             .and_then(Value::as_object_mut)
             .ok_or("missing fee type")?;
+        if extra.get("unitSource").is_some() {
+            ty.remove("currencySource");
+        }
         ty.extend(
             extra
                 .as_object()
@@ -575,6 +589,102 @@ fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
         );
         let codes = check_codes(&docs)?;
         assert!(codes.iter().any(|c| c == issue), "{issue}: {codes:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unit_dimensions_stay_visible_for_each_summary_measure() -> TestResult<()> {
+    for (condition, projection, valid) in [
+        ("", r#"summaryColumns:["team","avg"],"#, true),
+        ("", r#"summaryColumns:["avg"],"#, false),
+        (
+            r#"where:r=>r.team==="CUP","#,
+            r#"fields:{team:{technical:true}},"#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"{SURVEY_SOURCE}
+export const units = Norn.view(survey,{{id:"units",from:Response,{condition}{projection}
+  groupBy:["team"],select:{{team:r=>r.team,avg:Agg.avg("score")}}
+}})"#
+        )
+        .replace(r#", unit: { system: "ucum", code: "kg" }"#, "");
+        let mut docs = compile_envelopes(&source)?;
+        let object = docs
+            .iter_mut()
+            .find(|d| d["artifactId"] == "survey.Response.entity")
+            .ok_or("missing Response")?;
+        let views = object
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/views")
+            .and_then(Value::as_array_mut)
+            .ok_or("missing survey views")?;
+        views.retain(|v| v["viewId"] == "survey.units");
+        assert_eq!(views.len(), 1);
+        let score = object
+            .pointer_mut("/payload/objectType/properties")
+            .and_then(Value::as_array_mut)
+            .and_then(|props| props.iter_mut().find(|p| p["id"] == "score"))
+            .and_then(|p| p.get_mut("type"))
+            .and_then(Value::as_object_mut)
+            .ok_or("missing score")?;
+        score.insert("unitSource".into(), json!(["team"]));
+        let codes = check_codes(&docs)?;
+        if valid {
+            assert!(codes.is_empty(), "{codes:?}");
+        } else {
+            assert!(
+                codes
+                    .iter()
+                    .any(|c| c == "metric.validation.invalid_measure"),
+                "{codes:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_rows_still_require_a_stored_average_path_and_exact_rounding() -> TestResult<()> {
+    let summary = find_view(&compile_envelopes(SURVEY_SOURCE)?, "survey.summary")?;
+    let bus = ArrowSnapshotBus::new(0);
+    let public = LabelSet::default();
+    let table = view_table_labelled(
+        &summary.from.0,
+        vec![],
+        &response_columns(&public, &public),
+        &[],
+    )?;
+    bus.publish(1, &[table])?;
+    for which in ["path", "rounding"] {
+        let mut view = summary.clone();
+        let column = view
+            .select
+            .iter_mut()
+            .find(|c| c.name == "avg_rating")
+            .ok_or("missing rating")?;
+        if which == "path" {
+            let norn_ir::v2::view::ViewValue::Aggregate { path, .. } = &mut column.value else {
+                return Err("missing aggregate".into());
+            };
+            *path = None;
+        } else {
+            let CoreType::Option { inner } = &mut column.ty else {
+                return Err("expected optional result".into());
+            };
+            let CoreType::Decimal(dec) = inner.as_mut() else {
+                return Err("expected decimal".into());
+            };
+            dec.rounding = None;
+        }
+        assert!(
+            matches!(
+                bus.query_view(&view, &public, None),
+                Err(ViewError::Column { .. })
+            ),
+            "{which}"
+        );
     }
     Ok(())
 }

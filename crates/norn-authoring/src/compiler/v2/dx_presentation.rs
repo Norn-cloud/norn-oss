@@ -22,9 +22,9 @@ fn values(
         let tone = entry
             .get("tone")
             .map(|at| {
-                serde_json::from_value(serde_json::Value::from(scope.string(at)?)).map_err(|_| {
-                    invalid(at, "expected neutral, info, positive, warning or critical")
-                })
+                serde_json::from_value(serde_json::Value::from(scope.string(at)?)).map_err(
+                    |_error| invalid(at, "expected neutral, info, positive, warning or critical"),
+                )
             })
             .transpose()?;
         values.insert(

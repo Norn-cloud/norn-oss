@@ -440,6 +440,57 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Res 
 }
 
 #[test]
+fn repeated_refusal_definitions_must_agree() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let duplicate = bundle
+        .pointer("/authoring/definitions")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item["kind"] == "refusal"))
+        .ok_or("missing refusal")?
+        .clone();
+    bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing definitions")?
+        .push(duplicate);
+    Definitions::from_json(&bundle.to_string())?;
+    let payload = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| items.last_mut())
+        .and_then(|item| item.get_mut("payload"))
+        .and_then(Value::as_object_mut)
+        .ok_or("missing duplicate")?;
+    payload.insert("message".into(), json!("Conflicting declaration."));
+    assert!(Definitions::from_json(&bundle.to_string()).is_err());
+    Ok(())
+}
+
+fn patch_refusal(
+    definitions: &str,
+    code: &str,
+    category: Option<&str>,
+    message: Option<Value>,
+) -> Res<String> {
+    let mut bundle: Value = from_str(definitions)?;
+    let def = bundle["authoring"]["definitions"]
+        .as_array_mut()
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|entry| entry["kind"] == "refusal" && entry["payload"]["code"] == code)
+        .ok_or("refusal")?;
+    let payload = def["payload"].as_object_mut().ok_or("payload")?;
+    if let Some(cat) = category {
+        payload.insert("category".into(), json!(cat));
+    }
+    if let Some(copy) = message {
+        payload.insert("message".into(), copy);
+    }
+    Ok(bundle.to_string())
+}
+
+#[test]
 fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_closed() -> Res {
     let signer = SigningKey::from_bytes(&[7; 32]);
     let (definitions, policies) = fixture(&signer);
@@ -458,24 +509,7 @@ fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_clos
         consumed,
         10,
     )?)?;
-    let patch_defs = |code: &str, category: Option<&str>, message: Option<Value>| -> Res<String> {
-        let mut bundle: Value = from_str(&definitions)?;
-        let def = bundle["authoring"]["definitions"]
-            .as_array_mut()
-            .ok_or("definitions")?
-            .iter_mut()
-            .find(|entry| entry["kind"] == "refusal" && entry["payload"]["code"] == code)
-            .ok_or("refusal")?;
-        let payload = def["payload"].as_object_mut().ok_or("payload")?;
-        if let Some(cat) = category {
-            payload.insert("category".into(), json!(cat));
-        }
-        if let Some(copy) = message {
-            payload.insert("message".into(), copy);
-        }
-        Ok(bundle.to_string())
-    };
-
+    let patch_defs = |code, category, message| patch_refusal(&definitions, code, category, message);
     let copy = "Cash variance exceeds the allowed threshold.";
     let authored_json = patch_defs("treasury.variance_out_of_band", None, Some(json!(copy)))?;
     let authored_defs = Definitions::from_json(&authored_json)?;

@@ -1204,8 +1204,9 @@ mod confidential_outcome {
             (4, "/payload/extensions/norn.v2~11.0.0/refusals/1"),
             (6, "/payload/extensions/norn.v2~11.0.0/refusals/2"),
         ] {
-            let obj = docs[idx]
-                .pointer_mut(pointer)
+            let obj = docs
+                .get_mut(idx)
+                .and_then(|doc| doc.pointer_mut(pointer))
                 .and_then(Value::as_object_mut)
                 .unwrap();
             obj.insert("category".into(), json!(category));

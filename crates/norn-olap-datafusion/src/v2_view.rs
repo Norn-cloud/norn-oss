@@ -335,8 +335,15 @@ impl<'a> Prepared<'a> {
                     computed.insert(index, cached_program(rule)?);
                 }
                 ViewValue::Aggregate {
-                    fun: AggFn::Avg, ..
+                    fun: AggFn::Avg,
+                    path,
                 } => {
+                    if path.is_none() {
+                        return Err(mismatch(
+                            &column.name,
+                            "an average requires a stored property",
+                        ));
+                    }
                     grouped::avg_target_scale(&column.ty, &column.name)?;
                 }
                 ViewValue::Field { .. }
