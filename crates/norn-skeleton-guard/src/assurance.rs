@@ -190,11 +190,16 @@ fn evidence<'a>(id: &str, scope: &proofs::Scope, run: Option<&'a proofs::Report>
     }
 }
 
+const RELEASE_COMPOSITION: &str = "not-implemented";
+const COMPOSITION_LIMIT: &str =
+    "Whole-journey proof composition is not implemented. Counts track open requirements.";
+
 #[derive(Serialize)]
 struct Report<'a> {
     format: &'static str,
     binding: Binding,
     structural_ok: bool,
+    release_composition: &'static str,
     release_ready: bool,
     review: &'a Review,
     required_for_each_journey: &'static [&'static str],
@@ -417,7 +422,7 @@ fn explain_journey(
         candidate_units: candidate_units(review, journey, run)?,
         open_domains: open_domains(review, journey),
         open_handoffs: journey.open_links.iter().cloned().collect(),
-        correspondence: "unit and model evidence does not establish a complete journey",
+        correspondence: COMPOSITION_LIMIT,
     })
 }
 
@@ -499,6 +504,7 @@ fn report<'a>(
         format: "norn/engine-assurance@1",
         binding,
         structural_ok,
+        release_composition: RELEASE_COMPOSITION,
         release_ready,
         review,
         required_for_each_journey: CORE_LAWS,
@@ -529,6 +535,7 @@ impl Report<'_> {
             self.review.contracts.features.len(),
             self.review.surfaces.legacy_client.len()
         )?;
+        writeln!(out, "{COMPOSITION_LIMIT}")?;
         let calls = &self.review.production_calls;
         let linked = calls
             .values()

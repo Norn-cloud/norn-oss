@@ -225,27 +225,45 @@ fn effect_identity_and_module_reachability_survive_adversarial_moves() -> Result
         trait_default[1].line
     ));
 
-    let old = crate::production_ast::ModDecl {
-        candidates: vec!["crates/runtime/src/child.rs".into()],
-        test_only: false,
-        modules: vec!["child".into()],
-    };
-    let new = crate::production_ast::ModDecl {
-        candidates: vec!["crates/runtime/src/child.rs".into()],
-        test_only: false,
-        modules: vec!["child".into()],
-    };
-    let test_only = crate::production_ast::ModDecl {
-        candidates: vec!["crates/runtime/src/fixture.rs".into()],
-        test_only: true,
-        modules: vec!["fixture".into()],
-    };
-    assert!(
-        effects::newly_reachable_paths(&[], &[old])
-            .contains(Path::new("crates/runtime/src/child.rs"))
-    );
-    assert!(effects::newly_reachable_paths(&[new], &[]).is_empty());
-    assert!(effects::newly_reachable_paths(&[], &[test_only]).is_empty());
+    Ok(())
+}
+
+#[test]
+fn activating_an_unchanged_subtree_rechecks_every_effect() -> Result<(), String> {
+    use crate::ci::cache::{CACHE_SCHEMA_VERSION, FileScanSummary, Summaries, extract_mod_tree};
+    use crate::ci::facts::FileFacts;
+    use std::collections::BTreeMap;
+    let root = Path::new("crates/runtime/src/lib.rs");
+    let child = Path::new("crates/runtime/src/child.rs");
+    let store = Path::new("crates/runtime/src/child/store.rs");
+    let mut files = Summaries::new();
+    for (path, code) in [
+        (root, "mod child;"),
+        (child, "mod store;"),
+        (store, "fn persist() { db.execute(sql); }"),
+    ] {
+        let syntax = parsed(code)?;
+        files.insert(
+            path.to_owned(),
+            FileScanSummary {
+                schema: CACHE_SCHEMA_VERSION,
+                mod_tree: extract_mod_tree(&syntax).map_err(|e| e.to_string())?,
+                facts: FileFacts::scan(path, code, &syntax).map_err(|e| e.to_string())?,
+            },
+        );
+    }
+    let graph = ModuleGraph::new(&files);
+    let current = graph.reachable_from_crates(&BTreeMap::new());
+    assert!(current.contains(store));
+    for declaration in ["#[cfg(test)] mod child;", "", "#[cfg(kani)] mod child;"] {
+        let tree = extract_mod_tree(&parsed(declaration)?).map_err(|e| e.to_string())?;
+        let edges = crate::ci::cache::resolve_module_declarations(root, &tree, true);
+        let before = graph.reachable_from_crates(&BTreeMap::from([(root.to_owned(), Some(edges))]));
+        assert!(current.difference(&before).any(|p| p == store));
+        assert!(current.difference(&before).any(|p| p == child));
+    }
+    let before = graph.reachable_from_crates(&BTreeMap::from([(child.to_owned(), None)]));
+    assert!(!before.contains(store));
     Ok(())
 }
 
@@ -404,6 +422,7 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
                 && !j.open_links.is_empty()
                 && j.status == "unknown")
     );
+    assert_eq!(assessment.release_composition, "not-implemented");
     assert!(!assessment.release_ready);
     Ok(())
 }

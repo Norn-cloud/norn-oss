@@ -1,5 +1,7 @@
 # Engine assurance
 
+**Whole-journey proof composition is not implemented.** The report sets `release_composition` to `not-implemented` and keeps each complete journey and handoff `unknown`. A green run checks individual results and the inventory of open requirements. No amount of passing unit proofs, model proofs, wiring checks or samples can promote a row today. A future composition check must bind those results to the same implementation, host, caller and execution across every boundary.
+
 A release claim concerns a feature exercised through a particular entry point on a particular host, as observed by a particular party. Each row inherits the feature's role and preconditions, the host assumptions, its transitive layer dependencies and the common obligations in the report. An implementation with no successful execution leaves the positive witness and eligibility obligations open.
 
 The inventory comes from [feature contracts](contracts.toml) reviewed against the source inventory. The gate expands each supported entry and host across six observers. For example, the search query route runs on the cell and hosted profiles, producing twelve rows. One row can cover arbitrary histories, and several rows can share the same missing proof. These counts describe the inventory. They measure neither test executions nor the fraction of engineering work finished.

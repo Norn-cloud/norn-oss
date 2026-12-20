@@ -29,10 +29,7 @@ const CERTIFICATE_BODY: &str = r#"{
         .iter()
         .map(|state| (initial.contains(state), ranks.get(state).copied()))
         .collect();
-    if matches!(
-        rank_core::validate_rank_targets(&nodes, &indexed_edges),
-        Some((_, true)),
-    ) {
+    if let Some((_, true)) = rank_core::validate_rank_targets(&nodes, &indexed_edges) {
         return Ok(());
     }
     match validate_positive_ranks_diagnostic(ranks, positive, initial, outgoing) {
@@ -155,7 +152,7 @@ mod tests {
                 "(initial.contains(state), ranks.get(state).copied())",
                 "(initial.contains(state), None)",
             ),
-            ("Some((_, true)),", "Some((_, false)),"),
+            ("Some((_, true)) =", "Some((_, false)) ="),
             (
                 "rank_core::validate_rank_targets(&nodes, &indexed_edges)",
                 "rank_core::build_rank_targets(&nodes, &indexed_edges)",

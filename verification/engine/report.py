@@ -60,6 +60,7 @@ def check_binding(engine, revision):
     require(sources == engine["review"]["requirements_sha256"].keys(), "missing or unknown statement input")
     for path, expected in engine["review"]["requirements_sha256"].items():
         require(digest(ROOT / path) == expected, f"requirements changed at {path}")
+    require(engine.get("release_composition") == "not-implemented", "unsupported journey proof composition")
     require(engine["release_ready"] is False, "local evidence cannot establish whole-engine correspondence")
 
 
@@ -793,6 +794,8 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
     reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
+    reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
+           "invented journey proof composition")
     claims = {law: {
         "domain": definition["domain"],
         "conditional_model": "checked-proof",
@@ -889,6 +892,7 @@ def combine(folder, revision, base, expected):
         },
         "open_handoffs": {edge: link["terms"]["handoff"] for edge, link in network["links"].items()},
         "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
+        "release_composition": engine["release_composition"],
         "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
     }
 

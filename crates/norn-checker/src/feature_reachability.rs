@@ -486,10 +486,7 @@ fn validate_positive_ranks(
         .iter()
         .map(|state| (initial.contains(state), ranks.get(state).copied()))
         .collect();
-    if matches!(
-        rank_core::validate_rank_targets(&nodes, &indexed_edges),
-        Some((_, true)),
-    ) {
+    if let Some((_, true)) = rank_core::validate_rank_targets(&nodes, &indexed_edges) {
         return Ok(());
     }
     match validate_positive_ranks_diagnostic(ranks, positive, initial, outgoing) {

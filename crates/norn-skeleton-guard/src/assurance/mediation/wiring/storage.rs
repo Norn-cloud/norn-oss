@@ -3,12 +3,39 @@ use crate::Violation;
 use std::path::Path;
 use syn::visit::{self, Visit};
 
-struct ReturnedCall {
-    found: bool,
+struct AdmissionReturns {
+    admitted: bool,
+    invalid: bool,
+}
+
+fn unwrap_expr(mut expr: &syn::Expr) -> &syn::Expr {
+    loop {
+        if let syn::Expr::Paren(paren) = expr {
+            expr = &paren.expr;
+        } else if let syn::Expr::Group(group) = expr {
+            expr = &group.expr;
+        } else {
+            return expr;
+        }
+    }
+}
+
+fn is_result_ctor(call: &syn::ExprCall, variant: &str) -> bool {
+    call.args.len() == 1
+        && matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.qself.is_none()
+                && path.path.leading_colon.is_none()
+                && (path.path.segments.iter().map(|s| &s.ident).eq([variant])
+                    || path
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| &s.ident)
+                        .eq(["Result", variant])))
 }
 
 fn is_legacy_sparse_call(expr: &syn::Expr) -> bool {
-    let syn::Expr::Call(call) = expr else {
+    let syn::Expr::Call(call) = unwrap_expr(expr) else {
         return false;
     };
     let expected = [
@@ -18,41 +45,133 @@ fn is_legacy_sparse_call(expr: &syn::Expr) -> bool {
         "has_marking_slots",
     ];
     matches!(call.func.as_ref(), syn::Expr::Path(path)
-        if path.path.segments.iter().map(|s| &s.ident).eq(["crate", "marking_evidence", "legacy_sparse_allowed"]))
+        if path.qself.is_none()
+            && path.path.leading_colon.is_none()
+            && path
+                .path
+                .segments
+                .iter()
+                .map(|s| &s.ident)
+                .eq(["crate", "marking_evidence", "legacy_sparse_allowed"]))
         && call.args.len() == expected.len()
         && call
             .args
             .iter()
             .zip(expected)
-            .all(|(value, name)| is_ident(value, name))
+            .all(|(value, name)| is_ident(unwrap_expr(value), name))
 }
 
 fn is_positive_admission(expr: &syn::Expr) -> bool {
-    let syn::Expr::Binary(admission) = expr else {
+    let syn::Expr::Binary(admission) = unwrap_expr(expr) else {
         return false;
     };
     if !matches!(admission.op, syn::BinOp::And(_)) {
         return false;
     }
-    let identity = matches!(admission.left.as_ref(), syn::Expr::Binary(check)
+    let identity = matches!(unwrap_expr(admission.left.as_ref()), syn::Expr::Binary(check)
         if matches!(check.op, syn::BinOp::Eq(_))
-            && is_ident(check.left.as_ref(), "stored_type")
-            && is_ident(check.right.as_ref(), "object_type"));
+            && is_ident(unwrap_expr(check.left.as_ref()), "stored_type")
+            && is_ident(unwrap_expr(check.right.as_ref()), "object_type"));
     identity && is_legacy_sparse_call(admission.right.as_ref())
 }
 
-impl<'ast> Visit<'ast> for ReturnedCall {
+fn is_false_lit(expr: &syn::Expr) -> bool {
+    matches!(
+        unwrap_expr(expr),
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Bool(flag),
+            ..
+        }) if !flag.value
+    )
+}
+
+fn diverges_expr(expr: &syn::Expr) -> bool {
+    let expr = unwrap_expr(expr);
+    if let syn::Expr::Block(block) = expr {
+        block.label.is_none() && diverges_block(&block.block)
+    } else if let syn::Expr::If(branch) = expr {
+        branch
+            .else_branch
+            .as_ref()
+            .is_some_and(|(_, other)| diverges_block(&branch.then_branch) && diverges_expr(other))
+    } else if let syn::Expr::Match(branch) = expr {
+        branch.arms.iter().all(|arm| diverges_expr(&arm.body))
+    } else {
+        matches!(expr, syn::Expr::Return(_))
+    }
+}
+
+fn diverges_block(block: &syn::Block) -> bool {
+    matches!(
+        block.stmts.last(),
+        Some(syn::Stmt::Expr(expr, _)) if diverges_expr(expr)
+    )
+}
+
+impl AdmissionReturns {
+    fn check_exit_expr(&mut self, expr: &syn::Expr) {
+        let expr = unwrap_expr(expr);
+        if let syn::Expr::Call(call) = expr {
+            if is_result_ctor(call, "Ok") {
+                if call.args.first().is_some_and(is_positive_admission) {
+                    self.admitted = true;
+                } else if !call.args.first().is_some_and(is_false_lit) {
+                    self.invalid = true;
+                }
+            } else if !is_result_ctor(call, "Err") {
+                self.invalid = true;
+            }
+        } else if let syn::Expr::Block(block) = expr
+            && block.label.is_none()
+        {
+            self.check_tail_block(&block.block);
+        } else if let syn::Expr::If(branch) = expr
+            && let Some((_, other)) = &branch.else_branch
+        {
+            self.check_tail_block(&branch.then_branch);
+            self.check_exit_expr(other);
+        } else if let syn::Expr::Match(branch) = expr {
+            for arm in &branch.arms {
+                self.check_exit_expr(&arm.body);
+            }
+        } else if !matches!(expr, syn::Expr::Return(_)) {
+            self.invalid = true;
+        }
+    }
+
+    fn check_tail_block(&mut self, block: &syn::Block) {
+        match block.stmts.last() {
+            Some(syn::Stmt::Expr(expr, None)) => self.check_exit_expr(expr),
+            Some(syn::Stmt::Expr(expr, Some(_))) if diverges_expr(expr) => {}
+            _ => self.invalid = true,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for AdmissionReturns {
+    fn visit_item(&mut self, _: &'ast syn::Item) {}
+
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
+    fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
+
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
-        if node.expr.as_deref().is_some_and(|expr| {
-            matches!(expr, syn::Expr::Call(ok)
-                if call_name(ok).as_deref() == Some("Ok")
-                    && ok.args.len() == 1
-                    && ok.args.first().is_some_and(is_positive_admission))
-        }) {
-            self.found = true;
+        match node.expr.as_deref() {
+            Some(expr) => self.check_exit_expr(expr),
+            None => self.invalid = true,
         }
         visit::visit_expr_return(self, node);
     }
+}
+
+fn admits_only_checked_legacy_sparse(block: &syn::Block) -> bool {
+    let mut returns = AdmissionReturns {
+        admitted: false,
+        invalid: false,
+    };
+    returns.visit_block(block);
+    returns.check_tail_block(block);
+    returns.admitted && !returns.invalid
 }
 
 fn contains_steps(block: &syn::Block, steps: &str) -> bool {
@@ -389,11 +508,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     }
     let objects = parse(root, "crates/norn-cell/src/read/objects.rs")?;
     check_snapshot_flow(root, &objects, findings)?;
-    let mut returned = ReturnedCall { found: false };
-    if let Some(legacy) = body(&objects, "unmarked_fact_exists") {
-        returned.visit_block(legacy);
-    }
-    if !returned.found {
+    if !body(&objects, "unmarked_fact_exists").is_some_and(admits_only_checked_legacy_sparse) {
         fail(
             findings,
             "stored marking evidence",
@@ -406,7 +521,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::super::parsed;
-    use super::{ReturnedCall, Visit, body, consumes_snapshot};
+    use super::{admits_only_checked_legacy_sparse, body, consumes_snapshot};
 
     #[test]
     fn edited_slot_and_persisted_count_have_one_version() {
@@ -437,18 +552,46 @@ mod tests {
     fn persisted_evidence_must_flow_to_the_admission_return() {
         let admits = |body_text: &str| {
             let file = parsed(&format!("fn f() {{ {body_text} }}"));
-            let mut returned = ReturnedCall { found: false };
-            returned.visit_block(body(&file, "f").expect("fixture"));
-            returned.found
+            admits_only_checked_legacy_sparse(body(&file, "f").expect("fixture"))
         };
+        let objects = include_str!("../../../../../../crates/norn-cell/src/read/objects.rs");
+        let prod = |text: &str| {
+            body(&parsed(text), "unmarked_fact_exists")
+                .is_some_and(admits_only_checked_legacy_sparse)
+        };
+        assert!(prod(objects));
+        let bad_tail = objects.replacen("        Ok(false)", "        Ok(true)", 1);
+        assert_ne!(bad_tail, objects);
+        assert!(!prod(&bad_tail));
+
         let check = "crate::marking_evidence::legacy_sparse_allowed(commit_seq, adopted_through, current_seq, has_marking_slots)";
-        let accepted = format!("return Ok(stored_type == object_type && {check});");
+        let positive = format!("stored_type == object_type && {check}");
+        let accepted = format!("return Ok({positive});");
         assert!(admits(&accepted));
+        assert!(admits(&format!("if found {{ {accepted} }} Ok(false)")));
+        assert!(admits(&format!(
+            "if missing {{ return Ok(false); }} Ok({positive})"
+        )));
+        assert!(admits(&format!(
+            "if found {{ Ok({positive}) }} else {{ Ok(false) }}"
+        )));
         assert!(!admits(&accepted.replace("&& crate", "&& !crate")));
+        assert!(!admits(&format!("return Ok(!({positive}));")));
+        assert!(!admits(&format!("Ok(!({positive}))")));
+        assert!(!admits(&format!(
+            "Ok(stored_type == object_type && !{check})"
+        )));
         assert!(!admits(&accepted.replace("adopted_through", "current_seq")));
         assert!(!admits(&accepted.replace("has_marking_slots", "false")));
         assert!(!admits(&format!("return Ok({check});")));
         assert!(!admits(&format!("let _ = {check}; return Ok(true);")));
+        assert!(!admits(&format!("if found {{ {accepted} }} Ok(true)")));
+        assert!(!admits(&format!(
+            "if found {{ {accepted} }} return Ok(true);"
+        )));
+        assert!(!admits(&format!("let _ = || {{ {accepted} }}; Ok(false)")));
+        assert!(!admits(&format!("fn decoy() {{ {accepted} }} Ok(false)")));
+        assert!(!admits("Ok(false)"));
     }
 
     #[test]

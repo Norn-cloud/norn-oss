@@ -355,12 +355,47 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    pub(crate) fn summary(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
-        self.summaries.get(path)
-    }
-
     pub(crate) fn file(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
         self.summaries.get(path).filter(|s| s.facts.production)
+    }
+
+    pub(crate) fn reachable_from_crates(
+        &self,
+        replacements: &BTreeMap<PathBuf, Option<Vec<ModDecl>>>,
+    ) -> BTreeSet<PathBuf> {
+        let mut pending: Vec<_> = self
+            .nodes
+            .keys()
+            .copied()
+            .chain(replacements.keys().map(PathBuf::as_path))
+            .filter(|p| is_crate_root(p))
+            .map(Path::to_owned)
+            .collect();
+        let mut reached = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            if reached.contains(&path) {
+                continue;
+            }
+            let edges = if let Some(replacement) = replacements.get(&path) {
+                replacement.as_ref()
+            } else {
+                self.nodes
+                    .get(path.as_path())
+                    .filter(|_| self.file(&path).is_some())
+            };
+            let Some(edges) = edges else { continue };
+            let krate = source_crate(&path);
+            for edge in edges.iter().filter(|e| !e.test_only) {
+                pending.extend(
+                    edge.candidates
+                        .iter()
+                        .map(|p| normalize(p))
+                        .filter(|p| source_crate(p) == krate),
+                );
+            }
+            reached.insert(path);
+        }
+        reached
     }
 
     pub(crate) fn library_paths(&self) -> BTreeMap<&'a Path, BTreeSet<String>> {

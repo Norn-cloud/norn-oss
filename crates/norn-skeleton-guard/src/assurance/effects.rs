@@ -228,21 +228,17 @@ pub(super) fn new_calls<'a>(old: &[Effect], current: &'a [Effect]) -> Vec<&'a Ef
         .collect()
 }
 
-pub(super) fn newly_reachable_paths(
-    old: &[crate::production_ast::ModDecl],
-    current: &[crate::production_ast::ModDecl],
-) -> BTreeSet<std::path::PathBuf> {
-    let candidates = |edges: &[crate::production_ast::ModDecl]| {
-        edges
-            .iter()
-            .filter(|edge| !edge.test_only)
-            .flat_map(|edge| edge.candidates.iter().cloned())
-            .collect::<BTreeSet<_>>()
-    };
-    candidates(current)
-        .difference(&candidates(old))
-        .cloned()
-        .collect()
+fn base_graph_file(
+    path: &Path,
+    raw: &str,
+) -> Result<(Option<Vec<crate::production_ast::ModDecl>>, Vec<Effect>), syn::Error> {
+    let syntax = syn::parse_file(raw)?;
+    if !production(&syntax.attrs) {
+        return Ok((None, Vec::new()));
+    }
+    let tree = crate::ci::cache::extract_mod_tree(&syntax)?;
+    let edges = crate::ci::cache::resolve_module_declarations(path, &tree, true);
+    Ok((Some(edges), effects(path, &syntax)))
 }
 
 pub(super) fn active_site(graph: &ModuleGraph<'_>, key: &str) -> bool {
@@ -282,53 +278,41 @@ pub(super) fn compare(
 ) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let changed = changed(root, commit)?;
-    let mut newly_reachable = BTreeSet::new();
+    let mut previous = BTreeMap::new();
+    let mut old_calls = BTreeMap::new();
     for path in &changed {
-        let file_path = Path::new(path);
-        let Some(current) = graph.summary(file_path) else {
+        let source = Path::new(path);
+        if source_crate(source).is_none() || source.extension().is_none_or(|ext| ext != "rs") {
             continue;
-        };
-        let old_edges = if let Some(old) = base_blob(root, commit, path)? {
-            let old_tree = crate::ci::cache::extract_mod_tree(
-                &syn::parse_file(&old).map_err(|e| format!("{commit}:{path}: {e}"))?,
-            )
-            .map_err(|e| format!("{commit}:{path}: {e}"))?;
-            crate::ci::cache::resolve_module_declarations(file_path, &old_tree, true)
-        } else {
-            Vec::new()
-        };
-        let new_edges =
-            crate::ci::cache::resolve_module_declarations(file_path, &current.mod_tree, true);
-        newly_reachable.extend(
-            newly_reachable_paths(&old_edges, &new_edges)
-                .into_iter()
-                .filter(|candidate| {
-                    graph.production_files().contains_key(candidate.as_path())
-                        && !changed.contains(candidate.to_string_lossy().as_ref())
-                })
-                .map(|candidate| candidate.to_string_lossy().into_owned()),
-        );
+        }
+        let (edges, calls) = base_blob(root, commit, path)?
+            .map(|raw| {
+                base_graph_file(source, &raw).map_err(|error| format!("{commit}:{path}: {error}"))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        previous.insert(source.to_owned(), edges);
+        old_calls.insert(path, calls);
     }
-    for path in changed.iter().chain(&newly_reachable) {
-        let file_path = Path::new(&path);
+    let old_reachable = graph.reachable_from_crates(&previous);
+    let new_reachable = graph.reachable_from_crates(&BTreeMap::new());
+    let activated: BTreeSet<_> = new_reachable
+        .difference(&old_reachable)
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    for path in changed.union(&activated) {
+        let file_path = Path::new(path);
         let Some(current) = graph.file(file_path).filter(|s| {
             !s.facts.effects.is_empty() && graph.production_files().contains_key(file_path)
         }) else {
             continue;
         };
-        let old = if changed.contains(path) {
-            base_blob(root, commit, path)?
-                .map(|s| {
-                    syn::parse_file(&s)
-                        .map(|file| effects(file_path, &file))
-                        .map_err(|e| format!("{commit}:{path}: {e}"))
-                })
-                .transpose()?
-                .unwrap_or_default()
+        let old = if activated.contains(path) {
+            &[][..]
         } else {
-            Vec::new()
+            old_calls.get(path).map_or(&[][..], Vec::as_slice)
         };
-        for effect in new_calls(&old, &current.facts.effects) {
+        for effect in new_calls(old, &current.facts.effects) {
             let key = format!("{path}::{} -> {}", effect.function, effect.call);
             if !contracts.mediation.contains_key(&key) || !seen.insert(key.clone()) {
                 findings.push(violation("unregistered-effect", format!(
