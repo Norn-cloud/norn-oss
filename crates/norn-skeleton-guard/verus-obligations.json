@@ -227,6 +227,18 @@
     "direct_artifact_write_allowed": "r => ensures\n    #![verifier::proof_note(\"direct_artifact_write_truth_table\")]\n    r == expected_direct_write(*kind, *lifecycle),",
     "proof:direct_artifact_write_truth_table": "proof fn direct_artifact_write_truth_table(\n        kind: ArtifactKind,\n        lifecycle: ArtifactLifecycle,\n    )\n        ensures\n            expected_direct_write(kind, lifecycle)\n                == !(authority_bearing(kind) && grants_runtime_authority(lifecycle)),\n            authority_bearing(kind) && grants_runtime_authority(lifecycle)\n                ==> !expected_direct_write(kind, lifecycle),\n            !authority_bearing(kind) ==> expected_direct_write(kind, lifecycle),\n            !grants_runtime_authority(lifecycle) ==> expected_direct_write(kind, lifecycle),"
   },
+  "crates/norn-ir/src/calendar.rs": {
+    "@specification": "efdbbbbe0eb60c5681db4e1c10af2698943310e65fae5579750c8db0c89fc319",
+    "civil_from_days": "result => ensures\n    result == civil_from_days_checked_spec(days),\n    result matches Some((y, m, d)) ==> (y as int, m as int, d as int) == civil_from_days_spec(days as int),",
+    "days_from_civil": "result => ensures\n    result == days_from_civil_checked_spec(year, month, day),\n    0 <= year && year <= 9_999 && is_valid_civil(year as int, month as int, day as int) ==>\n        result == Some(days_from_civil_spec(year as int, month as int, day as int) as i64),",
+    "div_rem_euclid": "r =>\n    requires d >= 2,\n    ensures\n        r.0 as int == (a as int) / (d as int),\n        r.1 as int == (a as int) % (d as int),\n        0 <= r.1 && r.1 < d,",
+    "proof:calendar_overflow_boundaries": "proof fn calendar_overflow_boundaries()\n        ensures\n            days_from_civil_checked_spec(i64::MIN, 1, 1) is None,\n            days_from_civil_checked_spec(i64::MAX, 12, 31) is None,\n            civil_from_days_checked_spec(i64::MAX) is None,",
+    "proof:civil_days_roundtrip": "proof fn civil_days_roundtrip(year: int, month: int, day: int)\n        requires is_valid_civil(year, month, day),\n        ensures civil_from_days_spec(days_from_civil_spec(year, month, day)) == (year, month, day),",
+    "proof:civil_epoch_and_zero_anchors": "proof fn civil_epoch_and_zero_anchors()\n        ensures\n            days_from_civil_spec(1970, 1, 1) == 0,\n            days_from_civil_spec(0, 1, 1) == -719_528,\n            days_from_civil_checked_spec(1970, 1, 1) == Some(0_i64),\n            days_from_civil_checked_spec(0, 1, 1) == Some(-719_528_i64),\n            civil_from_days_spec(0) == (1970_int, 1_int, 1_int),\n            civil_from_days_spec(-719_528) == (0_int, 1_int, 1_int),\n            civil_from_days_checked_spec(0_i64) == Some((1970_i64, 1_u32, 1_u32)),\n            civil_from_days_checked_spec(-719_528_i64) == Some((0_i64, 1_u32, 1_u32)),",
+    "proof:days_civil_roundtrip": "proof fn days_civil_roundtrip(days: int)\n        ensures ({\n            let c = civil_from_days_spec(days);\n            is_valid_civil(c.0, c.1, c.2) && days_from_civil_spec(c.0, c.1, c.2) == days\n        }),",
+    "proof:four_digit_years_never_overflow": "proof fn four_digit_years_never_overflow(year: i64, month: u32, day: u32)\n        requires\n            0 <= year && year <= 9_999,\n            is_valid_civil(year as int, month as int, day as int),\n        ensures ({\n            let d = days_from_civil_spec(year as int, month as int, day as int);\n            days_from_civil_checked_spec(year, month, day) == Some(d as i64)\n                && fits_i64(d)\n                && civil_from_days_checked_spec(d as i64) == Some((year, month, day))\n        }),",
+    "proof:next_civil_date_advances_days_by_one": "proof fn next_civil_date_advances_days_by_one(year: int, month: int, day: int)\n        requires is_valid_civil(year, month, day),\n        ensures ({\n            let next = next_civil_date(year, month, day);\n            is_valid_civil(next.0, next.1, next.2)\n                && days_from_civil_spec(next.0, next.1, next.2)\n                    == days_from_civil_spec(year, month, day) + 1\n        }),"
+  },
   "crates/norn-ir/src/exact_sum.rs": {
     "@specification": "1454478f737b7ab65c804d4945f2c4bdd2983e575e75db81f3cea9590fefd090",
     "ExactSum::add": "r =>\n        requires self.bounded(),\n        ensures r.is_none() == (self.count() == u32::MAX),\n            r.is_some() ==> r.unwrap().count() == self.count() + 1,\n            r.is_some() ==> r.unwrap().positives() == self.positives() + positive(term as int),\n            r.is_some() ==> r.unwrap().negatives() == self.negatives() + positive(-(term as int)),\n            r.is_some() ==> r.unwrap().bounded(),\n            forall|xs: Seq<int>| r.is_some() && #[trigger] self.represents(xs)\n                ==> r.unwrap().represents(xs.push(term as int))",
@@ -238,6 +250,22 @@
     "U160::plus": "r =>\n        requires self.value() + rhs.value() < radix() * 0x1_0000_0000,\n        ensures r.value() == self.value() + rhs.value()",
     "absolute": "r => ensures\n        r.value() == positive(term as int) + positive(-(term as int))",
     "proof:permutation": "proof fn permutation(a: Seq<int>, b: Seq<int>)\n        requires a.to_multiset() == b.to_multiset(),\n        ensures sum(a) == sum(b), mag(a) == mag(b),"
+  },
+  "crates/norn-ir/src/i18n_core.rs": {
+    "@specification": "6ae08b238bd3727f944c479408524dd9af691b637b2ad3dc14997ae0ce711d26",
+    "contains_nul": "r => ensures r == has_nul(bytes@)",
+    "fnv1a_fold": "r => ensures r == fnv1a_bytes_spec(init, bytes@)",
+    "fnv1a_step": "r => ensures r == fnv1a_byte_spec(hash, byte)",
+    "format_message_id_bytes": "r => ensures\n    r@ == format_message_id_spec(hash),\n    r@.len() == 17,\n    forall |i: int| 0 <= i < 17 ==> #[trigger] r@[i] < 128u8,",
+    "hex_nibble": "r =>\n    requires nibble < 16u64,\n    ensures\n        r == hex_nibble_spec(nibble),\n        r < 128u8,",
+    "message_id_hash": "r => ensures\n    r == message_hash_spec(\n        source@,\n        match context {\n            Some(c) => Some(c@),\n            None => None,\n        },\n    ),",
+    "proof:context_literal_differs_from_none": "proof fn context_literal_differs_from_none(source: Seq<u8>)\n        requires !has_nul(source),\n        ensures\n            message_hash_spec(source, Some(seq![b'c', b'o', b'n', b't', b'e', b'x', b't']))\n                != message_hash_spec(source, None),",
+    "proof:distinct_context_prefix_separates_all_messages": "proof fn distinct_context_prefix_separates_all_messages(\n        source: Seq<u8>,\n        c1: Option<Seq<u8>>,\n        c2: Option<Seq<u8>>,\n    )\n        requires\n            !has_nul(source),\n            !has_nul(context_or_empty(c1)),\n            !has_nul(context_or_empty(c2)),\n            fnv1a_bytes_spec(FNV_OFFSET, context_or_empty(c1))\n                != fnv1a_bytes_spec(FNV_OFFSET, context_or_empty(c2)),\n        ensures\n            message_hash_spec(source, c1) != message_hash_spec(source, c2),",
+    "proof:empty_context_equals_none": "proof fn empty_context_equals_none(source: Seq<u8>)\n        ensures message_hash_spec(source, Some(Seq::empty())) == message_hash_spec(source, None),",
+    "proof:fnv1a_byte_injective": "proof fn fnv1a_byte_injective(h1: u64, h2: u64, byte: u8)\n        requires fnv1a_byte_spec(h1, byte) == fnv1a_byte_spec(h2, byte),\n        ensures h1 == h2,",
+    "proof:fnv1a_bytes_injective": "proof fn fnv1a_bytes_injective(h1: u64, h2: u64, bytes: Seq<u8>)\n        requires fnv1a_bytes_spec(h1, bytes) == fnv1a_bytes_spec(h2, bytes),\n        ensures h1 == h2,\n        decreases bytes.len(),",
+    "proof:format_message_id_injective": "proof fn format_message_id_injective(h1: u64, h2: u64)\n        requires format_message_id_spec(h1) == format_message_id_spec(h2),\n        ensures h1 == h2,",
+    "proof:nul_byte_rejects_message_id": "proof fn nul_byte_rejects_message_id(source: Seq<u8>, context: Option<Seq<u8>>)\n        ensures\n            (message_hash_spec(source, context) is None)\n                <==> (has_nul(source) || has_nul(context_or_empty(context))),"
   },
   "crates/norn-ir/src/v2/integrity.rs": {
     "@specification": "ad4efa386e6f1782348f4588a1057c6e77a740a0229d7f4146bded64f27d8160",

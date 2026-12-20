@@ -25,6 +25,12 @@ A durable cell retains its original foundation on restart. Passing a different `
 
 A refused artifact set can block strict anchoring analysis. Resolve the original admission findings and check the whole project again. The absence of a completed anchoring report cannot establish that the graph is anchored.
 
+## Reading an installed view
+
+A view uses its explicit `access` policy or the domain default. The cell checks the source object and the selected policy on each request. The policy must grant the signed principal a read of that source. Reading a different object or holding a duty from another policy is insufficient. A grant on an action counts only where it produces a read rule for the source.
+
+Keep necessary reveal and declassification grants in the selected policy. For example, a cashier may use the ordinary till list while a supervisor reads a separate variance report on the same records. Check both roles against the list, exact lookup and aggregate. After changing a policy, repeat the reads under the new permissions. Existing hand-authored view IR without a named policy retains the cell's ordinary read and disclosure checks.
+
 ## Relationship checks
 
 For projects using `relationshipReachability` in `norn.json`, pin release checks to a CLI build that enforces the policy. Older builds can silently ignore this key. Before upgrading or rolling back, check a negative fixture with an isolated object in a configured namespace. Require exit code 1 and the missing typed path diagnostic. Run the check on the whole project so all declared references are available.

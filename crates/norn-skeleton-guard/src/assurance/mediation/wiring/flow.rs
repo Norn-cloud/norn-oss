@@ -29,7 +29,7 @@ fn clearance(file: &syn::File) -> bool {
     let mut clearance = ClassificationLabel::default();
     let mut reveals = Vec::new();
     for (id, marking) in catalog.iter() {
-        if id == marking.id.as_str() && host.reveals(actor, id) {
+        if id == marking.id.as_str() && ceiling.is_none_or(|allowed| allowed.contains(id)) && host.reveals(actor, id) {
             clearance = clearance.join(&ClassificationLabel::from_marking(marking));
             reveals.push(id.clone());
         }
@@ -222,6 +222,13 @@ mod tests {
             source,
             "grant all actors",
             "host.reveals(actor, id)",
+            "true",
+            clearance,
+        );
+        rejects(
+            source,
+            "ignore the selected policy",
+            "allowed.contains(id)",
             "true",
             clearance,
         );
