@@ -308,7 +308,19 @@ test("keyed views bind the exact selection and a single snapshot without a list 
   assert.deepEqual(await client.lookupView(view, key), { ok: true, row: null, snapshotVersion: 41 })
   for (const _change of bad) assert.equal((await client.lookupView(view, key)).ok, false)
   assert.equal((await client.lookupView(view, key)).ok, false)
-  assert.equal((await client.lookupView(view, {})).ok, false)
+  const emptied = { ...key }
+  for (const name of Object.keys(emptied)) Reflect.deleteProperty(emptied, name)
+  assert.equal((await client.lookupView(view, emptied)).ok, false)
+  const custom = {
+    ...transport,
+    response: good,
+    async lookupView(id: string, selected: Readonly<Record<string, string>>) {
+      assert.equal(id, view.viewId)
+      assert.equal(Reflect.set(selected, "region", "north"), false)
+      return this.response
+    },
+  }
+  assert.deepEqual(await createNornClient(custom).lookupView(view, key), { ok: true, row, snapshotVersion: 41 })
   const { lookupView: _unused, ...legacy } = transport
   assert.equal((await createNornClient(legacy).lookupView(view, key)).ok, false)
   assert.equal(sent.length, bad.length + 3)

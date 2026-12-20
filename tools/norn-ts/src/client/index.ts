@@ -226,9 +226,11 @@ export interface ViewRead<Id extends string, Row> {
   readonly decode: (raw: unknown) => Decoded<Row>
 }
 
+type TextColumn<Row> = { [K in keyof Row]-?: Row[K] extends string ? K : never }[keyof Row] & string
+
 export type ViewKey<Row> = {
-  readonly [K in keyof Row as Row[K] extends string ? K : never]?: Row[K]
-}
+  [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>>
+}[TextColumn<Row>]
 
 const textKey = (key: unknown): key is Readonly<Record<string, string>> =>
   isRecord(key) && Object.keys(key).length > 0 && Object.values(key).every(value => typeof value === "string")
@@ -809,9 +811,9 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   const lookupView: NornClient["lookupView"] = <Id extends string, Row>(read: ViewRead<Id, Row>, key: ViewKey<NoInfer<Row>>) => Effect.runPromise(Effect.gen(function* () {
     const lookup = transport.lookupView
     if (lookup === undefined) return { ok: false as const, refusal: clientRefusal("transport.view_unsupported", "this transport cannot look up views", "internal", false) }
-    const selected = { ...key }
-    if (!textKey(selected)) return { ok: false as const, refusal: clientRefusal("view.key_invalid", "expected a nonempty text key", "invalid", false) }
-    const answer = yield* Effect.result(Effect.tryPromise(() => lookup(read.viewId, selected)))
+    const selected = Object.freeze({ ...key })
+    if (!isRecord(key) || !textKey(selected)) return { ok: false as const, refusal: clientRefusal("view.key_invalid", "expected a nonempty text key", "invalid", false) }
+    const answer = yield* Effect.result(Effect.tryPromise(() => lookup.call(transport, read.viewId, selected)))
     if (Result.isFailure(answer)) {
       const error = answer.failure.cause
       return { ok: false as const, refusal: error instanceof NornRequestError ? error.refusal : clientRefusal("transport.unreachable", reason(error), "internal") }

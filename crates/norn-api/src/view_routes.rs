@@ -662,8 +662,10 @@ fn check_key_projection(
     let projected = |field: &str| {
         view.select.iter().any(|column| {
             column.name == field
-                && matches!(&column.value,
-            ViewValue::Field { path } if path.hops.is_empty() && path.property.as_str() == field)
+                && matches!(
+                    &column.value,
+                    ViewValue::Field { path } if path.hops.is_empty() && path.property.as_str() == field
+                )
         })
     };
     let valid = |(field, value): (&String, &String)| {

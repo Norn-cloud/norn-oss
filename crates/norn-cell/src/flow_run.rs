@@ -219,19 +219,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 continue;
             };
             let table = self.model().table(owner)?;
-            let (name, columns, index) =
-                match table.subtype_keys.iter().find(|item| item.key == key.name) {
-                    Some(projected) => (
-                        &projected.table,
-                        &projected.columns,
-                        format!("{}/uniq", projected.table),
-                    ),
-                    None => (
-                        &table.table,
-                        &table.columns,
-                        format!("{}/key:{}", table.table, key.name.as_str()),
-                    ),
-                };
+            let (name, columns, index) = table.identity_storage(&key.name);
             let mut args = vec![SqlValue::from(scope), SqlValue::from(world)];
             let mut sql = format!(
                 "SELECT {} FROM {} INDEXED BY {} WHERE {}=?1 AND {}=?2",
@@ -248,7 +236,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 let Some(physical) = column.column.as_deref() else {
                     return Ok(None);
                 };
-                if !matches!(column.kind, PropertyKind::Text | PropertyKind::Enum) {
+                if column.nullable
+                    || !matches!(column.kind, PropertyKind::Text | PropertyKind::Enum)
+                {
                     return Ok(None);
                 }
                 args.push(SqlValue::from(value.as_str()));
