@@ -200,7 +200,7 @@ fn resolve_markings<'a>(
         resolved.push(policy);
         entries.push(projection_core::MarkingEvidence {
             policy: policy.map(|mask| mask_kind(mask, index)),
-            reveal_granted: reveal_check(id),
+            reveal_granted: id != "norn.unknown-lineage" && reveal_check(id),
         });
     }
     (resolved, entries)
@@ -239,13 +239,13 @@ fn project<E: SqlEngine>(
     markings: &BTreeMap<String, Vec<String>>,
     row: &mut ObjectRecord,
 ) -> Projected {
-    if markings.values().all(Vec::is_empty) {
-        return Projected::default();
-    }
     let raw_values = std::mem::take(&mut row.values);
     let mut pending = Vec::with_capacity(raw_values.len());
     for (property, value) in raw_values {
-        let ids = markings.get(&property).cloned().unwrap_or_default();
+        let ids = markings
+            .get(&property)
+            .cloned()
+            .unwrap_or_else(|| vec!["norn.unknown-lineage".to_owned()]);
         let (resolved, entries) = resolve_markings(catalog, &ids, |id| host.reveals(actor, id));
         let value_is_null = matches!(value, RuntimeValue::Null);
         pending.push(projection_core::PendingField {
@@ -576,4 +576,163 @@ pub(crate) fn record_reveal<E: SqlEngine>(
         purpose: receipt.purpose,
         replayed,
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use norn_cell::{HostStore, Model, ObjectRecord, engine::NativeEngine};
+    use norn_ir::{MarkingId, MarkingIr, MarkingSeverity, MaskPolicy, RuntimeValue};
+
+    use super::{NornMaskMode, built_in_catalog, project};
+    use crate::authz::{AccessRequest, Authorizer};
+    use crate::host::DevHost;
+    use crate::refusal::Refusal;
+    use crate::scope::demo_scope;
+
+    struct AllowAllReveal;
+
+    impl Authorizer for AllowAllReveal {
+        fn authorize(&self, _request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn reveal(&self, _actor: &str, _marking_id: &str) -> bool {
+            true
+        }
+    }
+
+    fn test_host() -> Result<DevHost<NativeEngine>, Box<dyn std::error::Error>> {
+        let model = Model::from_definitions(&[], &[])?;
+        let store = HostStore::open_in_memory(model)?;
+        DevHost::from_store(store, demo_scope(), |cmd| cmd.payload.clone())
+            .map_err(|err| format!("{err:?}").into())
+    }
+
+    fn test_row(values: BTreeMap<String, RuntimeValue>) -> ObjectRecord {
+        ObjectRecord {
+            object_type: "demo.Record".to_owned(),
+            id: "rec-1".to_owned(),
+            scope: "org_demo/dev".to_owned(),
+            version: 1,
+            values,
+        }
+    }
+
+    #[test]
+    fn empty_marking_map_fails_closed_through_projection_core()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = test_host()?;
+        let catalog = built_in_catalog();
+        let mut row = test_row(BTreeMap::from([
+            ("secret".to_owned(), RuntimeValue::String("top".to_owned())),
+            ("other".to_owned(), RuntimeValue::from(42_i64)),
+        ]));
+        let projected = project(&host, "alice", &catalog, &BTreeMap::new(), &mut row);
+        assert!(row.values.is_empty());
+        assert_eq!(
+            projected.withheld,
+            vec!["other".to_owned(), "secret".to_owned()]
+        );
+        for field in ["other", "secret"] {
+            let masked = projected.masked.get(field);
+            assert_eq!(masked.map(|m| m.mode), Some(NornMaskMode::Refuse));
+            assert_eq!(masked.map(|m| m.revealable), Some(false));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_key_and_unknown_marking_fail_closed_while_verified_unmarked_releases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = test_host()?;
+        let mut catalog_map = (*built_in_catalog()).clone();
+        catalog_map.insert(
+            "pii.email".to_owned(),
+            MarkingIr {
+                id: MarkingId("pii.email".to_owned()),
+                label: "Email".to_owned(),
+                severity: MarkingSeverity::Moderate,
+                category: "pii".to_owned(),
+                mask: MaskPolicy::Redacted {},
+            },
+        );
+        let catalog = Arc::new(catalog_map);
+
+        let mut row = test_row(BTreeMap::from([
+            ("public".to_owned(), RuntimeValue::String("ok".to_owned())),
+            (
+                "missing_evidence".to_owned(),
+                RuntimeValue::String("must-not-leak".to_owned()),
+            ),
+            (
+                "unknown_marking".to_owned(),
+                RuntimeValue::String("also-must-not-leak".to_owned()),
+            ),
+            (
+                "email".to_owned(),
+                RuntimeValue::String("a@b.test".to_owned()),
+            ),
+        ]));
+        let markings = BTreeMap::from([
+            ("public".to_owned(), Vec::new()),
+            (
+                "unknown_marking".to_owned(),
+                vec!["undeclared.marking".to_owned()],
+            ),
+            ("email".to_owned(), vec!["pii.email".to_owned()]),
+        ]);
+
+        let projected = project(&host, "alice", &catalog, &markings, &mut row);
+        assert_eq!(
+            row.values.get("public"),
+            Some(&RuntimeValue::String("ok".to_owned()))
+        );
+        assert_eq!(
+            row.values.get("email"),
+            Some(&RuntimeValue::String(super::REDACTED_TEXT.to_owned()))
+        );
+        assert!(!row.values.contains_key("missing_evidence"));
+        assert!(!row.values.contains_key("unknown_marking"));
+        assert!(projected.withheld.contains(&"missing_evidence".to_owned()));
+        assert!(projected.withheld.contains(&"unknown_marking".to_owned()));
+        assert_eq!(
+            projected
+                .masked
+                .get("missing_evidence")
+                .map(|m| (m.mode, m.revealable)),
+            Some((NornMaskMode::Refuse, false))
+        );
+        assert_eq!(
+            projected
+                .masked
+                .get("unknown_marking")
+                .map(|m| (m.mode, m.revealable)),
+            Some((NornMaskMode::Refuse, false))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_lineage_is_never_revealable_even_with_reveal_grant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = test_host()?.with_authorizer(AllowAllReveal);
+        let catalog = built_in_catalog();
+        let mut row = test_row(BTreeMap::from([(
+            "field".to_owned(),
+            RuntimeValue::String("sensitive".to_owned()),
+        )]));
+        let projected = project(&host, "alice", &catalog, &BTreeMap::new(), &mut row);
+        assert!(row.values.is_empty());
+        assert_eq!(
+            projected
+                .masked
+                .get("field")
+                .map(|m| (m.mode, m.revealable)),
+            Some((NornMaskMode::Refuse, false))
+        );
+        Ok(())
+    }
 }
