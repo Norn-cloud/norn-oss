@@ -207,6 +207,8 @@ fn unwrap_observed(value: &Value) -> Result<&Value, CellError> {
     }
 }
 
+type ProvenSnapshot = (FactSnapshot, Option<Arc<Receipt>>);
+
 struct SnapshotQuery<'a> {
     world: &'a str,
     root: &'a str,
@@ -299,7 +301,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         commit_seq: i64,
         snapshot: FactSnapshot,
         hash: &str,
-    ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
+    ) -> Result<ProvenSnapshot, CellError> {
         let commit = to_u64(commit_seq, "fact commit")?;
         if snapshot.world != query.world
             || snapshot.root_type != query.root
@@ -384,7 +386,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     fn proven_snapshot_for_root(
         &self,
         query: &SnapshotQuery<'_>,
-    ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
+    ) -> Result<ProvenSnapshot, CellError> {
         let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
         self.verify_snapshot(query, commit_seq, snapshot, &hash)
     }
@@ -392,7 +394,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     fn proven_snapshot_for_root_if_lineage(
         &self,
         query: &SnapshotQuery<'_>,
-    ) -> Result<Option<(FactSnapshot, Option<Arc<Receipt>>)>, CellError> {
+    ) -> Result<Option<ProvenSnapshot>, CellError> {
         let (commit_seq, snapshot, hash) = self.load_snapshot_row(query)?;
         if !snapshot.lineage.iter().any(|n| n == query.object_type) {
             return Ok(None);
@@ -407,7 +409,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         object_type: &str,
         key: &str,
         version: u64,
-    ) -> Result<(FactSnapshot, Option<Arc<Receipt>>), CellError> {
+    ) -> Result<ProvenSnapshot, CellError> {
         if let Some(root) = self.known_root_type(object_type)? {
             return self.proven_snapshot_for_root(&SnapshotQuery {
                 world,
@@ -560,27 +562,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
             {
                 return Ok(HistoricalEvidence::Exhausted);
             }
-            let (snapshot, receipt) = match known_root {
-                Some(root) => self.proven_snapshot_for_root(&SnapshotQuery {
+            let (snapshot, receipt) = if let Some(root) = known_root {
+                self.proven_snapshot_for_root(&SnapshotQuery {
                     world,
                     root,
                     object_type,
                     key,
                     version,
-                })?,
-                None => {
-                    let Some(found) = self.proven_snapshot_for_root_if_lineage(&SnapshotQuery {
-                        world,
-                        root: &row_root,
-                        object_type,
-                        key,
-                        version,
-                    })?
-                    else {
-                        continue;
-                    };
-                    found
-                }
+                })?
+            } else {
+                let Some(found) = self.proven_snapshot_for_root_if_lineage(&SnapshotQuery {
+                    world,
+                    root: &row_root,
+                    object_type,
+                    key,
+                    version,
+                })?
+                else {
+                    continue;
+                };
+                found
             };
             let receipt = receipt.ok_or_else(unproven_snapshot)?;
             if receipt.body.logical_time <= cutoff.recorded_at.as_millis()
