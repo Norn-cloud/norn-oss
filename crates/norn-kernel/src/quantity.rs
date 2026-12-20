@@ -323,12 +323,22 @@ pub fn quantity_legs(
         }
         QuantityOperation::Expire { .. } => Ok(open_reservation(state)?.remaining.clone()),
         QuantityOperation::Reverse { .. } => {
-            let OriginalPostingState::Active(original) = &state.original else {
-                return Err(QuantityError::InvalidReversal);
+            let (status, original) = match &state.original {
+                OriginalPostingState::Absent => (amount_core::OriginalStatus::Absent, None),
+                OriginalPostingState::Active(original) => {
+                    (amount_core::OriginalStatus::Active, Some(original))
+                }
+                OriginalPostingState::AlreadyReversed(original) => {
+                    (amount_core::OriginalStatus::AlreadyReversed, Some(original))
+                }
             };
-            if original.reverses.is_some() {
+            let is_reversal = original.is_some_and(|posting| posting.reverses.is_some());
+            if !amount_core::reversal_eligible(status, is_reversal) {
                 return Err(QuantityError::InvalidReversal);
             }
+            let Some(original) = original else {
+                return Err(QuantityError::InvalidReversal);
+            };
             original
                 .legs
                 .iter()

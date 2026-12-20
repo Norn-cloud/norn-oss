@@ -1,5 +1,6 @@
 use super::amount_core::{
-    BalanceStep, Movement, Refusal, add_leg, required, reverse_amount, settle,
+    BalanceStep, Movement, OriginalStatus, Refusal, add_leg, required, reversal_eligible,
+    reverse_amount, settle,
 };
 
 const EXAMPLE: BalanceStep = BalanceStep {
@@ -223,4 +224,18 @@ fn exact_amounts_decline_overflow_before_materialization() {
         }),
         Err(Refusal::Overflow)
     );
+}
+
+#[test]
+fn reversal_eligibility_accepts_only_active_non_reversal() {
+    assert!(reversal_eligible(OriginalStatus::Active, false));
+    for (status, is_reversal) in [
+        (OriginalStatus::Active, true),
+        (OriginalStatus::Absent, false),
+        (OriginalStatus::Absent, true),
+        (OriginalStatus::AlreadyReversed, false),
+        (OriginalStatus::AlreadyReversed, true),
+    ] {
+        assert!(!reversal_eligible(status, is_reversal));
+    }
 }

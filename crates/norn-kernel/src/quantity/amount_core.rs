@@ -22,6 +22,15 @@ pub(crate) enum Refusal {
     Insufficient,
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum OriginalStatus {
+    Absent,
+    Active,
+    AlreadyReversed,
+}
+
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct BalanceStep {
@@ -229,6 +238,56 @@ verus! {
             assert(p as int == s.posted as int + s.net as int);
             balanced_partition_preserves_total(rows.drop_last());
         }
+    }
+
+    spec fn can_reverse(original: OriginalStatus, is_reversal: bool) -> bool {
+        original == OriginalStatus::Active && !is_reversal
+    }
+
+    spec fn reversal_run(original: OriginalStatus, is_reversal: bool, commits: Seq<bool>) -> (OriginalStatus, nat)
+        decreases commits.len(),
+    {
+        if commits.len() == 0 {
+            (original, 0)
+        } else if can_reverse(original, is_reversal) && commits[0] {
+            let tail = reversal_run(OriginalStatus::AlreadyReversed, is_reversal, commits.drop_first());
+            (tail.0, 1 + tail.1)
+        } else {
+            reversal_run(original, is_reversal, commits.drop_first())
+        }
+    }
+
+    #[verifier::verify]
+    proof fn one_successful_reversal_at_most(original: OriginalStatus, is_reversal: bool, commits: Seq<bool>)
+        ensures
+            reversal_run(original, is_reversal, commits).1 <= 1,
+            !can_reverse(original, is_reversal) ==> reversal_run(original, is_reversal, commits) == (original, 0nat),
+            reversal_run(original, is_reversal, commits).1 == 1
+                ==> reversal_run(original, is_reversal, commits).0 == OriginalStatus::AlreadyReversed,
+            commits.len() > 0 && commits[0] && can_reverse(original, is_reversal)
+                ==> reversal_run(original, is_reversal, commits) == (OriginalStatus::AlreadyReversed, 1nat),
+        decreases commits.len(),
+    {
+        if commits.len() > 0 {
+            if can_reverse(original, is_reversal) && commits[0] {
+                let terminal = OriginalStatus::AlreadyReversed;
+                assert(!can_reverse(terminal, is_reversal));
+                one_successful_reversal_at_most(terminal, is_reversal, commits.drop_first());
+                assert(reversal_run(terminal, is_reversal, commits.drop_first()) == (terminal, 0nat));
+            } else {
+                one_successful_reversal_at_most(original, is_reversal, commits.drop_first());
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == can_reverse(original, is_reversal),
+))]
+pub(crate) const fn reversal_eligible(original: OriginalStatus, is_reversal: bool) -> bool {
+    match original {
+        OriginalStatus::Active => !is_reversal,
+        OriginalStatus::Absent | OriginalStatus::AlreadyReversed => false,
     }
 }
 

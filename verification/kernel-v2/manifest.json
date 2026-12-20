@@ -133,11 +133,11 @@
     }
   },
   "quantityArithmeticCorrespondence": {
-    "scope": "Verus checks i128 leg arithmetic, negation, funding and settlement. Balanced successful posting or capture rows preserve the partition total. For one key, paired successful folds with opposite legs cancel their nets. A successful reversal from the resulting balance restores the posted amount and retains the holds remaining after the original step. Restricted funding assumes nonnegative required and replacement holds. Grouping, key identity, freshness, one-time authorization and atomic publication remain outside these arithmetic claims.",
-    "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total", "reverse_fold_cancels", "successful_reversal_restores_posted"],
+    "scope": "Verus checks i128 leg arithmetic, negation, funding and settlement. Balanced successful posting or capture rows preserve the partition total. For one key, paired successful folds with opposite legs cancel their nets. A successful reversal from the resulting balance restores the posted amount and retains the holds remaining after the original step. For one original posting, only a live posting that is not itself a reversal is eligible. At most one reversal succeeds across retries assuming a successful commit marks the original as reversed and failed commits leave its state unchanged. Restricted funding assumes nonnegative required and replacement holds. Grouping, key identity, freshness, concurrency and atomic publication remain outside these claims.",
+    "evidence": ["leg_preserves_funding", "restricted_balance_is_funded", "balanced_partition_preserves_total", "reverse_fold_cancels", "successful_reversal_restores_posted", "one_successful_reversal_at_most"],
     "sha256": {
-      "crates/norn-kernel/src/quantity.rs": "d4d71bb7ee6838f186d8d417b34c6ee83d80e25ce357813d1527dc9c3f444554",
-      "crates/norn-kernel/src/quantity/amount_core.rs": "f0a468613f5aa0b4e3cd1a13a97d256b4ee008c7c253e5978db67567bd0d8051"
+      "crates/norn-kernel/src/quantity.rs": "98a4accf4514d13cf5eda0df884594c5f583656cf81103062b45a2c670de3ba2",
+      "crates/norn-kernel/src/quantity/amount_core.rs": "c720b9938e873c5e357670ae85dc62ed009846535e6eb3d29bc7ab69b16ba9dc"
     }
   },
   "commitAdmissionCorrespondence": {
