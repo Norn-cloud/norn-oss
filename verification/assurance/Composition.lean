@@ -118,7 +118,8 @@ theorem feature_completeness (r : FeatureCompletenessRules m) : m.FeatureComplet
     (C := fun x => m.reachable p x → m.eligible p f x → m.Succeeds p f x) start ?_
   intro x smaller live eligible
   obtain ⟨i, client, done | advance⟩ := r.advance p admitted f promised x live eligible
-  · exact .finish client done.1 done.2
+  · obtain ⟨_, ok, accepted⟩ := done
+    exact .finish client ok accepted
   · exact .more client (smaller (m.execute p x i).1 advance.2 (reachable_next live i) advance.1)
 
 theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Nat → Nat)
@@ -151,6 +152,7 @@ theorem fair_descent (accepted enabled fired finished : Nat → Prop) (work : Na
   exact never ⟨last, Nat.le_trans (Nat.le.step lower) after, done⟩
 
 theorem accepted_progress (r : AcceptedProgressRules m) : m.AcceptedProgress := by
+  refine ⟨r.pendingCase, ?_⟩
   intro p admitted x live
   refine ⟨?_, ⟨r.schedule p x, r.schedulerFair p admitted x live⟩, ?_⟩
   · intro i
@@ -161,19 +163,25 @@ theorem accepted_progress (r : AcceptedProgressRules m) : m.AcceptedProgress := 
     induction later with
     | refl => exact done
     | step _ ih => exact r.stable p admitted x live i _ ih
-  · intro events fair w
+  · intro events fair w start pending
     have reaches : ∀ t, m.reachable p (m.stream p x events t) := by
       intro t
       induction t with
       | zero => exact live
       | succ t ih => exact reachable_next ih (events t)
-    exact fair_descent (fun n => m.accepted p w (m.stream p x events n))
+    obtain ⟨last, after, done⟩ := fair_descent
+      (fun n => m.accepted p w (m.stream p x events n))
       (fun n => m.enabled p w (m.stream p x events n))
       (fun n => m.fired p w (m.stream p x events n) (events n))
       (fun n => m.finished p w (m.stream p x events n))
       (fun n => r.work p w (m.stream p x events n)) (fair w)
       (fun n => r.ready p admitted w _ (reaches n))
-      (fun n pending unfinished => r.service p admitted w _ (reaches n) pending unfinished (events n))
+      (fun n accepted unfinished => r.service p admitted w _ (reaches n) accepted unfinished (events n))
+      start pending.1
+    refine ⟨last, ?_, done⟩
+    cases after with
+    | refl => exact False.elim (pending.2 done)
+    | step h => exact Nat.succ_le_succ h
 
 theorem compose_engine (r : Rules m) : m.Guarantees :=
   ⟨admission_soundness r.admission, execution_refinement r.execution,

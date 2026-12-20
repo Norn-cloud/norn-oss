@@ -4,7 +4,7 @@ import { bindNewObject, projectOf, separateDestinations } from "./studio-ontolog
 import { modelNamespace } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
 import { recordPage } from "../exact/records.ts"
-import { modules } from "./work-admission.ts"
+import { workModule } from "./work-sources.ts"
 import { decodePortableApp, decodePortableEnvelope, type PortableApp, type PortableEnvelope } from "../exact/studio-schema.ts"
 
 const VERSION = 1
@@ -83,7 +83,7 @@ export function exportStudioApp(app: AppDesign): string {
   return output
 }
 
-export function importStudioApp(source: string, identity: { id: string; title: string; space: string; objectKey?: string; existingIds: readonly string[]; existingSources?: readonly string[] }, people: Person[] = []): AppDesign {
+export function importStudioApp(source: string, identity: { id: string; title: string; space: string; objectKey?: string; existingIds: readonly string[]; existingSources?: readonly string[] }, people: Person[] = [], dir?: string): AppDesign {
   if (typeof source !== "string" || new TextEncoder().encode(source).length > MAX_BYTES) throw Error("Choose an app file under 128 KB.")
   let input: unknown
   try { input=JSON.parse(source) } catch { throw Error("The app file is not valid JSON.") }
@@ -116,10 +116,12 @@ export function importStudioApp(source: string, identity: { id: string; title: s
   checkBlueprint(projectOf([app]),people,true)
   const destinationsAllowed = template.kind === "records"
     ? recordPage(app,"0".repeat(64)).bindings.filter(b => b.scope === "record").map(b => b.action)
-    : adapters.find(a => a.id === template.kind)!.actions.filter(action => {
-      const schema = modules[template.kind]!
-      return ![...schema.imports,...schema.setup].includes(action.split(".")[1]!)
-    })
+    : (() => {
+      if (!dir) throw Error("Specify the installed Studio definitions directory for template imports.")
+      const schema = workModule(dir,template.kind)
+      return adapters.find(a => a.id === template.kind)!.actions.filter(action =>
+        ![...schema.imports,...schema.setup].includes(action.split(".")[1]!))
+    })()
   if (Object.keys(app.destinations).some(key => !destinationsAllowed.includes(key)))
     throw Error("Set destinations only for actions on the selected record.")
   return app

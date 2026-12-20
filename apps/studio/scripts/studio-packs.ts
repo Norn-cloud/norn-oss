@@ -1,25 +1,17 @@
-import * as Schema from "effect/Schema"
 import { resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { AppProjectionSchema, CompanyObjectSchema, decodeStrict, type Blueprint } from "../exact/studio-schema.ts"
+import { decodeStrict, type Blueprint } from "../exact/studio-schema.ts"
 import { modelSource } from "./model-source.ts"
 import { addObject, bindNewObject, companyGrants, rolesOf } from "./studio-ontology.ts"
 import { blank, checkBlueprint, safeName } from "./studio-project.ts"
 import { choice, fieldValue, type Context, type Form } from "./studio-form.ts"
-import { checkPackProject, packIds, projectFile } from "./work-sources.ts"
-
-const PackSchema=Schema.Struct({
-  format:Schema.Literal("norn-studio-pack/1"),
-  summary:Schema.String,
-  object:CompanyObjectSchema,
-  apps:Schema.Array(AppProjectionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(12)),
-})
+import { StudioPackManifestSchema, checkPackProject, packIds, projectFile, workModule } from "./work-sources.ts"
 
 export function studioPacks(dir:string) {
   const sources=new Set<string>()
   return packIds(dir).map(id=>{
     const folder=checkPackProject(dir,id)
-    const {summary,object,apps}=decodeStrict(PackSchema,JSON.parse(projectFile(resolve(folder,"studio.json"))))
+    const {summary,object,apps,module}=decodeStrict(StudioPackManifestSchema,JSON.parse(projectFile(resolve(folder,"studio.json"))))
     const key=id.slice(4)
     if (["object","records","company"].includes(key) || sources.has(object.source))
       throw Error("Give each app pack a distinct object and catalog key.")
@@ -29,9 +21,13 @@ export function studioPacks(dir:string) {
     if (!isDeepStrictEqual(defaults.bindings,object.bindings))
       throw Error("Only a company can bind its existing duties to a new pack.")
     if (object.kind==="records") {
+      if (module!==undefined) throw Error("Record app pack "+id+" cannot declare a native module.")
       if (projectFile(resolve(folder,"src",key+".norn.ts"))!==modelSource(object))
         throw Error("The typed source differs from the Studio model for "+id+".")
-    } else if (object.kind!==key) throw Error("The app pack does not match its finance definition.")
+    } else {
+      if (object.kind!==key) throw Error("The app pack does not match its finance definition.")
+      workModule(dir,key)
+    }
     const project=blank()
     addObject(project,object)
     project.apps=apps

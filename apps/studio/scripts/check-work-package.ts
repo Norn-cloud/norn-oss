@@ -85,11 +85,11 @@ try {
   assert.equal(empty.assignments.length,0)
   const pages = [{id:"receivables",source:"receivables.Receivable"},{id:"cash-count",source:"treasury.CashAccount"},
     {id:"time-off",source:"company_leave.Record"},{id:"leave-decisions",source:"company_leave.Record"}]
-  checkPackPages(empty,pages)
-  assert.throws(()=>checkPackPages(empty,pages.slice(0,3)),/leave-decisions/)
-  assert.throws(()=>checkPackPages(empty,[...pages,pages[0]!]),/Duplicate/)
-  assert.throws(()=>checkPackPages(empty,[...pages,{id:"extra",source:"company_leave.Record"}]),/Unexpected/)
-  assert.throws(()=>checkPackPages(empty,[{id:"receivables",source:"receivables"},...pages.slice(1)]),/receivables/)
+  checkPackPages(dir,empty,pages)
+  assert.throws(()=>checkPackPages(dir,empty,pages.slice(0,3)),/leave-decisions/)
+  assert.throws(()=>checkPackPages(dir,empty,[...pages,pages[0]!]),/Duplicate/)
+  assert.throws(()=>checkPackPages(dir,empty,[...pages,{id:"extra",source:"company_leave.Record"}]),/Unexpected/)
+  assert.throws(()=>checkPackPages(dir,empty,[{id:"receivables",source:"receivables"},...pages.slice(1)]),/receivables/)
   assert.throws(()=>addPack(empty,packs[0]!),/already exists/)
   const cash=blank()
   addPack(cash,packs.find(pack=>pack.id==="app-cash-count")!)

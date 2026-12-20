@@ -3,7 +3,8 @@ import type { FlowEdge, FlowGraph, FlowNode } from "../exact/flow-graph.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { directions, entry, names, type Active, type Form } from "./studio-form.ts"
 import { pageActions, typedSource } from "./studio-compile.ts"
-import { declaredPage, modules } from "./work-admission.ts"
+import { declaredPage } from "./work-admission.ts"
+import { workModule } from "./work-sources.ts"
 import { pack } from "./studio-project.ts"
 import { templateCondition } from "./studio-template-limits.ts"
 
@@ -34,8 +35,8 @@ function nestedObject(value:ts.Node,property:string):ts.Expression|undefined {
   return result
 }
 function actionInfos(dir:string,app:Active["app"]):Map<string,ActionInfo> {
-  const module=modules[app.kind]
-  if (!module) return new Map()
+  if (app.kind==="records") return new Map()
+  const module=workModule(dir,app.kind)
   const source=ts.createSourceFile(module.file+".norn.ts",typedSource(dir,app),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
   const actions:Array<{symbol:string;id:string;body:ts.ObjectLiteralExpression}>=[]
   let namespace=""

@@ -21,20 +21,9 @@ export function memberCall(x:ts.Expression, owner:string) {
   return { name:x.expression.name.text, args:[...x.arguments] }
 }
 
-export function pageInput(source:ts.SourceFile, sourceType:readonly [string,string] = pageImports[1], ui:string = pageImports[2][1]) {
-  const imports = new Map<string,string>([pageImports[0],sourceType,["UI",ui]])
-  for (const statement of source.statements.slice(0,-1)) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
-      statement.attributes || statement.importClause?.name || statement.importClause?.isTypeOnly)
-      throw Error("Invalid page import")
-    const named = statement.importClause?.namedBindings
-    const item = named && ts.isNamedImports(named) && named.elements.length === 1 && named.elements[0]
-    if (!item || item.propertyName || item.isTypeOnly || imports.get(item.name.text) !== statement.moduleSpecifier.text)
-      throw Error("Unregistered page import")
-    imports.delete(item.name.text)
-  }
+export function pageFields(source:ts.SourceFile) {
   const last = source.statements.at(-1)
-  if (imports.size || !last || !ts.isExportAssignment(last) || last.isExportEquals) throw Error("Expected a page declaration")
+  if (!last || !ts.isExportAssignment(last) || last.isExportEquals) throw Error("Expected a page declaration")
   const {name,args} = memberCall(last.expression,"Norn")
   const object = args[0]
   if (name !== "page" || args.length !== 1 || !object || !ts.isObjectLiteralExpression(object))
@@ -46,9 +35,45 @@ export function pageInput(source:ts.SourceFile, sourceType:readonly [string,stri
     fields.set(field.name.text,field.initializer)
   }
   const target = fields.get("source"), view = fields.get("view")
-  if (fields.size !== 5 || !target || !ts.isIdentifier(target) || target.text !== sourceType[0] ||
+  if (fields.size !== 5 || !target || !ts.isIdentifier(target) ||
     !view || !ts.isArrayLiteralExpression(view)) throw Error("Expected the registered source and a literal page view")
   const id = fields.get("id"), title = fields.get("title"), accent = fields.get("accent")
   if (!id || !title || !accent) throw Error("Missing page field")
-  return [id,title,accent,...view.elements] as const
+  return { source: target.text, fields: [id,title,accent,...view.elements] as const }
+}
+
+export function pageDeclaration(source:ts.SourceFile, sourceType:readonly [string,string], ui:string,
+  views: ReadonlyMap<string,string> = new Map()) {
+  const page = pageFields(source)
+  if (page.source !== sourceType[0]) throw Error("Expected the registered source")
+  const required = new Map<string,string>([pageImports[0],sourceType,["UI",ui]])
+  if (required.size !== 3) throw Error("Ambiguous page symbols")
+  const imports = new Map<string,string>()
+  const seen = new Set<string>()
+  for (const statement of source.statements.slice(0,-1)) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.attributes || statement.importClause?.name || statement.importClause?.isTypeOnly)
+      throw Error("Invalid page import")
+    const named = statement.importClause?.namedBindings
+    if (!named || !ts.isNamedImports(named) || !named.elements.length) throw Error("Unregistered page import")
+    const path = statement.moduleSpecifier.text
+    for (const item of named.elements) {
+      const symbol = item.name.text
+      if (item.propertyName || item.isTypeOnly || seen.has(symbol)) throw Error("Unregistered page import")
+      seen.add(symbol)
+      if (required.get(symbol) === path) {
+        required.delete(symbol)
+        continue
+      }
+      const view = views.get(symbol)
+      if (path !== sourceType[1] || !view || required.has(symbol)) throw Error("Unregistered page import")
+      imports.set(symbol, view)
+    }
+  }
+  if (required.size) throw Error("Missing required page import")
+  return { ...page, imports }
+}
+
+export function pageInput(source:ts.SourceFile, sourceType:readonly [string,string] = pageImports[1], ui:string = pageImports[2][1]) {
+  return pageDeclaration(source,sourceType,ui).fields
 }

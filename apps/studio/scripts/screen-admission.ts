@@ -1,5 +1,5 @@
 import { purchasingIssue, purchasingViewIds } from "../exact/view-sources.ts"
-import { domainPath } from "./work-sources.ts"
+import { domainPath, isPreviewSource } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -17,7 +17,7 @@ type Definition = {
   action?: {access: string; timezone?:string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
   access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
-type Artifact = { artifactId:string; payload:{ extensions?:Record<string,Definition> } }
+type Artifact = { artifactId:string; scope?:{orgId?:string;environmentId?:string}; payload:{ objectType?:{name:string}; extensions?:Record<string,Definition> } }
 
 export function hash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
@@ -68,15 +68,15 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
 }
 
 export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
-  const finance = name === "cash-desk" || name === "receivables"
-  const domain = name === "purchasing" || name === "drawer" || finance
-  const file = domain ? domainPath(dir,name) : "exact"
-  const owner = finance ? resolve(dirname(file),"..") : uiPack(dir)
+  const preview = isPreviewSource(name)
+  const pack = !selector && name !== "pack" && !preview
+  const file = preview || pack ? domainPath(dir,name) : "exact"
+  const owner = pack ? resolve(dirname(file),"..") : uiPack(dir)
   const program: Artifact[] = run(["compile",file],owner)
   const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
-    ...(finance || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
+    ...(pack || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary
@@ -85,10 +85,10 @@ export function load(dir: string, name: string, selector?: { actionId: string; o
   if (name === "pack") {
     if (checked.anchoringSummary?.total !== 0) throw Error("Unanchored Studio catalog")
     const ids = new Set(artifacts.map(artifact => artifact.artifactId))
-    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","configure_segments","observe_control"]) {
+    for (const action of ["admit","configure_shell","configure_explorer","configure_bindings","configure_panels","configure_agents","admit_work_page","admit_view_page","configure_segments","observe_control"]) {
       if (!ids.has("studio." + action + ".action")) throw Error("Missing UI action " + action)
     }
-    if (!laws?.total || laws.total < 113 || laws.byEnforcement?.enforced !== laws.total)
+    if (!laws?.total || laws.total < 118 || laws.byEnforcement?.enforced !== laws.total)
       throw Error("Missing UI pack enforcement")
   }
   const reachability = checked.featureReachabilitySummary

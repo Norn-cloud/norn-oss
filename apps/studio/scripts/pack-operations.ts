@@ -1,8 +1,8 @@
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
-import { checkFiles, fileHash, isBareServiceOrigin } from "./operations-files.ts"
-import { adapters } from "../exact/operations.ts"
+import { checkFiles, fileHash, isBareServiceOrigin, pageRelease } from "./operations-files.ts"
+import { installedAdapters } from "./work-sources.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
 import { copyCatalog } from "./hosted-project.ts"
@@ -51,9 +51,9 @@ try {
   for (const name of readdirSync(join(pack,"exact")).filter(name => name.endsWith(".norn.ts")))
     copy(join(pack,"exact",name),"definitions/studio-ui/exact/" + name)
   const policy = load(definitions,"pack")
-  const pages = adapters.map(adapter => {
-    const {projection,receipt} = admitWorkPage(definitions,adapter)
-    return { id: adapter.id, definition: projection.definition, content: hash(projection), receipt }
+  const pages = installedAdapters(definitions).map(adapter => {
+    const admitted = admitWorkPage(definitions,adapter)
+    return pageRelease(adapter.id, admitted, hash(admitted.projection))
   })
   const build = await Bun.build({ entrypoints:[join(import.meta.dir,"operations-cli.ts")], target:"bun", minify:true,
     define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })

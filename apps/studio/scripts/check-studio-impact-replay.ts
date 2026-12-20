@@ -158,7 +158,7 @@ async function preview() {
     }
     const input={live,project:candidate,compiled,plan,stamp:hash(candidate)}
     const replay=await captureImpact(input,observed)
-    const capabilities=dutyChanges(current,candidate,installedFinance(current,JSON.parse(base.artifacts)),compiled)
+    const capabilities=dutyChanges(current,candidate,installedFinance(current,JSON.parse(base.artifacts)),compiled,live.pages)
     const groups=impactGroups(target,live,actor,plan,capabilities,replay)
     for (const group of groups) console.log(group.label,group.rows.map(row=>row.label).join("\n"))
     assert(preflights.length>0)

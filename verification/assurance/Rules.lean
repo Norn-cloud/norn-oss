@@ -36,12 +36,13 @@ structure FeatureCompletenessRules (m : Engine) where
   distance : m.Program → m.Feature → m.State → Nat
   advance : ∀ p, m.admitted p → ∀ f, m.promised p f → ∀ x,
     m.reachable p x → m.eligible p f x → ∃ i, m.client p f x i ∧
-      ((m.success p f x i (m.execute p x i).1 (m.execute p x i).2 ∧
-        ∃ w, m.accepted p w (m.execute p x i).1) ∨
+      ((∃ w, m.success p f w x i (m.execute p x i).1 (m.execute p x i).2 ∧
+        m.accepted p w (m.execute p x i).1) ∨
        (m.eligible p f (m.execute p x i).1 ∧
         distance p f (m.execute p x i).1 < distance p f x))
 
 structure AcceptedProgressRules (m : Engine) where
+  pendingCase : ∃ p w x, m.admitted p ∧ m.reachable p x ∧ m.Pending p w x
   remaining : m.Program → m.State → m.Input → Nat → Nat
   compute : ∀ p, m.admitted p → ∀ x, m.reachable p x → ∀ i n,
     m.call p x i n ≠ some (m.execute p x i) →

@@ -5,20 +5,25 @@ import sys
 
 
 DIR = Path("verification/assurance")
-LEAN = ("Semantics", "Trace", "Interfaces", "Domains", "Assurance", "Specification", "Rules", "Composition",
-        "Probes", "VersionScan", "StorageLink", "Adaptive", "Checkpoint", "CheckpointSwap",
-        "Reachability", "Shortest", "RankBridge",
-        "CashShift", "CashFlow", "CashWork", "CashProof", "Counterexamples", "Frontier", "Booking", "Subscription", "Delivery", "Audit")
+LEAN = (
+    "Semantics",
+    "Trace",
+    "Interfaces",
+    "Domains",
+    "Adaptive",
+    "Assurance",
+    "Specification",
+    "Rules",
+    "Composition",
+    "Counterexamples",
+    "Audit",
+)
 SOURCES = (
     *(DIR / (name + ".lean") for name in LEAN),
-    *(DIR / name for name in ("inputs.py", "treasury.py", "treasury-release.json", "cash_controls.py",
-                               "version_scan.py", "modules.py", "snapshot.py", "check.sh", "audit.py",
+    *(DIR / name for name in ("modules.py", "snapshot.py", "check.sh", "audit.py",
                                "libraries.py", "upstream.py", "ProofUses.lean")),
     Path("verification/kernel-l1/lean-toolchain"),
     Path("crates/norn-checker/src/proof_policy.json"),
-    Path("crates/norn-checker/tests/fixtures/v2/treasury.json"),
-    Path("crates/norn-kernel/src/action_commit/v2_commit.rs"),
-    Path("crates/norn-kernel/src/action_commit/v2_witness.rs"),
 )
 
 

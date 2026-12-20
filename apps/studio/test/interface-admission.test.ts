@@ -47,6 +47,7 @@ test("the complete pack admits together and the renderer covers every mounted pa
   const policy = admission(dir)
   const total = Object.values(ui.evidence).reduce((n,section) => n + section.laws.total,policy.laws.total +
     load(dir,"controls",{actionId:"studio.observe_control",objectType:"studio.ControlObservation"}).laws.total +
+    load(dir,"view-page",{actionId:"studio.admit_view_page",objectType:"studio.ViewPage"}).laws.total +
     load(dir,"work-page",{actionId:"studio.admit_work_page",objectType:"studio.WorkPage"}).laws.total)
   expect(policy.pack.laws.total).toBe(total)
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)

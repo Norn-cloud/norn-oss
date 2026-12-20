@@ -8,6 +8,7 @@ import { WorkPageSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import { hash } from "./screen-admission.ts"
 import { admitWorkPage } from "./work-admission.ts"
+import type { ViewWidget } from "../exact/view-widgets.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 
@@ -38,7 +39,13 @@ type Preview = {
   page: WorkPage
   changes: string[]
   actions: string[]
-  impact: { title: { before: string; after: string }; queueSize: { before: number; after: number }; accent: { before: string; after: string }; destinations: { action: string; before: string; after: string }[] }
+  impact: {
+    title: { before: string; after: string }
+    queueSize: { before: number; after: number }
+    accent: { before: string; after: string }
+    widgets: { before: ViewWidget[]; after: ViewWidget[] }
+    destinations: { action: string; before: string; after: string }[]
+  }
 }
 type RollbackPreview = {
   targetRevision: string
@@ -71,10 +78,13 @@ function comparePage(before: WorkPage, after: WorkPage) {
   if (before.id !== after.id || before.source !== after.source || before.definition !== after.definition ||
       !digestPattern.test(after.definition) || !isDeepStrictEqual(immutableBindings(before),immutableBindings(after)))
     throw Error("Definitions and action bindings are fixed for this release")
+  const beforeWidgets = structuredClone(before.widgets ?? [])
+  const afterWidgets = structuredClone(after.widgets ?? [])
   const changes = [
     ...(before.title === after.title ? [] : ["title"]),
     ...(before.accent === after.accent ? [] : ["accent"]),
     ...(before.size === after.size ? [] : ["queueSize"]),
+    ...(isDeepStrictEqual(beforeWidgets, afterWidgets) ? [] : ["widgets"]),
     ...(before.bindings.every((binding, i) => binding.after === after.bindings[i]?.after) ? [] : ["destinations"]),
   ]
   const destinations = before.bindings.flatMap((binding, i) => {
@@ -88,6 +98,7 @@ function comparePage(before: WorkPage, after: WorkPage) {
       title: { before: before.title, after: after.title },
       queueSize: { before: before.size, after: after.size },
       accent: { before: before.accent, after: after.accent },
+      widgets: { before: beforeWidgets, after: afterWidgets },
       destinations,
     },
   }
