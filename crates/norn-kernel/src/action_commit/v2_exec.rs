@@ -761,7 +761,7 @@ where
             declassify_clearance,
             outcome_label,
         )
-        .map_err(stopped)
+        .map_err(|stop| eligibility::stopped(grant, stop))
     };
     let pre_admitted = plan(&[], &snapshot, &summaries.main)?;
     super::v2_labels::clear_with_outcome(
@@ -773,7 +773,7 @@ where
         outcome_label,
         &summaries.refusal_sinks,
     )
-    .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+    .map_err(|refused| eligibility::stopped(grant, V2Stop::Labels(Box::new(refused))))?;
     admitted_clauses.check_egress(
         (&decl.slice, &bound),
         &summaries.main,
@@ -1100,10 +1100,11 @@ where
                 target_version,
             }))
         }
-        Err(
-            crate::cell_host::CommitError::Conflict { .. }
-            | crate::cell_host::CommitError::NotPending { .. },
-        ) if grant.is_some() => Ok(None),
+        Err(crate::cell_host::CommitError::Conflict { ref key, .. })
+            if grant.is_some_and(|source| eligibility::private_key(source, key)) =>
+        {
+            Err(ActionRefusal::TargetNotFound)
+        }
         Err(error) => match super::series::classify_v2_commit_error(
             &*host,
             call,
@@ -1117,6 +1118,7 @@ where
             ),
             &error,
         )? {
+            super::series::V2CommitRetry::Replayed(_) if grant.is_some() => Ok(None),
             super::series::V2CommitRetry::Replayed(record) => {
                 Ok(Some(confidential::project_replay(
                     &*host,

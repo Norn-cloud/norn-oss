@@ -1,9 +1,11 @@
 use norn_core::Date;
 use norn_ir::RuntimeValue;
 use norn_ir::canonical::domain_hash_hex;
+use norn_ir::v2::claims::{ClaimRef, ClaimRefusal};
 use norn_ir::v2::decision::{CountEligibility, DecisionBasis};
 
-use super::super::host_failure;
+use super::super::{host_failure, v2_labels::LabelRefusal};
+use super::V2Stop;
 use super::mandate::text;
 use super::{
     ActionCall, ActionRefusal, Bound, CellHost, FactExpectation, FactKey, JsonObject, Refused,
@@ -32,6 +34,44 @@ impl VerifiedGrant {
             return Err(ActionRefusal::TargetNotFound);
         }
         Ok(())
+    }
+}
+
+pub(super) fn private_key(source: &FactExpectation, key: &FactKey) -> bool {
+    source.key == *key
+        || (key.object_type.as_str() == super::ACTION_CALL_TYPE
+            && super::bind::claim_key(&ClaimRef {
+                object_type: source.key.object_type.clone(),
+                object_id: source.key.key.clone(),
+            }) == *key)
+}
+
+pub(super) fn stopped<X>(grant: Option<&FactExpectation>, stop: V2Stop<X>) -> Refused<X> {
+    let Some(source) = grant else {
+        return super::stopped(stop);
+    };
+    let hidden = match &stop {
+        V2Stop::StaleRead { key, .. } => private_key(source, key),
+        V2Stop::Labels(reason) => matches!(reason.as_ref(),
+            LabelRefusal::LineageUnavailable { path } if path.alias == LIVENESS),
+        V2Stop::Claims(
+            ClaimRefusal::AlreadyConsumed { claim }
+            | ClaimRefusal::AlreadyProduced { claim }
+            | ClaimRefusal::Missing { claim }
+            | ClaimRefusal::PinnedElsewhere { claim },
+        ) => source.key.object_type == claim.object_type && source.key.key == claim.object_id,
+        V2Stop::Unwired
+        | V2Stop::Replayed(_)
+        | V2Stop::ReplayMismatch
+        | V2Stop::DeltaDigestUnbound
+        | V2Stop::Unauthorized(_)
+        | V2Stop::Law { .. }
+        | V2Stop::Host(_) => false,
+    };
+    if hidden {
+        ActionRefusal::TargetNotFound
+    } else {
+        super::stopped(stop)
     }
 }
 
@@ -121,6 +161,8 @@ pub(super) fn check<H: CellHost + ?Sized>(
     let basis = decl.decision_basis.ok_or_else(denied)?;
     let owner = ctx.policy.count_owners.get(ty).ok_or_else(denied)?;
     if decl.contract.action_id != call.action.action_id
+        || catalog.storage_family(ty).len() != 1
+        || bound.iter().any(|row| row.name == LIVENESS)
         || !owner.permits(&decl.contract, basis, binding)
         || norn_checker::v2_ext::validate_count_contract(binding, basis, &decl.contract).is_err()
         || !ctx.clauses.count_effects_are_bounded(basis, decl)
@@ -189,4 +231,51 @@ pub(super) fn check<H: CellHost + ?Sized>(
     )
     .map_err(|_error| denied())?;
     Ok(Some(VerifiedGrant { source, rule }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{bind::claim_key, liveness_path};
+    use super::{
+        ActionRefusal, ClaimRef, ClaimRefusal, FactExpectation, FactKey, LIVENESS, LabelRefusal,
+        V2Stop, stopped,
+    };
+    use crate::cell_host::FactVersion;
+
+    #[test]
+    fn hide_grant_conflicts_but_preserve_visible_stale_reads() {
+        let grant = FactExpectation {
+            key: FactKey::new("desk.Grant", "grant"),
+            expected: FactVersion(1),
+        };
+        let other = FactKey::new("desk.Shift", "shift");
+        let claim = ClaimRef {
+            object_type: grant.key.object_type.clone(),
+            object_id: grant.key.key.clone(),
+        };
+        let stale = |key| V2Stop::<()>::StaleRead {
+            key,
+            read: FactVersion(1),
+            now: FactVersion(2),
+        };
+        for stop in [
+            stale(grant.key.clone()),
+            stale(claim_key(&claim)),
+            V2Stop::Claims(ClaimRefusal::PinnedElsewhere { claim }),
+            V2Stop::Labels(Box::new(LabelRefusal::LineageUnavailable {
+                path: liveness_path(LIVENESS),
+            })),
+        ] {
+            assert!(matches!(
+                stopped(Some(&grant), stop),
+                ActionRefusal::TargetNotFound
+            ));
+        }
+        assert!(matches!(stopped(Some(&grant), stale(other.clone())),
+            ActionRefusal::StalePreconditionRead {key,link:None} if key == other));
+        assert!(matches!(
+            stopped(None, stale(grant.key)),
+            ActionRefusal::StalePreconditionRead { .. }
+        ));
+    }
 }

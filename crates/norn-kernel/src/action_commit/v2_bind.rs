@@ -888,7 +888,7 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         })
         .collect();
     let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
-        .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
+        .map_err(|refused| super::eligibility::stopped(eligibility, V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
     for ((_, key, version, live), (_, claim)) in facts.zip(refs) {
         let mut spent = false;
