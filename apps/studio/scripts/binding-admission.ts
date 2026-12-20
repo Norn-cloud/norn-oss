@@ -36,6 +36,7 @@ export const hostBindings: HostBinding[] = [
   {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
   {id:"trySample",name:"trySample",effect:"action",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"profile",name:"profile",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
+  {id:"profile.1",name:"profile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:all},
   {id:"accounts",name:"accounts",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"organizationDirectory",name:"organizationDirectory",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},

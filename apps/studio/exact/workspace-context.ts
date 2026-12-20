@@ -44,6 +44,7 @@ type Selection = {
   environmentId: string
   accessMode: string
   selectionKey: string
+  sessionRevision: string
 }
 const projection = "x-norn-session-projection"
 const contextHeader = "x-norn-workspace-context"
@@ -53,7 +54,30 @@ const valid = (v: unknown): v is string => typeof v === "string" && !!v.trim() &
 const text = (v: unknown) => valid(v) ? v : ""
 const mode = (v: unknown) => v === "member" || v === "guest" || v === "practice" ? v : ""
 const token = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9._~-]{1,256}$/.test(v) ? v : ""
+const revisionHash = (v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? v : ""
 const keyFor = (id: string, env: string, access: string, origin: string) => JSON.stringify([id, env, access, origin])
+
+function encodeTabMarker(entry: Selection) {
+  return JSON.stringify({ v: 1, k: entry.selectionKey, u: entry.actor, r: entry.sessionRevision })
+}
+
+function parseTabMarker(raw: string, origin: string) {
+  if (!raw || raw.length > 1024 || !origin.startsWith("https://")) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!record(parsed) || parsed.v !== 1 || !valid(parsed.u) || typeof parsed.k !== "string") return null
+    const rev = revisionHash(parsed.r)
+    if (!rev) return null
+    const tuple: unknown = JSON.parse(parsed.k)
+    if (!Array.isArray(tuple) || tuple.length !== 4) return null
+    const [id, environmentId, rawMode, markerOrigin] = tuple
+    const accessMode = mode(rawMode)
+    if (!valid(id) || !valid(environmentId) || !accessMode || accessMode === "guest" || markerOrigin !== origin) return null
+    const selectionKey = keyFor(id, environmentId, accessMode, origin)
+    if (selectionKey !== parsed.k) return null
+    return { actor: parsed.u, id, environmentId, accessMode, selectionKey, sessionRevision: rev }
+  } catch { return null }
+}
 
 function logo(value: unknown) {
   if (!valid(value) || /[\s\\]/.test(value)) return ""
@@ -149,7 +173,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       if (isReason(reason)) fence = { actor, reason }
       else if (context && accessMode && valid(id) && valid(environmentId) && origin.startsWith("https://") &&
           selectionKey === keyFor(id, environmentId, accessMode, origin))
-        selected = { actor, context, id, environmentId, accessMode, selectionKey }
+        selected = { actor, context, id, environmentId, accessMode, selectionKey, sessionRevision: revisionHash(saved.sessionRevision) }
       else invalidate(actor, "CONTEXT_INVALID")
     }
   } catch { storage?.removeItem(storageKey) }
@@ -189,7 +213,12 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
           (path === "/api/me" && body.workspaceContext !== entry.context) ||
           (body.accessMode !== undefined && body.accessMode !== entry.accessMode))
         throw invalidate(entry.actor, "WORKSPACE_CHANGED")
-      if (path === "/api/me") return Response.json({ ...body, accessMode: entry.accessMode })
+      if (path === "/api/me") {
+        const bindingRev = record(body.sessionBinding) ? revisionHash(body.sessionBinding.revision) : ""
+        if (!bindingRev || (entry.sessionRevision && bindingRev !== entry.sessionRevision))
+          throw invalidate(entry.actor, "WORKSPACE_CHANGED")
+        return Response.json({ ...body, accessMode: entry.accessMode })
+      }
     }
     if (path === "/api/connectors/status" && response.ok)
       return Response.json({ linked: false })
@@ -276,7 +305,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         selected = fence = undefined
         save()
       }
-      return { confirmed: true, direct, notice: "" }
+      return { confirmed: true, direct, notice: "", selection: "" }
     }
     const discovery = await discover(pin)
     const { direct, actor, items } = discovery
@@ -288,15 +317,19 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
     } else {
       const context = discovery.contexts.get(entry.key)
       if (!context) throw Error("Unavailable workspace")
-      const candidate = { actor, context, selectionKey: entry.key, id: entry.id,
-        environmentId: entry.environment, accessMode: entry.accessMode }
+      const candidate: Selection = { actor, context, selectionKey: entry.key, id: entry.id,
+        environmentId: entry.environment, accessMode: entry.accessMode, sessionRevision: "" }
       const version = ++revision
       switching = true
       try {
         const response = await scoped("/api/me", read, candidate, version)
         check(version)
         if (response.status !== 200) throw Error("Workspace unconfirmed")
-        selected = candidate
+        const confirmedBody: unknown = await response.clone().json().catch(() => null)
+        const bindingRev = record(confirmedBody) && record(confirmedBody.sessionBinding)
+          ? revisionHash(confirmedBody.sessionBinding.revision) : ""
+        if (!bindingRev) throw invalidate(actor, "WORKSPACE_CHANGED")
+        selected = { ...candidate, sessionRevision: bindingRev }
         fence = undefined
         save()
       } catch (error) {
@@ -304,17 +337,78 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         throw error
       } finally { switching = false }
     }
-    return { confirmed: true, direct, notice: "" }
+    return { confirmed: true, direct, notice: "", selection: direct && selected ? encodeTabMarker(selected) : "" }
+  }
+
+  async function restore(persisted: string) {
+    if (!persisted || fence) return
+    if (selected && encodeTabMarker(selected) === persisted) return
+    const marker = parseTabMarker(persisted, origin)
+    if (!marker) {
+      const probe = await transport("/api/me", { ...read, method: "GET" }).catch(() => null)
+      if (probe?.status === 401) { invalidate("session", "UNAUTHORIZED"); return }
+      const body: unknown = probe?.ok ? await probe.json().catch(() => null) : null
+      const actor = record(body) && record(body.user) && valid(body.user.id) ? body.user.id : "session"
+      invalidate(actor, "CONTEXT_INVALID")
+      return
+    }
+    const version = ++revision
+    switching = true
+    try {
+      const response = await transport("/api/workspaces?contexts=1", { ...read, method: "GET" })
+      check(version)
+      if (response.status === 401) { invalidate(marker.actor, "UNAUTHORIZED"); return }
+      if (response.status !== 200) { invalidate(marker.actor, "WORKSPACE_UNAVAILABLE"); return }
+      const body: unknown = await response.json().catch(() => null)
+      check(version)
+      if (!record(body) || !Array.isArray(body.workspaces) || body.contextVersion !== 1) {
+        invalidate(marker.actor, "WORKSPACE_UNAVAILABLE")
+        return
+      }
+      let matched: { option: OrganizationOption; context: string } | undefined
+      for (const row of body.workspaces) {
+        const entry = directEntry(row, origin)
+        if (entry && entry.option.key === marker.selectionKey) {
+          if (matched) { invalidate(marker.actor, "WORKSPACE_UNAVAILABLE"); return }
+          matched = entry
+        }
+      }
+      if (!matched || !matched.context || matched.option.status !== "available") {
+        invalidate(marker.actor, "WORKSPACE_UNAVAILABLE")
+        return
+      }
+      const candidate: Selection = {
+        actor: marker.actor, context: matched.context, selectionKey: marker.selectionKey,
+        id: marker.id, environmentId: marker.environmentId, accessMode: marker.accessMode,
+        sessionRevision: marker.sessionRevision,
+      }
+      const confirmed = await scoped("/api/me", read, candidate, version)
+      check(version)
+      if (confirmed.status !== 200) { invalidate(marker.actor, "WORKSPACE_UNAVAILABLE"); return }
+      const confirmedBody: unknown = await confirmed.clone().json().catch(() => null)
+      const bindingRev = record(confirmedBody) && record(confirmedBody.sessionBinding)
+        ? revisionHash(confirmedBody.sessionBinding.revision) : ""
+      selected = { ...candidate, sessionRevision: marker.sessionRevision || bindingRev }
+      fence = undefined
+      save()
+    } catch {
+      if (revision === version && !fence) invalidate(marker.actor, "WORKSPACE_UNAVAILABLE")
+    } finally { switching = false }
   }
 
   async function accounts(pin: string) {
     const list = await discover(pin)
     if (!list.direct) return list.legacy
-    return list.items.filter(item => item.status === "available").map(item => ({
-      id: item.key, name: item.name, active: item.active, practice: item.accessMode === "practice", managed: false,
+    const available = list.items.filter(item => item.status === "available")
+    const counts = new Map<string, number>()
+    for (const item of available) counts.set(item.name, (counts.get(item.name) ?? 0) + 1)
+    return available.map(item => ({
+      id: item.key,
+      name: (counts.get(item.name) ?? 0) > 1 && item.contextNote ? `${item.name} · ${item.contextNote}` : item.name,
+      active: item.active, practice: item.accessMode === "practice", managed: false,
     }))
   }
-  return { capture, directory, select, accounts, recovery: () => fence }
+  return { capture, directory, select, restore, accounts, recovery: () => fence }
 }
 
 export const sessionResult = ({ confirmed }: { confirmed: boolean }) => ({ confirmed })

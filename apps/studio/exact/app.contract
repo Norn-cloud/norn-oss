@@ -3,7 +3,7 @@ use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use EntryOption, WorkspacePicker, WorkSpace, WorkApp from "./work.contract"
-use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, vizColor, Well from "./registry.contract"
+use Workspace, MobileBar, PublishedSpace, RailAction, RailDock, RailView, Segment, SegmentTrack, SpaceChoice, softColor, tagInk, MobileApplets, PreviewScreen, MetricBinding, Applet, Choice, FieldMap, HairlineTable, MapperRow, Metric, Options, OptionControl, OrganizationDirectory, OrganizationPicker, OrgMark, OrgTrigger, PanelControl, SpaceRail, StatusPill, SwitchResult, labelDirection, vizColor, Well from "./registry.contract"
 
 use ReviewAlert, ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 
@@ -297,7 +297,12 @@ component App
     setScheme(value)
   state preferencesOpen = false
   state changing = false
-  resource identity = profile() as shape Profile else empty()
+  state tabSelection = "" persist window
+  resource identity = profile(tabSelection) as shape Profile else empty()
+  action clearTabSelection
+    tabSelection = ""
+  task dropSignedOutSelection when identity.signedOut and tabSelection != ""
+    change(clearTabSelection)
   derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
   derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
   derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
@@ -316,11 +321,17 @@ component App
     preferencesOpen = false
   action switchAccount(pin: string, target: string)
     if !changing
+      tabSelection = ""
       close("preferences")
       if usingApps and identity.org != ""
         nav = open(nav, "/")
       changing = true
       send changed = sessionChange(pin, target)
+  action pickAccount(pin: string, target: string)
+    if target == "" or identity.sample
+      switchAccount(pin, target)
+    else
+      chooseOrganization(target)
   action restartSession
     reload()
   derive confirmed = match changed { case some(result) => result.confirmed, case none => false }
@@ -383,8 +394,10 @@ component App
         if !result.confirmed
           switchProblem = result.notice != "" ? result.notice : t("The organization didn’t confirm the switch. Try again.")
         else if result.direct
+          tabSelection = result.selection
           enterOrganization()
         else
+          tabSelection = ""
           close("org-switcher")
           if usingApps and identity.org != ""
             nav = open(nav, "/")
@@ -763,7 +776,7 @@ component App
         else
           ShellLoading(still=viewport.prefersReducedMotion)
       else if accountOnly
-        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=switchAccount, switchOrganization=openOrganizations)
+        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=pickAccount, switchOrganization=openOrganizations)
       else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !scoped))
         ShellLoading(still=viewport.prefersReducedMotion)
       else if !usingApps and nav.tab == "studio" and !studioActive
@@ -1081,9 +1094,9 @@ component Preferences
             text (unavailable ? t("Account unavailable") : profile.name == "" ? t("Local preview") : profile.name) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample or profile.email == "" ? t("Local sample · No signed-in account") : profile.email) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if canSwitch
-          button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
+          button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
-            text orgName font="type.strong" flex=1 min-width=0 text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+            text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
             image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
         if showHome

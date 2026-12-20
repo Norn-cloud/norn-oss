@@ -261,12 +261,15 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
 
-export async function session() {
+export async function session(persisted = "") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
   if (preview) return empty
   try {
-    const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
-    if (!tab.recovery()) return profile
+    if (persisted) await tab.restore(persisted)
+    if (!tab.recovery()) {
+      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
+      if (!tab.recovery()) return profile
+    }
   } catch (error) {
     if (!tab.recovery()) throw error
   }
@@ -366,9 +369,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
   if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "profile" && args.length === 0) {
+  if (name === "profile" && (args.length === 0 || (args.length === 1 && typeof args[0] === "string"))) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
-    return session()
+    return session(typeof args[0] === "string" ? args[0] : "")
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return accounts(args[0])

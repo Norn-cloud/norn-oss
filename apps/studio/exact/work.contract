@@ -430,7 +430,7 @@ component WorkspacePicker
               text (sample ? "Change" : "Sign out")
           column gap=7
             text "Choose a workspace" role="heading" aria-level=1 font="type.stat"
-            text ("Continuing as " + account) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text (account != "" ? "Continuing as " + account : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
           if failed(options)
             column gap=12 align-items="flex-start"
               text "Couldn’t load your workspaces. Check your connection and try again, or sign in again." font="type.row" role="alert"

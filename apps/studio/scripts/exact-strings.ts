@@ -455,6 +455,19 @@ const messages = {
   "Keep working": "متابعة العمل",
   "Discard and switch": "تجاهل التعديلات والتبديل",
   "Sign out across this browser?": "هل تريد تسجيل الخروج من Norn في هذا المتصفح؟",
+  "Production": "الإنتاج",
+  "Staging": "التجربة",
+  "Development": "التطوير",
+  "Sandbox": "بيئة تجريبية",
+  "Local": "محلي",
+  "Owner": "مالك",
+  "Admin": "مشرف",
+  "Member": "عضو",
+  "Viewer": "مشاهد",
+  "Guest": "ضيف",
+  "Practice": "تدريب",
+  "Sample": "عيّنة",
+  "Choose an organization for this tab.": "اختر مؤسسة لعلامة التبويب هذه.",
 }
 
 const dir = process.argv[2]

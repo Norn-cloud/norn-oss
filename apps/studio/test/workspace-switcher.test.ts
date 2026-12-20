@@ -110,7 +110,10 @@ test("direct A to B to A confirms before exposing a profile, scopes all transpor
   for (const row of [first, second, first]) {
     const key = directory.items[entries.indexOf(row)]!.key
     calls.length = 0
-    expect(await tab.select(current, key)).toEqual({ confirmed: true, direct: true, notice: "" })
+    const switched = await tab.select(current, key)
+    expect(switched).toMatchObject({ confirmed: true, direct: true, notice: "" })
+    expect(switched.selection).toBeTruthy()
+    expect(switched.selection).not.toContain("v1.private.")
     expect(calls.map(call => call.path)).toEqual([discovery, "/api/me"])
     current = pin(row.id)
     const scoped = tab.capture()
@@ -170,11 +173,13 @@ test("one login supports independent tabs, revisions, mode changes and in-flight
 
 test("failed confirmation never retries without a context, reveals destination data or persists a stale selection", async () => {
   for (const change of [{ workspaceContext: undefined }, { workspaceContext: first.context }, { organization: first },
-    { user: { id: "other" } }, { environmentId: "other" }, { accessMode: "guest" }]) {
+    { user: { id: "other" } }, { environmentId: "other" }, { accessMode: "guest" },
+    { sessionBinding: undefined }, { sessionBinding: { revision: "bad", authMethod: "password" } }]) {
     const { tab, calls, state, storage } = server()
     const { items } = await tab.directory(pin("one"))
     await tab.select(pin("one"), items[0]!.key)
-    state.override = async () => Response.json({ user, organization: second, workspaceContext: second.context, environmentId: "dev", ...change })
+    state.override = async () => Response.json({ user, organization: second, workspaceContext: second.context, environmentId: "dev",
+      sessionBinding: { revision: "b".repeat(64), authMethod: "password" }, ...change })
     calls.length = 0
     await expect(tab.select(pin("one"), items[1]!.key)).rejects.toThrow()
     expect(storage.contents()).not.toContain("v1.private.")
@@ -217,7 +222,7 @@ test("unversioned discovery keeps legacy activation and checks the account again
   const directory = await tab.directory(pin("one"))
   expect(directory).toMatchObject({ direct: false, selectedKey: "one" })
   expect(directory.items.every(item => !item.direct)).toBe(true)
-  expect(await tab.select(pin("one"), "two")).toEqual({ confirmed: true, direct: false, notice: "" })
+  expect(await tab.select(pin("one"), "two")).toEqual({ confirmed: true, direct: false, notice: "", selection: "" })
   expect(calls.filter(c => c.method === "POST").map(c => c.path)).toEqual(["/api/workspaces/two/activate"])
   expect(calls.every(call => !call.headers.has(header))).toBe(true)
   expect(state.active).toBe("two")
@@ -325,6 +330,8 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   for (const item of directDir.items) expect(Object.keys(item).sort()).toEqual(optionKeys)
   const directAccounts = await tab.accounts(signedIn.pin)
   for (const item of directAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
+  expect(directAccounts.filter(item => item.name.startsWith(first.name)).map(item => item.name))
+    .toEqual([`${first.name} · dev · Owner`, `${first.name} · Practice · trial · Owner`])
 
   const directSelect = await tab.select(signedIn.pin, directDir.items[1]!.key)
   expect(Object.keys(directSelect).sort()).toEqual(switchResultKeys)
@@ -340,4 +347,119 @@ test("Exact runtime boundary shapes have exact key sets with zero extra or missi
   for (const item of legacyAccounts) expect(Object.keys(item).sort()).toEqual(membershipKeys)
   const legacySelect = await legacy.tab.select(pin("one"), "two")
   expect(Object.keys(legacySelect).sort()).toEqual(switchResultKeys)
+})
+
+test("window-persisted nonsecret selection marker restores B, fences on revoke or revision change, and clears on sign-out", async () => {
+  let rev = "b".repeat(64)
+  let revoked = false
+  let signedOut = false
+  let actorId = user.id
+  const makeTransport = (): Send => async (path, init) => {
+    const headers = new Headers(init.headers)
+    if (signedOut) return new Response("Unauthorized", { status: 401 })
+    if (path === discovery) {
+      return Response.json({
+        contextVersion: 1,
+        workspaces: [
+          first,
+          revoked ? { ...second, status: "revoked", context: undefined } : { ...second, context: rev === "b".repeat(64) ? second.context : "v1.private.second.v2" },
+        ],
+      })
+    }
+    if (path === "/api/me") {
+      const ctx = headers.get(header)
+      if (!ctx) return Response.json({ user: { ...user, id: actorId }, organization: { id: "one", name: first.name, role: "Owner" }, environmentId: "dev", sessionBinding: { revision: "a".repeat(64), authMethod: "password" } })
+      if (ctx === first.context) return Response.json({ user: { ...user, id: actorId }, organization: { id: "one", name: first.name, role: "Owner" }, environmentId: "dev", workspaceContext: ctx, accessMode: "member", sessionBinding: { revision: "a".repeat(64), authMethod: "password" } })
+      if (!revoked && (ctx === second.context || ctx === "v1.private.second.v2"))
+        return Response.json({ user: { ...user, id: actorId }, organization: { id: "two", name: second.name, role: "Owner" }, environmentId: "dev", workspaceContext: ctx, accessMode: "member", sessionBinding: { revision: rev, authMethod: "password" } })
+      return Response.json({ code: "WORKSPACE_ACCESS_DENIED", message: "Denied" }, { status: 403 })
+    }
+    if (path === "/api/auth/sign-out" && init.method === "POST") {
+      signedOut = true
+      return Response.json({ success: true })
+    }
+    return new Response("Not found", { status: 404 })
+  }
+
+  const firstTab = createWorkspaceTab(makeTransport(), origin, undefined)
+  const dir = await firstTab.directory(pin("one"))
+  const bKey = dir.items.find(i => i.id === "two")!.key
+  const switched = await firstTab.select(pin("one"), bKey)
+  expect(switched.confirmed).toBe(true)
+  expect(switched.direct).toBe(true)
+  expect(switched.selection).not.toContain(second.context)
+  expect(switched.selection).toContain(rev)
+
+  const reloaded = createWorkspaceTab(makeTransport(), origin, undefined)
+  await reloaded.restore(switched.selection)
+  expect(reloaded.recovery()).toBeUndefined()
+  expect((await studioIdentity(reloaded.capture(), "", origin)).org).toBe("Second")
+
+  revoked = true
+  const afterRevoke = createWorkspaceTab(makeTransport(), origin, undefined)
+  await afterRevoke.restore(switched.selection)
+  expect(afterRevoke.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_UNAVAILABLE" })
+  await expect(studioIdentity(afterRevoke.capture(), "", origin)).rejects.toThrow()
+
+  revoked = false
+  rev = "e".repeat(64)
+  const afterReadd = createWorkspaceTab(makeTransport(), origin, undefined)
+  await afterReadd.restore(switched.selection)
+  expect(afterReadd.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
+  await expect(studioIdentity(afterReadd.capture(), "", origin)).rejects.toThrow()
+  const reselected = await afterReadd.select(pin(null), bKey)
+  expect(reselected.selection).toContain(rev)
+  expect(afterReadd.recovery()).toBeUndefined()
+  expect((await studioIdentity(afterReadd.capture(), "", origin)).org).toBe("Second")
+
+  actorId = "different-user"
+  const wrongUser = createWorkspaceTab(makeTransport(), origin, undefined)
+  await wrongUser.restore(reselected.selection)
+  expect(wrongUser.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
+
+  actorId = user.id
+  const returned = await afterReadd.select(pin("two"), dir.items.find(i => i.id === "one")!.key)
+  expect(returned.selection).toContain("a".repeat(64))
+  const reloadedA = createWorkspaceTab(makeTransport(), origin, undefined)
+  await reloadedA.restore(returned.selection)
+  expect((await studioIdentity(reloadedA.capture(), "", origin)).org).toBe(first.name)
+
+  const out = await reloadedA.select(pin("one"), "")
+  expect(out.selection).toBe("")
+  const afterSignOut = createWorkspaceTab(makeTransport(), origin, undefined)
+  await afterSignOut.restore(reselected.selection)
+  expect(afterSignOut.recovery()).toEqual({ actor: user.id, reason: "UNAUTHORIZED" })
+
+  signedOut = false
+  const mountedWorkTransport: Send = async (path, init) => {
+    const headers = new Headers(init.headers)
+    if (path === "/work/api/me") {
+      const ctx = headers.get(header)
+      if (ctx !== "v1.private.second.v2") return Response.json({ code: "WORKSPACE_ACCESS_DENIED" }, { status: 403 })
+      return Response.json({
+        operations: true, studio: true, practice: false, environmentId: "dev", sessionPin: "work-pin-2",
+        principal: "user:" + user.id, revision: "42",
+        user, organization: { id: "two", name: second.name, role: "Owner" },
+        roles: ["collector"], operationPages: [],
+      })
+    }
+    return makeTransport()(path, init)
+  }
+  const mountedTab = createWorkspaceTab(mountedWorkTransport, origin, undefined)
+  const mountedDir = await mountedTab.directory(pin("one"))
+  const mountedSwitch = await mountedTab.select(pin("one"), mountedDir.items.find(i => i.id === "two")!.key)
+  const mountedProfile = await studioIdentity(mountedTab.capture(), "", origin)
+  expect(mountedProfile).toMatchObject({ org: "Second", designer: true, operations: false, workPin: expect.any(String) })
+  const mountedReloaded = createWorkspaceTab(mountedWorkTransport, origin, undefined)
+  await mountedReloaded.restore(mountedSwitch.selection)
+  expect(mountedReloaded.recovery()).toBeUndefined()
+  expect(await studioIdentity(mountedReloaded.capture(), "", origin)).toMatchObject({ org: "Second", designer: true })
+
+  for (const broken of ["{not-json", JSON.stringify({ v: 1, k: bKey, u: user.id, r: "" }),
+    JSON.stringify({ v: 1, k: bKey, u: user.id, r: "short" })]) {
+    const offlineBroken = createWorkspaceTab(async () => { throw Error("offline") }, origin, undefined)
+    await offlineBroken.restore(broken)
+    expect(offlineBroken.recovery()).toEqual({ actor: "session", reason: "CONTEXT_INVALID" })
+    await expect(studioIdentity(offlineBroken.capture(), "", origin)).rejects.toThrow()
+  }
 })

@@ -102,6 +102,11 @@ shape SwitchResult
   confirmed: bool
   direct: bool
   notice: string
+  selection: string
+
+fn labelDirection(value: string): string = (value.trim() >= "\u0590" and value.trim() <= "\u08ff") or (value.trim() >= "\ufb1d" and value.trim() <= "\ufeff") ? "rtl" : "ltr"
+fn captionPart(part: string): string = part == "prod" or part == "production" ? t("Production") : part == "staging" ? t("Staging") : part == "dev" or part == "development" ? t("Development") : part == "sandbox" ? t("Sandbox") : part == "local" ? t("Local") : part == "owner" or part == "Owner" ? t("Owner") : part == "admin" or part == "Admin" ? t("Admin") : part == "member" or part == "Member" ? t("Member") : part == "viewer" or part == "Viewer" ? t("Viewer") : part == "guest" or part == "Guest" ? t("Guest") : part == "practice" or part == "Practice" ? t("Practice") : part == "sample" or part == "Sample" ? t("Sample") : part
+fn formatOrgContext(raw: string): string = raw == "" ? "" : raw.split(" · ").map(part => captionPart(part)).join(" · ")
 
 shape PageLocale
   lang: string
@@ -826,12 +831,13 @@ component OrgIdentity
     tone: string
     context: string
     chevron: bool
+  resource locale = exactPage() as shape PageLocale
   view
     OrgMark(initials=initials, logo=logo, tone=tone, size=28)
     column flex=1 min-width=0 gap=1
-      text name font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text name font="type.strong" direction=labelDirection(name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       if context != ""
-        text context font="type.meta" color="space.caption" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        text formatOrgContext(context) font="type.meta" color="space.caption" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
     if chevron
       column flex-shrink=0 align-items="center" aria-hidden=true
         image glyph("chevron") rotate=-90 class=IconMicro color="space.caption"
@@ -872,16 +878,17 @@ component OrgOption
     item: OrganizationOption
     state: string
     switching: bool
+  resource locale = exactPage() as shape PageLocale
   view
     OrgMark(initials=item.initials, logo=item.logo, tone=item.tone, size=28)
     column flex=1 min-width=0 gap=1
-      text item.name font="type.row" font-weight=(item.active ? 500 : 400) color=(state == "" ? "ink.primary" : "ink.muted") text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text item.name font="type.row" font-weight=(item.active ? 500 : 400) color=(state == "" ? "ink.primary" : "ink.muted") direction=labelDirection(item.name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 line-clamp=2 overflow-wrap="anywhere"
       if state != ""
         row align-items="center" gap=6 min-width=0
           view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=(state == "pending" ? "viz.gold" : state == "expired" or state == "revoked" ? "viz.rose" : "viz.neutral") aria-hidden=true
           text (state == "pending" ? t("Access pending") : state == "expired" ? t("Expired") : state == "revoked" ? t("Access removed") : state == "cell" ? t("Cell unavailable") : t("Unavailable")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       else if item.contextNote != ""
-        text item.contextNote font="type.meta" color="ink.muted" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        text formatOrgContext(item.contextNote) font="type.meta" color="ink.muted" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
     if switching
       text t("Switching…") role="status" font="type.meta" color="ink.muted" flex-shrink=0
     else if item.active
@@ -993,10 +1000,10 @@ component OrganizationPicker
               text t("No matching organizations") role="status" font="type.row" color="ink.muted" padding="12px 10px"
             for item in matches key=item.key
               if orgState(item.status, item.hasCell, directory.direct) != ""
-                row align-items="center" gap=10 min-width=0 min-height=44 box-sizing="border-box" padding="8px 10px" aria-disabled=true testId=`org-option-${item.key}`
+                row align-items="center" gap=10 min-width=0 min-height=44 box-sizing="border-box" padding="8px 10px" aria-disabled=true title=item.name testId=`org-option-${item.key}`
                   OrgOption(item=item, state=orgState(item.status, item.hasCell, directory.direct), switching=false)
               else
-                button class=OrgChoice press=pickOrg(item.key, item.active) aria-current=(item.active ? "true" : "false") testId=`org-option-${item.key}` background-color=(item.active ? "surface.well" : "transparent")
+                button class=OrgChoice press=pickOrg(item.key, item.active) aria-current=(item.active ? "true" : "false") title=item.name testId=`org-option-${item.key}` background-color=(item.active ? "surface.well" : "transparent")
                   OrgOption(item=item, state="", switching=(busy and target == item.key))
       if asking != ""
         column gap=10 padding="12px 14px" background-color="viz.gold.soft" role="alert" testId="org-unsaved"
