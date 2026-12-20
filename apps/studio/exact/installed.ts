@@ -148,13 +148,25 @@ function actionSnapshotRequest(action: string, body: ReturnType<typeof actionBod
   return { path, init }
 }
 
+function said(value: unknown, code: string) {
+  if (typeof value !== "string") return ""
+  const words = value.trim()
+  return !words || words === code || words.length > 400 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(words) ? "" : words
+}
+
+function refusedBy(refusal: { code: string; message?: unknown; explanation?: unknown }) {
+  const message = said(refusal.message, refusal.code)
+  const explanation = said(refusal.explanation, refusal.code)
+  return { kind: "refused" as const, code: refusal.code, message, explanation: explanation === message ? "" : explanation }
+}
+
 async function checkAction(transport: ReturnType<typeof v2Transport>, action: string, body: ReturnType<typeof actionBody>) {
   const result = await transport.client.preflight(action, body)
   if (transport.uncertain()) return { kind: "unknown" as const, code: result.ok ? "host.unreachable" : result.refusal.code }
   if (result.ok) return { kind: "ready" as const, replay: false }
   if (result.refusal.code === "commit.v2.replayed") return { kind: "ready" as const, replay: true }
   if (unknownCode(result.refusal.code)) return { kind: "unknown" as const, code: result.refusal.code }
-  return { kind: "refused" as const, code: result.refusal.code }
+  return refusedBy(result.refusal)
 }
 
 export async function preflightAction(send: Send, action: string, ids: Record<string, string>,
@@ -172,7 +184,7 @@ export async function installedAction(send: Send, action: string, ids: Record<st
   if (transport.uncertain()) return { kind: "unknown" as const, code: submitted.ok ? "norn.submit.unknown" : submitted.refusal.code }
   if (!submitted.ok) {
     if (unknownCode(submitted.refusal.code)) return { kind: "unknown" as const, code: submitted.refusal.code }
-    return { kind: "refused" as const, code: submitted.refusal.code }
+    return refusedBy(submitted.refusal)
   }
   if (!object(submitted.output) || !/^sha256:[a-f0-9]{64}$/.test(submitted.receiptHash))
     return { kind: "unknown" as const, code: "norn.submit.unknown" }

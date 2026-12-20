@@ -182,7 +182,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
     id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: stageLabel(stage),
-    tone: taskAvailable ? "amber" : "indigo",
+    tone: taskAvailable ? "amber" : app.model.steps.length && !stageSteps.length ? "emerald" : "indigo",
     owner,
     reason,
     attention: taskAvailable, contributions: { ["stage:" + stage]: "" }, facts,
@@ -220,7 +220,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
         label: stageLabel(stage), value: formatNumber(items.filter(item => item.contributions["stage:" + stage] !== undefined).length) }))
       return { rows: items, records:rows, metrics, offers,
-        empty: rows.length ? "No records need attention." : "Create the first record to start this app.",
+        empty: rows.length ? "No records need attention." : create ? "Create the first record to start this app." : "No records yet.",
         importHint: app.pipeline ? app.pipeline.name + " · Expected columns · " + [...new Set([app.pipeline.keyColumn,
           ...app.pipeline.fields.filter(m => m.transform !== "constant").map(m => m.column)])].join(", ") : "" }
     },

@@ -127,7 +127,7 @@ style ViewDivider
 
 style ViewLink
   display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  min-width=0 min-height=30 border-radius="radius.row" border-width=0 background-color="transparent"
+  min-width=0 min-height=32 border-radius="radius.row" border-width=0 background-color="transparent"
   padding="0 8px" font="type.strong" color="ink.muted" cursor="pointer"
   :hover
     background-color="fill.hover" color="ink.primary"
@@ -135,7 +135,7 @@ style ViewLink
     outline="2px solid rail.focus" outline-offset=2
   :disabled
     color="ink.faint"
-  @media (max-width: 639px)
+  @media (max-width: 819px)
     min-height=44 min-width=44
 
 style ViewTab
@@ -147,7 +147,7 @@ style ViewTab
     outline="2px solid rail.focus" outline-offset=2
   :disabled
     opacity=0.5
-  @media (max-width: 639px)
+  @media (max-width: 819px)
     min-height=44
 
 style ViewField
@@ -160,7 +160,7 @@ style ViewField
     outline="2px solid rail.focus" outline-offset=-2
   :disabled
     opacity=0.55
-  @media (max-width: 639px)
+  @media (max-width: 819px)
     min-height=48
 
 component ViewEmpty
@@ -176,6 +176,9 @@ component ViewEmpty
       text title role="heading" aria-level=2 font="type.section" text-align="center"
       if message != ""
         text message max-width=328 font="type.row" color="ink.muted" text-align="center"
+
+shape ViewLanguage
+  lang: string
 
 component InstalledViews
   props
@@ -207,6 +210,8 @@ component InstalledViews
     saved: action
   slot
   state search = ""
+  resource locale = exactPage() as shape ViewLanguage
+  derive arabic = locale.lang.startsWith("ar")
   state picked = ""
   state panel = "overview"
   state inspect = ""
@@ -293,7 +298,7 @@ component InstalledViews
             if selected == ""
               row align-items="center" gap=12 flex-wrap="wrap"
                 column flex=1 min-width=160 gap=4
-                  text t("Installed views") role="heading" aria-level=1 font="type.hero" letter-spacing="-0.025em"
+                  text t("Installed views") role="heading" aria-level=1 font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em")
                   text t("Open a view to read the records your workspace permits.") color="ink.muted" font="type.row"
                 button class=PillAction press=reloadPage gap=6 testId="views-refresh"
                   image glyph("refresh") class=IconControl aria-hidden=true
@@ -341,7 +346,7 @@ component InstalledViews
                 if draftMode != "" and operation == ""
                   ReviewAlert(title=t("This draft is unavailable. The report or your access has changed."), message="", code="", actionLabel=t("Discard draft"), act=stopReview, tid="draft-unavailable", actionTid="discard-draft")
                 if message != "" and receipt != ""
-                  ReviewReceipt(message=message, receipt=receipt, receiptLabel="Receipt", copyLabel="Copy", copiedLabel="Copied", dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
+                  ReviewReceipt(message=message, receipt=receipt, receiptLabel=t("Receipt"), copyLabel=t("Copy"), copiedLabel=t("Copied"), dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
                 if p.rows.length == 0 and operation == ""
                   ViewEmpty(title=t("No visible rows"), message=(p.incomplete ? t("Review the stored summaries before trying again.") : p.review and p.canSubmit ? t("Add a report summary to start an independent review.") : t("This view returned no rows for your current access.")), icon="inbox", tid="view-empty")
                 else
@@ -368,6 +373,7 @@ component ViewDirectory
       enter(id, pin)
   view
     if failed(matches)
+      ReviewSearch(query=search, update=searchFor, label=t("Find a view or object type"), placeholder=t("Find a view or object type"), busy=false, tid="views-search-retry")
       ViewEmpty(title=t("Search unavailable"), message=t("Try a different name or clear the search."), icon="search", tid="views-search-error")
     else
       column max-height=570 min-height=0 flex=1
@@ -399,6 +405,8 @@ component ViewRows
     complete: action
   derive firstId = match first(rows) { case some(r) => r.key, case none => "" }
   derive activeId = picked != "" ? picked : narrow ? "" : firstId
+  resource locale = exactPage() as shape ViewLanguage
+  derive arabic = locale.lang.startsWith("ar")
   state history = ""
   action toggleHistory(id: string)
     history = history == id ? "" : id
@@ -424,7 +432,9 @@ component ViewRows
                 text t("Discrepancies")
           row gap=8 align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
-            text `${rows.length} / ${reports.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" testId="row-count"
+            if page.atLimit
+              text t("On this page") font="type.meta" color="ink.muted"
+            text `${rows.length} / ${reports.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" testId="row-count" direction="ltr"
           if filter != "" or segment != "all"
             button class=ViewLink press=clearFilters disabled=(mode != "") align-self="flex-start" testId="rows-clear"
               text t("Clear filters")
@@ -459,7 +469,7 @@ component ViewRows
                 text t("The selected record is outside this filter.") role="status" font="type.meta" color="ink.muted" testId="outside-filter"
               row align-items="center" gap=12 flex-wrap="wrap"
                 column flex=1 min-width=124 gap=4
-                  text item.heading font="type.hero" letter-spacing="-0.025em" role="heading" aria-level=2 overflow-wrap="anywhere" testId="view-heading"
+                  text item.heading font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em") role="heading" aria-level=2 overflow-wrap="anywhere" testId="view-heading"
                   row gap=8 align-items="center"
                     text item.subtitle color="ink.muted" font="type.row" overflow-wrap="anywhere"
                     if revisions.length > 1
@@ -499,7 +509,7 @@ component ViewRows
                   for metric in item.metrics key=metric.id
                     column class=Well padding=14 gap=9 flex=1 min-width=130 testId=`metric-${metric.id}`
                       text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                      text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                      text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0
@@ -565,13 +575,13 @@ component ReportEvidence
               if stored.hasPageTotals
                 if item.differs
                   text t("Differs") font="type.meta" color="ink.rose"
-                text item.total color=(item.differs ? "ink.rose" : "ink.primary") font="type.strong" font-variant-numeric="tabular-nums" testId=`page-total-${item.id}`
+                text item.total color=(item.differs ? "ink.rose" : "ink.primary") font="type.strong" font-variant-numeric="tabular-nums" testId=`page-total-${item.id}` direction="ltr"
               else
-                text t("SHA-256") color="ink.muted" font="type.mono"
+                text t("SHA-256") color="ink.muted" font="type.mono" direction="ltr"
               image glyph(expanded == item.id ? "down" : "chevron") class=IconControl color="ink.faint" aria-hidden=true
             if expanded == item.id
               column class=Well padding=12
-                text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}`
+                text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}` direction="ltr"
 
 component FieldValues
   props
@@ -602,24 +612,27 @@ component FieldValues
           text (more ? t("Hide technical fields") : t("Show technical fields"))
         if more
           column gap=6 padding="10px 0"
-            text viewId font="type.mono" overflow-wrap="anywhere"
-            text owner font="type.mono" color="ink.muted" overflow-wrap="anywhere"
+            text viewId font="type.mono" overflow-wrap="anywhere" direction="ltr"
+            text owner font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
             text `Definitions ${version}` font="type.meta" color="ink.muted"
       for field in matching key=field.id
         button class=ViewField press=inspect(field.id) aria-expanded=(field.id == inspected) testId=`field-${field.id}`
           column width="35%" gap=4 min-width=0
             text field.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if technical and more
-              text field.type font="type.mono" color="ink.faint"
+              text field.type font="type.mono" color="ink.faint" direction="ltr"
           column flex=1 min-width=0 gap=4
             if field.missing or field.value == ""
               text (field.missing ? t("No value") : t("Empty text")) font="type.row" color="ink.muted"
             else
-              text (field.technical ? field.value : field.display) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+              if field.technical or field.type == "decimal" or field.type == "currency" or field.type == "int" or field.type == "quantity"
+                text (field.technical ? field.value : field.display) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+              else
+                text field.display font="type.strong" overflow-wrap="anywhere"
               if technical and more and !field.technical and field.display != field.value
-                text field.value font="type.mono" color="ink.faint" overflow-wrap="anywhere"
+                text field.value font="type.mono" color="ink.faint" overflow-wrap="anywhere" direction="ltr"
             if sources and field.source.field != ""
-              text field.source.field font="type.mono" color="ink.muted" overflow-wrap="anywhere"
+              text field.source.field font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
           if field.markings != "" or field.purposes != ""
             image glyph("lock") class=IconControl color="ink.muted" aria-label=t("Access labels")
           image glyph(field.id == inspected ? "down" : "chevron") class=IconControl color="ink.faint" aria-hidden=true
@@ -629,12 +642,12 @@ component FieldValues
             if field.source.kind == "unknown"
               text t("This definition has no direct field reference.") font="type.row"
             else
-              text (field.source.kind == "count" ? `count(${owner})` : field.source.kind == "field" ? `${owner}.${field.source.field}` : `${field.source.kind}(${owner}.${field.source.field})`) font="type.mono" overflow-wrap="anywhere"
+              text (field.source.kind == "count" ? `count(${owner})` : field.source.kind == "field" ? `${owner}.${field.source.field}` : `${field.source.kind}(${owner}.${field.source.field})`) font="type.mono" overflow-wrap="anywhere" direction="ltr"
             text t("A view definition describes the calculation. It cannot identify the original document.") color="ink.muted" font="type.meta" overflow-wrap="anywhere"
             if field.markings != "" or field.purposes != ""
               text t("Access labels") font="type.strong"
               if field.markings != ""
-                text field.markings font="type.mono" overflow-wrap="anywhere"
+                text field.markings font="type.mono" overflow-wrap="anywhere" direction="ltr"
               if field.purposes != ""
                 text `Purposes · ${field.purposes}` font="type.row" overflow-wrap="anywhere"
 
@@ -744,17 +757,22 @@ component ReviewEditor
   state fileRef = ""
   mutation prepared as shape ReportResult
   mutation result as shape ReportResult then finish
-  derive context = pin + ":" + rowKey + ":" + mode
+  state submittedProof = ""
+  derive context = identity + ":" + pin + ":" + rowKey + ":" + mode
   derive recovering = mode == "recover_decision" or mode == "recover_correction"
   derive adding = mode == "open" or mode == "correct" or mode == "recover_correction"
   derive ask = mode == "correction_requested"
   derive busy = pending(prepared) or pending(result)
   derive proof = match prepared { case some(plan) => plan.proof, case none => "" }
-  derive ready = proof != "" and !failed(prepared) and !pending(prepared)
+  derive changedRequest = submittedProof != "" and proof != "" and submittedProof != proof
+  derive checked = match prepared { case some(plan) => plan.status == "ready" or plan.status == "replay", case none => false }
+  derive checkUnavailable = failed(prepared) or match prepared { case some(plan) => plan.status == "unavailable", case none => false }
   derive badFile = adding and match prepared { case some(plan) => plan.status == "invalid", case none => false }
   derive repeat = match prepared { case some(plan) => plan.status == "replay", case none => false }
   derive uncertain = failed(result) or match result { case some(r) => r.status == "unknown", case none => false }
+  derive ready = checked and proof != "" and !changedRequest and !uncertain and !failed(prepared) and !pending(prepared) and (!recovering or repeat)
   action initialize
+    submittedProof = ""
     stamp = context
     prepared = none
     result = none
@@ -764,6 +782,7 @@ component ReviewEditor
     if !busy
       prepared = none
       result = none
+      submittedProof = ""
       editDraft(text)
   action check
     if !busy and context == stamp
@@ -774,6 +793,7 @@ component ReviewEditor
       case none
         edit("")
       case some(file)
+        submittedProof = ""
         fileRef = file.path
         fileName = file.name
         editDraft(file.path)
@@ -781,22 +801,21 @@ component ReviewEditor
         send prepared = checkReport(pin, identity, rowKey, mode, file.path)
   action confirm
     if !busy and context == stamp and ready
+      submittedProof = proof
       send result = saveReport(pin, identity, rowKey, mode, value, proof)
+      prepared = none
   action finish
     if stamp == context
       match result
         case some(r)
           if r.status == "committed"
             saved(r, pin)
-          else if r.status != "unknown"
-            prepared = none
         case none
-          if !failed(result)
-            prepared = none
+          prepared = none
   view
     column gap=14 min-width=0 testId="review-editor"
       row gap=8 align-items="center" flex-wrap="wrap"
-        text (recovering ? t("Recover receipt") : adding ? (mode == "open" ? heading : t("Add corrected report")) : ask ? t("Request correction") : t("Confirm totals")) role="heading" aria-level=3 flex=1 font="type.section"
+        text (recovering ? t("Check receipt") : adding ? (mode == "open" ? heading : t("Add corrected report")) : ask ? t("Request correction") : t("Confirm totals")) role="heading" aria-level=3 flex=1 font="type.section"
         button class=ViewLink press=cancel disabled=busy testId="review-cancel"
           text t("Cancel")
       if adding
@@ -816,22 +835,30 @@ component ReviewEditor
               text t("Include the corrected page. Keep all other pages, totals and repeated lines in their original positions.") font="type.row"
               text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.meta" color="ink.muted"
             input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
-              @media (max-width: 639px)
+              @media (max-width: 819px)
                 min-height=44 font-size=16
             text t("JSON up to 64 KB. You’ll see a preview before anything is saved.") font="type.meta" color="ink.muted"
         if !recovering
           text t("Only the summary is saved. No transactions are posted.") font="type.row"
-        if value != "" and !busy and !ready and !badFile and !failed(prepared)
+        if value != "" and !busy and !ready and !badFile and !checkUnavailable and !uncertain and !changedRequest
           text t("Check the selected summary again before saving.") font="type.meta" color="ink.muted"
       else if recovering
         text t("Check the decision you recorded on this revision to retrieve its original receipt.") font="type.row"
       else
         text (ask ? t("What needs to be corrected?") : t("Review note (optional)")) font="type.strong"
         textarea class=TextField rows=3 height=80 padding=10 value=value input=edit aria-label=t("Review note") disabled=busy testId="review-note"
-          @media (max-width: 639px)
+          @media (max-width: 819px)
             height=96 font-size=16
       if failed(prepared)
-        ReviewAlert(title=(adding ? t("The check couldn’t finish. Check the file and try again.") : t("The check couldn’t finish. Refresh and try again.")), message="", code="", actionLabel="", act=cancel, tid="review-check-failed", actionTid="")
+        ReviewAlert(title=(adding ? t("The check couldn’t finish. Check the file and try again.") : t("The check couldn’t finish. Refresh and try again.")), message="", code="", actionLabel=t("Try again"), act=check, tid="review-check-failed", actionTid="retry-review-check")
+      else if changedRequest
+        ReviewAlert(title=t("The review changed. Check the latest details before saving."), message="", code="", actionLabel=t("Cancel"), act=cancel, tid="review-changed", actionTid="review-changed-cancel")
+      else if checkUnavailable
+        match prepared
+          case some(issue)
+            ReviewAlert(title=issue.message, message="", code=issue.code, actionLabel=t("Try again"), act=check, tid="review-unavailable", actionTid="retry-review-check")
+          case none
+            view display="none"
       else
         match prepared
           case some(plan)
@@ -843,27 +870,28 @@ component ReviewEditor
                   for check in plan.checks key=check.id
                     row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
                       text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
-                      text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}`
+                      text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}` direction="ltr"
                 view class=ViewDivider
               text plan.message role="status" font="type.row" color=(ready ? "ink.primary" : "ink.rose") overflow-wrap="anywhere"
               if plan.code != "" and !ready
-                text plan.code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="review-check-code"
+                text plan.code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="review-check-code" direction="ltr"
           case none
-            if busy
+            if pending(prepared)
               text t("Checking…") font="type.row" role="status"
-      if failed(result)
-        ReviewAlert(title=t("Couldn’t confirm the outcome. Refresh and check the record before retrying."), message="", code="", actionLabel="", act=cancel, tid="review-outcome-unknown", actionTid="")
+      if pending(result)
+        text t("Saving…") role="status"
+      else if uncertain
+        ReviewAlert(title=t("Couldn’t confirm the outcome."), message=t("Check the same request again to recover its receipt."), code="", actionLabel=t("Check outcome"), act=check, tid="review-outcome-unknown", actionTid="review-check-outcome")
       else
         match result
           case some(r)
             if r.status != "committed"
-              ReviewAlert(title=r.message, message="", code=r.code, actionLabel="", act=cancel, tid="review-refusal", actionTid="")
+              ReviewAlert(title=r.message, message="", code=r.code, actionLabel=(r.status == "unavailable" ? t("Try again") : ""), act=check, tid="review-refusal", actionTid="retry-review-result")
           case none
-            if pending(result)
-              text t("Saving…") role="status"
-      if ready
-        button class=PrimaryAction press=confirm disabled=busy testId="review-save"
-          text (uncertain or repeat or recovering ? t("Recover receipt") : adding ? t("Save for review") : ask ? t("Send request") : t("Record confirmation"))
-      else if !adding or (value != "" and !badFile)
-        button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
-          text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))
+            view display="none"
+        if ready
+          button class=PrimaryAction press=confirm disabled=busy testId="review-save"
+            text (repeat ? t("Recover receipt") : adding ? t("Save for review") : ask ? t("Send request") : t("Record confirmation"))
+        else if !changedRequest and !checkUnavailable and (!adding or (value != "" and !badFile)) and match result { case some(r) => r.status != "unavailable", case none => true }
+          button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
+            text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))

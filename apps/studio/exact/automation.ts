@@ -1,5 +1,6 @@
 import { workspace } from "./dashboard.ts"
 import { humanize } from "./record-model.ts"
+import { timestamp } from "./work-items.ts"
 
 type Send = (path: string, init: RequestInit) => Promise<Response>
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -16,18 +17,41 @@ export type AutomationStartFailure = "refused" | "denied" | "conflict" | "signed
 export class AutomationStartError extends Error {
   readonly reason: AutomationStartFailure
   readonly status: number
-  constructor(reason: AutomationStartFailure, status: number, message: string) {
+  readonly code?: string
+  constructor(reason: AutomationStartFailure, status: number, message: string, code?: string) {
     super(message)
     this.reason = reason
     this.status = status
+    if (code) this.code = code
   }
 }
 
-function startFailure(status: number): AutomationStartError {
+async function readRefusal(response: Response): Promise<{ message?: string; code?: string }> {
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    await response.body?.cancel()
+    return {}
+  }
+  try {
+    const raw: unknown = await response.json()
+    if (!object(raw)) return {}
+    const nested = object(raw.error) ? raw.error : raw
+    const message = text(nested.message) && nested.message.length <= 512 ? nested.message.trim() : undefined
+    const code = text(nested.code) && nested.code.length <= 128 ? nested.code.trim() : undefined
+    return { message, code }
+  } catch {
+    return {}
+  }
+}
+
+function startFailure(status: number, refusal?: { message?: string; code?: string }): AutomationStartError {
   if (status === 401) return new AutomationStartError("signed_out", status, "Your session ended before the run started. Sign in and try again.")
   if (status === 403) return new AutomationStartError("denied", status, "Your current duties don’t allow starting this flow.")
   if (status === 409) return new AutomationStartError("conflict", status, "This run ID is already used by a different run. Choose a new run ID.")
-  if (status === 400 || status === 404 || status === 422) return new AutomationStartError("refused", status, "Run refused by the cell")
+  if (status === 404) return new AutomationStartError("refused", status, refusal?.message ?? "This flow is no longer available", refusal?.code)
+  if (status === 400 || status === 422) {
+    const message = refusal?.message ?? (refusal?.code ? `Run refused by the cell (${refusal.code})` : "Run refused by the cell")
+    return new AutomationStartError("refused", status, message, refusal?.code)
+  }
   return new AutomationStartError("unavailable", status, "The cell couldn’t start the run. Nothing is confirmed; retry with the same run ID.")
 }
 export type AutomationFlow = { id: string; title: string; version: string; canStart: boolean; steps: AutomationStep[] }
@@ -85,16 +109,18 @@ function decodeRun(raw: unknown): AutomationRun {
   const recordedTime = (value: unknown) => {
     if (value === null || value === undefined) return ""
     if (!safeInteger(value) || value < 0) throw Error("Run record unavailable")
-    return new Date(value).toISOString()
+    const date = new Date(value)
+    if (!Number.isFinite(date.getTime())) throw Error("Run record unavailable")
+    return timestamp(date.toISOString())
   }
   const steps: AutomationRunStep[] = raw.steps.map((item) => {
     if (!object(item) || !text(item.id) || !text(item.kind) || !text(item.status)) throw Error("Run record unavailable")
-    return { id: item.id, label: text(item.label) ? item.label : item.id, kind: item.kind, status: item.status,
+    return { id: item.id, label: text(item.label) ? item.label : humanize(item.id), kind: humanize(item.kind), status: humanize(item.status),
       started: recordedTime(item.startedAtMs), ended: recordedTime(item.endedAtMs),
-      waiting: text(item.waitingOn) ? item.waitingOn : "" }
+      waiting: text(item.waitingOn) ? humanize(item.waitingOn) : "" }
   })
   return { id: raw.id, flow: text(raw.flow.title) ? raw.flow.title : raw.flow.id, generation: raw.generation,
-    state: raw.state === null ? "Deleted" : text(raw.state) ? raw.state : "Unknown", version: raw.version,
+    state: raw.state === null ? "Deleted" : text(raw.state) ? humanize(raw.state) : "Unknown", version: raw.version,
     createdCommit: raw.createdCommitSeq, updatedCommit: raw.updatedCommitSeq, terminal: raw.terminal, steps }
 }
 
@@ -108,6 +134,10 @@ export async function launchAutomationRun(send: Send, flowId: string, runId: str
     body: JSON.stringify({ flow: flowId, runId }),
   })
   if (response.status !== 200 && response.status !== 201) {
+    if (response.status === 400 || response.status === 404 || response.status === 422) {
+      const refusal = await readRefusal(response)
+      throw startFailure(response.status, refusal)
+    }
     await response.body?.cancel()
     throw startFailure(response.status)
   }
@@ -117,12 +147,12 @@ export async function launchAutomationRun(send: Send, flowId: string, runId: str
   const run = decodeRun(raw)
   await confirm()
   if (run.id !== runId) throw Error("Run record unavailable")
-  return { pin, run, created }
+  return { pin, run, created, replayed: !created }
 }
 
 export async function startAutomationRun(send: Send, flowId: string, runId: string, expected: string) {
-  const { pin, run } = await launchAutomationRun(send, flowId, runId, expected)
-  return { pin, run }
+  const { pin, run, created, replayed } = await launchAutomationRun(send, flowId, runId, expected)
+  return { pin, run, created, replayed }
 }
 
 export async function readAutomationRun(send: Send, id: string, expected: string) {

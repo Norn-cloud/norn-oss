@@ -19,7 +19,7 @@ style IconLarge
 style PrimaryAction
   box-shadow="shadow.action"
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="flex-end" min-height=32 padding="0 14px" border-radius="radius.pill" cursor="pointer"
+  align-self="flex-end" min-width=32 min-height=32 padding="0 14px" border-radius="radius.pill" cursor="pointer"
   font="type.strong" color="action.text" background-color="action.fill"
   border-width=1 border-style="solid" border-color="action.fill"
   :hover
@@ -28,13 +28,13 @@ style PrimaryAction
     outline="2px solid rail.focus" outline-offset=2
   :disabled
     background-color="action.inactive" border-color="action.inactive" color="ink.muted"
-  @media (max-width: 639px)
-    min-height=44
+  @media (max-width: 819px)
+    min-width=44 min-height=44
 
 style PillAction
   box-shadow="shadow.control"
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="center" min-height=32 padding="0 12px" border-radius="radius.pill" cursor="pointer"
+  align-self="center" min-width=32 min-height=32 padding="0 12px" border-radius="radius.pill" cursor="pointer"
   font="type.row" color="ink.primary" background-color="surface.island"
   border-width=1 border-style="solid" border-color="line.border"
   :hover
@@ -43,19 +43,19 @@ style PillAction
     outline="2px solid rail.focus" outline-offset=2
   :disabled
     background-color="action.inactive" color="ink.muted"
-  @media (max-width: 639px)
-    min-height=44
+  @media (max-width: 819px)
+    min-width=44 min-height=44
 
 style TextField
   box-shadow="shadow.control"
   font="type.row" color="ink.primary" background-color="surface.well"
-  min-width=0 height=32 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
-  border-width=1 border-style="solid" border-color="transparent"
+  min-width=32 height=32 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
+  border-width=0
   ::placeholder
     color="ink.muted"
   :focus-visible
-    outline="none" border-color="rail.focus" background-color="surface.island"
+    outline="2px solid rail.focus" outline-offset=-2 background-color="surface.island"
   :disabled
     background-color="action.inactive" color="ink.muted"
-  @media (max-width: 639px)
-    min-height=44 font-size=16
+  @media (max-width: 819px)
+    min-width=44 min-height=44 font-size=16

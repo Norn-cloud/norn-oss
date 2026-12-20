@@ -16,33 +16,34 @@ function response(status: string, message: string, receipt = "", proof = "", aft
   return { status, message, receipt, proof, after }
 }
 
-function refused(code: string, adapter?: WorkAdapter) {
-  const explanation = adapter?.refusalMessage?.(code)
-  if (explanation) return response("refused", explanation)
-  if (code.startsWith("authz.") || code.endsWith("permission_denied") || code.endsWith("self_review") ||
-      code.endsWith("cashier_cannot_reconcile"))
-    return response("denied", "This step needs a different authorized person. Refresh to see who can act.")
-  if (code.endsWith("proposal_expired"))
-    return response("stale", "The approval request expired. Review the current credit and request a new decision.")
-  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch" || code.endsWith("credit_not_current") ||
-      code.endsWith("stale_count") || code.endsWith("already_decided") || code.endsWith("not_approved"))
+type Refused = { code: string; message: string; explanation: string }
+
+function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
+  const domain = adapter?.refusalMessage?.(code)
+  if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
+  if (code.startsWith("authz.") || code.endsWith("permission_denied"))
+    return response("denied", "This step needs a different authorized person. The record shows who can act.")
+  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
-  if (code.endsWith("not_assigned_cashier")) return response("denied", "Only the assigned cashier can submit this count.")
-  if (code.endsWith("missing_reference")) return response("invalid", "A required reference is missing. Check the source and try again.")
-  return response("refused", "The current record does not permit that change. Refresh and check the evidence.")
+  const server = [message, explanation].filter(Boolean).join(" ")
+  return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
+const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Couldn’t confirm your session. Reload the workspace; you may need to sign in again.")
+const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
 
 function interrupted(error: unknown) {
   const message = error instanceof Error ? error.message : ""
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
+  if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
   if (message === "Session expired") return signedOut()
   if (error instanceof TypeError) return offline()
-  return stale()
+  if (changed.test(message)) return stale()
+  return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
 }
 
 export async function identity(work: Workspace, command: Command) {
@@ -256,7 +257,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     detail: selected ? [{ ...summary(selected,work,true),
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
-      highlights:(selected.highlights ?? []).map(({id,label,value,tone},i) => ({id:String(i),fact:id,label,value,tone:tone ?? ""})),
+      highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
@@ -312,8 +313,8 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code, work.adapter)
+    if (result.kind === "unknown") return unchecked()
+    if (result.kind === "refused") return refused(result, work.adapter)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -331,15 +332,16 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code, work.adapter)
+    if (result.kind === "unknown") return started ? uncertain() : unchecked()
+    if (result.kind === "refused") return refused(result, work.adapter)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
+      return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
+        "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)
   } catch (error) { return started ? uncertain() : interrupted(error) }
@@ -347,18 +349,30 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
   id: string, key: string, expected: string) {
+  let answered = 0
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)
     if (!field || work.incomplete || expected !== await stamp(work,list,row)) throw new StaleSelection()
-    const receipt = await revealField(work,field)
+    const request: Send = async (path, init) => {
+      const answer = await work.request(path,init)
+      if (path.endsWith("/reveal")) answered = answer.status
+      return answer
+    }
+    const receipt = await revealField({ ...work, request },field)
     return response("confirmed", "Access recorded. The value is available for this review.", receipt, "", "record")
   } catch (error) {
     hideProtected()
-    return error instanceof StaleSelection
-      ? response("stale", "The record changed. Select it again to review the current values.", "", "", "queue")
-      : response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
+    const message = error instanceof Error ? error.message : ""
+    const toQueue = (result: ReturnType<typeof response>) => ({ ...result, after: "queue" })
+    if (error instanceof StaleSelection || changed.test(message))
+      return response("stale", "The record changed. Select it again to review the current values.", "", "", "queue")
+    if (message === "Session expired") return toQueue(signedOut())
+    if (answered === 401 || answered === 403)
+      return response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
+    if (error instanceof TypeError) return toQueue(offline())
+    return response("denied", "Couldn’t open the protected value, so it stays hidden. Select the record and try again.", "", "", "queue")
   }
 }

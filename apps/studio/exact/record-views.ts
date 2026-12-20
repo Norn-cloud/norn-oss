@@ -76,14 +76,17 @@ export function viewMetrics(app:AppDesign, items:WorkItem[], rows:CellRow[]):(Fa
   if (visible.size !== rows.length) throw Error("The saved view source contains duplicate records.")
   const itemIndex = new Map(items.map(item => [item.id,item]))
   if (itemIndex.size !== items.length) throw Error("The saved view queue contains duplicate records.")
+  const joined = items.map(item => {
+    const row = visible.get(item.id)
+    if (!row) throw Error("Incomplete saved view selection.")
+    return {item,row}
+  })
   for (const item of items) {
     for (const key of Object.keys(item.contributions)) if (key.startsWith("view:")) delete item.contributions[key]
   }
   const views = app.views ?? []
   const totals = new Map(views.map(view => [view.key,0]))
-  for (const item of items) {
-    const row = visible.get(item.id)
-    if (!row) continue
+  for (const {item,row} of joined) {
     for (const view of views) if (matches(view,app.model.fields,row)) {
       totals.set(view.key,totals.get(view.key)!+1)
       item.contributions = {...item.contributions,["view:"+view.key]:""}

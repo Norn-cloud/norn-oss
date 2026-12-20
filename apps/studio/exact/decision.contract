@@ -11,6 +11,12 @@ shape DecisionRow
   item: string
   code: string
 
+fn checkStatus(outcome: string, stopped: string, passedBefore: string, code: string): string = outcome == "allowed" ? "passed" : outcome == "earlier" ? "unreached" : outcome == "blocked" ? (code == stopped ? "stopped" : passedBefore.includes("|" + code + "|") ? "passed" : "unreached") : ""
+
+fn statusLabel(status: string): string = status == "passed" ? "Passed" : status == "stopped" ? "Stopped here" : status == "unreached" ? "Not reached" : ""
+
+fn statusDot(status: string): string = status == "passed" ? "viz.emerald" : status == "stopped" ? "viz.amber" : "dot.quiet"
+
 component DecisionTable
   props
     rows: DecisionRow[]
@@ -18,31 +24,27 @@ component DecisionTable
     stopped: string
     edit: action
     busy: bool
+  derive allCodes = "|" + rows.map(row => row.code).join("|") + "|"
+  derive hasStopped = outcome == "blocked" and stopped != "" and allCodes.includes("|" + stopped + "|")
+  derive passedBefore = hasStopped ? match allCodes.split("|" + stopped + "|").at(0) { case some(prefix) => prefix + "|", case none => "" } : ""
   derive stoppedCheck = first(rows.filter(row => outcome == "blocked" and row.code == stopped))
   derive stoppedScope = match stoppedCheck { case some(row) => row.scope, case none => "" }
   derive stoppedReason = match stoppedCheck { case some(row) => row.reason, case none => "" }
+  derive hasOutcome = outcome == "allowed" or outcome == "blocked" or outcome == "earlier"
+  derive outcomeDot = outcome == "allowed" ? "viz.emerald" : "viz.amber"
+  derive outcomeTitle = outcome == "allowed" ? "Action allowed for these inputs" : outcome == "blocked" and stoppedScope != "" ? "Action stopped · " + stoppedScope : outcome == "blocked" ? "Action refused" : "The path stopped before this action"
+  derive outcomeDetail = outcome == "allowed" ? "The selected person completed this action on the sample record." : outcome == "blocked" and stoppedReason != "" ? stoppedReason : outcome == "blocked" ? "Review the draft definitions for the reason this action was refused." : "See the test run for the earlier step that was refused."
   view
     column gap=11 min-width=0
-      if outcome == "allowed"
-        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
-          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.emerald"
-          text "Action allowed for these inputs" font="type.strong" color="ink.emerald"
-          text "The selected person completed this action on the sample record." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
-      else if outcome == "blocked" and stoppedScope != ""
-        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
-          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
-          text ("Action stopped · " + stoppedScope) font="type.strong" color="ink.amber" overflow-wrap="anywhere"
-          text stoppedReason font="type.row" color="ink.primary" overflow-wrap="anywhere"
-      else if outcome == "blocked"
-        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
-          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
-          text "Action refused" font="type.strong" color="ink.amber"
-          text "Review the draft definitions for the reason this action was refused." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
-      else if outcome == "earlier"
-        column gap=5 padding="9px 0 11px 12px" position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
-          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color="ink.amber"
-          text "The path stopped before this action" font="type.strong" color="ink.amber"
-          text "See the test run for the earlier step that was refused." font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+      if hasOutcome
+        column gap=5 padding-top=9 padding-bottom=11 padding-inline-start=12 padding-inline-end=0 position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color=outcomeDot aria-hidden=true
+          row gap=7 align-items="center" min-width=0 flex-wrap="wrap"
+            view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=outcomeDot aria-hidden=true
+            text outcomeTitle font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+          text outcomeDetail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          if outcome == "blocked" and stopped != ""
+            text stopped font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="decision-stopped-code"
       else
         column gap=4
           text "Decision checks" font="type.strong" color="ink.primary"
@@ -51,43 +53,49 @@ component DecisionTable
         column padding="14px 0" gap=5 border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
           text "No decision checks are configured for this action." font="type.row" color="ink.muted" overflow-wrap="anywhere"
       else
-        column gap=0 max-height=600 overflow="auto" background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" testId="decision-checks"
-          @media (max-width: 719px)
+        column gap=0 max-height=600 overflow="auto" background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" role="table" aria-label="Decision checks" testId="decision-checks"
+          @media (max-width: 999px)
             max-height="none" overflow="visible"
-          row padding="10px 14px" gap=12 background-color="surface.well" position="sticky" top=0 z-index=1 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+          row padding="10px 14px" gap=12 background-color="surface.well" position="sticky" top=0 z-index=1 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="row"
             @media (max-width: 999px)
               display="none"
-            text "Check" font="type.meta" color="ink.muted" width="23%"
-            text "Requirement" font="type.meta" color="ink.muted" flex=1 min-width=0
-            text "If refused" font="type.meta" color="ink.muted" flex=1 min-width=0
+            text "Check" font="type.meta" color="ink.muted" width="26%" role="columnheader"
+            text "Requirement" font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
+            text "If refused" font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
           for check in rows key=check.id
-            row min-width=0 gap=12 padding="12px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start"
-              background-color=(outcome == "blocked" and stopped == check.code ? "space.gold" : "surface.island")
+            row position="relative" min-width=0 gap=12 padding="12px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start" role="row"
+              background-color=(outcome == "blocked" and stopped == check.code ? "surface.well" : "surface.island")
               @media (max-width: 999px)
                 flex-direction="column" align-items="stretch" gap=8
-              column width="23%" min-width=0 gap=7 align-items="flex-start"
+              if outcome == "blocked" and stopped == check.code
+                view position="absolute" inset-inline-start=0 top=6 bottom=6 width=2 border-radius=2 background-color="viz.amber" aria-hidden=true
+              column width="26%" min-width=0 gap=6 align-items="flex-start" role="cell"
                 @media (max-width: 999px)
                   width="100%" gap=5
                 text "Check" font="type.meta" color="ink.muted" display="none"
                   @media (max-width: 999px)
                     display="block"
-                row align-items="center" gap=8 min-width=0 width="100%"
-                  text check.scope font="type.strong" color=(outcome == "blocked" and stopped == check.code ? "ink.amber" : "ink.primary") overflow-wrap="anywhere" flex=1 min-width=0
+                row align-items="center" gap=8 min-width=0 width="100%" flex-wrap="wrap"
+                  text check.scope font="type.strong" color="ink.primary" overflow-wrap="anywhere" flex=1 min-width=0
                   if check.section != ""
-                    button class=StudioPress padding="6px 11px" min-height=38 press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " · " + check.requirement) testId=("edit-decision-" + check.id)
-                      @media (max-width: 719px)
+                    button class=StudioPress padding="6px 11px" min-height=36 press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " check · " + check.requirement) testId=("edit-decision-" + check.id)
+                      @media (max-width: 819px)
                         min-height=44 padding="7px 12px"
                       text "Edit" font="type.meta"
-              column flex=1 min-width=0 gap=6
+                if hasOutcome
+                  row gap=6 align-items="center" min-width=0
+                    view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=statusDot(checkStatus(outcome, stopped, passedBefore, check.code)) aria-hidden=true
+                    text statusLabel(checkStatus(outcome, stopped, passedBefore, check.code)) font="type.meta" color=(checkStatus(outcome, stopped, passedBefore, check.code) == "stopped" ? "ink.primary" : "ink.muted")
+              column flex=1 min-width=0 gap=6 role="cell"
                 @media (max-width: 999px)
                   flex="none"
                 text "Requirement" font="type.meta" color="ink.muted" display="none"
                   @media (max-width: 999px)
                     display="block"
                 if check.when != ""
-                  text ("When " + check.when) font="type.meta" color="ink.violet" overflow-wrap="anywhere" white-space="pre-wrap"
+                  text ("When " + check.when) font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
                 text check.requirement font="type.row" color="ink.primary" overflow-wrap="anywhere" white-space="pre-wrap"
-              column flex=1 gap=4 min-width=0
+              column flex=1 gap=4 min-width=0 role="cell"
                 @media (max-width: 999px)
                   flex="none"
                 text "If refused" font="type.meta" color="ink.muted" display="none"

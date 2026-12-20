@@ -4,7 +4,7 @@ import { reviewEntry } from "./lookup.ts"
 import { reviewSummary } from "./review.ts"
 import { digest } from "./work-items.ts"
 import { caseView, caseObject, projectedFields } from "./review-binding.ts"
-import { isTitleText } from "./record-model.ts"
+import { formatNumber, isTitleText } from "./record-model.ts"
 
 type Page = Awaited<ReturnType<typeof installedViews>>[number]
 export type ViewRow = Page["rows"][number]
@@ -86,8 +86,9 @@ function readReportColumns(row: ViewRow) {
 
 export function reportMoney(value: string, currency: string) {
   const scale = reportScale(currency)
-  if (scale === undefined) return value + " minor units · " + currency
   if (!/^-?(0|[1-9]\d*)$/.test(value)) throw Error("Invalid minor units")
+  // The host may retain a currency whose decimal scale this client does not know.
+  if (scale === undefined) return formatNumber(value) + " " + currency + " (minor units)"
   const digits = value.replace(/^-/, "").padStart(scale + 1,"0")
   const whole = (scale ? digits.slice(0,-scale) : digits).replace(/\B(?=(\d{3})+(?!\d))/g,",")
   return (value.startsWith("-") ? "−" : "") + whole + (scale ? "." + digits.slice(-scale) : "") + " " + currency

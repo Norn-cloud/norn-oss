@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, PageBlock } from "./blueprint.ts"
-import { displayValue, formatBoolean, formatNumber } from "./record-model.ts"
+import { displayValue, formatBoolean, formatNumber, stageLabel } from "./record-model.ts"
 
 export type BlockValue = { id: string; kind: string; label: string; value: string; detail: string }
 export type BlockRow = { id: string; values: Record<string, unknown> }
@@ -69,7 +69,7 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
     }
     const matching = rows.filter(row => (!block.stage || row.values.stage === block.stage) &&
       (block.kind !== "count" || !block.field || (row.values[block.field] !== undefined && row.values[block.field] !== null && row.values[block.field] !== "")))
-    const filters = [block.stage ? "Stage · " + block.stage : "All stages",
+    const filters = [block.stage ? "Stage · " + stageLabel(block.stage) : "All stages",
       block.kind === "count" && block.field ? "Has " + (fields.get(block.field)?.label ?? block.field) : ""]
       .filter(Boolean)
     const detail = filters.join(" · ")
@@ -98,7 +98,7 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
       const listed = matching.slice(0, listLimit).map(row => display(row.values[block.field], fields.get(block.field)))
       const hidden = matching.length - listed.length
       result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "Partial list" : plural(matching.length, "record"),
-        detail:listed.length ? listed.join(" · ") + (hidden > 0 ? " · +" + formatNumber(hidden) + " more" : "") : "No matching records" })
+        detail:listed.length ? listed.join(" · ") + (hidden > 0 ? " · +" + formatNumber(hidden) + " more" : "") : incomplete ? "No matches among loaded records" : "No matching records" })
     }
   }
   return result

@@ -11,10 +11,11 @@ export function businessDay(timezone:string, now:Date):string {
 const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 
 export function timestamp(iso: string) {
-  const time = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?Z$/.exec(iso)
-  if (!time || !Number.isFinite(Date.parse(iso))) return iso
-  const [, year, month, day, hour, minute] = time
-  return Number(day) + " " + months[Number(month) - 1] + " " + year + ", " + hour + ":" + minute + " UTC"
+  const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
+  if (!Number.isFinite(instant)) return iso
+  const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
+  return utc.getUTCDate() + " " + months[utc.getUTCMonth()] + " " + utc.getUTCFullYear() + ", " +
+    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC"
 }
 
 export function dayLabel(iso: string) {
@@ -69,7 +70,7 @@ export function money(minor: bigint | number, currency: string, signed = false) 
   const whole = String(size / scale).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const fraction = digits ? "." + String(size % scale).padStart(digits,"0") : ""
   const sign = amount < 0n ? "\u2212" : signed && amount > 0n ? "+" : ""
-  return sign + (currency === "USD" ? "$" : currency + " ") + whole + fraction
+  return sign + (currency === "USD" ? "$" : currency + "\u00a0") + whole + fraction
 }
 
 export function moneyTotals(totals: ReadonlyMap<string, number>) {
@@ -122,7 +123,7 @@ export type Offer = {
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
 export type Fact = { id?: string; label: string; value: string; reading?: string }
-export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone }
+export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
@@ -159,7 +160,15 @@ export type WorkList = {
   offers: Offer[]
 }
 
-export type ImportRow = { recordCheck?: "denied" | "conflict" | "duplicate" | "existing" | "rule"; sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; command?: Command }
+export type ImportRow = { recordCheck?: "denied" | "conflict" | "duplicate" | "existing" | "rule"; sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; receipt?: string; command?: Command }
+export type ImportState = "ready" | "recorded" | "held" | "unconfirmed" | "unchanged"
+
+export function importState(status: string): ImportState {
+  return status === "Ready" ? "ready" : status === "Recorded" ? "recorded" : status === "Unconfirmed" ? "unconfirmed"
+    : status === "Unchanged" ? "unchanged" : "held"
+}
+
+export type RefusalStatus = "refused" | "denied" | "stale" | "invalid"
 
 export type WorkAdapter = {
   id: string
@@ -168,5 +177,6 @@ export type WorkAdapter = {
   actions: readonly string[]
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined
+  refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
 }

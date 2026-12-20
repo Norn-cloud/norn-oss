@@ -1,4 +1,4 @@
-import { businessDay, currencyDigits, digest, isCurrency, minorUnits, money } from "./work-items.ts"
+import { businessDay, currencyDigits, dayLabel, digest, isCurrency, minorUnits, money } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import type { ReviewDataType } from "./review.ts"
 
@@ -36,7 +36,8 @@ function csvRow(line: string) {
     else field += c
   }
   values.push(field.trim())
-  if (quoted || values.length !== receivableColumns.length) throw Error("Use all 11 columns in the template.")
+  if (quoted || values.length !== receivableColumns.length)
+    throw Error("Use all " + receivableColumns.length + " columns in the template, in this order: " + csvHeader + ".")
   if (values.some(v => /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v) || new TextEncoder().encode(v).length > 120))
     throw Error("Use short, single-line values.")
   return values
@@ -59,6 +60,12 @@ function instant(date: string, time: string, clock: WorkContext["clock"]) {
       date > businessDay(clock.timezone,new Date(time)) || date > clock.date || Date.parse(time) > Date.parse(clock.asOf)) throw Error("Check the booking date and UTC observation time.")
   return time
 }
+
+const kinds: Readonly<Record<string, string>> = {
+  order: "Order", report: "Buyer report", credit: "Statement credit", debit: "Statement debit",
+}
+const facts = (...pairs: readonly (readonly [string, string])[]) =>
+  pairs.filter(([, value]) => value).map(([label, value]) => label + " · " + value).join("\n")
 
 const matches = (row: CellRow, fields: Command["input"]) =>
   Object.entries(fields).every(([key, value]) => row.values[key] === value)
@@ -97,9 +104,13 @@ export async function planReceivables(context: WorkContext, source: string, samp
       const [kind,order,customer,account,currency,raw,reference,system,version,booked,observed] =
         csvRow(line!) as [string,string,string,string,string,string,string,string,string,string,string]
       if ((!collector || !["order","report"].includes(kind)) && (!reviewer || !["credit","debit"].includes(kind)))
-        throw Error("Use the template for your role.")
+        throw Error(collector === reviewer ? "Use order, report, credit or debit as the record type."
+          : collector ? "Use order or report as the record type. A reviewer imports statement credits and debits."
+            : "Use credit or debit as the record type. A collector imports orders and buyer reports.")
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order)) throw Error("Check the order reference.")
-      entry.label = order + " · " + kind
+      entry.label = order + " · " + kinds[kind]
+      entry.detail = facts(["Customer",customer],["Account",account],["Reference",reference],["Source",system],
+        ["Version",/^[1-9]\d{0,8}$/.test(version) ? "v" + version : version],["Booked",dayLabel(booked)])
       if (!isCurrency(currency)) throw Error("Use a three-letter currency code such as USD or EGP.")
       const amount = minor(raw, currency)
       entry.label += " · " + money(amount, currency)
@@ -156,11 +167,11 @@ export async function planReceivables(context: WorkContext, source: string, samp
         if (!previous || previous.state !== "current" || !matches(previous,fixed)) throw Error("This entry is allocated or belongs to a different order.")
         if (Number(version) <= Number(source.values.current_version)) throw Error("Use a newer statement version.")
         ready("correct_credit", { receivable: current.id, source: source.id, credit: previous.id, corrected: code },
-          input, "Replace version " + source.values.current_version + " and invalidate its pending review.")
+          input, "Replace v" + source.values.current_version + " with v" + version + " and invalidate its pending review.")
       } else {
         const sourceId = "source-" + (await digest([system,reference])).slice(0,40)
         ready("record_credit", { source: sourceId, credit: code }, { ...input, ...fixed },
-          "Record " + system + " · " + reference + " as evidence. The balance stays unchanged.")
+          "Record this statement " + kind + " as evidence. The balance stays unchanged.")
       }
       seen.add(key)
     } catch (error) {

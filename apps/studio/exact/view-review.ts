@@ -15,8 +15,8 @@ function outcome(status:string, message:string, proof="", receipt="", focus="", 
   return { status,message,code,proof,receipt,focus,title,checks }
 }
 
-function rejected(code:string) {
-  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code),"","","","",[],code)
+function rejected(code:string, message = "") {
+  return outcome(code === "core.fuel" ? "unavailable" : "refused",refusal(code, message),"","","","",[],code)
 }
 
 function interrupted(error:unknown) {
@@ -33,17 +33,17 @@ function interrupted(error:unknown) {
   return outcome("unavailable",message,"","","","",[],code)
 }
 
-function refusal(code:string) {
-  const hint = code.split(".").at(-1)
+function refusal(code:string, message:string) {
+  const hint = code.replace(/^report_reconciliation\./, "")
   if (hint === "reconciliation_blocked") return "The totals or source checks are unresolved. Request a correction."
   if (hint === "missing_reason") return "Explain what needs to change before sending this back."
   if (hint === "not_independent") return "Someone other than the person who submitted this report must review it."
-  if (hint === "permission_denied") return "Your current assignment does not allow this action."
+  if (code === "action.permission_denied" || code === "client.permission_denied" || hint === "permission_denied") return "Your current assignment does not allow this action."
   if (code === "core.fuel") return "The host couldn’t check all the evidence. Keep the full summary and ask the workspace maintainer for help."
   if (hint === "reused_evidence") return "Use new page evidence, a new report and receipt. Keep unchanged pages and their evidence intact."
   if (hint === "stale_case" || hint === "wrong_state" || hint === "revision_mismatch") return "This revision changed. Refresh and review it again."
   if (hint === "missing_evidence") return "The capture is incomplete. Check the report references and page coverage."
-  return "This change wasn’t allowed. Check your assignment and the current report revision."
+  return message || "The cell refused this change."
 }
 
 function intake(text:string, prior?:{item:Report; evidence:Awaited<ReturnType<typeof references>>}):Command {
@@ -224,15 +224,16 @@ export async function reviewChange(send:Send, pin:string, identity:string, key:s
     if (!submit) {
       const result = await preflightAction(scoped,action,ids,input,token)
       await confirm()
-      if (result.kind === "refused") return rejected(result.code)
+      if (result.kind === "refused") return rejected(result.code, result.message || result.explanation)
       if (result.kind !== "ready") return outcome("unavailable","The check couldn’t finish. Try again.")
       if (retry || result.replay) return outcome("replay","This revision is already on file. Retrieve the original receipt.",
         expected,"","",command.title,command.checks)
+      if (recovering) return outcome("unavailable","The cell could not confirm a replay. No changes were sent.")
       return outcome("ready",command.explanation,expected,"","",command.title,command.checks)
     }
     const result = await installedAction(scoped,action,ids,input,token)
     await confirm()
-    if (result.kind === "refused") return rejected(result.code)
+    if (result.kind === "refused") return rejected(result.code, result.message || result.explanation)
     if (result.kind !== "committed") throw Error("Result uncertain")
     const record = await installedReport(send,pin,command.target)
     const message = verifyChange(command,actor,result.output,record)
