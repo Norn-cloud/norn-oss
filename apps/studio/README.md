@@ -121,7 +121,25 @@ Older bases cannot be merged into the recovered screen.
 Set EXACT_CHECKOUT to a checkout of
 [Expo Exact](https://github.com/expo/exact/tree/bd65cc14719c60eec5823098dd8f2d532248ff55)
 at that revision. Install its dependencies with `bun install --frozen-lockfile`
-in that checkout and use its pinned Rust toolchain for the build.
+in that checkout. To use the installed web tools without Cargo, set
+`EXACT_STUDIO_PREBUILT_ONLY=1`. Studio checks all seven products in the same
+`bun scripts/tools.mjs keep` set against the pinned SDK sources, the recorded
+web metadata and file digests before staging. Install that set from a trusted
+build host or see [docs/exact-tools.md](../../docs/exact-tools.md) to install
+the pinned Linux web tool set into Exact’s standard tool cache. A missing or
+mismatched product stops the command.
+
+This mode covers staging, preview packaging, checks, proofs and the Work
+and Studio web packages. The live design server requires Cargo. Use the
+packaged preview for local use. Without this option, preview packaging
+prefers the same complete cache and falls back to the pinned Rust toolchain
+on a build host. Native preparation is separate. Run
+`bun scripts/check-studio-tools.ts` to exercise the missing-cache refusals
+against the pinned checkout with a disposable home. Pass the directory of a
+trusted installed set as its only argument to exercise fresh and repeated
+staging alongside a newer set for a different revision. Studio selects a
+complete match, isolates the tools for each invocation, and creates the
+web project without probing native build prerequisites.
 
 ```sh
 bun run stage

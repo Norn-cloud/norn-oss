@@ -110,6 +110,15 @@ if [[ "$mode" == prepare-native ]]; then
   '
   exit 0
 fi
+prebuilt=${EXACT_STUDIO_PREBUILT_ONLY:-0}
+case "$prebuilt" in
+  0|1) ;;
+  *) echo "Use EXACT_STUDIO_PREBUILT_ONLY=0 or 1." >&2; exit 2 ;;
+esac
+if [[ $prebuilt == 1 && $mode == dev ]]; then
+  echo "The live design server requires Cargo. Use stage or pack:preview with prebuilt web tools." >&2
+  exit 2
+fi
 if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
   shift
   export EXACT_PORT=${EXACT_PORT:-8766}
@@ -122,7 +131,47 @@ else
   work=$(mktemp -d "$parent/norn-studio.XXXXXXXX")
   trap 'rm -rf -- "$work"' EXIT
 fi
-if [[ ! -f "$work/norn-studio/app.json" ]]; then
+select_prebuilt_environment() {
+  local var
+  export RUSTUP_HOME=/dev/null RUSTC=/dev/null EXACT_TOOLS_ORIGIN=none
+  export CARGO_TARGET_DIR="$tool_home/target" CARGO_HOME=/dev/null
+  unset EXACT_WEB_COMPILER EXACT_FILESYSTEM_HELPER EXACT_WEB_DIST RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+  for var in $(compgen -v CARGO_PROFILE_DEV_ || true); do
+    unset "$var"
+  done
+}
+reader=""
+if [[ $prebuilt == 1 || $mode == pack ]]; then
+  tool_home=$(mktemp -d "$work/exact-home.XXXXXXXX")
+  if [[ $mode == pack || $mode == stage ]]; then trap 'rm -rf -- "$tool_home"' EXIT; fi
+  if reader=$(select_prebuilt_environment; bun --no-env-file --no-install "$source_dir/../scripts/studio-tools.ts" "$revision" "$tool_home") &&
+      [[ -f $reader && -x $reader ]]; then
+    select_prebuilt_environment
+    export HOME="$tool_home"
+  elif [[ $prebuilt == 1 ]]; then
+    echo "Install the matching Exact web tool set for $revision. Cargo is disabled." >&2
+    exit 1
+  else
+    echo "No matching prebuilt set. Using the build host." >&2
+    reader=""
+  fi
+fi
+if [[ -n $reader ]]; then
+  id=""
+  if [[ $mode == pack ]]; then id=$bundle_id; fi
+  export CARGO_TARGET_DIR="$work/norn-studio/target"
+  bun --no-env-file --no-install -e '
+    import { existsSync } from "node:fs"
+    import { join } from "node:path"
+    import { createApp } from "./game/new.mjs"
+    import { resolveApp } from "./scripts/app.mjs"
+    import { webCompilesRust } from "./scripts/app-shells.mjs"
+    const [path,id] = process.argv.slice(1)
+    if (!existsSync(join(path,"app.json"))) createApp(path,{title:"Norn Studio",id:id || undefined})
+    if (webCompilesRust(resolveApp(path, {useOutput:false})))
+      throw Error("Prebuilt Studio requires a Contract and TypeScript web project")
+  ' "$work/norn-studio" "$id"
+elif [[ ! -f "$work/norn-studio/app.json" ]]; then
   identity=()
   if [[ "$mode" == dev || "$mode" == pack ]]; then identity=(--bundle-id "$bundle_id"); fi
   bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
@@ -247,10 +296,12 @@ if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
 
   generation=$(mktemp -d "$home/build.XXXXXXXX")
-  trap 'rm -rf -- "$generation"' EXIT
-  reader=$checkout/target/debug/exact-web-js
-  (cd "$checkout" && cargo build --locked -p exact-web-js -p contract)
-  export EXACT_WEB_COMPILER="$reader"
+  trap 'rm -rf -- "$generation" "$tool_home"' EXIT
+  if [[ -z $reader ]]; then
+    (cd "$checkout" && cargo build --locked -p exact-web-js -p contract)
+    reader=$checkout/target/debug/exact-web-js
+    export EXACT_WEB_COMPILER="$reader"
+  fi
   bun "$checkout/host/web-js/build.mjs" "$PWD" --dev --out "$generation/dist"
   test -s "$generation/dist/.gen/dev-design.json"
   cmp assets/webmcp-polyfill.js "$generation/dist/assets/webmcp-polyfill.js"
@@ -273,7 +324,7 @@ if [[ "$mode" == pack ]]; then
   cp ui-build.json app.forma "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
-  trap - EXIT
+  trap 'rm -rf -- "$tool_home"' EXIT
   echo "Ready in $home"
   exit 0
 fi
