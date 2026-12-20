@@ -1987,6 +1987,11 @@ impl<E: SqlEngine> HostStore<E> {
                     }
                 }
             }
+            let event_count = u64::try_from(effective_batch.events.len())
+                .map_err(|_overflow| CellError::OutOfRange("event count"))?;
+            let next_ledger_seq =
+                crate::history_selection::receipt_last_sequence(first_event_seq, event_count)
+                    .ok_or(CellError::OutOfRange("ledger head sequence"))?;
             let receipt = writer.write_receipt(ReceiptBody {
                 commit_seq,
                 definitions_version: version,
@@ -2001,8 +2006,7 @@ impl<E: SqlEngine> HostStore<E> {
                 written,
                 linked,
                 first_event_seq,
-                event_count: u64::try_from(effective_batch.events.len())
-                    .map_err(|_overflow| CellError::OutOfRange("event count"))?,
+                event_count,
                 ledger_head,
                 enqueued: effective_batch
                     .effects
@@ -2040,11 +2044,7 @@ impl<E: SqlEngine> HostStore<E> {
                     next_log = crate::transparency::load(&self.conn)?;
                 }
                 let next_head = LedgerHead {
-                    seq: receipt
-                        .body
-                        .first_event_seq
-                        .saturating_add(receipt.body.event_count)
-                        .saturating_sub(1),
+                    seq: next_ledger_seq,
                     hash: receipt.body.ledger_head.clone(),
                     commits: receipt.body.commit_seq,
                 };

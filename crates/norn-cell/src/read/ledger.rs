@@ -494,7 +494,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
             crate::fork_evidence::verify_receipt_fork_binding(store_pin.as_ref(), &r.body)?;
             if r.body.commit_seq != checkpoint.commits
                 || r.body.ledger_head != checkpoint.hash
-                || r.body.first_event_seq.checked_add(r.body.event_count) != base.checked_add(1)
+                || crate::history_selection::receipt_last_sequence(
+                    r.body.first_event_seq,
+                    r.body.event_count,
+                ) != Some(base)
                 || !hash_json(&r.body).is_ok_and(|h| h == r.hash)
             {
                 return Err(anchor_corrupt());

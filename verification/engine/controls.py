@@ -22,6 +22,7 @@ BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 CAS = "crates/norn-kernel/src/commit_versions.rs"
+HISTORY = "crates/norn-cell/src/history_selection.rs"
 REPLAY = "crates/norn-kernel/src/action_commit/v2_replay_core.rs"
 REVISION = "crates/norn-cell/src/search/revision_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
@@ -120,6 +121,12 @@ CONTROLS = [
      "&& candidate.covered_paths >= other.covered_paths", "&& true"),
     ("discard-efficient-plan", "feature-completeness", FRONTIER, "is_nondominated",
      "\n    true", "\n    false"),
+    ("advance-closed-receipt-past-end", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "first.checked_sub(1_u64)", "first.checked_sub(0_u64)"),
+    ("admit-zero-receipt-origin", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "None => None", "None => Some(count)"),
+    ("ignore-receipt-events", "execution-refinement", HISTORY, "receipt_last_sequence",
+     "prior.checked_add(count)", "Some(prior)"),
     ("accept-stale-commit", "execution-refinement", CAS, "compare_version",
      "current != expected", "current < expected"),
     ("reject-current-commit", "feature-completeness", CAS, "compare_version",

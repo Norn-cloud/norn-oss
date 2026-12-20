@@ -53,7 +53,7 @@ fn fn_params(f: &File, name: &str, ps: &[&str]) -> bool {
     let ok = |a: &FnArg, w: &str| matches!(a, FnArg::Typed(t) if plain(&t.pat, w));
     it.next()
         .filter(|_| it.next().is_none())
-        .is_some_and(|xs| xs.len() == ps.len() && xs.iter().zip(ps).all(|(a, w)| ok(a, *w)))
+        .is_some_and(|xs| xs.len() == ps.len() && xs.iter().zip(ps).all(|(a, w)| ok(a, w)))
 }
 
 fn local_pos(b: &Block, name: &str, expr: &str) -> Option<usize> {
