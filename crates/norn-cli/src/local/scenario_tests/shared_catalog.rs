@@ -1,6 +1,7 @@
 mod classification;
 mod customization;
 mod foundation;
+mod named_values;
 
 use std::error::Error;
 
