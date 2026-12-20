@@ -1089,8 +1089,19 @@ fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
             "purged tombstones cleared after compaction"
         );
 
-        let post = store
+        let stale_post = store
             .query_hybrid(&gen2.manifest, &visibility, &query)
+            .await
+            .expect("stale gen1 visibility query");
+        assert_eq!(
+            stale_post.total_hits, 0,
+            "stale gen1 segment bindings must fail closed after compaction"
+        );
+
+        let (_, seg2_docs) = two_segment_docs();
+        let compacted_visibility = bind_segment_docs(0, &seg2_docs);
+        let post = store
+            .query_hybrid(&gen2.manifest, &compacted_visibility, &query)
             .await
             .expect("post-compaction query");
         assert_responses_bit_identical(&pre, &post, "compaction_parity");

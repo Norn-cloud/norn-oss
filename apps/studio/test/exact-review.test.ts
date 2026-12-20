@@ -1,6 +1,78 @@
 import { expect, test } from "bun:test"
 import { uiLimits } from "../exact/cardinality.ts"
+import { exploreOntology } from "../exact/ontology.ts"
+import { reviewEntry, reviewLookup } from "../exact/lookup.ts"
 import { intentRuns, reviewChoices, reviewSource, reviewSummary, type ReviewInput } from "../exact/review.ts"
+
+test("review maps keep cross-page links attached to both authorized types exactly once", () => {
+  const ids = ["A","B","C","D","E","F","G"]
+  const types = ids.map((id,i) => ({
+    id, label:id, namespace:"demo", owner:"", manager:"", description:"", sourceDomain:"",
+    fieldCount:0, fields:[], mappings:[], interfaces:[],
+    incoming:[{id:"from",label:"Points from",targetType:ids[(i+ids.length-1)%ids.length]!,description:""}],
+    outgoing:[ids[(i+1)%ids.length]!, "B", "hidden"].map((targetType,j) =>
+      ({id:"link"+j, label:"Points to", targetType, description:""})),
+  }))
+  for (let n=1; n<=ids.length; n++) {
+    const edges = types.flatMap(t => t.outgoing
+      .filter(e => e.targetType !== "hidden" && (n > 1 || e.targetType === t.id))
+      .map(e => JSON.stringify([t.id,e.id]))).sort()
+    const result = exploreOntology(types,uiLimits({NORN_UI_GRAPH_NODES:String(n)}))
+    for (const plan of result.layouts) {
+      expect(plan.windows.flatMap(w => w.nodes.map(p => p.id)).sort()).toEqual(ids)
+      const windows = plan.windows.concat(plan.connections)
+      expect(windows.flatMap(w => w.paths.map(p=>p.id)).sort()).toEqual(edges)
+      for (const w of windows) {
+        const visible = new Set(w.nodes.map(node => node.id))
+        if (plan.id === "Links") expect(w.islands.map(z => z.id)).toEqual(["Connected"])
+        expect(visible.size).toBe(w.nodes.length)
+        expect(visible.size).toBeLessThanOrEqual(n)
+        expect(w.nodes.every(p => p.icon === result.items.find(t => t.id === p.id)?.icon)).toBe(true)
+        expect(w.paths.every(p=>visible.has(p.start) && visible.has(p.end))).toBe(true)
+      }
+    }
+  }
+})
+
+test("map placement and roles depend only on visible types and links", () => {
+  const edge = (targetType:string, id = targetType) => ({id, targetType, label:id, description:""})
+  const type = (id:string, outgoing:string[] = [], incoming:string[] = []) => ({
+    id, label:id, namespace:"demo", owner:"", manager:"", description:"", sourceDomain:"",
+    fieldCount:0, fields:[], mappings:[], interfaces:[],
+    incoming:incoming.map(t => edge(t)), outgoing:outgoing.map(t => edge(t)),
+  })
+  const limits = uiLimits({NORN_UI_GRAPH_NODES:"2"})
+  const catalog = [type("A",["B"]),type("B",[],["A"])]
+  const filtered = [type("A",["B"],["hidden"]),type("B",["hidden"],["A"])]
+  expect(exploreOntology(filtered,limits)).toEqual(exploreOntology(catalog,limits))
+  expect(() => exploreOntology([type("A"),type("A")],limits)).toThrow("Duplicate ontology type")
+  expect(() => exploreOntology([type("A",["A","A"])],limits)).toThrow("Duplicate ontology relationship")
+
+  const hub = [type("A",["B","C","D"]),type("B"),type("C",["A"]),type("D",["A"])]
+  for (const plan of exploreOntology(hub,limits).layouts) {
+    expect(plan.connections).toHaveLength(2)
+    for (const w of plan.connections) {
+      expect(w.paths).toHaveLength(2)
+      expect(w.paths[0]!.start).toBe(w.paths[1]!.end)
+      expect(w.paths[1]!.start).toBe(w.paths[0]!.end)
+    }
+  }
+
+  const types = Array.from({length:129}, (_,i) => type("Type"+i,i<114?["Type"+(i+1)]:[]))
+  const pages = uiLimits({NORN_UI_GRAPH_NODES:"32"})
+  const {layouts} = exploreOntology(types,pages)
+  expect(exploreOntology([...types].reverse(),pages).layouts).toEqual(layouts)
+  for (const plan of layouts) {
+    const windows = plan.windows.concat(plan.connections)
+    expect(new Set(windows.map(w => w.id)).size).toBe(windows.length)
+    expect(plan.windows.flatMap(w => w.nodes)).toHaveLength(129)
+    expect(plan.connections.length).toBeGreaterThan(0)
+    expect(windows.every(w => w.nodes.length <= 32)).toBe(true)
+    const paths = windows.flatMap(w => w.paths)
+    expect(paths).toHaveLength(114)
+    expect(new Set(paths.map(p => p.id)).size).toBe(114)
+  }
+})
 
 test("message runs preserve the exact words around a choice, in either order", () => {
   const text = "📆 Next weekend, time off?"
@@ -155,4 +227,32 @@ test("only small declared choices become cards, even when a query returns a sing
       { ...values[0]!, week: [{ id: "a", day: "Mon", value: "1", marked: true }] },
     ]),
   ).toThrow()
+})
+
+test("Arabic search tolerates an attached article and keeps visible spelling", () => {
+  const title = "رَصِيد الذَّهَب"
+  const row = reviewEntry({ id: "vault", title, subtitle: "٢٤", tone: "gold", icon: "symbol:box" }, [])
+  expect(reviewLookup([row], "ذهب 24").hits[0]?.title).toBe(title)
+  expect(reviewLookup([{ ...row, title: "ذهب" }], "للذهب").hits[0]?.title).toBe("ذهب")
+  expect(reviewLookup([row], "ذهب 42").hits).toHaveLength(0)
+})
+
+test("selected results stay on their own page and use only visible search fields", () => {
+  const rows = Array.from({ length: 61 }, (_, i) =>
+    reviewEntry({ id: "private-" + i, title: "Silver chain", subtitle: "Ref " + i, tone: "sky", icon: "symbol:link" }, [
+      "سِلْسِلَة",
+      "EGP 3,570.25",
+    ]),
+  )
+  const { hits, limit } = reviewLookup(rows, "")
+  expect(hits.map((item) => item.id)).toEqual(rows.map((item) => item.id))
+  expect(hits[limit * 2 + 1]?.pageStart).toBe(limit * 2)
+  expect(hits[0]).not.toHaveProperty("terms")
+  expect(reviewLookup(rows, "sliver ٥٧").hits).toEqual([{ ...hits[57]!, pageStart: 0 }])
+  expect(reviewLookup(rows, "سلسلة ٣٬٥٧٠٫٢٥").hits).toEqual(hits)
+  expect(reviewLookup(rows, "private").hits).toHaveLength(0)
+  expect(reviewLookup(rows, "3570.52").hits).toHaveLength(0)
+  expect(reviewLookup(rows, "?").hits).toHaveLength(0)
+  expect(() => reviewLookup([rows[0], rows[0]], "")).toThrow()
+  expect(() => reviewLookup([{ ...rows[0], terms: [null] }], "")).toThrow()
 })

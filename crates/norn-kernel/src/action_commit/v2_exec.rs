@@ -948,7 +948,7 @@ where
             }
         };
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
-    admitted.drop_written_pin_fences(&written_keys);
+    admitted.drop_written_pin_fences(catalog, &written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.extend(staged.function_commands);

@@ -8,7 +8,7 @@ const order = "orders.Order"
 const base = "/api/host/v1/objects/" + order
 const document = {objectType:order, id:"r/1", scope:"one/main",version:2,values:{status:"in_review",id:"r/1"}}
 const artifact = {kind:"entity",payload:{objectType:{name:order,properties:["id","status"].map(id=>({id,type:{kind:"text"}}))}}}
-const definitions = {admitted:true,artifacts:[artifact]}
+const definitions = {admitted:true,version:1,receiptSha256:"a".repeat(64),artifacts:[artifact]}
 
 test("record reads require the original workspace on the first request and after membership or access changes", async () => {
   const calls:string[] = []
@@ -39,7 +39,7 @@ test("record reads require the original workspace on the first request and after
 })
 
 test("partial lists stay distinct from empty ones and structured values respect field masking", async () => {
-  const projection = {admitted:true,artifacts:[{kind:"entity",payload:{objectType:{name:order,properties:[
+  const projection = {...definitions,artifacts:[{kind:"entity",payload:{objectType:{name:order,properties:[
     {id:"case_ref",type:{kind:"text"}},{id:"revision",type:{kind:"int"}},{id:"pages",type:{kind:"list"}},
     {id:"private_notes",type:{kind:"list"}},
   ]}}}]}
@@ -114,7 +114,7 @@ test("the paired API must advertise a compatible record read before dispatch", (
   const get=(schema:unknown)=>({get:{responses:{"200":{content:{"application/json":{schema}}}}}})
   const supports = recordReads({paths:{[prefix+"links"]:{post:{}},[prefix+"history"]:get({properties:{versions:{}}}),
     [prefix+"lineage"]:get({properties:{fieldProvenance:{}}})}})
-  expect(supports).toEqual({links:false,history:false,lineage:false,fieldSources:true})
+  expect(supports).toEqual({changes:false,links:false,history:false,lineage:false,fieldSources:true})
   const unavailable = recordReads({paths:{}})
   for (const [name,section] of [["objectLinks",""],["evidence","History"],["objectTimeline",""],["fieldLineage","amount"],["evidence","Lineage"]] as const)
     expect(()=>requireRecordRead(unavailable,name,section)).toThrow("Record read unavailable")

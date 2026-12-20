@@ -34,7 +34,7 @@ test("concept list accepts only admitted concrete subtypes and renders their eff
   const send = async (path: string) => {
     paths.push(path)
     if (path === "/api/me") return Response.json({user:{id:"reader"},organization:{id:"org_demo",role:"member"},environmentId:"dev"})
-    if (path.includes("/definitions?")) return Response.json({admitted:true,artifacts})
+    if (path.includes("/definitions?")) return Response.json({admitted:true,version:1,receiptSha256:"a".repeat(64),artifacts})
     if (path.includes("/objects/demo.Base?")) return Response.json({objectType:"demo.Base",records:[
       {objectType:"demo.Sub",id:"S-1",values:{shared:"inherited",specific:7}},
       {objectType:"demo.SubTwo",id:"S-1",values:{shared:"second",other:"same scoped id"}},

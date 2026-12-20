@@ -243,7 +243,7 @@ fn run<H: CellHost + ?Sized>(
         .iter()
         .map(|(_, rule)| evaluate(rule, &inputs, &rows))
         .collect();
-    let (delta, claim_reads) = claims(&bound, ctx.consumed, catalog)?;
+    let (delta, claim_reads) = claims(&bound, ctx.consumed, ctx.defs, catalog)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -550,13 +550,17 @@ type Claims = (ClaimDelta, Vec<ClaimRead>);
 fn claims(
     bound: &[Bound],
     consumed: &BTreeSet<ClaimRef>,
+    defs: &Definitions,
     catalog: Option<&TypeCatalog<'_>>,
 ) -> Result<Claims, Box<RefusalV2>> {
     let refs: Vec<(BindingMode, ClaimRef)> = bound
         .iter()
         .map(|row| {
             let key = catalog.map_or_else(
-                || row.key.clone(),
+                || FactKey {
+                    object_type: defs.canonical_type(&row.key.object_type),
+                    key: row.key.key.clone(),
+                },
                 |types| CommitModel::new(types).canonical(&row.key),
             );
             let claim = ClaimRef {

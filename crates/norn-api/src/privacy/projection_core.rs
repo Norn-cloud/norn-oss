@@ -1033,6 +1033,54 @@ verus! {
             );
         }
     }
+    #[verifier::verify]
+    pub(crate) proof fn null_strictly_dominates_redacted(
+        redacted_reveal: bool,
+        null_reveal: bool,
+    )
+        ensures
+            mask_strength_spec(MaskKind::Null) > mask_strength_spec(MaskKind::Redacted),
+            mode_strength(MaskMode::Null) > mode_strength(MaskMode::Redacted),
+            is_stronger_spec(MaskKind::Redacted, MaskKind::Null),
+            !is_stronger_spec(MaskKind::Null, MaskKind::Redacted),
+            select_strongest_spec(seq![
+                MarkingEvidence {
+                    policy: Some(MaskKind::Redacted),
+                    reveal_granted: redacted_reveal,
+                },
+                MarkingEvidence {
+                    policy: Some(MaskKind::Null),
+                    reveal_granted: null_reveal,
+                },
+            ]) == Some(MaskKind::Null),
+            select_strongest_spec(seq![
+                MarkingEvidence {
+                    policy: Some(MaskKind::Null),
+                    reveal_granted: null_reveal,
+                },
+                MarkingEvidence {
+                    policy: Some(MaskKind::Redacted),
+                    reveal_granted: redacted_reveal,
+                },
+            ]) == Some(MaskKind::Null),
+    {
+        let redacted = MarkingEvidence {
+            policy: Some(MaskKind::Redacted),
+            reveal_granted: redacted_reveal,
+        };
+        let null = MarkingEvidence {
+            policy: Some(MaskKind::Null),
+            reveal_granted: null_reveal,
+        };
+        let rn = seq![redacted, null];
+        let nr = seq![null, redacted];
+        assert(rn.drop_last() =~= seq![redacted]);
+        assert(nr.drop_last() =~= seq![null]);
+        assert(select_strongest_spec(seq![redacted]) == Some(MaskKind::Redacted));
+        assert(select_strongest_spec(seq![null]) == Some(MaskKind::Null));
+        assert(select_strongest_spec(rn) == Some(MaskKind::Null));
+        assert(select_strongest_spec(nr) == Some(MaskKind::Null));
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

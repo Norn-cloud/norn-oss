@@ -838,10 +838,21 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
     for (row, (_, claim)) in bound.iter().zip(refs) {
-        let spent = host
-            .load(&claim_key(&claim))
-            .map_err(super::super::host_failure)?
-            .exists();
+        let mut spent = false;
+        for member in catalog.storage_family(&row.key.object_type) {
+            let candidate = ClaimRef {
+                object_type: member,
+                object_id: claim.object_id.clone(),
+            };
+            if host
+                .load(&claim_key(&candidate))
+                .map_err(super::super::host_failure)?
+                .exists()
+            {
+                spent = true;
+                break;
+            }
+        }
         let state = match (spent, row.state.exists()) {
             (true, _) => ClaimSnapshotState::Consumed,
             (false, true) => ClaimSnapshotState::Live,

@@ -73,8 +73,15 @@ where
                 object_type: canonical.object_type,
                 object_id: canonical.key,
             };
-            if self.load(&claim_key(&claim))?.exists() {
-                consumed.insert(claim);
+            for member in catalog.storage_family(&key.object_type) {
+                let candidate = ClaimRef {
+                    object_type: member,
+                    object_id: claim.object_id.clone(),
+                };
+                if self.load(&claim_key(&candidate))?.exists() {
+                    consumed.insert(claim);
+                    break;
+                }
             }
         }
         Ok(consumed)

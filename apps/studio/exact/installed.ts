@@ -1,18 +1,25 @@
 import { readDocument } from "../src/lib/exact.ts"
+import { objectPageLimit } from "./objects.ts"
+import { purchasingViewIds } from "./view-sources.ts"
 import { hostedTransport } from "@norn/authoring/client"
+
+export class IncompletePurchase extends Error {}
 
 function readOrders(page: unknown, scope: string) {
   if (!object(page) || page.objectType !== "purchasing.Order" || !Array.isArray(page.records) ||
       page.next !== null || !object(page.total) || page.total.approximate !== false ||
-      page.total.count !== page.records.length || page.quarantineCount !== 0 || page.records.length > 200)
-    throw Error("Incomplete order page")
+      page.total.count !== page.records.length || page.quarantineCount !== 0 || page.records.length > objectPageLimit)
+    throw new IncompletePurchase("Incomplete order page")
+  const records = (page.records as unknown[]).map(row => {
+    if (!object(row) || row.scope !== scope || row.objectType !== page.objectType) throw Error("Invalid order")
+    return row
+  })
   const seen = new Set<string>()
-  return page.records.map((row: unknown) => {
-    if (!object(row) || row.scope !== scope || row.objectType !== page.objectType ||
-        row.withheld !== false || row.suppressed || row.masked !== undefined || !Array.isArray(row.withheldProperties) || row.withheldProperties.length ||
-        typeof row.id !== "string" || !/^ORD-[0-9]{1,12}$/.test(row.id) || seen.has(row.id) ||
+  return records.map(row => {
+    if (row.withheld !== false || row.suppressed || row.masked !== undefined || !Array.isArray(row.withheldProperties) ||
+        row.withheldProperties.length || typeof row.id !== "string" || !/^ORD-[0-9]{1,12}$/.test(row.id) || seen.has(row.id) ||
         typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1 ||
-        !object(row.values)) throw Error("Invalid order")
+        !object(row.values)) throw new IncompletePurchase("Invalid order")
     seen.add(row.id)
     const { customer, placed, currency, reported, reference, amount, received, flagged } = row.values
     if (typeof customer !== "string" || !customer.trim() || typeof flagged !== "boolean" ||
@@ -22,47 +29,79 @@ function readOrders(page: unknown, scope: string) {
         typeof reference !== "string" || (reported > 0 && !reference.trim()) ||
         typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 || amount > 100000000 ||
         typeof received !== "number" || !Number.isSafeInteger(received) || received < 0 || received > amount)
-      throw Error("Invalid purchasing projection")
+      throw new IncompletePurchase("Invalid purchasing projection")
     return { id: row.id, version: row.version, customer, placed, reported, reference, amount, received, flagged }
   }).sort((a, b) => b.placed.localeCompare(a.placed) || a.id.localeCompare(b.id))
 }
 
-export function purchaseSnapshot(page: unknown, balances: unknown, outstanding: unknown, scope: string) {
-  function aggregate(response: unknown, id: string) {
-    if (!object(response) || response.viewId !== "purchasing." + id ||
-        typeof response.snapshotVersion !== "number" || !Number.isSafeInteger(response.snapshotVersion) || response.snapshotVersion < 0 || !Array.isArray(response.rows) ||
-        response.rows.length !== 1 || !object(response.rows[0])) throw Error("Missing purchasing view")
+function totals(balances:unknown, outstanding:unknown) {
+  function aggregate(response: unknown, id: string, fields:number) {
+    if (!object(response) || response.viewId !== id ||
+        typeof response.snapshotVersion !== "number" || !Number.isSafeInteger(response.snapshotVersion) || response.snapshotVersion < 0 ||
+        !Array.isArray(response.rows) || response.rows.length !== 1 || !object(response.rows[0]) ||
+        Object.keys(response.rows[0]).length !== fields)
+      throw new IncompletePurchase("Missing purchasing view")
     return { row: response.rows[0], version: response.snapshotVersion }
   }
-  const rows = readOrders(page, scope)
-  const { row: amounts, version } = aggregate(balances, "balances")
-  const counts = aggregate(outstanding, "outstanding")
-  const { total, received } = amounts
+  const amounts = aggregate(balances,purchasingViewIds[0],3)
+  const counts = aggregate(outstanding,purchasingViewIds[1],1)
+  const { orders,total,received } = amounts.row
   const { unpaid } = counts.row
-  if (version !== counts.version || amounts.orders !== rows.length ||
-      typeof total !== "number" || total !== rows.reduce((n, o) => n + o.amount, 0) ||
-      typeof received !== "number" || received !== rows.reduce((n, o) => n + o.received, 0) ||
-      typeof unpaid !== "number" || unpaid !== rows.filter(o => o.received < o.amount).length)
-    throw Error("Inconsistent purchasing views")
-  return { rows, total, received, unpaid }
+  const amount = (v:unknown):v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+  if (amounts.version !== counts.version || !amount(orders) || orders > objectPageLimit ||
+      !amount(total) || total < orders || total > orders * 100000000 ||
+      !amount(received) || received > total || !amount(unpaid) || unpaid > orders ||
+      (unpaid === 0) !== (received === total))
+    throw new IncompletePurchase("Inconsistent purchasing views")
+  return { orders,total,received,unpaid }
+}
+
+function completeOrders(page:unknown, summary:ReturnType<typeof totals>, scope:string) {
+  const rows = readOrders(page,scope)
+  const { orders,total,received,unpaid } = summary
+  if (orders !== rows.length || total !== rows.reduce((n, o) => n + o.amount, 0) ||
+      received !== rows.reduce((n, o) => n + o.received, 0) ||
+      unpaid !== rows.filter(o => o.received < o.amount).length)
+    throw new IncompletePurchase("Inconsistent purchasing views")
+  return { rows,total,received,unpaid }
+}
+
+export function purchaseSnapshot(page:unknown, balances:unknown, outstanding:unknown, scope:string) {
+  return completeOrders(page,totals(balances,outstanding),scope)
 }
 
 export function scopedPath(path:string, query:string) {
   return path + (path.includes("?") ? "&" : "?") + query
 }
 
-export async function purchasingRead(get: (path: string) => Promise<string>, scope: string) {
-  async function read(path: string) {
-    const { document, numbers } = readDocument(await get(path), "live")
-    for (const raw of numbers.values()) {
-      if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw Error("Invalid purchasing number")
+type Read = (path:string)=>Promise<string>
+async function purchaseData(get:Read,path:string) {
+  const raw = await get(path)
+  try {
+    const { document, numbers } = readDocument(raw, "live")
+    for (const value of numbers.values()) {
+      if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))
+        throw new IncompletePurchase("Invalid purchasing number")
     }
     return document
+  } catch (error) {
+    if (error instanceof IncompletePurchase) throw error
+    throw new IncompletePurchase("Invalid purchasing response", {cause:error})
   }
-  const [page, balances, outstanding] = await Promise.all([
-    read("/v1/objects/purchasing.Order?limit=200"), read("/v1/views/purchasing.balances"), read("/v1/views/purchasing.outstanding"),
-  ])
-  return purchaseSnapshot(page, balances, outstanding, scope)
+}
+
+export async function purchasingSummary(get:Read) {
+  const [balances,open] = await Promise.all(purchasingViewIds.map(async id => {
+    const view = await purchaseData(get,"/v1/views/"+id+"?limit=1")
+    if (!object(view) || view.limit !== 1) throw new IncompletePurchase("Unexpected purchasing limit")
+    return view
+  }))
+  return totals(balances,open)
+}
+
+export async function purchasingRead(get:Read, scope:string) {
+  const summary = await purchasingSummary(get)
+  return completeOrders(await purchaseData(get,"/v1/objects/purchasing.Order?limit="+objectPageLimit),summary,scope)
 }
 
 type Send = (path: string, init: RequestInit) => Promise<Response>

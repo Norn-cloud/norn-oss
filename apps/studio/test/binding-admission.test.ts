@@ -9,7 +9,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostBindings)
-  expect(result.projection.length).toBe(49)
+  expect(result.projection.length).toBe(50)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -45,6 +45,16 @@ test("preview-only operations remain callable only in the local preview surface"
 
 test("web-only server operations and typed argument positions fail closed", () => {
   const { projection } = admitBindings(dir)
+  expect(assertHostBinding(projection,"cards",["query","pin"],false,"web").effect).toBe("read")
+  for (const [name,args] of [["connectorCatalog",["pin"]],["connectorRequirements",["pin","mail"]],
+    ["connectorChange",["pin","link","","",""]],["objectTimeline",["Item","one","pin",1]],
+    ["evidence",["Item","one","pin","Lineage",1]],["fieldLineage",["Item","one","pin","label",1]]] as const) {
+    expect(assertHostBinding(projection,name,args,false,"web").name).toBe(name)
+    expect(()=>assertHostBinding(projection,name,args,false,"native")).toThrow("Norn denied")
+    expect(()=>assertHostBinding(projection,name,args.slice(0,-1),false,"web")).toThrow("Norn denied")
+  }
+  expect(() => assertHostBinding(projection,"cards",["query"],false,"web")).toThrow("Norn denied")
+  expect(() => assertHostBinding(projection,"cards",["query","pin"],false,"native")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"studioLayout",[{},[],"active"],false,"web").effect).toBe("local")
   expect(assertHostBinding(projection,"studioIntent",["rules","en","Test",[],[],[]],false,"web").effect).toBe("local")
   expect(() => assertHostBinding(projection,"studioIntent",["rules","en","Test",[],[]],false,"web")).toThrow("Norn denied")
@@ -78,13 +88,14 @@ test("web-only server operations and typed argument positions fail closed", () =
   }
   const selection = ["", "", "member"]
   expect(assertHostBinding(projection,"installedViews",selection,false,"web").effect).toBe("read")
+  expect(assertHostBinding(projection,"reviewLookup",[[],""],false,"web").effect).toBe("local")
+  expect(() => assertHostBinding(projection,"reviewLookup",[[],""],false,"native")).toThrow("Norn denied")
+  expect(() => assertHostBinding(projection,"reviewLookup",[[],false],false,"web")).toThrow("Norn denied")
   for (const [preview, host] of [[true,"web"], [false,"native"]] as const)
     expect(() => assertHostBinding(projection,"installedViews",selection,preview,host)).toThrow("Norn denied")
   for (const args of [["",""], ["","",false], ["","","member","other"]])
     expect(() => assertHostBinding(projection,"installedViews",args,false,"web")).toThrow("Norn denied")
-  expect(assertHostBinding(projection,"fieldLineage",["Order","1","pin","amount"],false,"web").arity).toBe(4)
   expect(() => assertHostBinding(projection,"connectorChange",["connect","id","name","account","scope"],true,"web")).toThrow("Norn denied")
-  expect(() => assertHostBinding(projection,"fieldLineage",["Order","1","pin","amount"],false,"native")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"compose",["Board","true",false],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"unknown",[],false,"web")).toThrow("Norn denied")
 })
@@ -94,8 +105,10 @@ test("mode-specific overloads and fixed host calls preserve declared arities", (
   expect(assertHostBinding(projection,"automationCatalog",["pin","cursor"],false,"web").id).toBe("automationCatalog")
   expect(assertHostBinding(projection,"objects",["Order","pin"],false,"web").id).toBe("objects.2")
   expect(assertHostBinding(projection,"objects",["Order","pin","after","focus"],true,"web").id).toBe("objects.4")
-  expect(assertHostBinding(projection,"orderBook",[""],false,"native").arity).toBe(1)
-  expect(assertHostBinding(projection,"orderBook",["pin"],false,"web").effect).toBe("read")
+  expect(assertHostBinding(projection,"orderBook",["",false],false,"native").arity).toBe(2)
+  expect(assertHostBinding(projection,"orderBook",["pin",true],false,"web").effect).toBe("read")
+  for (const invalid of [["pin"],["pin","true"]])
+    expect(() => assertHostBinding(projection,"orderBook",invalid,false,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"orderBook",[],false,"web")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"profile",[],true,"web").arity).toBe(0)
   expect(() => assertHostBinding(projection,"automationCatalog",["pin"],true,"web")).toThrow("Norn denied")

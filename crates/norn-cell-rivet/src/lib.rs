@@ -24,24 +24,36 @@ pub mod labels;
 pub mod router;
 #[doc = "`pub mod search_actor`"]
 pub mod search_actor;
+#[doc = "`pub mod services`"]
+pub mod services;
 #[doc = "`pub mod thread`"]
 pub mod thread;
+
+use services::{ActorKind, StorageServices};
 
 #[must_use]
 #[doc = "`pub fn registry() -> rivetkit::Registry`"]
 pub fn registry() -> rivetkit::Registry {
-    registry_with_git_hosting(false)
+    registry_with_storage(StorageServices::default())
 }
 
 #[must_use]
-#[doc = "`pub fn registry_with_git_hosting(enabled: bool) -> rivetkit::Registry`"]
-pub fn registry_with_git_hosting(enabled: bool) -> rivetkit::Registry {
+#[doc = "`pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry`"]
+pub fn registry_with_storage(services: StorageServices) -> rivetkit::Registry {
     let mut registry = rivetkit::Registry::new();
-    registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR);
-    registry.register_actor::<analytics_actor::AnalyticsActor>(analytics_actor::ANALYTICS_ACTOR);
-    registry.register_actor::<search_actor::SearchActor>(search_actor::SEARCH_ACTOR);
-    if enabled {
-        registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR);
+    for actor in services.actors() {
+        match actor {
+            ActorKind::Cell => registry.register_actor::<actor::CellActor>(actor::CELL_ACTOR),
+            ActorKind::Analytics => registry.register_actor::<analytics_actor::AnalyticsActor>(
+                analytics_actor::ANALYTICS_ACTOR,
+            ),
+            ActorKind::Search => {
+                registry.register_actor::<search_actor::SearchActor>(search_actor::SEARCH_ACTOR)
+            }
+            ActorKind::Git => {
+                registry.register_actor::<git_actor::GitRepoActor>(git_actor::GIT_REPO_ACTOR)
+            }
+        };
     }
     registry
 }

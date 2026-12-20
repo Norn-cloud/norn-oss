@@ -2594,7 +2594,10 @@ mod tests {
                     "bound.doc_id == actual.doc_id\n                && bound.version == actual.version\n        }",
                     "bound.doc_id == actual.doc_id\n                && true\n        }",
                 ),
-                ("None => false,", "None => true,"),
+                (
+                    "        }\n        None => false,",
+                    "        }\n        None => true,",
+                ),
             ],
         );
     }

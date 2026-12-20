@@ -2,14 +2,7 @@ use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph from "./
 use ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
-shape InstalledChoice
-  id: string
-  label: string
-  from: string
-  type: string
-  domain: string
-  description: string
-  search: string
+use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
 
 shape ColumnSource
   kind: string
@@ -93,7 +86,7 @@ shape InstalledPage
   canSubmit: bool
   canDecide: bool
   review: bool
-  choices: InstalledChoice[]
+  choices: ReviewIndexRow[]
   rows: InstalledRow[]
   limit: number
   atLimit: bool
@@ -207,7 +200,6 @@ component InstalledViews
     inspect = ""
   task visitLinked when true key=(identity + ":" + selected + ":" + linkedRow + ":" + scope)
     change(followRow)
-  derive term = search.trim().toLowerCase()
   derive query = filter.trim().toLowerCase()
   action searchViews(value: string)
     search = value
@@ -295,7 +287,7 @@ component InstalledViews
               if p.choices.length == 0
                 ViewEmpty(title=t("No views available"), message=t("Publish a view in this workspace to see it here."), icon="layers", tid="views-empty")
               else
-                ViewDirectory(items=p.choices.filter(c => c.search.includes(term)), pin=p.pin, search=search, update=searchViews, enter=enter)
+                ViewDirectory(items=p.choices, pin=p.pin, search=search, update=searchViews, enter=enter)
             else
               row gap=10 align-items="center"
                 if narrow and detailOpen and !p.denied
@@ -353,30 +345,29 @@ component InstalledViews
 
 component ViewDirectory
   props
-    items: InstalledChoice[]
+    items: ReviewIndexRow[]
     pin: string
     search: string
     update: action
     enter: action
+  resource matches = reviewLookup(items, search) as shape ReviewMatches else empty()
+  derive ready = current(matches) and !failed(matches) and !pending(matches)
+  state anchor = ""
+  action move(id: string)
+    if ready
+      anchor = id
+  action searchFor(value: string)
+    anchor = ""
+    update(value)
+  action select(id: string)
+    if ready and matches.hits.map(item => item.id).includes(id)
+      enter(id, pin)
   view
-    column min-width=0 gap=12
-      row align-items="center" gap=10
-        column flex=1 max-width=390 min-width=0
-          ReviewSearch(query=search, placeholder=t("Find a view or object type"), label=t("Filter views"), update=update, busy=false, tid="view-search")
-        text `${items.length}` font="type.meta" color="ink.muted" aria-live="polite"
-      if items.length == 0
-        ViewEmpty(title=t("No matching views"), message=t("Try a different name or clear the search."), icon="search", tid="no-view-matches")
-      else
-        scroll max-height=570
-          column gap=0
-            for item in items key=item.id
-              button class=ViewField press=enter(item.id, pin) testId=`view-open-${item.id}` min-height=62
-                row width=34 height=34 align-items="center" justify-content="center" background-color="surface.well" border-radius=10
-                  image glyph("layers") class=IconControl color="ink.muted" aria-hidden=true
-                column flex=1 min-width=0 gap=4
-                  text item.label font="type.section" overflow-wrap="anywhere"
-                  text (item.description != "" ? item.description : `${item.domain} · ${item.type}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                image glyph("chevron") class=IconControl color="ink.faint" aria-hidden=true
+    if failed(matches)
+      ViewEmpty(title=t("Search unavailable"), message=t("Try a different name or clear the search."), icon="search", tid="views-search-error")
+    else
+      column max-height=570 min-height=0 flex=1
+        ReviewPagedList(title=t("All views"), placeholder=t("Find a view or object type"), query=search, matches=matches, active=anchor, update=searchFor, select=select, busy=false, accent="indigo", emptyLabel=t("No views available"), tid="view", turnPage=move, searching=!ready)
 
 component ViewRows
   props

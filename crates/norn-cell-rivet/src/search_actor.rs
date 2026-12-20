@@ -1464,7 +1464,7 @@ impl Actor for SearchActor {
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
         let scope = parse_tenant_actor_key(ctx.key())
             .map_err(|err| anyhow!("invalid search actor key: {err}"))?;
-        let service = SearchActorService::new(blob_store(), scope, SEARCH_DEFAULT_CACHE_BYTES)
+        let service = SearchActorService::new(blob_store()?, scope, SEARCH_DEFAULT_CACHE_BYTES)
             .map_err(|err| anyhow!("init search actor service: {err}"))?;
         Ok(Self { service })
     }
