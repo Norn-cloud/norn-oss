@@ -1,0 +1,176 @@
+{
+  "name": "v2 batch rows",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../rows.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "rows.create",
+      "idempotencyKey": "c1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "invoice": "inv1" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.create",
+      "idempotencyKey": "c2",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "invoice": "inv2" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.create",
+      "idempotencyKey": "c-denied",
+      "actor": { "userId": "g1", "roles": ["guest"] },
+      "input": { "ids": { "invoice": "inv3" }, "input": {} },
+      "expect": { "refusalCode": "action.permission_denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": {
+          "lines": [
+            { "sku": "A", "qty": 1 },
+            { "sku": "B", "qty": 2 },
+            { "sku": "C", "qty": 3 }
+          ]
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": {
+          "lines": [
+            { "sku": "A", "qty": 1 },
+            { "sku": "B", "qty": 2 },
+            { "sku": "C", "qty": 3 }
+          ]
+        }
+      },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.InvoiceLine",
+      "id": "b96bbb63b58f25f101d059447ae5ba89",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": {
+        "fields": {
+          "row_id": "b96bbb63b58f25f101d059447ae5ba89",
+          "position": 1,
+          "sku": "A",
+          "qty": 1
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "rows.Invoice",
+      "id": "inv1",
+      "actor": { "userId": "g1", "roles": ["guest"] },
+      "expect": { "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f-too-many",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": {
+          "lines": [
+            { "sku": "A", "qty": 1 },
+            { "sku": "B", "qty": 2 },
+            { "sku": "C", "qty": 3 },
+            { "sku": "D", "qty": 4 }
+          ]
+        }
+      },
+      "expect": { "refusalCode": "action.invalid_input" }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.fill",
+      "idempotencyKey": "f-law",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": { "lines": [{ "sku": "Q", "qty": 60 }] }
+      },
+      "expect": { "ok": false }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.inspect",
+      "idempotencyKey": "i-wrong-doc",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "line": "b96bbb63b58f25f101d059447ae5ba89", "invoice": "inv2" },
+        "input": {}
+      },
+      "expect": { "refusalCode": "action.target_not_found" }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b1",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": {
+          "slots": [
+            { "starts": "2026-01-01", "ends": "2026-01-02" },
+            { "starts": "2026-01-02", "ends": "2026-01-03" }
+          ]
+        }
+      },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "rows.book",
+      "idempotencyKey": "b-overlap",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": {
+        "ids": { "invoice": "inv1" },
+        "input": {
+          "slots": [
+            { "starts": "2026-01-01", "ends": "2026-01-03" },
+            { "starts": "2026-01-02", "ends": "2026-01-04" }
+          ]
+        }
+      },
+      "expect": { "ok": false }
+    },
+    {
+      "op": "list_objects",
+      "type": "rows.Invoice",
+      "limit": 1,
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "count": 1 }
+    },
+    {
+      "op": "list_objects",
+      "type": "rows.Invoice",
+      "limit": 1,
+      "after": "not-a-cursor",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "refusalCode": "query.invalid" }
+    }
+  ]
+}

@@ -605,28 +605,25 @@ fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::{CheckArtifactsRequest, CheckPolicy, execute_check_artifacts};
-    use crate::test_support::TempWorkspace;
+    use crate::authoring::{AuthoringFailure, compile_source_to_json};
+    use crate::test_support::{TempWorkspace, rx};
     use norn_testkit::hegel::generators as gs;
     use serde_json::Value;
     use std::error::Error;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
-    fn crm_ir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
-    }
-
-    fn crm_scope() -> Result<(String, String), Box<dyn Error>> {
-        let items: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(crm_ir())?)?;
-        let first = items.first().ok_or("crm fixture is empty")?;
-        let scope = |k: &str| {
-            first
-                .pointer(&format!("/scope/{k}"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or("missing scope")
-        };
-        Ok((scope("orgId")?, scope("environmentId")?))
+    fn compiled_v2_artifacts(
+        scratch: &TempWorkspace,
+        org: &str,
+        env: &str,
+    ) -> Result<String, Box<dyn Error>> {
+        let source = include_str!("../../tests/fixtures/v2/linked.ts");
+        let file = scratch.write("src/linked.ts", source)?;
+        compile_source_to_json(&file, org, env, false, None).map_err(|error| match error {
+            AuthoringFailure::Diagnostics(message) | AuthoringFailure::Io(message) => {
+                message.into()
+            }
+        })
     }
 
     fn check(artifacts: &Path, org: Option<&str>, env: Option<&str>) -> super::CheckRun {
@@ -647,28 +644,33 @@ mod tests {
     fn oracle_admission_matches_artifact_scope_and_directory_contents() {
         crate::test_support::assert_hegel(8, |tc| {
             let scratch = TempWorkspace::new("scope")?;
-            let (org, env) = crm_scope()?;
-            let raw = std::fs::read_to_string(crm_ir())?;
+            let (org, env) = (rx(&tc, "org_[a-z]{3,6}"), rx(&tc, "[a-z]{3,6}"));
+            let raw = compiled_v2_artifacts(&scratch, &org, &env)?;
             let items: Vec<Value> = serde_json::from_str(&raw)?;
+            assert!(items.len() >= 2);
             let split = tc.draw(
                 gs::integers::<usize>()
                     .min_value(1)
                     .max_value(items.len().saturating_sub(1).max(1)),
             );
             let (head, tail) = items.split_at(split.min(items.len()));
-            let suffix = tc.draw(gs::from_regex("[a-z]{1,8}"));
+            let suffix = rx(&tc, "[a-z]{1,8}");
             let (other_org, other_env) = (format!("{org}_{suffix}"), format!("{env}_{suffix}"));
             scratch.write("dist/a.json", &serde_json::to_string(head)?)?;
             for (i, item) in tail.iter().enumerate() {
                 scratch.write(&format!("dist/nested/{i:03}.json"), &item.to_string())?;
             }
-            let file = scratch.write("crm.json", &raw)?;
+            let file = scratch.write("linked.json", &raw)?;
             let bundle = scratch.write(
                 "bundle.json",
                 &format!(r#"{{"ok":true,"artifacts":{raw}}}"#),
             )?;
             let bundled = check(&bundle, None, None);
-            assert_eq!(bundled.output.exit_code, 0);
+            assert_eq!(
+                bundled.output.exit_code, 0,
+                "{} {}",
+                bundled.output.stdout, bundled.output.stderr
+            );
             for path in [file, scratch.path().join("dist")] {
                 for o in [None, Some(org.as_str()), Some(other_org.as_str())] {
                     for e in [None, Some(env.as_str()), Some(other_env.as_str())] {

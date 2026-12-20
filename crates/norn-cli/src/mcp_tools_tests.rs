@@ -1,5 +1,5 @@
 use super::{MCP_INSTRUCTIONS, ParamKind, TOOL_SPECS, build_argv};
-use crate::test_support::{TICKET_TS, TempWorkspace, assert_hegel};
+use crate::test_support::{TempWorkspace, assert_hegel};
 use crate::{Cli, authoring::InvocationBudget, authoring::TrustedDir};
 use clap::CommandFactory as _;
 use norn_ir::{RuntimeObject, RuntimeValue};
@@ -73,6 +73,8 @@ fn every_advertised_argument_round_trips_through_its_clap_argument() {
     });
 }
 
+const DOMAIN_V2_TS: &str = "import { Norn } from \"@norn/authoring/v2\"\nexport const ops = Norn.domain({ namespace: \"ops\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"ops.desk\" })\nexport const desk = Norn.access(ops, { id: \"desk\", roles: [\"agent\"] })\n";
+
 #[test]
 fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
     assert_hegel(8, |tc| {
@@ -81,14 +83,33 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
         let leaf = tc.draw(gs::from_regex("[a-z]{2,6}[.]ts").fullmatch(true));
         let ws = TempWorkspace::new("confined-imports").unwrap();
         let dep = format!("src/{sub}/{leaf}");
-        ws.write(&dep, "export type TicketNote = string\n").unwrap();
+        ws.write("norn.json", r#"{"sources":["src"]}"#).unwrap();
+        ws.write(&dep, DOMAIN_V2_TS).unwrap();
         let stem = leaf.trim_end_matches(".ts");
-        let model = format!("import type {{ TicketNote }} from \"../{sub}/{stem}\"\n{TICKET_TS}");
-        ws.write("src/app/model.ts", &model).unwrap();
-        let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
+        let model = format!(
+            "import {{ Norn, T }} from \"@norn/authoring/v2\"\nimport {{ ops }} from \"../{sub}/{stem}\"\nexport const Ticket = Norn.object(ops, {{ name: \"Ticket\", implements: [\"ops.WorkItem\"], properties: {{ ticket_id: T.text({{ maxBytes: 64 }}) }} }})\n"
+        );
+        ws.write("src/app/ticket_model.ts", &model).unwrap();
+        let req = json!({ "path": ".", "org": "org_ops", "env": "dev" });
         let out = super::call_tool("norn.compile", args(&req), ws.path()).unwrap();
+        assert!(!out.is_error, "{:?}", out.value);
         let doc: Value = serde_json::from_slice(&out.value.canonical_json().unwrap()).unwrap();
-        assert!(doc["count"].as_u64().unwrap() >= 1);
+        assert!(doc["count"].as_u64().unwrap() >= 3, "{doc}");
+        let escaped = format!(
+            "import {{ Norn, T }} from \"@norn/authoring/v2\"\nimport {{ ops }} from \"{}outside/{stem}\"\nexport const Leak = Norn.object(ops, {{ name: \"Leak\", implements: [\"ops.WorkItem\"], properties: {{ ticket_id: T.text({{ maxBytes: 64 }}) }} }})\n",
+            "../".repeat(hops.saturating_add(2))
+        );
+        ws.write("src/app/escape_model.ts", &escaped)?;
+        let Err(escape_err) = super::call_tool("norn.compile", args(&req), ws.path()) else {
+            return Err("expected workspace boundary refusal".into());
+        };
+        assert!(
+            escape_err
+                .explanation
+                .contains("escapes workspace boundary"),
+            "{}",
+            escape_err.explanation
+        );
         let mut b = InvocationBudget::new();
         let r = TrustedDir::open(ws.path()).unwrap();
         let f = format!("src/{}{sub}/{leaf}", "../src/".repeat(hops));
