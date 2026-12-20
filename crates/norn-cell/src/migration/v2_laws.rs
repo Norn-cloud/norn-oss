@@ -168,12 +168,8 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
                 }
                 if !post_backfill {
                     overlay_candidate_object_values(
-                        engine,
-                        previous,
                         candidate,
                         candidate_catalog,
-                        &world,
-                        &id,
                         &name,
                         &mut object.values,
                     )?;

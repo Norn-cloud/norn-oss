@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 
 use norn_cell::cell_identity::CellId;
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
-use norn_cell::disclosure::{AuthorityGrants, CallerAuthority, DisclosureError, DisclosureRole};
+use norn_cell::disclosure::{
+    AuthorityGrants, CallerAuthority, DisclosedRow, DisclosureError, DisclosureRole,
+    GovernedReadView,
+};
 use norn_cell::engine::{
     CallbackEngine, CallbackStorageEmulator, EngineFault, EngineFaultKind, FaultEngine,
-    FaultSwitch, NativeEngine, SqlEngine,
+    FaultSwitch, NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::{
     CellError, ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
@@ -20,6 +23,7 @@ use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, Effect, FactKey, FactMutation, FactVersion,
     FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LogicalTime, Timer, TimerId,
 };
+use norn_projections::sqlite_ddl::{ID_COLUMN, WORLD_COLUMN, quote_identifier};
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
 
@@ -139,6 +143,29 @@ fn cmd(id: &str, g: u64, payload: &str) -> Command<String> {
         payload: payload.to_owned(),
     }
 }
+fn expect_governed_rows(view: &GovernedReadView<'_>, expected: &[&str]) -> VoprResult {
+    for id in ["r1", "r2"] {
+        let visible = expected.contains(&id);
+        eq(
+            "point",
+            &ok(view.object(IFC_OBJECT, id))?.is_some(),
+            &visible,
+        )?;
+        eq("count", &ok(view.may_count(IFC_OBJECT, id, 1))?, &visible)?;
+    }
+    let check = |tag: &str, rows: &[DisclosedRow]| {
+        let ids = rows.iter().map(DisclosedRow::id).collect::<Vec<_>>();
+        eq(tag, ids.as_slice(), expected)
+    };
+    check("list", &ok(view.list(IFC_OBJECT, None, 10))?)?;
+    check(
+        "query",
+        &ok(view.query(IFC_OBJECT, &BTreeMap::new(), None, 10))?,
+    )?;
+    check("export", ok(view.export(IFC_OBJECT, None, 10))?.rows())?;
+    check("mirror", ok(view.mirror(IFC_OBJECT, None, 10))?.rows())
+}
+
 fn auth(s: &HostStore, critical: bool) -> CallerAuthority {
     let clearance = if critical {
         ClassificationLabel::new(
@@ -370,22 +397,45 @@ impl Run<'_> {
         let extra: Vec<ObjectTypeDef> = ok(serde_json::from_str(IFC_DEFS_JSON))?;
         defs.extend(extra);
         let model = ok(Model::from_definitions(&defs, &[]))?;
-        let mut cell = ok(SqliteCell::new(
-            ok(HostStore::open_in_memory(model.clone()))?,
-            SCOPE,
-            cmd_payload,
-        ))?;
+        let physical_table = model
+            .schema()
+            .object_table(IFC_OBJECT)
+            .ok_or_else(|| "fact table unavailable".to_owned())?;
+        let column = physical_table
+            .columns
+            .iter()
+            .find(|c| c.property.as_str() == "name")
+            .and_then(|c| c.column.as_deref())
+            .ok_or_else(|| "name column unavailable".to_owned())?;
+        let update = format!(
+            "UPDATE {} SET {} = ?1 WHERE {ID_COLUMN} = ?2 AND {WORLD_COLUMN} = ?3",
+            quote_identifier(&physical_table.table),
+            quote_identifier(column)
+        );
+        let (_dir, path) = tmp("ifc.sqlite")?;
+        let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, model.clone())?;
         let input = install_input(canon(IFC_ARTS_JSON)?, "ifc".into(), json!({}), 1);
         ok(cell.install_definitions(model, input, Some(0)))?;
         let vals: BTreeMap<String, RuntimeValue> = ok(serde_json::from_value(
             json!({"name": "v", "secret": "top"}),
         ))?;
+        let public_vals: BTreeMap<String, RuntimeValue> =
+            ok(serde_json::from_value(json!({"name": "other"})))?;
         ok(cell.commit(Batch {
-            writes: vec![FactWrite {
-                key: FactKey::new(IFC_OBJECT, "r1"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put { values: vals },
-            }],
+            writes: vec![
+                FactWrite {
+                    key: FactKey::new(IFC_OBJECT, "r1"),
+                    expected: FactVersion::ABSENT,
+                    mutation: FactMutation::Put { values: vals },
+                },
+                FactWrite {
+                    key: FactKey::new(IFC_OBJECT, "r2"),
+                    expected: FactVersion::ABSENT,
+                    mutation: FactMutation::Put {
+                        values: public_vals,
+                    },
+                },
+            ],
             ..Batch::empty()
         }))?;
         let low = auth(cell.owner(), false);
@@ -398,12 +448,25 @@ impl Run<'_> {
             &Ok(None),
         )?;
         let high = auth(cell.owner(), true);
-        let hrow = ok(cell.store().read(&high).object(IFC_OBJECT, "r1"))?
-            .ok_or_else(|| "high".to_owned())?;
+        let high_view = cell.store().read(&high);
+        let hrow = ok(high_view.object(IFC_OBJECT, "r1"))?.ok_or_else(|| "high".to_owned())?;
         req(
             "high sees secret",
             hrow.row().fields().contains_key("secret"),
         )?;
+        expect_governed_rows(&view, &["r1", "r2"])?;
+        let corruptor = ok(open_native(&path, self.j, self.sync_full))?;
+        ok(corruptor.execute(
+            &update,
+            &[
+                SqlValue::Text("changed".to_owned()),
+                SqlValue::Text("r1".to_owned()),
+                SqlValue::Text(norn_cell::MAIN_WORLD.to_owned()),
+            ],
+        ))?;
+        drop(corruptor);
+        expect_governed_rows(&view, &["r2"])?;
+        expect_governed_rows(&high_view, &["r2"])?;
         let bad = cell.owner().issue_caller_authority(AuthorityGrants {
             principal: "none".into(),
             clearance: ClassificationLabel::default(),

@@ -246,6 +246,24 @@ impl Committed {
     }
 }
 
+fn check_fact_version<X>(
+    key: &FactKey,
+    expected: FactVersion,
+    observed: Result<FactVersion, X>,
+) -> Result<(), CommitError<X>> {
+    if let Some((key, expected, actual)) =
+        crate::commit_versions::compare_version(key, expected.0, observed.map(|version| version.0))
+            .map_err(CommitError::Host)?
+    {
+        return Err(CommitError::Conflict {
+            key: key.clone(),
+            expected: FactVersion(expected),
+            current: FactVersion(actual),
+        });
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "sequential commit admission stages (CAS, links, reads, cardinality, invariants)"
@@ -271,14 +289,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 key: read.key.clone(),
             });
         }
-        let current = view.version(&canonical).map_err(CommitError::Host)?;
-        if current != read.expected {
-            return Err(CommitError::Conflict {
-                key: read.key.clone(),
-                expected: read.expected,
-                current,
-            });
-        }
+        check_fact_version(&read.key, read.expected, view.version(&canonical))?;
     }
     let mut written = Vec::with_capacity(commit.writes.len());
     let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
@@ -296,13 +307,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             if current.has_committed_deletion(live.is_some()) {
                 return Err(CommitError::IdentityReuse);
             }
-            if current != write.expected {
-                return Err(CommitError::Conflict {
-                    key: write.key.clone(),
-                    expected: write.expected,
-                    current,
-                });
-            }
+            check_fact_version(&write.key, write.expected, Ok(current))?;
             if let Some(concrete) = live
                 && concrete != write.key.object_type
             {
@@ -313,13 +318,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             }
             post_types.insert(canonical, Some(write.key.object_type.clone()));
         } else {
-            if current != write.expected {
-                return Err(CommitError::Conflict {
-                    key: write.key.clone(),
-                    expected: write.expected,
-                    current,
-                });
-            }
+            check_fact_version(&write.key, write.expected, Ok(current))?;
             has_deletes = true;
             post_types.insert(canonical, None);
         }
@@ -346,15 +345,20 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                 key: Box::new(link.key.clone()),
             });
         }
-        let current = view.link_version(&canonical).map_err(CommitError::Host)?;
-        if current != link.expected {
+        if let Some((key, expected, actual)) = crate::commit_versions::compare_version(
+            &link.key,
+            link.expected.0,
+            view.link_version(&canonical).map(|version| version.0),
+        )
+        .map_err(CommitError::Host)?
+        {
             return Err(CommitError::LinkConflict {
-                key: Box::new(link.key.clone()),
-                expected: link.expected,
-                current,
+                key: Box::new(key.clone()),
+                expected: FactVersion(expected),
+                current: FactVersion(actual),
             });
         }
-        let next = current.checked_next().ok_or(CommitError::Overflow)?;
+        let next = link.expected.checked_next().ok_or(CommitError::Overflow)?;
         linked.push(WrittenLinkVersion {
             key: link.key.clone(),
             version: next,

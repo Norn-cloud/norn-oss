@@ -1,12 +1,15 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::revision_core::{LiveDocRef, selects_live_revision};
 use super::segment::{
     DocMetaBlock, FilterColBlock, PostingBlock, PostingBlockSummary, StoredDocFields, VectorBlock,
 };
 use super::types::{
-    EmbeddingPin, FilterPredicate, SearchError, SearchHit, VectorMetric, VisibilitySet,
+    EmbeddingPin, FilterPredicate, SearchError, SearchHit, SearchMode, SearchQuery, VectorMetric,
+    VisibilitySet,
 };
+use super::visibility_core::{Access, DocumentBinding, include_bound_document};
 
 pub const BM25_K1: f64 = 1.2;
 
@@ -163,17 +166,17 @@ impl AuthorizedCorpus {
         segment_filters: &[BTreeMap<String, &FilterColBlock>],
         tombstones: &BTreeMap<(String, String), u64>,
         visibility: &VisibilitySet,
-        filters: &[FilterPredicate],
+        query: &SearchQuery,
     ) -> Self {
         if visibility.is_empty() {
             return Self::default();
         }
-        let latest = resolve_latest_authorized(segment_metas, tombstones, visibility);
+        let latest = resolve_latest_authorized(segment_metas, tombstones, visibility, query);
         let mut by_location = BTreeMap::new();
         let mut total_tokens: u64 = 0;
 
         for doc in latest.into_values() {
-            if matches_all_filters(&doc, segment_filters, filters) {
+            if matches_all_filters(&doc, segment_filters, &query.filters) {
                 total_tokens = total_tokens.saturating_add(u64::from(doc.doc_len));
                 by_location.insert((doc.segment_idx, doc.doc_id), doc);
             }
@@ -824,18 +827,28 @@ fn resolve_latest_authorized(
     segment_metas: &[&DocMetaBlock],
     tombstones: &BTreeMap<(String, String), u64>,
     visibility: &VisibilitySet,
+    query: &SearchQuery,
 ) -> BTreeMap<(String, String), AuthorizedDoc> {
-    let mut latest: BTreeMap<(String, String), AuthorizedDoc> = BTreeMap::new();
+    let mut live: BTreeMap<(String, String), AuthorizedDoc> = BTreeMap::new();
     for (segment_idx, meta) in segment_metas.iter().enumerate() {
         for entry in &meta.docs {
             let key = (entry.object_type.clone(), entry.object_id.clone());
             if !visibility.permits_key(&key) {
                 continue;
             }
-            if tombstones
-                .get(&key)
-                .is_some_and(|tomb_ver| entry.version <= *tomb_ver)
-            {
+            let reference = LiveDocRef {
+                segment_idx,
+                doc_id: entry.doc_id,
+                version: entry.version,
+                commit_seq: entry.commit_seq,
+            };
+            let prior = live.get(&key).map(|old| LiveDocRef {
+                segment_idx: old.segment_idx,
+                doc_id: old.doc_id,
+                version: old.version,
+                commit_seq: old.commit_seq,
+            });
+            if !selects_live_revision(reference, prior, tombstones.get(&key).copied()) {
                 continue;
             }
             let candidate = AuthorizedDoc {
@@ -845,31 +858,46 @@ fn resolve_latest_authorized(
                 object_id: entry.object_id.clone(),
                 version: entry.version,
                 commit_seq: entry.commit_seq,
-                doc_len: entry.doc_len,
+                doc_len: if visibility.allowed_fields.contains_key(&key) {
+                    0
+                } else {
+                    entry.doc_len
+                },
             };
-            let replace = latest
-                .get(&key)
-                .is_none_or(|existing| is_newer_doc(&candidate, existing));
-            if replace {
-                latest.insert(key, candidate);
-            }
+            live.insert(key, candidate);
         }
     }
+    let mut latest: BTreeMap<(String, String), AuthorizedDoc> = BTreeMap::new();
+    for (key, candidate) in live {
+        let fields = visibility.allowed_fields.get(&key);
+        let access = match (visibility.permits_key(&key), fields) {
+            (false, _) => Access::Denied,
+            (true, Some(_)) => Access::Limited,
+            (true, None) => Access::Full,
+        };
+        let predicate_visible = fields.is_none_or(|allowed| {
+            query
+                .filters
+                .iter()
+                .all(|filter| allowed.contains(filter.field()))
+        });
+        let actual = DocumentBinding {
+            segment_idx: candidate.segment_idx,
+            doc_id: candidate.doc_id,
+            version: candidate.version,
+        };
+        if !include_bound_document(
+            access,
+            predicate_visible,
+            query.mode == SearchMode::Trigram,
+            visibility.bound_document(&key),
+            actual,
+        ) {
+            continue;
+        }
+        latest.insert(key, candidate);
+    }
     latest
-}
-
-fn is_newer_doc(candidate: &AuthorizedDoc, existing: &AuthorizedDoc) -> bool {
-    (
-        candidate.version,
-        candidate.commit_seq,
-        candidate.segment_idx,
-        candidate.doc_id,
-    ) > (
-        existing.version,
-        existing.commit_seq,
-        existing.segment_idx,
-        existing.doc_id,
-    )
 }
 
 fn matches_all_filters(

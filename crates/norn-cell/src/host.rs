@@ -914,7 +914,7 @@ where
             write_lineage,
             cleared_link_markings,
             action_call_markings,
-            claim_fences,
+            admission,
         } = options;
         check_commit_identifiers(&commit)?;
         let submitted = quantity
@@ -977,11 +977,14 @@ where
                 )));
             }
             crate::link_guard::check_commit_link_slots(reader, &commit)?;
-            v2_commit::hold_claim_fences(reader, &commit, claim_fences)?;
+            if let Some(admitted) = admission {
+                v2_commit::hold_claim_fences(reader, &commit, admitted.fences())?;
+                admitted.check_publication(&commit, |key| {
+                    version_of(reader, key).map_err(CommitError::Host)
+                })?;
+            }
             let model = reader.model();
-            let catalog = model
-                .type_catalog()
-                .with_governing_laws(model.law_artifacts());
+            let catalog = model.action_catalog();
             let (seal, versions) = Proposed::new(&commit)
                 .authorize(owned_rows, stamp)?
                 .check(&CommitModel::new(&catalog), &GuardView(reader))
@@ -1031,16 +1034,14 @@ where
             &str,
             norn_kernel::QuantityFenceMode,
         )>,
-        fences: Option<&[norn_kernel::action_commit::v2_claims::ClaimFence]>,
+        admission: Option<&norn_kernel::action_commit::v2_commit::V2Admitted>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         if proof.is_some_and(|p| !p.validates(&commit)) {
             return Err(CommitError::ObservationAuthorization);
         }
         let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
         opts.apply_reference_proof(proof, self.store.model());
-        if let Some(fences) = fences {
-            opts.claim_fences = fences;
-        }
+        opts.admission = admission;
         self.commit_admitted(commit, opts)
     }
 }
@@ -1312,13 +1313,7 @@ where
             norn_kernel::QuantityFenceMode,
         )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(
-            commit,
-            stamp,
-            references.as_ref(),
-            quantity,
-            Some(admitted.fences()),
-        )
+        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity, Some(admitted))
     }
     fn commit_v2_owned_rows(
         &mut self,
@@ -1333,7 +1328,7 @@ where
         let quantity = proof.quantity().map(|(r, k)| (r.clone(), k.to_owned()));
         let mut opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
         opts.apply_reference_proof(references.as_ref(), self.store.model());
-        opts.claim_fences = admitted.fences();
+        opts.admission = Some(admitted);
         self.commit_admitted(commit, opts)
     }
     fn commit_owned_rows(

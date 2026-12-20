@@ -256,6 +256,7 @@ fn read_active_pack_metadata<E: SqlEngine>(engine: &E) -> Option<(String, String
             "SELECT v.\"receipt_sha256\", v.\"model_hash\", v.\"ddl_hash\" \
              FROM \"_norn_definition_active\" a \
              JOIN \"_norn_definition_version\" v ON v.\"version\" = a.\"version\" \
+             JOIN \"_norn_definition_admission_receipt\" r ON r.\"version\" = v.\"version\" \
              WHERE a.\"id\" = 1",
             &[],
         )
@@ -287,11 +288,13 @@ fn open_or_provision_store<E: SqlEngine>(
     if let Some(active) = HostStore::read_active_definitions(&engine).map_err(Refusal::host)? {
         let pin = HostStore::read_pack_seal(&engine, &active).map_err(Refusal::host)?;
         PackSeal::check_reopen(seal, pin.as_deref())?;
-        if let Some(pack) = global_pack_registry().get_by_hashes(
-            &active.receipt_sha256,
-            &active.model_hash,
-            &active.ddl_hash,
-        ) {
+        if active.admission_receipt.is_some()
+            && let Some(pack) = global_pack_registry().get_by_hashes(
+                &active.receipt_sha256,
+                &active.model_hash,
+                &active.ddl_hash,
+            )
+        {
             let store =
                 HostStore::from_engine(engine, pack.model().clone()).map_err(Refusal::host)?;
             return Ok((store, Some(pack)));
@@ -312,11 +315,13 @@ fn open_or_provision_store<E: SqlEngine>(
 fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<CompiledPack>> {
     let active = store.read().installed_definitions(None).ok()??;
     let model = store.model();
-    if let Some(pack) = global_pack_registry().get_by_hashes(
-        &active.receipt_sha256,
-        model.model_hash(),
-        model.ddl_hash(),
-    ) {
+    if active.admission_receipt.is_some()
+        && let Some(pack) = global_pack_registry().get_by_hashes(
+            &active.receipt_sha256,
+            model.model_hash(),
+            model.ddl_hash(),
+        )
+    {
         return Some(pack);
     }
     let retained = kernel_set::retained_artifacts(&active.canonical_set).ok()?;
@@ -361,7 +366,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
         let policy = PolicyEngine::new();
         if let Some(pack) = &compiled_pack {
-            policy.set_snapshot(pack.policy_snapshot())?;
+            policy.use_compiled(&store, pack)?;
         } else {
             policy.refresh(&store)?;
         }
@@ -468,7 +473,10 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
         if let Some(pack) = intern_active_pack(cell.owner()) {
-            self.policy.set_snapshot(pack.policy_snapshot())?;
+            if let Err(refusal) = self.policy.use_compiled(cell.owner(), &pack) {
+                self.host.set_compiled_pack(None);
+                return Err(refusal);
+            }
             self.host.set_compiled_pack(Some(pack));
             return Ok(());
         }
@@ -994,8 +1002,11 @@ impl<E: SqlEngine> CellRuntime<E> {
                     Err(refusal) => HttpResponse::refusal(&refusal),
                 }
             }
-            [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
-                if let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
+            [raw_type, raw_id] | [raw_type, raw_id, "lineage"]
+                if !raw_type.is_empty() && !raw_id.is_empty() =>
+            {
+                let lineage = segments.len() == 3;
+                if !lineage && let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
                     return self.dispatch_reveal(req, scope, actor, raw_type, raw_reveal_id);
                 }
                 if method != "GET" {
@@ -1009,6 +1020,42 @@ impl<E: SqlEngine> CellRuntime<E> {
                     Ok(i) => i,
                     Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
                 };
+                if lineage {
+                    if params
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "orgId" | "environmentId"))
+                        || req
+                            .query
+                            .split('&')
+                            .filter(|field| !field.is_empty())
+                            .count()
+                            != params.len()
+                    {
+                        return HttpResponse::refusal(&Refusal::invalid(
+                            "lineage accepts only orgId and environmentId once each and does not support a version selector",
+                        ));
+                    }
+                    let result = self
+                        .definitions_epoch
+                        .read()
+                        .map_err(Refusal::host)
+                        .and_then(|_epoch| {
+                            with_actor(actor, || {
+                                crate::object_routes::lineage::get_object_lineage(
+                                    &self.host,
+                                    scope,
+                                    actor.map(|a| a.user_id.as_str()),
+                                    &object_type,
+                                    &id,
+                                    &PolicyObjectAccess,
+                                )
+                            })
+                        });
+                    return match result {
+                        Ok(doc) => HttpResponse::disclosed(&doc),
+                        Err(refusal) => HttpResponse::refusal(&refusal),
+                    };
+                }
                 match self.get_object(scope, actor, &object_type, &id) {
                     Ok(doc) => HttpResponse::disclosed(&doc),
                     Err(refusal) => HttpResponse::refusal(&refusal),
@@ -1021,7 +1068,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 StatusCode::NOT_FOUND,
                 "route.not_found",
                 "unknown object route",
-                "expected /v1/objects/{type}[/{id}[:reveal]]",
+                "expected /v1/objects/{type}[/{id}[:reveal|/lineage]]",
             )),
         }
     }

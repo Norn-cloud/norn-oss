@@ -369,16 +369,23 @@ impl PolicySnapshot {
     }
 
     pub fn from_store<E: SqlEngine>(store: &HostStore<E>) -> Self {
+        Self::installed(store).0
+    }
+
+    fn installed<E: SqlEngine>(store: &HostStore<E>) -> (Self, Option<(u64, String)>) {
         let Ok(active) = store.read().installed_definitions(None) else {
-            return Self::failed();
+            return (Self::failed(), None);
         };
         let Some(set) = active else {
-            return Self::default();
+            return (Self::default(), None);
         };
         let Ok(artifacts) = kernel_set::retained_artifacts(&set.canonical_set) else {
-            return Self::failed();
+            return (Self::failed(), None);
         };
-        Self::from_artifacts(store.model(), &artifacts)
+        (
+            Self::from_artifacts(store.model(), &artifacts),
+            Some((set.version, set.receipt_sha256)),
+        )
     }
 
     fn failed() -> Self {
@@ -392,9 +399,15 @@ impl PolicySnapshot {
     }
 }
 
+#[derive(Default)]
+struct ActivePolicy {
+    rules: Arc<PolicySnapshot>,
+    identity: Option<(u64, String)>,
+}
+
 #[derive(Clone)]
 pub struct PolicyEngine {
-    slot: Arc<RwLock<Arc<PolicySnapshot>>>,
+    slot: Arc<RwLock<ActivePolicy>>,
 }
 
 impl Default for PolicyEngine {
@@ -407,25 +420,60 @@ impl PolicyEngine {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            slot: Arc::new(RwLock::new(Arc::new(PolicySnapshot::default()))),
+            slot: Arc::default(),
         }
     }
 
-    pub(crate) fn set_snapshot(&self, next: Arc<PolicySnapshot>) -> Result<(), Refusal> {
+    fn set_snapshot(&self, next: ActivePolicy) -> Result<(), Refusal> {
         let mut guard = self.slot.write().map_err(Refusal::host)?;
         *guard = next;
         Ok(())
     }
 
+    pub(crate) fn use_compiled<E: SqlEngine>(
+        &self,
+        store: &HostStore<E>,
+        pack: &crate::pack_registry::CompiledPack,
+    ) -> Result<(), Refusal> {
+        let selected = store.read().active_definitions_identity();
+        let identity = match selected {
+            Ok(Some(identity))
+                if identity.1 == pack.receipt_sha256()
+                    && pack.model().model_hash() == store.model().model_hash()
+                    && pack.model().ddl_hash() == store.model().ddl_hash() =>
+            {
+                identity
+            }
+            other => {
+                self.set_snapshot(ActivePolicy {
+                    rules: Arc::new(PolicySnapshot::failed()),
+                    identity: None,
+                })?;
+                return Err(match other {
+                    Err(error) => Refusal::host(error),
+                    Ok(_) => Refusal::host("compiled policy differs from active definitions"),
+                });
+            }
+        };
+        self.set_snapshot(ActivePolicy {
+            rules: pack.policy_snapshot(),
+            identity: Some(identity),
+        })
+    }
+
     pub fn refresh<E: SqlEngine>(&self, store: &HostStore<E>) -> Result<(), Refusal> {
-        let next = Arc::new(PolicySnapshot::from_store(store));
-        self.set_snapshot(next)
+        let (snapshot, identity) = PolicySnapshot::installed(store);
+        self.set_snapshot(ActivePolicy {
+            rules: Arc::new(snapshot),
+            identity,
+        })
     }
 
     fn snapshot(&self) -> Arc<PolicySnapshot> {
-        self.slot
-            .read()
-            .map_or_else(|_| Arc::new(PolicySnapshot::failed()), |g| Arc::clone(&g))
+        self.slot.read().map_or_else(
+            |_| Arc::new(PolicySnapshot::failed()),
+            |g| Arc::clone(&g.rules),
+        )
     }
 
     fn evaluate_read(&self, request: &ReadRequest<'_>, unconditional: bool) -> bool {
@@ -437,6 +485,15 @@ impl PolicyEngine {
         let Some(actor) = current_actor(subject) else {
             return false;
         };
+        if !crate::privacy::read_binding::policy_read_matches(
+            &actor.user_id,
+            subject,
+            request.capability,
+            request.access.capability(),
+            request.access.action_id(),
+        ) {
+            return false;
+        }
         let object_type = request.access.resource().object_type.as_str();
         if snapshot.declared_reads.governs(object_type) {
             let caller = ReadCaller {
@@ -469,6 +526,18 @@ impl PolicyEngine {
 }
 
 impl Authorizer for PolicyEngine {
+    fn authority_identity(&self) -> Option<(u64, String)> {
+        let snapshot = self.slot.read().ok()?;
+        if snapshot.rules.fail_closed {
+            return None;
+        }
+        snapshot.identity.clone()
+    }
+
+    fn requires_authority_identity(&self) -> bool {
+        true
+    }
+
     fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
         let Some(caller) = current_actor(actor) else {
             return false;
@@ -760,6 +829,42 @@ mod caller_kind_tests {
     use crate::principal::AttrValue;
     use norn_kernel::authz::ActorKind;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn policy_reads_require_the_mapped_capability() -> Result<(), crate::refusal::Refusal> {
+        use super::{ObjectAccess, PolicyObjectAccess};
+        use crate::authz::{Authorizer, ReadCapability, ReadRequest};
+
+        let engine = super::PolicyEngine::new();
+        let actor = LocalActor::owner("user:1");
+        let scope = crate::scope::demo_scope();
+        let capabilities = [
+            ReadCapability::Population,
+            ReadCapability::Values,
+            ReadCapability::Sources,
+        ];
+        super::with_actor(Some(&actor), || {
+            for mapped in capabilities {
+                let access = PolicyObjectAccess.access(
+                    &scope,
+                    &actor.user_id,
+                    mapped,
+                    "example.Record",
+                    None,
+                )?;
+                for capability in capabilities {
+                    let request = ReadRequest {
+                        capability,
+                        access: &access,
+                    };
+                    assert_eq!(engine.read(&request).is_ok(), capability == mapped);
+                    assert_eq!(engine.read_unconditional(&request), capability == mapped);
+                    assert!(!super::with_actor(None, || engine.read(&request).is_ok()));
+                }
+            }
+            Ok(())
+        })
+    }
 
     #[test]
     fn mandate_claims_must_match_every_dimension() {

@@ -76,23 +76,27 @@ pub(crate) struct FormatBoundary {
     pub commit_seq: u64,
 }
 
-fn boundary_event(boundary: FormatBoundary) -> Result<norn_ir::RuntimeValue, CellError> {
-    norn_ir::runtime::encode(
-        &serde_json::json!({"type": crate::system::STORE_FORMAT, "quantityBoundary": boundary}),
-    )
-    .map_err(CellError::Encoding)
+fn boundary_event_for(
+    format: &str,
+    boundary: FormatBoundary,
+) -> Result<norn_ir::RuntimeValue, CellError> {
+    norn_ir::runtime::encode(&serde_json::json!({"type": format, "quantityBoundary": boundary}))
+        .map_err(CellError::Encoding)
 }
 
 pub(crate) fn boundary_marker(
     entry: &LedgerEntry,
     receipt: &ReceiptBody,
 ) -> Result<Option<FormatBoundary>, CellError> {
+    let format = entry
+        .event
+        .get("type")
+        .and_then(norn_ir::RuntimeValue::as_str);
     if receipt.quantity.is_none()
-        || entry
-            .event
-            .get("type")
-            .and_then(norn_ir::RuntimeValue::as_str)
-            != Some(crate::system::STORE_FORMAT)
+        || !matches!(
+            format,
+            Some(crate::system::STORE_FORMAT | crate::system::LEGACY_STORE_FORMAT)
+        )
     {
         return Ok(None);
     }
@@ -100,7 +104,9 @@ pub(crate) fn boundary_marker(
         seq: entry.seq,
         commit_seq: entry.commit_seq,
     };
-    if entry.event != boundary_event(boundary)? || receipt.first_event_seq != entry.seq {
+    if entry.event != boundary_event_for(format.unwrap_or_default(), boundary)?
+        || receipt.first_event_seq != entry.seq
+    {
         return Err(corrupt());
     }
     Ok(Some(boundary))
@@ -187,7 +193,18 @@ pub(crate) fn validate_boundary<S: SqlEngine>(
     if boundary.seq == 0
         || boundary.commit_seq == 0
         || ev.4 != to_i64(boundary.commit_seq, "quantity boundary commit")?
-        || event != boundary_event(boundary)?
+        || !matches!(
+            event.get("type").and_then(norn_ir::RuntimeValue::as_str),
+            Some(crate::system::STORE_FORMAT | crate::system::LEGACY_STORE_FORMAT)
+        )
+        || event
+            != boundary_event_for(
+                event
+                    .get("type")
+                    .and_then(norn_ir::RuntimeValue::as_str)
+                    .unwrap_or_default(),
+                boundary,
+            )?
         || !crate::fork_evidence::receipt_entry_hash_ok(
             &receipt,
             boundary.seq,
@@ -270,17 +287,27 @@ pub(crate) fn admit_events<S: SqlEngine>(
     batch: &CommitBatch,
     boundary: Option<FormatBoundary>,
     prior: Option<&Receipt>,
+    store_format: &str,
 ) -> Result<(CommitBatch, Option<FormatBoundary>), CellError> {
     let is_kind = |e: &norn_ir::RuntimeValue, k: &str| {
         e.get("type").and_then(norn_ir::RuntimeValue::as_str) == Some(k)
+    };
+    let is_store_format = |e: &norn_ir::RuntimeValue| {
+        [
+            crate::system::STORE_FORMAT,
+            crate::system::LEGACY_STORE_FORMAT,
+        ]
+        .into_iter()
+        .any(|format| is_kind(e, format))
     };
     let mut candidate = batch.clone();
     check_expiry_timer_effects(batch)?;
     let Some(requests) = &batch.quantity else {
         if batch.quantity_intent.is_some()
-            || candidate.events.iter().any(|e| {
-                is_kind(e, "quantity.transition") || is_kind(e, crate::system::STORE_FORMAT)
-            })
+            || candidate
+                .events
+                .iter()
+                .any(|e| is_kind(e, "quantity.transition") || is_store_format(e))
         {
             return Err(QuantityError::InvalidContract.into());
         }
@@ -329,23 +356,19 @@ pub(crate) fn admit_events<S: SqlEngine>(
         return Err(QuantityError::InvalidContract.into());
     }
     if let Some(boundary) = establishing {
-        let expected = boundary_event(boundary)?;
+        let expected = boundary_event_for(store_format, boundary)?;
         if candidate
             .events
             .iter()
             .enumerate()
-            .any(|(i, e)| is_kind(e, crate::system::STORE_FORMAT) && (i != 0 || e != &expected))
+            .any(|(i, e)| is_store_format(e) && (i != 0 || e != &expected))
         {
             return Err(QuantityError::InvalidContract.into());
         }
         if candidate.events.first() != Some(&expected) {
             candidate.events.insert(0, expected);
         }
-    } else if candidate
-        .events
-        .iter()
-        .any(|e| is_kind(e, crate::system::STORE_FORMAT))
-    {
+    } else if candidate.events.iter().any(is_store_format) {
         return Err(QuantityError::InvalidContract.into());
     }
     if !supplied {

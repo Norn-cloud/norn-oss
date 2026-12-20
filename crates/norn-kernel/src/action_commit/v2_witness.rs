@@ -6,6 +6,7 @@ use norn_ir::v2::claims::BindingMode;
 use crate::cell_host::FactKey;
 
 use super::v2_claims::ClaimFence;
+use super::v2_commit::Publication;
 use super::v2_labels::ClearedLabels;
 
 type Brand<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
@@ -34,6 +35,7 @@ struct AdmissionSeal(());
 
 #[derive(Debug)]
 pub struct CertifiedParts {
+    pub(super) publication: Box<Publication>,
     pub(super) labels: ClearedLabels,
     pub(super) fences: Vec<ClaimFence>,
     pub(super) contract_digest: String,
@@ -41,6 +43,7 @@ pub struct CertifiedParts {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct V2Admitted {
+    publication: Box<Publication>,
     labels: ClearedLabels,
     fences: Vec<ClaimFence>,
     contract_digest: String,
@@ -48,6 +51,14 @@ pub struct V2Admitted {
 }
 
 impl V2Admitted {
+    pub fn check_publication<E, C, T, X>(
+        &self,
+        commit: &crate::CellCommit<E, C, T>,
+        version: impl FnMut(&FactKey) -> Result<crate::FactVersion, crate::CommitError<X>>,
+    ) -> Result<(), crate::CommitError<X>> {
+        self.publication.check(commit, version)
+    }
+
     #[must_use]
     pub const fn labels(&self) -> &ClearedLabels {
         &self.labels
@@ -109,6 +120,7 @@ where
     checks.check_versions(ClaimsVerified(PhantomData))?;
     let parts = checks.finalize(VersionsChecked(PhantomData))?;
     Ok(V2Admitted {
+        publication: parts.publication,
         labels: parts.labels,
         fences: parts.fences,
         contract_digest: parts.contract_digest,

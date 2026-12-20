@@ -34,6 +34,7 @@ struct Grants {
     collections: BTreeSet<String>,
     population: BTreeSet<String>,
     values: BTreeSet<String>,
+    sources: BTreeSet<String>,
 }
 
 impl Authorizer for Grants {
@@ -50,7 +51,7 @@ impl Authorizer for Grants {
                 match req.capability {
                     ReadCapability::Population => self.population.contains(id),
                     ReadCapability::Values => self.values.contains(id),
-                    ReadCapability::Sources => false,
+                    ReadCapability::Sources => self.sources.contains(id),
                 }
             };
         let deny = || Err(Refusal::invalid("private policy diagnostic"));
@@ -68,6 +69,10 @@ fn typed(name: &str) -> norn_ir::ObjectTypeDef {
 }
 
 fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
+    revision_host(rows, grants, 0)
+}
+
+fn revision_host(rows: &[(&str, String)], grants: Grants, revisions: u64) -> DevHost<NativeEngine> {
     let types = [typed(TYPE), typed(OTHER)];
     let model = norn_cell::Model::from_definitions(&types, &[]).unwrap();
     let artifacts: Vec<_> = types
@@ -89,6 +94,23 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
             .collect();
         store
             .commit(&crate::cell_fixture::writes(key, CLOCK, writes))
+            .unwrap();
+    }
+    for step in 1..=revisions {
+        let row = put_row(
+            TYPE,
+            "sample",
+            [
+                ("occurred_at", V::from("2026-07-10T12:00:00Z")),
+                ("metal", V::from("silver")),
+            ],
+        );
+        store
+            .commit(&crate::cell_fixture::writes(
+                physical().key(),
+                CLOCK + step,
+                vec![row],
+            ))
             .unwrap();
     }
     dev_host(store, physical(), grants).expect("host")
@@ -157,4 +179,46 @@ fn a_count_is_the_lists_total_and_an_unlistable_type_has_none(tc: hegel::TestCas
         }
     }
     assert!(counts.keys().all(|name| name == TYPE || name == OTHER));
+}
+
+#[test]
+fn lineage_requires_sources_and_compares_proven_neighbors() {
+    use norn_api::object_routes::lineage::get_object_lineage;
+    let scope = query_scope(Some("org_demo"), Some("dev"));
+    for (sources, revisions) in [(false, 1), (true, 1), (true, 32)] {
+        let mut grants = Grants::default();
+        grants.collections.insert(TYPE.into());
+        grants.population.insert("sample".into());
+        grants.values.insert("sample".into());
+        if sources {
+            grants.sources.insert("sample".into());
+        }
+        let cell = revision_host(&[(TYPE, "sample".into())], grants, revisions);
+        let read = |key| get_object_lineage(&cell, &scope, Some(CALLER), TYPE, key, &Mapping);
+        if !sources {
+            assert_eq!(
+                read("sample").err().unwrap().code,
+                read("missing").err().unwrap().code
+            );
+            continue;
+        }
+        let doc = serde_json::to_value(read("sample").unwrap()).unwrap();
+        assert!(!doc.to_string().contains("silver"));
+        let versions = doc["versions"].as_array().unwrap();
+        assert_eq!(versions[0]["version"], revisions + 1);
+        assert_eq!(doc["truncated"], revisions == 32);
+        if revisions == 1 {
+            assert_eq!(versions[0]["changedProperties"], json!(["metal"]));
+            assert!(
+                versions[1]["changedProperties"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("occurred_at"))
+            );
+        } else {
+            assert_eq!(versions.len(), 32);
+            assert_eq!(versions[0]["changedProperties"], json!([]));
+            assert_eq!(versions[31]["changedProperties"], json!(["metal"]));
+        }
+    }
 }

@@ -8,7 +8,7 @@
 
 use super::common;
 use crate::hegel_support::{assert_hegel, draw};
-use norn_cell::export::{ExportError, Exporter, MANIFEST_PATH, object_path};
+use norn_cell::export::{ExportError, ExportManifest, Exporter, MANIFEST_PATH, object_path};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CommitBatch, HostStore};
 use serde_json::json;
@@ -25,6 +25,43 @@ fn batch(key: Option<&str>, events: Vec<serde_json::Value>) -> CommitBatch {
             .collect(),
         ..CommitBatch::default()
     }
+}
+
+#[test]
+fn legacy_empty_manifest_verifies_and_accepts_a_current_store_record() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let dir = tempfile::tempdir().expect("dir");
+        let legacy = ExportManifest {
+            store_format: "norn.cell.store/8".to_owned(),
+            ..ExportManifest::default()
+        };
+        std::fs::write(
+            dir.path().join(MANIFEST_PATH),
+            legacy.bytes().expect("manifest"),
+        )
+        .expect("write manifest");
+        let mut exporter = Exporter::local(dir.path()).expect("exporter");
+        assert_eq!(exporter.verify().await.expect("legacy verify"), legacy);
+        let mut store = HostStore::open_in_memory(common::corpus_model()).expect("store");
+        store.bind("scope", "org_demo/dev").expect("bind");
+        store
+            .commit(&batch(Some("upgrade"), vec![json!({"type":"created"})]))
+            .expect("commit");
+        let record = store.export_record(1).expect("record").expect("present");
+        let head = exporter
+            .append(&record)
+            .await
+            .expect("append current format");
+        assert_eq!(head.store_format, "norn.cell.store/9");
+        assert_eq!(
+            exporter.verify().await.expect("verify upgraded export"),
+            head
+        );
+    });
 }
 
 #[test]

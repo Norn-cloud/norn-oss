@@ -20,6 +20,7 @@ use norn_cell::search::types::{
     AnalyzerPin, EmbeddingPin, FilterPredicate, SearchDocument, SearchError, SearchHit, SearchMode,
     SearchQuery, SearchResponse, VisibilitySet,
 };
+use norn_cell::search::{LiveDocRef, selects_live_revision};
 use rivetkit::action::Raw;
 use rivetkit::{Actor, ActorHttpResponse, Ctx, Request, Response};
 use serde::de::DeserializeOwned;
@@ -373,7 +374,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let visibility = build_visibility_set(req);
@@ -399,7 +399,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -412,13 +411,12 @@ impl SearchActorService {
             &filter_blocks,
             &manifest.tombstones,
             visibility,
-            &query.filters,
+            query,
         );
         if corpus.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -517,11 +515,17 @@ impl SearchActorService {
         headers: &http::HeaderMap,
     ) -> Result<SearchResponse, SearchError> {
         let _reader = self.coordination.gate.read().await;
+        if matches!(query.mode, SearchMode::Vector | SearchMode::HybridRrf)
+            && query.vector.is_some()
+        {
+            return Err(SearchError::PinMismatch(
+                "no field provenance for governed embeddings".to_owned(),
+            ));
+        }
         let Some(loaded) = self.load_manifest().await? else {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let manifest = &loaded.manifest;
@@ -532,45 +536,30 @@ impl SearchActorService {
         }
         let segments = self.load_segment_headers(manifest).await?;
         let latest = resolve_live_doc_refs(&segments, manifest);
-        let locations: Vec<_> = latest
-            .values()
-            .map(|live| (live.segment_idx, live.doc_id))
-            .collect();
+        let mut readable = BTreeMap::new();
+        for ((ty, id), live) in latest {
+            if let Some(disclosure) = crate::access::search_disclosure(
+                &self.scope,
+                headers,
+                &ty,
+                &id,
+                live.version,
+                (live.segment_idx, live.doc_id),
+                query,
+            )
+            .await
+            .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
+            {
+                readable.insert((live.segment_idx, live.doc_id), disclosure);
+            }
+        }
+        let locations: Vec<_> = readable.keys().copied().collect();
         let docs = self
             .load_doc_store_for_locations(&segments, &locations)
             .await?;
         let mut visibility = VisibilitySet::empty();
-        for ((ty, id), live) in latest {
-            let Some(fields) = docs.get(&(live.segment_idx, live.doc_id)) else {
-                continue;
-            };
-            let Some(row) = crate::access::read_object(&self.scope, headers, &ty, &id)
-                .await
-                .map_err(|()| SearchError::Storage("cell disclosure unavailable".to_owned()))?
-            else {
-                continue;
-            };
-            let Some(values) = row.values else {
-                continue;
-            };
-            if row.version == Some(live.version)
-                && fields
-                    .text_fields
-                    .iter()
-                    .chain(&fields.filter_fields)
-                    .all(|(key, value)| {
-                        values
-                            .get(key)
-                            .is_some_and(|current| current.as_str() == Some(value.as_str()))
-                    })
-            {
-                visibility.set_allowed_fields(
-                    &ty,
-                    &id,
-                    fields.text_fields.keys().cloned().collect(),
-                );
-                visibility.allow_doc(ty, id);
-            }
+        for disclosure in readable.into_values() {
+            disclosure.bind(&docs, &mut visibility);
         }
         self.query_against_manifest(manifest, &visibility, query)
             .await
@@ -973,7 +962,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let query_terms = canonical_query_terms(query_text);
@@ -981,7 +969,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
 
@@ -1005,7 +992,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: outcome.blocks_skipped_wand,
         })
     }
 
@@ -1125,7 +1111,6 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         let pin = manifest
@@ -1155,7 +1140,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -1171,14 +1155,12 @@ impl SearchActorService {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         };
         if sub.is_empty() {
             return Ok(SearchResponse {
                 hits: Vec::new(),
                 total_hits: 0,
-                blocks_skipped_wand: 0,
             });
         }
         let seg_trigrams = self.load_trigram_buckets(segments, corpus, sub).await?;
@@ -1191,7 +1173,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: outcome.hits,
             total_hits: outcome.total_hits,
-            blocks_skipped_wand: 0,
         })
     }
 
@@ -1256,9 +1237,7 @@ impl SearchActorService {
         let mut lists = Vec::new();
         let mut matched = BTreeSet::new();
         let mut total_hits = 0;
-        let mut blocks_skipped_wand = 0_u64;
         let mut add = |response: SearchResponse| {
-            blocks_skipped_wand = blocks_skipped_wand.saturating_add(response.blocks_skipped_wand);
             if multiple {
                 matched.extend(
                     response
@@ -1295,7 +1274,6 @@ impl SearchActorService {
         Ok(SearchResponse {
             hits: fused,
             total_hits,
-            blocks_skipped_wand,
         })
     }
 
@@ -1531,14 +1509,6 @@ struct LoadedSegmentHeader {
     doc_meta: DocMetaBlock,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct LiveDocRef {
-    segment_idx: usize,
-    doc_id: u32,
-    version: u64,
-    commit_seq: u64,
-}
-
 fn resolve_pins(
     current: Option<&LoadedSearchManifest>,
     req: &SearchIndexRequest,
@@ -1586,9 +1556,6 @@ fn resolve_live_doc_refs(
     let mut latest: BTreeMap<(String, String), LiveDocRef> = BTreeMap::new();
     for (segment_idx, seg) in segments.iter().enumerate() {
         for entry in &seg.doc_meta.docs {
-            if manifest.is_tombstoned(&entry.object_type, &entry.object_id, entry.version) {
-                continue;
-            }
             let key = (entry.object_type.clone(), entry.object_id.clone());
             let cand = LiveDocRef {
                 segment_idx,
@@ -1596,11 +1563,11 @@ fn resolve_live_doc_refs(
                 version: entry.version,
                 commit_seq: entry.commit_seq,
             };
-            let replace = latest.get(&key).is_none_or(|old| {
-                (cand.version, cand.commit_seq, cand.segment_idx, cand.doc_id)
-                    > (old.version, old.commit_seq, old.segment_idx, old.doc_id)
-            });
-            if replace {
+            if selects_live_revision(
+                cand,
+                latest.get(&key).copied(),
+                manifest.tombstones.get(&key).copied(),
+            ) {
                 latest.insert(key, cand);
             }
         }
@@ -1613,14 +1580,14 @@ fn build_corpus(
     filter_blocks: &[BTreeMap<String, FilterColBlock>],
     tombstones: &BTreeMap<(String, String), u64>,
     visibility: &VisibilitySet,
-    filters: &[FilterPredicate],
+    query: &SearchQuery,
 ) -> AuthorizedCorpus {
     let metas: Vec<&DocMetaBlock> = segments.iter().map(|seg| &seg.doc_meta).collect();
     let filter_refs: Vec<BTreeMap<String, &FilterColBlock>> = filter_blocks
         .iter()
         .map(|map| map.iter().map(|(k, v)| (k.clone(), v)).collect())
         .collect();
-    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, filters)
+    AuthorizedCorpus::resolve(&metas, &filter_refs, tombstones, visibility, query)
 }
 
 fn active_segment_indices(corpus: &AuthorizedCorpus) -> BTreeSet<usize> {
