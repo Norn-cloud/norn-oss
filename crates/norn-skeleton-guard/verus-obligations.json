@@ -53,12 +53,13 @@
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
   "crates/norn-cell/src/history_selection.rs": {
-    "@specification": "06709654b78c52ebe8e8cf2fa26ea1698ffb9d90e5595c6b67a65985bc43f728",
+    "@specification": "79bf3f00e1d5db8791cc21ad52cef7fa9751242d5c123c0aa92d260f80fc364b",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
     "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
     "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
     "receipt_last_sequence": "r => ensures\n    receipt_last_spec(first, count, r),",
-    "select_known_version": "r => ensures\n    r == select_known_spec(cutoff, selected, version, recorded_at),"
+    "select_known_version": "r => ensures\n    r == select_known_spec(cutoff, selected, version, recorded_at),",
+    "storage_root": "result => ensures\n    result.is_some() <==> (chain@.len() > 0 && chain@.last()@ == requested@),\n    result.is_some() ==> result.unwrap()@ == chain@[0]@,"
   },
   "crates/norn-cell/src/marking_evidence.rs": {
     "@specification": "8108df5a2975723052c47d2b969a9f0ec7caca6cb85b918f88b891b49f4c0c7d",
@@ -286,6 +287,13 @@
     "@specification": "93a28e0f63357b388f2f0306afaf890b1d275d755e30ba0fa372488b7fcdd3d1",
     "compare_version": "r => ensures\n    observation(key, expected, observed, r),",
     "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),"
+  },
+  "crates/norn-kernel/src/counter_identity.rs": {
+    "@specification": "fbabfed031bd902e9b1b2d157041a0082f70df78231092f126c2c183fb9f02f7",
+    "canonical_fact": "result => ensures\n    result.0@ == (if path@.len() == 0 { leaf@ } else { path@.last().0@ }),\n    result.1@ == id@,",
+    "proof:complete_catalog_paths_never_repeat": "proof fn complete_catalog_paths_never_repeat(\n        path: Seq<Level>, i: int, j: int,\n    )\n        requires\n            0 <= i < j < path.len(),\n            complete(path[0].0@, path),\n            shared_definitions(path, path),\n        ensures path[i].0@ != path[j].0@,",
+    "proof:shared_ancestor_has_one_root": "proof fn shared_ancestor_has_one_root(\n        a: Seq<Level>, b: Seq<Level>, i: int, j: int,\n    )\n        requires\n            0 <= i < a.len(),\n            0 <= j < b.len(),\n            complete(a[0].0@, a),\n            complete(b[0].0@, b),\n            shared_definitions(a, b),\n            a[i].0@ == b[j].0@,\n        ensures\n            a.last().0@ == b.last().0@,\n            a.len() - i == b.len() - j,\n        decreases a.len() - i,",
+    "rooted_chain": "result => ensures\n    result.is_some() <==> complete(leaf@, path@),\n    result.is_some() ==> rooted_names(path@, result.unwrap()@),"
   },
   "crates/norn-kernel/src/limits_core.rs": {
     "@specification": "bde9aa92ad9d8e661297e8599d6f67c3875ab94022f715f8c3fbb6ef066077af",

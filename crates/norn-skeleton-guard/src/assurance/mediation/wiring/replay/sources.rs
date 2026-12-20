@@ -109,7 +109,7 @@ fn valid_objects(file: &File) -> bool {
     let lookup = "{ self.high_water(world, object_type, id) }";
     let root = "{
         self.check_live()?;
-        self.model.chain(object_type)?.first().map(String::as_str)
+        crate::history_selection::storage_root(object_type, self.model.chain(object_type)?)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }";
     required_imports(file, OBJECTS_IMPORTS)
@@ -305,8 +305,8 @@ mod tests {
                     "let version: Option<i64>",
                 ),
                 (
-                    ".chain(object_type)?\n            .first()",
-                    ".chain(object_type)?\n            .last()",
+                    "storage_root(object_type, self.model.chain(object_type)?)",
+                    "storage_root(object_type, self.model.chain(other)?)",
                 ),
                 ("let version: Option<i64> =", "let version: Option<u64> ="),
                 (r#"FROM \"{VERSIONS}\""#, r#"FROM \"{FACT_VALUES}\""#),
@@ -314,6 +314,10 @@ mod tests {
                 (
                     "params![world, self.root_type(object_type)?, id]",
                     "params![world, object_type, id]",
+                ),
+                (
+                    "params![world, self.root_type(object_type)?, id]",
+                    "params![id, self.root_type(object_type)?, world]",
                 ),
                 ("|row| row.get(0)", "|row| row.get(1)"),
                 (
