@@ -30,6 +30,8 @@ use super::serve_wal::{
 };
 use super::{BootFailure, boot_durable_cell, local_scope};
 
+mod keyed_view;
+
 const ISSUER: &str = "https://studio.test";
 const Q_DEV: &str = "orgId=org_demo&environmentId=dev";
 const REVEAL_ROUTE_PACK: &str = include_str!("../../tests/fixtures/reveal_route_pack.json");

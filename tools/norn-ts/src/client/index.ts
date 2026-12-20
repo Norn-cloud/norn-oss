@@ -226,6 +226,15 @@ export interface ViewRead<Id extends string, Row> {
   readonly decode: (raw: unknown) => Decoded<Row>
 }
 
+type TextColumn<Row> = { [K in keyof Row]-?: Row[K] extends string ? K : never }[keyof Row] & string
+
+export type ViewKey<Row> = {
+  [K in TextColumn<Row>]: Readonly<Pick<Row, K> & Partial<Pick<Row, TextColumn<Row>>>>
+}[TextColumn<Row>]
+
+const textKey = (key: unknown): key is Readonly<Record<string, string>> =>
+  isRecord(key) && Object.keys(key).length > 0 && Object.values(key).every(value => typeof value === "string")
+
 export const viewQuery =
   <Row, const Id extends string = string>(viewId: Id, fields: Readonly<Record<string, FieldSchema>>, defaultLimit: number, maxLimit: number) =>
   (params: { readonly limit?: number } = {}): ViewRead<Id, Row> => Result.getOrThrowWith(Result.gen(function* () {
@@ -390,7 +399,7 @@ export interface PreparedIntent<Id extends string> {
   readonly body: string
 }
 
-/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `view`, `invalidate`, `subscribe`. */
+/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. */
 export interface NornClient {
   readonly planCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>) => Promise<DecisionResult>
   readonly watchCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, receive: (result: DecisionResult) => void) => () => void
@@ -414,6 +423,9 @@ export interface NornClient {
     decoder: ObjectDecoder<T, Row>,
     query?: ListQuery<Row>,
   ) => Promise<{ readonly ok: true; readonly page: ObjectPage<T, Row> } | { readonly ok: false; readonly refusal: Refusal }>
+  readonly lookupView: <Id extends string, Row>(
+    read: ViewRead<Id, Row>, key: ViewKey<NoInfer<Row>>,
+  ) => Promise<{ readonly ok: true; readonly row: Row | null; readonly snapshotVersion: number } | { readonly ok: false; readonly refusal: Refusal }>
   readonly view: <Id extends string, Row>(
     read: ViewRead<Id, Row>,
   ) => Promise<{ readonly ok: true; readonly rows: ReadonlyArray<Row> } | { readonly ok: false; readonly refusal: Refusal }>
@@ -796,6 +808,29 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       notify()
       return { ok: true as const, page: { items, next: page.next, total: page.total, quarantineCount: page.quarantineCount } }
   }))
+  const lookupView: NornClient["lookupView"] = <Id extends string, Row>(read: ViewRead<Id, Row>, key: ViewKey<NoInfer<Row>>) => Effect.runPromise(Effect.gen(function* () {
+    const lookup = transport.lookupView
+    if (lookup === undefined) return { ok: false as const, refusal: clientRefusal("transport.view_unsupported", "this transport cannot look up views", "internal", false) }
+    const selected = Object.freeze({ ...key })
+    if (!isRecord(key) || !textKey(selected)) return { ok: false as const, refusal: clientRefusal("view.key_invalid", "expected a nonempty text key", "invalid", false) }
+    const answer = yield* Effect.result(Effect.tryPromise(() => lookup.call(transport, read.viewId, selected)))
+    if (Result.isFailure(answer)) {
+      const error = answer.failure.cause
+      return { ok: false as const, refusal: error instanceof NornRequestError ? error.refusal : clientRefusal("transport.unreachable", reason(error), "internal") }
+    }
+    const malformed = () => ({ ok: false as const, refusal: clientRefusal("transport.malformed_view", `invalid keyed response for ${read.viewId}`, "internal", false) })
+    const raw = answer.success
+    const version = field(raw, "snapshotVersion")
+    const rows = field(raw, "rows")
+    if (field(raw, "viewId") !== read.viewId || field(raw, "limit") !== 1 || typeof version !== "number" ||
+      !Number.isSafeInteger(version) || version < 0 || !Array.isArray(rows) || rows.length > 1) return malformed()
+    if (rows.length === 0) return { ok: true as const, row: null, snapshotVersion: version }
+    const row: unknown = rows[0]
+    if (!Object.entries(selected).every(([name, value]) => field(row, name) === value)) return malformed()
+    const result = read.decode(row)
+    if (!result.ok) return malformed()
+    return { ok: true as const, row: result.value, snapshotVersion: version }
+  }))
   const view: NornClient["view"] = <Id extends string, Row>(read: ViewRead<Id, Row>) => Effect.runPromise(Effect.gen(function* () {
       if (transport.queryView === undefined) return { ok: false as const, refusal: clientRefusal("transport.view_unsupported", "this transport cannot read views", "internal", false) }
       const response = yield* Effect.result(Effect.tryPromise(() => transport.queryView!(read.viewId, read.limit)))
@@ -859,6 +894,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     useNornObject,
     list,
     view,
+    lookupView,
     invalidate,
     subscribe: (listener) => {
       listeners.add(listener)

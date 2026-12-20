@@ -24,7 +24,7 @@ export interface ObjectQueryWire {
   readonly after?: string
 }
 
-/** Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`. */
+/** Required fields: `preflight`, `submit`, `load`. Optional fields: `applyCapacity`, `decision`, `watchView`, `watch`, `review`, `authorize`, `query`, `queryView`, `lookupView`. */
 export interface NornTransport {
   readonly applyCapacity?: (actionId: string, body: unknown, options: SubmitOptions, selection: CapacitySelection) => Promise<SubmitResult<unknown>>
   readonly decision?: (viewId: string, goal: unknown) => Promise<unknown>
@@ -37,6 +37,7 @@ export interface NornTransport {
   readonly load: (objectType: string, id: string) => Promise<unknown>
   readonly query?: (objectType: string, query: ObjectQueryWire) => Promise<unknown>
   readonly queryView?: (viewId: string, limit: number) => Promise<unknown>
+  readonly lookupView?: (viewId: string, key: Readonly<Record<string, string>>) => Promise<unknown>
 }
 
 /** Required fields: `subscribe`. */
@@ -112,10 +113,12 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
     response.status === 200
       ? Effect.catch(Effect.flatMap(exactBody(response), raw => Effect.try(() => actionReply(raw))), () => Effect.succeed(null))
       : body(response)
-  const read = (target: string) => Effect.runPromise(Effect.gen(function* () {
-    const requestHeaders = yield* Effect.catch(headers(false), error => Effect.die(error.cause))
+  const read = (target: string, payload?: string) => Effect.runPromise(Effect.gen(function* () {
+    const requestHeaders = yield* Effect.catch(headers(payload !== undefined), error => Effect.die(error.cause))
     const response = yield* Effect.tryPromise({
-      try: () => fetcher(target, { method: "GET", headers: requestHeaders }),
+      try: () => fetcher(target, payload === undefined
+        ? { method: "GET", headers: requestHeaders }
+        : { method: "POST", headers: requestHeaders, body: payload }),
       catch: error => new NornRequestError(unreachable(error)),
     })
     const raw = yield* exactBody(response)
@@ -208,5 +211,6 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       return read(url(`/v1/objects/${segment(objectType)}`, params))
     },
     queryView: (viewId, limit) => read(url(`/v1/views/${segment(viewId)}`, [["limit", String(limit)]])),
+    lookupView: (viewId, key) => read(url(`/v1/views/${segment(viewId)}/lookup`), JSON.stringify({ key })),
   }
 }

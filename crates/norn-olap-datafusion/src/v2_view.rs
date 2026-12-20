@@ -28,7 +28,6 @@ use crate::snapshot_bus::{
 #[path = "v2_view_ifc.rs"]
 mod ifc;
 
-const BUDGET: u64 = 1_000_000;
 const DECIMAL_PRECISION: u8 = 38;
 const MAX_PROGRAM_CACHE_ENTRIES: usize = 256;
 
@@ -463,7 +462,7 @@ fn program(rule: &RulePayloadV3) -> Result<Program, ViewError> {
             .iter()
             .map(|entry| (entry.name.clone(), ReadSource::Snapshot))
             .collect(),
-        budget: BUDGET,
+        budget: norn_core::fuel::V2_VIEW_FUEL,
     };
     let core = admit_core(core, &env).map_err(|error| refused(format!("{error:?}")))?;
     let read = &core.footprints().prefetch;

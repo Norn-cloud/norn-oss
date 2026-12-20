@@ -181,7 +181,10 @@ impl World {
             .iter()
             .map(|entry| (entry.name.clone(), ctx.view.from.0.clone()))
             .collect();
-        let env = super::snapshot_env(aliases.keys().cloned());
+        let env = norn_core::CoreEnv {
+            budget: norn_core::fuel::V2_VIEW_FUEL,
+            ..super::snapshot_env(aliases.keys().cloned())
+        };
         let Some((payload, facts)) = site.admit(&at, &raw_rule, &env) else {
             return;
         };

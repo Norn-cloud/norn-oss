@@ -65,6 +65,22 @@ retain their numeric type. A custom fetch implementation should expose
 If a successful response has already lost its digits, retry the same intent
 and idempotency key with a transport that preserves the response text.
 
+## Find one visible row by its declared key
+
+Use `client.lookupView(read, { region: "west", reference: "R501" })` with
+the same generated view query that you pass to `client.view(read)`.
+The source object must declare the complete key in `unique`. The ungrouped
+view must select each component directly under its own name. Required
+text and enum fields support exact matches.
+
+The transport sends the key in the body of
+`POST /v1/views/{viewId}/lookup`. The host selects the candidate before
+applying the list limit, then enforces the view filter, permissions and
+projection at one snapshot. On success the client returns `row` and
+`snapshotVersion`. A null row means no visible match. A refusal leaves
+the result unknown. The snapshot version identifies the read and provides
+no authority to reveal a property or commit a change.
+
 ## Mix expressions with operators
 
 Within a compiled action, `E.dec("0.00")` can appear beside a decimal property

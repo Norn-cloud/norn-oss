@@ -59,6 +59,41 @@ fn declared_unique_key_conflict_rolls_back_and_allows_a_new_value() {
 }
 
 #[test]
+fn list_rule_refuses_only_executions_that_exhaust_the_meter() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("metered-list")?;
+    let source = ws.write(
+        "meter.ts",
+        include_str!("../../tests/fixtures/v2/list_fuel.ts"),
+    )?;
+    let create = |key: &str, count: u32, expect: Value| {
+        json!({
+            "op": "action", "actionId": "meter.record",
+            "actor": {"userId": "one", "roles": ["clerk"]},
+            "idempotencyKey": key,
+            "input": {"ids": {"series": key}, "input": {"samples": (0..count).collect::<Vec<_>>()}},
+            "expect": expect,
+        })
+    };
+    let small = create("small", 3, json!({"assertReceipt": true}));
+    let scenario = json!({
+        "name": "rule budgets", "org": "org_demo", "env": "dev",
+        "steps": [
+            small,
+            create("large", 100, json!({"refusalCode": "core.fuel"})),
+            create("large", 2, json!({"assertReceipt": true})),
+            small
+        ]
+    });
+    let path = ws.write("meter.scenario.json", &scenario.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn live_count_pins_scopes_and_records_once() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v2/count_recording.scenario.json");
