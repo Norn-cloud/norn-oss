@@ -53,7 +53,7 @@ pub fn envelopes_with_base(
     let module = Module::collect(output);
     let mut out = Vec::new();
     let mut envelope = |kind: &str, id: String, version: &str, payload: Value| {
-        let dependencies = module.dependencies(&id);
+        let dependencies = module.dependencies(&id, kind);
         let namespace = namespace_of(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {
@@ -121,7 +121,7 @@ pub fn envelopes_with_base(
             namespace: namespace_of(&lexicon.id).to_owned(),
             name: lexicon.title.clone(),
             version: lexicon.version.clone(),
-            dependencies: module.dependencies(&lexicon.id),
+            dependencies: module.dependencies(&lexicon.id, "labels"),
         };
         build_envelope(meta, payload, options)
             .map(|env| out.push(env))
@@ -533,9 +533,9 @@ impl<'a> Module<'a> {
             .and_then(|domain| domain.timezone.as_deref())
     }
 
-    fn dependencies(&self, id: &str) -> Vec<Value> {
+    fn dependencies(&self, id: &str, kind: &str) -> Vec<Value> {
         let mut pins = self.module_dependencies(id);
-        if self.objects_by_name.get(id).is_some_and(|object| {
+        if kind == "entity" && self.objects_by_name.get(id).is_some_and(|object| {
             object.properties.iter().any(|(name, property)| {
                 !object.inherited.properties.contains(name)
                     && property.contract.named.is_none()

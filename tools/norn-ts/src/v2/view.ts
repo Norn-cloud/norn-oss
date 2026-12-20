@@ -28,9 +28,21 @@ type KeysOf<D, V> = {
   string
 type Scalar = boolean | number | Decimal | CalendarDate | string
 
-export type NumericAggregate<D> =
+type NumericAggregate<D> =
   | Aggregate<"count", never>
-  | Aggregate<"sum" | "min" | "max", KeysOf<D, number | Decimal>>
+  | Aggregate<"sum", KeysOf<D, number | Decimal>>
+  | Aggregate<"min" | "max", KeysOf<D, number | Decimal | null>>
+
+type UnitCode<S> = S extends Marked<infer Inner> ? UnitCode<Inner> : S extends TypeSpec<unknown, infer Unit> ? Unit : string
+type AggregateUnit<D, A> = A extends Aggregate<"sum" | "min" | "max", infer P>
+  ? P extends keyof PropsOf<D> ? UnitCode<PropsOf<D>[P]> : string
+  : string
+
+export type MetricSelection<D, S> = {
+  [K in keyof S & string]: S[K] extends NumericAggregate<D>
+    ? { readonly column: K; readonly unitCode: AggregateUnit<D, S[K]> }
+    : never
+}[keyof S & string]
 
 export type ViewColumn<D> =
   | ((row: ObjectView<D>) => unknown)

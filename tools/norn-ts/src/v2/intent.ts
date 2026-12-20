@@ -1,5 +1,5 @@
 import type { DomainDef, DomainLaw } from "./define.ts"
-import type { NumericAggregate, ViewDef } from "./view.ts"
+import type { MetricSelection, ViewDef } from "./view.ts"
 
 export type HardTier = "constitutional_hard" | "safety_harm_floor" | "legal_normative"
 export type PriorityTier = HardTier | "strategic_mission" | "operational_target"
@@ -28,24 +28,22 @@ export interface ConstraintDef<Id extends string = string, G extends GoalDef = G
 }
 
 type MetricView = Pick<ViewDef, "kind" | "viewId" | "from" | "select">
-type MetricColumn<V extends MetricView> = {
-  [K in keyof V["select"]]: V["select"][K] extends NumericAggregate<V["from"]> ? K : never
-}[keyof V["select"]] & string
 
 type Target =
   | { readonly direction: "maximize" | "minimize"; readonly lowerBound?: never; readonly upperBound?: never; readonly targetValue?: never }
   | { readonly direction: "achieve_threshold"; readonly targetValue: number; readonly lowerBound?: never; readonly upperBound?: never }
   | { readonly direction: "satisfy_band"; readonly lowerBound: number; readonly upperBound: number; readonly targetValue?: never }
 
-export type ObjectiveDef<Id extends string, G extends GoalDef, V extends MetricView> = Target & {
-  readonly kind: "goals.Objective"
+type ObjectiveSpec<Id extends string, G extends GoalDef, V extends MetricView> = Target & MetricSelection<V["from"], V["select"]> & {
   readonly id: Id
   readonly name: string
   readonly goal: G
   readonly view: V
-  readonly column: MetricColumn<V>
   readonly priorityTier: PriorityTier
-  readonly unitCode: string
+}
+
+export type ObjectiveDef<Id extends string, G extends GoalDef, V extends MetricView> = ObjectiveSpec<Id, G, V> & {
+  readonly kind: "goals.Objective"
 }
 
 export const goal = <const NS extends string, const Id extends string>(
@@ -60,5 +58,5 @@ export const constraint = <const NS extends string, const Id extends string, con
 
 export const objective = <const NS extends string, const Id extends string, const G extends GoalDef, const V extends MetricView>(
   domain: DomainDef<NS>,
-  spec: Omit<ObjectiveDef<Id, G, V>, "kind" | keyof Target> & Target,
+  spec: ObjectiveSpec<Id, G, V>,
 ): ObjectiveDef<`${NS}.${Id}`, G, V> => ({ ...spec, kind: "goals.Objective", id: `${domain.namespace}.${spec.id}` })
