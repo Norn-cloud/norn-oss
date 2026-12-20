@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use norn_core::{ContractError, CoreEnv, Dec, EvalExit, ValidatedInputs, Value, admit_core, eval};
 use norn_ir::v2::core::{
-    Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource,
+    Block, CoreProgram, DateOverflowMode, Let, ListQuery, Literal, Op, ReadPath, ReadSource,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
@@ -35,6 +35,9 @@ struct UnsupportedRow {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Builtin {
     TypedRule,
+    ListAgreement {
+        conflict: bool,
+    },
     FirstMatch {
         score: i64,
     },
@@ -53,6 +56,89 @@ enum Builtin {
 
 fn path(property: &str) -> Option<ReadPath> {
     serde_json::from_value(json!({"alias":"root","property":property})).ok()
+}
+
+fn list_agreement(conflict: bool) -> Option<Json> {
+    let v = ValueId::from_raw;
+    let number = CoreType::Int(IntRange { lo: 1, hi: 100 });
+    let row = |names: &[&str]| CoreType::Record {
+        members: names
+            .iter()
+            .map(|name| ((*name).to_owned(), number.clone()))
+            .collect(),
+    };
+    let rows = path("rows")?;
+    let step = Block {
+        lets: vec![
+            Let {
+                id: v(3),
+                ty: number.clone(),
+                op: Op::Field {
+                    record: v(2),
+                    field: "token".into(),
+                },
+            },
+            Let {
+                id: v(4),
+                ty: row(&["token"]),
+                op: Op::Record {
+                    fields: BTreeMap::from([("token".into(), v(3))]),
+                },
+            },
+            Let {
+                id: v(5),
+                ty: CoreType::Option {
+                    inner: Box::new(row(&["owner"])),
+                },
+                op: Op::ListQuery {
+                    list: v(0),
+                    query: ListQuery::Lookup {
+                        key: v(4),
+                        select: vec!["owner".into()],
+                    },
+                },
+            },
+        ],
+        result: v(5),
+    };
+    let program = CoreProgram {
+        params: IdxVec::new(),
+        tables: IdxVec::new(),
+        body: Block {
+            lets: vec![
+                Let {
+                    id: v(0),
+                    ty: CoreType::List {
+                        elem: Box::new(row(&["group", "token", "owner"])),
+                        max_len: 100,
+                    },
+                    op: Op::Read { path: rows.clone() },
+                },
+                Let {
+                    id: v(1),
+                    ty: CoreType::Bool,
+                    op: Op::AgreeBy {
+                        list: v(0),
+                        fields: vec!["group".into()],
+                        elem: v(2),
+                        step,
+                    },
+                },
+            ],
+            result: v(1),
+        },
+    };
+    let values = (1..=100)
+        .map(|id| {
+            let owner = if conflict && id == 100 { 2 } else { 1 };
+            Value::Record(BTreeMap::from([
+                ("group".into(), Value::Int(1)),
+                ("token".into(), Value::Int(id)),
+                ("owner".into(), Value::Int(owner)),
+            ]))
+        })
+        .collect();
+    observe(program, BTreeMap::from([(rows, Value::List(values))]))
 }
 
 fn first_match(score: i64) -> Option<Json> {
@@ -205,6 +291,7 @@ impl Builtin {
         let res = ValueId::from_raw(2);
         let (op, res_ty, ty, left, right) = match self {
             Self::TypedRule => return typed_rule(),
+            Self::ListAgreement { conflict } => return list_agreement(*conflict),
             Self::FirstMatch { score } => return first_match(*score),
             Self::DateAddMonths {
                 start,

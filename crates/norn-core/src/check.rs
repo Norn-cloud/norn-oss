@@ -420,6 +420,11 @@ impl<'p> Analyzer<'p> {
         let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
         let mut kinds = Traps::new();
         let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
+        let result_weight = if matches!(binding.op, Op::ListQuery { .. }) {
+            inferred.weight().max(declared.weight())
+        } else {
+            declared.weight()
+        };
         let abs = if matches!(binding.op, Op::List { .. })
             || (matches!(binding.op, Op::Read { .. })
                 && matches!(binding.ty, CoreType::List { .. })
@@ -447,7 +452,7 @@ impl<'p> Analyzer<'p> {
         let weight = if env.repeated && borrowed {
             1
         } else {
-            declared.weight()
+            result_weight
         };
         let own = weight.saturating_add(1).saturating_add(extra);
         self.costs.insert(binding.id, own);
