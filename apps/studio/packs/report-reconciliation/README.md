@@ -36,7 +36,7 @@ A standalone upload is a submitted summary. Its references do not authenticate a
 
 Work normalizes SHA-256 references to `sha256:` plus 64 lowercase hexadecimal digits. The native action checks the length of the supplied 71-character references and compares them literally. It does not validate hexadecimal syntax. Direct clients should use the same canonical representation.
 
-The input schema bounds the file at 100 pages and 100 repeated pairs. Evaluation also depends on the number of comparisons. On the released runtime at `eaf45f0f68`, the signed test accepted a five-page correction with five repeated pairs after replacing just the affected page. In separate local scenarios a change to the last page with one repeated pair worked at 12 pages. The 13-page version and a five-page case with six pairs reached `core.fuel`. These samples illustrate how the evidence affects the size the host can process. If the host cannot check the full summary, Work leaves the action unavailable. Keep all pages and pairs intact.
+Use a CLI and cell that support indexed list operations and local bindings in list steps, available together from `465940326f`. Corrections compare pages by position and look up repeated rows by page and line. The signed regression covers 100 pages and 100 repeated pairs in one correction under the existing 10,000-unit budget per rule. Keep the full evidence intact if a check fails.
 
 ## Install editable source
 

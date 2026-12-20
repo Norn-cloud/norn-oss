@@ -19,10 +19,7 @@ const DuplicatePair = T.record({ page: Page, line: Line, duplicate_page: Page, d
 const RowLocation = T.record({ page: Page, line: Line })
 const PageDigests = T.list(Digest, { maxLen: 100 })
 const PageTotals = T.list(Minor, { maxLen: 100 })
-const PageIndex = T.int({ lo: 0, hi: 100 })
-const PageAt = T.record({ index: PageIndex, digest: Digest })
-const PageTotal = T.record({ index: PageIndex, total: Minor })
-const PairEvidence = T.record({ index: PageIndex, first: Digest, repeated: Digest })
+const DuplicateLocation = T.record({ duplicate_page: Page, duplicate_line: Line })
 const RepeatedPairs = T.list(DuplicatePair, { maxLen: 100 })
 
 export const ReconciliationCase = Norn.object(reconciliation, {
@@ -79,20 +76,7 @@ export const ReconciliationCase = Norn.object(reconciliation, {
             total !== row.printed_total_minor)))),
     repeated_pair_count: row => row.repeated_rows === E.len(row.repeated_pairs) &&
       row.repeated_rows < row.observed_rows &&
-      E.fold(
-        row.repeated_pairs,
-        E.int(0),
-        (distinct, pair) => distinct + (E.fold(
-          row.repeated_pairs,
-          true,
-          (earliest, candidate) => earliest && (
-            candidate.page !== pair.page ||
-            candidate.line !== pair.line ||
-            candidate.duplicate_page > pair.duplicate_page ||
-            (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line >= pair.duplicate_line)
-          ),
-        ) ? 1 : 0),
-      ) + E.len(row.repeated_pairs) <= row.observed_rows,
+      E.distinctCount(row.repeated_pairs, ["page", "line"]) + E.len(row.repeated_pairs) <= row.observed_rows,
     repeated_pairs_valid: row => E.fold(
       row.repeated_pairs,
       true,
@@ -100,11 +84,9 @@ export const ReconciliationCase = Norn.object(reconciliation, {
         (pair.duplicate_page > pair.page || (pair.duplicate_page === pair.page && pair.duplicate_line > pair.line)) &&
         pair.duplicate_page <= E.len(row.page_digests),
     ),
-    repeated_targets_unique: row => E.fold(row.repeated_pairs, E.bool(true), (valid, pair) => valid &&
-      E.fold(row.repeated_pairs, E.int(0), (count, candidate) =>
-        count + ((candidate.duplicate_page === pair.page && candidate.duplicate_line === pair.line) ||
-          (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line === pair.duplicate_line) ? 1 : 0)) === 1,
-    ),
+    repeated_targets_unique: row => E.distinctCount(row.repeated_pairs, ["duplicate_page", "duplicate_line"]) === E.len(row.repeated_pairs) &&
+      E.fold(row.repeated_pairs, E.bool(true), (valid, pair) => valid &&
+        !E.hasKey(row.repeated_pairs, E.record(DuplicateLocation, { duplicate_page: pair.page, duplicate_line: pair.line }))),
     repeated_first_location: row => E.fold(row.repeated_pairs, E.int(0), (state, pair) => E.if(
       E.eq(state, 0),
       E.if(
@@ -199,25 +181,10 @@ export const openCase = Norn.action(reconciliation, {
         (pair.duplicate_page > pair.page || (pair.duplicate_page === pair.page && pair.duplicate_line > pair.line)) &&
         pair.duplicate_page <= E.len(ctx.input.page_digests),
     )
-    const uniqueTargets = E.fold(ctx.input.repeated_pairs, E.bool(true), (valid, pair) => valid &&
-      E.fold(ctx.input.repeated_pairs, E.int(0), (count, candidate) =>
-        count + ((candidate.duplicate_page === pair.page && candidate.duplicate_line === pair.line) ||
-          (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line === pair.duplicate_line) ? 1 : 0)) === 1,
-    )
-    const distinctFirstLocations = E.fold(
-      ctx.input.repeated_pairs,
-      E.int(0),
-      (distinct, pair) => distinct + (E.fold(
-        ctx.input.repeated_pairs,
-        true,
-        (earliest, candidate) => earliest && (
-          candidate.page !== pair.page ||
-          candidate.line !== pair.line ||
-          candidate.duplicate_page > pair.duplicate_page ||
-          (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line >= pair.duplicate_line)
-        ),
-      ) ? 1 : 0),
-    )
+    const uniqueTargets = E.distinctCount(ctx.input.repeated_pairs, ["duplicate_page", "duplicate_line"]) === E.len(ctx.input.repeated_pairs) &&
+      E.fold(ctx.input.repeated_pairs, E.bool(true), (valid, pair) => valid &&
+        !E.hasKey(ctx.input.repeated_pairs, E.record(DuplicateLocation, { duplicate_page: pair.page, duplicate_line: pair.line })))
+    const distinctFirstLocations = E.distinctCount(ctx.input.repeated_pairs, ["page", "line"])
     const pagePrintedFirstMatch = E.fold(ctx.input.page_printed_totals_minor, E.int(0), (state, total) => E.if(
       E.eq(state, 0), E.if(total === ctx.input.printed_total_minor, 1, 2), state))
     const pagePrintedVaries = E.fold(ctx.input.page_printed_totals_minor, false, (different, total) =>
@@ -413,25 +380,10 @@ export const submitCorrection = Norn.action(reconciliation, {
         (pair.duplicate_page > pair.page || (pair.duplicate_page === pair.page && pair.duplicate_line > pair.line)) &&
         pair.duplicate_page <= E.len(ctx.input.page_digests),
     )
-    const uniqueTargets = E.fold(ctx.input.repeated_pairs, E.bool(true), (valid, pair) => valid &&
-      E.fold(ctx.input.repeated_pairs, E.int(0), (count, candidate) =>
-        count + ((candidate.duplicate_page === pair.page && candidate.duplicate_line === pair.line) ||
-          (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line === pair.duplicate_line) ? 1 : 0)) === 1,
-    )
-    const distinctFirstLocations = E.fold(
-      ctx.input.repeated_pairs,
-      E.int(0),
-      (distinct, pair) => distinct + (E.fold(
-        ctx.input.repeated_pairs,
-        true,
-        (earliest, candidate) => earliest && (
-          candidate.page !== pair.page ||
-          candidate.line !== pair.line ||
-          candidate.duplicate_page > pair.duplicate_page ||
-          (candidate.duplicate_page === pair.duplicate_page && candidate.duplicate_line >= pair.duplicate_line)
-        ),
-      ) ? 1 : 0),
-    )
+    const uniqueTargets = E.distinctCount(ctx.input.repeated_pairs, ["duplicate_page", "duplicate_line"]) === E.len(ctx.input.repeated_pairs) &&
+      E.fold(ctx.input.repeated_pairs, E.bool(true), (valid, pair) => valid &&
+        !E.hasKey(ctx.input.repeated_pairs, E.record(DuplicateLocation, { duplicate_page: pair.page, duplicate_line: pair.line })))
+    const distinctFirstLocations = E.distinctCount(ctx.input.repeated_pairs, ["page", "line"])
     const pagePrintedFirstMatch = E.fold(ctx.input.page_printed_totals_minor, E.int(0), (state, total) => E.if(
       E.eq(state, 0), E.if(total === ctx.input.printed_total_minor, 1, 2), state))
     const pagePrintedVaries = E.fold(ctx.input.page_printed_totals_minor, false, (different, total) =>
@@ -450,100 +402,42 @@ export const submitCorrection = Norn.action(reconciliation, {
       ),
       state,
     ))
-    const emptyTotal = E.record(PageTotal, { index: 0, total: 0 })
-    const emptyPage = E.record(PageAt, { index: 0, digest: "" })
-    const emptyPair = E.record(PairEvidence, { index: 0, first: "", repeated: "" })
     const stablePositions = E.fold(ctx.input.page_digests, E.int(0), (position, digest) => E.if(
-      E.eq(
-        E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, prior) => E.record(PageAt, {
-          index: E.min(cursor.index + 1, position + 1), digest: cursor.index === position ? prior : cursor.digest,
-        })),
-        E.record(PageAt, { index: position + 1, digest: digest }),
-      ),
+      E.orElse(E.at(ctx.prior_case.page_digests, position), "") === digest,
       position + 1,
-      E.if(E.fold(ctx.prior_case.page_digests, E.bool(true), (fresh, prior) => fresh && prior !== digest),
-        position + 1, position),
+      E.if(E.hasKey(ctx.prior_case.page_digests, digest), position, position + 1),
     )) === E.len(ctx.input.page_digests)
     const stableTotals = E.fold(ctx.prior_case.page_printed_totals_minor, E.int(0), (position, total) => E.if(
-      E.eq(
-        E.fold(ctx.input.page_printed_totals_minor, emptyTotal, (cursor, amount) => E.record(PageTotal, {
-          index: E.min(cursor.index + 1, position + 1), total: cursor.index === position ? amount : cursor.total,
-        })),
-        E.record(PageTotal, { index: position + 1, total: total }),
-      ),
+      E.orElse(E.at(ctx.input.page_printed_totals_minor, position), 0) === total,
       position + 1,
-      E.if(E.ne(
-        E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, prior) => E.record(PageAt, {
-          index: E.min(cursor.index + 1, position + 1), digest: cursor.index === position ? prior : cursor.digest,
-        })),
-        E.fold(ctx.input.page_digests, emptyPage, (cursor, incoming) => E.record(PageAt, {
-          index: E.min(cursor.index + 1, position + 1), digest: cursor.index === position ? incoming : cursor.digest,
-        })),
-      ), position + 1, position),
+      E.if(E.ne(E.at(ctx.prior_case.page_digests, position), E.at(ctx.input.page_digests, position)), position + 1, position),
     )) === E.len(ctx.prior_case.page_printed_totals_minor)
     const keptRows = E.fold(ctx.prior_case.page_digests, E.int(0), (position, digest) => E.if(
-      E.eq(
-        E.fold(ctx.input.page_digests, emptyPage, (cursor, incoming) => E.record(PageAt, {
-          index: E.min(cursor.index + 1, position + 1), digest: cursor.index === position ? incoming : cursor.digest,
-        })),
-        E.record(PageAt, { index: position + 1, digest: digest }),
-      ), position + 1, position,
+      E.orElse(E.at(ctx.input.page_digests, position), "") === digest, position + 1, position,
     )) === E.len(ctx.prior_case.page_digests)
-    const retainedGroups = E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (valid, left) => valid && E.if(
-      E.fold(ctx.prior_case.repeated_pairs, E.bool(false), (linked, right) => linked || (
-        left.page === right.page && left.line === right.line &&
-        (left.duplicate_page < right.duplicate_page ||
-          (left.duplicate_page === right.duplicate_page && left.duplicate_line < right.duplicate_line))
-      )),
-      E.if(
-        E.ne(
-          E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
-            index: E.min(cursor.index + 1, left.duplicate_page), digest: cursor.index + 1 === left.duplicate_page ? digest : cursor.digest,
-          })),
-          E.fold(ctx.input.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
-            index: E.min(cursor.index + 1, left.duplicate_page), digest: cursor.index + 1 === left.duplicate_page ? digest : cursor.digest,
-          })),
+    const retainedGroups = E.agreeBy(ctx.prior_case.repeated_pairs, ["page", "line"], pair => {
+      const copyPage = pair.duplicate_page
+      const copyLine = pair.duplicate_line
+      const index = copyPage - 1
+      return {
+        when: E.eq(E.at(ctx.prior_case.page_digests, index), E.at(ctx.input.page_digests, index)),
+        value: E.orElse(
+          E.lookup(ctx.input.repeated_pairs, E.record(DuplicateLocation, {
+            duplicate_page: copyPage, duplicate_line: copyLine,
+          }), ["page", "line"]),
+          E.record(RowLocation, { page: copyPage, line: copyLine }),
         ),
-        true,
-        E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (together, right) => together && E.if(
-          left.page === right.page && left.line === right.line &&
-          (left.duplicate_page < right.duplicate_page ||
-            (left.duplicate_page === right.duplicate_page && left.duplicate_line < right.duplicate_line)),
-          E.ne(
-            E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
-              index: E.min(cursor.index + 1, right.duplicate_page), digest: cursor.index + 1 === right.duplicate_page ? digest : cursor.digest,
-            })),
-            E.fold(ctx.input.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
-              index: E.min(cursor.index + 1, right.duplicate_page), digest: cursor.index + 1 === right.duplicate_page ? digest : cursor.digest,
-            })),
-          ) || E.eq(
-            E.fold(ctx.input.repeated_pairs, E.record(RowLocation, { page: left.duplicate_page, line: left.duplicate_line }), (root, candidate) =>
-              E.if(candidate.duplicate_page === left.duplicate_page && candidate.duplicate_line === left.duplicate_line,
-                E.record(RowLocation, { page: candidate.page, line: candidate.line }), root)),
-            E.fold(ctx.input.repeated_pairs, E.record(RowLocation, { page: right.duplicate_page, line: right.duplicate_line }), (root, candidate) =>
-              E.if(candidate.duplicate_page === right.duplicate_page && candidate.duplicate_line === right.duplicate_line,
-                E.record(RowLocation, { page: candidate.page, line: candidate.line }), root)),
-          ),
-          true,
-        )),
-      ),
-      true,
-    ))
-    const retainedPairs = E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (valid, pair) => valid && (
-      E.fold(ctx.input.repeated_pairs, E.bool(false), (seen, candidate) => seen || E.eq(pair, candidate)) ||
-      E.ne(
-        E.fold(ctx.prior_case.page_digests, emptyPair, (cursor, digest) => E.record(PairEvidence, {
-          index: E.min(cursor.index + 1, pair.duplicate_page),
-          first: cursor.index + 1 === pair.page ? digest : cursor.first,
-          repeated: cursor.index + 1 === pair.duplicate_page ? digest : cursor.repeated,
-        })),
-        E.fold(ctx.input.page_digests, emptyPair, (cursor, digest) => E.record(PairEvidence, {
-          index: E.min(cursor.index + 1, pair.duplicate_page),
-          first: cursor.index + 1 === pair.page ? digest : cursor.first,
-          repeated: cursor.index + 1 === pair.duplicate_page ? digest : cursor.repeated,
-        })),
+      }
+    })
+    const retainedPairs = E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (valid, pair) => {
+      const firstIndex = pair.page - 1
+      const copyIndex = pair.duplicate_page - 1
+      return valid && E.if(
+        E.hasKey(ctx.input.repeated_pairs, pair), true,
+        E.if(E.ne(E.at(ctx.prior_case.page_digests, firstIndex), E.at(ctx.input.page_digests, firstIndex)), true,
+          E.ne(E.at(ctx.prior_case.page_digests, copyIndex), E.at(ctx.input.page_digests, copyIndex))),
       )
-    ))
+    })
     return {
     refuse: [
       Norn.refuseIf(ctx.prior_case.status !== "correction_requested", WrongState),
