@@ -799,10 +799,18 @@ fn domain_refusal(
     subject: &FactKey,
     values: BTreeMap<String, RuntimeValue>,
 ) -> RefusalV2 {
-    let category = defs
-        .refusals
-        .get(code)
-        .map_or(RefusalCategory::Precondition, |def| def.category);
+    let decl = defs.refusals.get(code);
+    let category = decl.map_or(RefusalCategory::Precondition, |def| def.category);
+    if matches!(
+        category,
+        RefusalCategory::Visibility | RefusalCategory::Internal
+    ) {
+        return refuse(Refusal::new(code, category, ""));
+    }
+    let message = decl
+        .and_then(|def| def.message.as_deref())
+        .filter(|text| norn_ir::v2::refusal::is_valid_refusal_message(text))
+        .map_or_else(|| format!("{code} refused the action"), str::to_owned);
     let reason = RefusalReason {
         law: rule.id.clone(),
         subject: format!("{}/{}", subject.object_type.as_str(), subject.key),
@@ -812,7 +820,7 @@ fn domain_refusal(
     refusal_v2(
         code,
         category,
-        format!("{code} refused the action"),
+        message,
         guard_fix(rule),
         false,
         Some(reason),

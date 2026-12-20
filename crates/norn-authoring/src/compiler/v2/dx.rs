@@ -913,7 +913,7 @@ fn refusal(
     domain: &DomainDecl,
     spec: P<Node>,
 ) -> Result<RefusalDecl, CompileError> {
-    let record = scope.record(spec, &["code", "status", "payload"], &["code"])?;
+    let record = scope.record(spec, &["code", "status", "message", "payload"], &["code"])?;
     let code = local_id(scope, domain, record.require("code")?)?;
     let category = match record.get("status") {
         None => "precondition",
@@ -929,6 +929,15 @@ fn refusal(
             status
         }
     };
+    let message = match record.get("message") {
+        None => None,
+        Some(node) => {
+            let text = scope.string(node)?;
+            norn_ir::v2::refusal::check_refusal_message(text)
+                .map_err(|error| CompileError::new("NORN-V2-LITERAL", error.to_string(), node))?;
+            Some(text.to_owned())
+        }
+    };
     let mut payload = BTreeMap::new();
     if let Some(node) = record.get("payload") {
         for (field, value, prop) in scope.entries(node)? {
@@ -941,6 +950,7 @@ fn refusal(
     Ok(RefusalDecl {
         code,
         category: category.to_owned(),
+        message,
         payload,
     })
 }

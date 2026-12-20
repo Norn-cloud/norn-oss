@@ -156,6 +156,7 @@ pub(crate) fn check_scoped(
         for (suffix, msg) in law_flow::bad_timezones(ext) {
             site.push(codes::CORE_ADMIT, &format!("{SLOT}{suffix}"), msg);
         }
+        check_refusals(&mut site, ext);
         if let Some(action) = ext.get("action") {
             world.action(&mut site, payload, action, None);
         }
@@ -1240,4 +1241,103 @@ fn declassifications(core: &CoreProgram) -> BTreeSet<String> {
         }
     });
     out
+}
+
+const REFUSAL_CATEGORIES: [&str; 7] = [
+    "visibility",
+    "permission",
+    "precondition",
+    "conflict",
+    "invalid",
+    "limit",
+    "internal",
+];
+const REFUSAL_FIELDS: [&str; 4] = ["code", "category", "message", "payload"];
+
+fn check_refusals(site: &mut Site<'_>, ext: &Value) {
+    let Some(raw) = ext.get("refusals") else {
+        return;
+    };
+    let Some(items) = raw.as_array() else {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{SLOT}/refusals"),
+            "refusals must be an array of refusal declarations".to_owned(),
+        );
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let base = format!("{SLOT}/refusals/{index}");
+        let Some(object) = item.as_object() else {
+            site.push(
+                codes::CORE_ADMIT,
+                &base,
+                "each refusal declaration must be an object".to_owned(),
+            );
+            continue;
+        };
+        for key in object.keys() {
+            if !REFUSAL_FIELDS.contains(&key.as_str()) {
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                site.push(
+                    codes::CORE_ADMIT,
+                    &format!("{base}/{escaped}"),
+                    format!("unknown refusal declaration member {key:?}"),
+                );
+            }
+        }
+        match object.get("code").and_then(Value::as_str) {
+            Some(code) if !code.trim().is_empty() && code.trim() == code => {
+                if !seen.insert(code.to_owned()) {
+                    site.push(
+                        codes::CORE_ADMIT,
+                        &format!("{base}/code"),
+                        format!("duplicate refusal declaration {code:?}"),
+                    );
+                }
+            }
+            _ => site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/code"),
+                "refusal code must be a non-empty string without outer whitespace".to_owned(),
+            ),
+        }
+        match object.get("category").and_then(Value::as_str) {
+            Some(category) if REFUSAL_CATEGORIES.contains(&category) => {}
+            _ => site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/category"),
+                "refusal category must be a valid norn/refusal@2 category".to_owned(),
+            ),
+        }
+        if let Some(raw_message) = object.get("message") {
+            let pointer = format!("{base}/message");
+            match raw_message.as_str() {
+                Some(text) => {
+                    if let Err(error) = norn_ir::v2::refusal::check_refusal_message(text) {
+                        site.push(codes::CORE_ADMIT, &pointer, error.to_string());
+                    }
+                }
+                None => site.push(
+                    codes::CORE_ADMIT,
+                    &pointer,
+                    "refusal message must be a plain text string".to_owned(),
+                ),
+            }
+        }
+        if let Some(raw_payload) = object.get("payload")
+            && (!raw_payload.is_object()
+                || serde_json::from_value::<BTreeMap<String, norn_ir::v2::ty::CoreType>>(
+                    raw_payload.clone(),
+                )
+                .is_err())
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{base}/payload"),
+                "refusal payload must be an object of valid CoreType fields".to_owned(),
+            );
+        }
+    }
 }

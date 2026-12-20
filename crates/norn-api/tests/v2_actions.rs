@@ -1145,6 +1145,204 @@ mod confidential_outcome {
         assert_eq!(k2_op, (409, "action.idempotency_conflict".into()));
         assert_eq!(k2_op, disburse(&mut rh, "operator", "k2", amt).unwrap_err());
     }
+
+    struct DisclosingCountAuthz(bool);
+    impl Authorizer for DisclosingCountAuthz {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            ServedCountAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            ServedCountAuthz.read(request)
+        }
+        fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            ServedCountAuthz.action(request)
+        }
+        fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            ServedCountAuthz.action_read(request)
+        }
+        fn action_read_type(
+            &self,
+            request: &ActionReadTypeAuthzRequest<'_>,
+        ) -> Result<(), ActionDenial> {
+            ServedCountAuthz.action_read_type(request)
+        }
+        fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
+            ServedCountAuthz.verified_principal(actor)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            ServedCountAuthz.reveal(actor, marking)
+        }
+        fn declassify(&self, actor: &str, marking: &str) -> bool {
+            ServedCountAuthz.declassify(actor, marking)
+        }
+        fn disclose_refusal_detail(
+            &self,
+            _request: &norn_api::authz::RefusalDetailRequest<'_>,
+        ) -> bool {
+            self.0
+        }
+    }
+
+    fn authored_count_store(category: &str, message: Option<Value>) -> HostStore<NativeEngine> {
+        let mut docs: Vec<Value> = serde_json::from_str(include_str!(
+            "../../norn-checker/tests/fixtures/v2/treasury.json"
+        ))
+        .unwrap();
+        let grant: Value = serde_json::from_str(include_str!(
+            "../../../verification/assurance/treasury-release.json"
+        ))
+        .unwrap();
+        docs.iter_mut()
+            .find(|doc| {
+                doc.get("artifactId").and_then(Value::as_str) == Some("treasury.cash_office.policy")
+            })
+            .and_then(|doc| doc.pointer_mut("/payload/rules"))
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .push(grant);
+        for (idx, pointer) in [
+            (4, "/payload/extensions/norn.v2~11.0.0/refusals/1"),
+            (6, "/payload/extensions/norn.v2~11.0.0/refusals/2"),
+        ] {
+            let obj = docs[idx]
+                .pointer_mut(pointer)
+                .and_then(Value::as_object_mut)
+                .unwrap();
+            obj.insert("category".into(), json!(category));
+            if let Some(copy) = &message {
+                obj.insert("message".into(), copy.clone());
+            }
+        }
+        let canonical = serde_json::to_string(&docs).unwrap();
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(Value::Array(docs)).unwrap();
+        let declared = norn_api::kernel_set::kernel_model(&arts).unwrap();
+        let model = norn_api::kernel_set::prepare_action_model_for(&declared, &arts).unwrap();
+        let install = crate::cell_fixture::retained(canonical, "treasury-authored-copy", 1);
+        let mut store = HostStore::provision_definitions(
+            NativeEngine::open_in_memory().unwrap(),
+            model,
+            &install,
+            "org_demo/dev",
+        )
+        .unwrap();
+        let mut batch = writes(
+            "org_demo/dev".into(),
+            2,
+            vec![
+                put_row(
+                    "treasury.CashDrawer",
+                    "drawer-1",
+                    [
+                        (
+                            "expected_balance",
+                            norn_ir::Decimal::parse("1000.00").unwrap().into(),
+                        ),
+                        ("currency", "USD".into()),
+                    ],
+                ),
+                put_row(
+                    "treasury.CashShift",
+                    "shift-1",
+                    [
+                        ("opened_on", "2026-01-01".into()),
+                        ("status", "counting".into()),
+                    ],
+                ),
+            ],
+        );
+        batch.links.push(norn_cell::LinkChange::Add {
+            object_type: "treasury.CashShift".into(),
+            link: "drawer".into(),
+            source: "shift-1".into(),
+            target: "drawer-1".into(),
+            values: BTreeMap::new(),
+            target_type: Some("treasury.CashDrawer".into()),
+        });
+        store.commit(&batch).unwrap();
+        store
+    }
+
+    #[test]
+    fn hosted_v2_native_surfaces_authored_refusal_copy_and_enforces_guards() {
+        use http::StatusCode;
+        let copy = "Variance exceeds the allowed threshold for this shift.";
+        let cashier = LocalActor::new("cashier", vec!["cashier".to_owned()]);
+        let req = json!({
+            "ids": {"shift": "shift-1", "drawer": "drawer-1", "count": "count-1"},
+            "input": {"counted": "900.00"},
+            "idempotencyKey": "authored-refusal-1"
+        })
+        .to_string();
+
+        let policy_store = authored_count_store("precondition", Some(json!(copy)));
+        let policy = PolicyEngine::new();
+        policy.refresh(&policy_store).unwrap();
+        let policy_host = dev_host(policy_store, demo_scope(), policy).unwrap();
+        let (status, body) =
+            send_served_count_action(&policy_host, &cashier, "treasury.reconcile_count", &req);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["ok"], json!(false));
+        assert_eq!(body["refusal"]["code"], "treasury.variance_out_of_band");
+        assert_eq!(body["refusal"]["message"], copy);
+        assert_eq!(body["refusal"]["explanation"], Refusal::UNPROVEN_DETAIL);
+        assert_eq!(body["refusal"]["reason"], Value::Null);
+
+        let (preflight_status, preflight_body) = send_served_count_action(
+            &policy_host,
+            &cashier,
+            "treasury.reconcile_count/preflight",
+            &req,
+        );
+        assert_eq!(
+            preflight_status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{preflight_body}"
+        );
+        assert_eq!(preflight_body["refusal"]["message"], copy);
+        assert_eq!(
+            preflight_body["refusal"]["explanation"],
+            Refusal::UNPROVEN_DETAIL
+        );
+        assert_eq!(preflight_body["refusal"]["reason"], Value::Null);
+
+        let disclosed_host = dev_host(
+            authored_count_store("precondition", Some(json!(copy))),
+            demo_scope(),
+            DisclosingCountAuthz(true),
+        )
+        .unwrap();
+        let (status, body) =
+            send_served_count_action(&disclosed_host, &cashier, "treasury.reconcile_count", &req);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["refusal"]["message"], copy);
+        assert_eq!(body["refusal"]["explanation"], copy);
+        assert_eq!(body["refusal"]["reason"]["values"]["band"], "major");
+
+        let hidden_host = dev_host(
+            authored_count_store("visibility", Some(json!("Hidden refusal copy."))),
+            demo_scope(),
+            DisclosingCountAuthz(true),
+        )
+        .unwrap();
+        let (status, body) =
+            send_served_count_action(&hidden_host, &cashier, "treasury.reconcile_count", &req);
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["refusal"]["message"], "not found");
+        assert_eq!(body["refusal"]["explanation"], Refusal::UNPROVEN_DETAIL);
+        assert_eq!(body["refusal"]["reason"], Value::Null);
+
+        let malformed_host = dev_host(
+            authored_count_store("precondition", Some(json!("Interpolated {band}"))),
+            demo_scope(),
+            DisclosingCountAuthz(true),
+        )
+        .unwrap();
+        let (status, body) =
+            send_served_count_action(&malformed_host, &cashier, "treasury.reconcile_count", &req);
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["refusal"]["code"], "action.v2_refused");
+        assert_ne!(body["refusal"]["message"], "Interpolated {band}");
+    }
 }
 
 #[cfg(feature = "native")]

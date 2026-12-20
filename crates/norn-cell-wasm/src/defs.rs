@@ -238,6 +238,11 @@ pub struct GuardDef {
 pub struct RefusalDef {
     pub code: String,
     pub category: RefusalCategory,
+    #[serde(
+        default,
+        deserialize_with = "norn_ir::v2::refusal::deserialize_optional_refusal_message"
+    )]
+    pub message: Option<String>,
     #[serde(default)]
     pub payload: BTreeMap<String, CoreType>,
 }

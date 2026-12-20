@@ -356,13 +356,15 @@ impl SharedV2Pack {
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }
-            for refusal in extension
-                .get("refusals")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(code) = refusal.get("code").and_then(Value::as_str) {
+            if let Some(raw_refusals) = extension.get("refusals") {
+                let items = raw_refusals
+                    .as_array()
+                    .ok_or_else(|| "refusals must be an array".to_owned())?;
+                for refusal in items {
+                    let code = refusal
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "refusal declaration is missing code".to_owned())?;
                     refusals.insert(code.to_owned(), refusal.clone());
                 }
             }

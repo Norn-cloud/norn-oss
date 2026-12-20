@@ -500,9 +500,17 @@ pub(super) struct GuardDecl {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RefusalDecl {
     pub(super) code: String,
     pub(super) category: RefusalCategory,
+    #[serde(
+        default,
+        deserialize_with = "norn_ir::v2::refusal::deserialize_optional_refusal_message"
+    )]
+    pub(super) message: Option<String>,
+    #[serde(default, rename = "payload")]
+    _payload: BTreeMap<String, CoreType>,
 }
 
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;

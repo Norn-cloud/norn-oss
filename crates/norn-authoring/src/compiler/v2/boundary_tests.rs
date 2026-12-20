@@ -1222,3 +1222,126 @@ export const ops = Norn.access(app, { id: "ops", grants: { clerk: [useA, useB] }
         "unexpected secondary NORN-V2-ACCESS cascade: {diagnostics:#?}"
     );
 }
+
+#[test]
+fn refusal_message_emits_only_when_declared_and_rejects_malformed_copy() {
+    let source = |spec: &str| {
+        format!(
+            r#"import {{ Norn, T }} from "@norn/authoring/v2"
+export const app = Norn.domain({{
+  namespace: "desk",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "desk.ops",
+  timezone: "UTC",
+}})
+export const Ticket = Norn.object(app, {{
+  name: "Ticket",
+  implements: ["core.Entity"],
+  properties: {{
+    status: T.enum(["open", "closed"]),
+    qty: T.int({{ lo: 0, hi: 100 }}),
+  }},
+}})
+export const closed = Norn.refusal(app, {spec})
+export const close = Norn.action(app, {{
+  id: "close",
+  pins: {{ ticket: Ticket }},
+  refusal: [closed],
+  decide: (ctx) => ({{
+    refuse: [Norn.refuseIf(ctx.ticket.status === "closed", closed, {{ qty: ctx.ticket.qty }})],
+    write: {{ ticket: {{ status: "closed" }} }},
+  }}),
+}})
+export const ops = Norn.access(app, {{ id: "ops", grants: {{ clerk: [close] }} }})"#
+        )
+    };
+    let without_message = expect_ok(
+        &[(
+            "/desk/app.ts",
+            &source(
+                r#"{ code: "already_closed", status: "conflict", payload: { qty: T.int({ lo: 0, hi: 100 }) } }"#,
+            ),
+        )],
+        &Options::default(),
+    );
+    let absent_docs = envelopes(&without_message, &EnvelopeOptions::default()).unwrap();
+    let absent_action = find_artifact(&absent_docs, "desk.close.action");
+    let absent_policy = find_artifact(&absent_docs, "desk.ops.policy");
+    let expected_absent = json!([{
+        "code": "desk.already_closed",
+        "category": "conflict",
+        "payload": { "qty": { "kind": "int", "lo": 0, "hi": 100 } }
+    }]);
+    assert_eq!(
+        absent_action["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"],
+        expected_absent
+    );
+    assert_eq!(
+        absent_policy["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"],
+        expected_absent
+    );
+
+    let with_message = expect_ok(
+        &[(
+            "/desk/app.ts",
+            &source(
+                r#"{ code: "already_closed", status: "conflict", message: "This ticket is already closed.", payload: { qty: T.int({ lo: 0, hi: 100 }) } }"#,
+            ),
+        )],
+        &Options::default(),
+    );
+    let present_docs = envelopes(&with_message, &EnvelopeOptions::default()).unwrap();
+    let present_action = find_artifact(&present_docs, "desk.close.action");
+    let present_policy = find_artifact(&present_docs, "desk.ops.policy");
+    let expected_present = json!([{
+        "code": "desk.already_closed",
+        "category": "conflict",
+        "message": "This ticket is already closed.",
+        "payload": { "qty": { "kind": "int", "lo": 0, "hi": 100 } }
+    }]);
+    assert_eq!(
+        present_action["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"],
+        expected_present
+    );
+    assert_eq!(
+        present_policy["payload"]["extensions"]["norn.v2/1.0.0"]["refusals"],
+        expected_present
+    );
+
+    let too_long = format!(
+        "{{ code: \"already_closed\", message: \"{}\" }}",
+        "x".repeat(norn_ir::v2::refusal::MAX_REFUSAL_MESSAGE_BYTES.saturating_add(1))
+    );
+    let invalid_cases = [
+        ("empty", r#"{ code: "already_closed", message: "" }"#),
+        ("blank", r#"{ code: "already_closed", message: "   " }"#),
+        (
+            "padded",
+            r#"{ code: "already_closed", message: " closed " }"#,
+        ),
+        (
+            "newline",
+            r#"{ code: "already_closed", message: "line1\nline2" }"#,
+        ),
+        (
+            "braces",
+            r#"{ code: "already_closed", message: "Ticket {id} is closed." }"#,
+        ),
+        (
+            "template",
+            r#"{ code: "already_closed", message: `Ticket ${1} is closed.` }"#,
+        ),
+        ("non_string", r#"{ code: "already_closed", message: 42 }"#),
+        ("too_long", too_long.as_str()),
+    ];
+    for (case, spec) in invalid_cases {
+        let src = source(spec);
+        assert_err_at(
+            &[("/desk/app.ts", &src)],
+            "NORN-V2-LITERAL",
+            "/desk/app.ts",
+            case,
+        );
+    }
+}
