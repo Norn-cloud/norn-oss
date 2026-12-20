@@ -69,7 +69,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectBindings`](src/v2/define.ts#L148) | Interface | — |
 | [`ObjectDef`](src/v2/define.ts#L120) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
-| [`ObjectTypeName`](src/v2/brand.ts#L32) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
+| [`ObjectTypeName`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${TypeInitial}${string}` `` |
 | [`ObjectView`](src/v2/define.ts#L161) | TypeAlias | `` ReadFields<Bound<D>> `` |
 | [`ObjectiveDef`](src/v2/intent.ts#L40) | TypeAlias | — |
 | [`Operand`](src/v2/builders.ts#L48) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
@@ -82,7 +82,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`PriorityTier`](src/v2/intent.ts#L5) | TypeAlias | `` HardTier \| "strategic_mission" \| "operational_target" `` |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
-| [`QualifiedId`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${string}` `` |
+| [`QualifiedId`](src/v2/brand.ts#L36) | TypeAlias | `` `${string}.${string}` `` |
 | [`ReceiptSpec`](src/v2/define.ts#L351) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
 | [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
@@ -92,7 +92,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RefuseIf`](src/v2/define.ts#L208) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
 | [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
 | [`ReviewSpec`](src/v2/define.ts#L278) | TypeAlias | — |
-| [`Rounding`](src/v2/brand.ts#L36) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
+| [`Rounding`](src/v2/brand.ts#L38) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
 | [`RowWrites`](src/v2/define.ts#L379) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
 | [`RuleDefinition`](src/v2/builders.ts#L154) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
 | [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |
@@ -188,7 +188,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectBindings`](src/v2/define.ts#L148) | Interface | — |
 | [`ObjectDef`](src/v2/define.ts#L120) | Interface | Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. |
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
-| [`ObjectTypeName`](src/v2/brand.ts#L32) | TypeAlias | `` `${string}.${Capitalize<string>}` `` |
+| [`ObjectTypeName`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${TypeInitial}${string}` `` |
 | [`ObjectView`](src/v2/define.ts#L161) | TypeAlias | `` ReadFields<Bound<D>> `` |
 | [`ObjectiveDef`](src/v2/intent.ts#L40) | TypeAlias | — |
 | [`Operand`](src/v2/builders.ts#L48) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
@@ -201,7 +201,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`PriorityTier`](src/v2/intent.ts#L5) | TypeAlias | `` HardTier \| "strategic_mission" \| "operational_target" `` |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
-| [`QualifiedId`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${string}` `` |
+| [`QualifiedId`](src/v2/brand.ts#L36) | TypeAlias | `` `${string}.${string}` `` |
 | [`ReceiptSpec`](src/v2/define.ts#L351) | Interface | Required fields: `referenceField`, `manifestDigest`, `digestProperty`. Optional fields: `binding`, `resultBindings`. |
 | [`Refusal`](src/v2/hooks.ts#L25) | Interface | Required fields: `format`, `retryable`, `reason`, `code`, `category`, `message`, `explanation`. Optional fields: `diagnostics`, `decidedAt`, `incidentId`, `restatement`, `restatementSha256`. |
 | [`RefusalCategory`](src/v2/hooks.ts#L4) | TypeAlias | `` "visibility" \| "permission" \| "precondition" \| "conflict" \| "invalid" \| "limit" \| "internal" `` |
@@ -211,7 +211,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`RefuseIf`](src/v2/define.ts#L208) | Interface | Required fields: `kind`, `when`, `refusal`, `payload`. |
 | [`RevealPrompt`](src/v2/hooks.ts#L75) | Interface | Required fields: `pointer`, `marking`, `purposes`. |
 | [`ReviewSpec`](src/v2/define.ts#L278) | TypeAlias | — |
-| [`Rounding`](src/v2/brand.ts#L36) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
+| [`Rounding`](src/v2/brand.ts#L38) | TypeAlias | `` "refuse" \| "toward_zero" \| "half_even" \| "half_away_from_zero" \| "floor" `` |
 | [`RowWrites`](src/v2/define.ts#L379) | TypeAlias | `` { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> } `` |
 | [`RuleDefinition`](src/v2/builders.ts#L154) | Interface | Required fields: `kind`, `id`, `params`, `output`, `body`. Optional fields: `slice`, `bound`. |
 | [`RunProof`](src/v2/hooks.ts#L120) | TypeAlias | `` Proof<`run:${Id}`> `` |

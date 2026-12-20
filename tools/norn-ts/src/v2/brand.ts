@@ -29,7 +29,9 @@ export type DecimalString = `${number}`
 
 export type IsoDate = `${number}-${number}-${number}`
 
-export type ObjectTypeName = `${string}.${Capitalize<string>}`
+type TypeInitial = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z"
+
+export type ObjectTypeName = `${string}.${TypeInitial}${string}`
 
 export type QualifiedId = `${string}.${string}`
 

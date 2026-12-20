@@ -196,6 +196,8 @@ type RecordCountBasis = Extract<NonNullable<(typeof recordCount)["decisionBasis"
 type RecordedSource = Extract<RecordCountBasis, { authority: "authority" }>["source"]
 
 export type AuthoringContract = [
+  Require<"core.analytics.RestatementEvidence" extends ObjectDef["implements"][number] ? true : false>,
+  Require<"company.ops.finance.CashEntry" extends ObjectDef["implements"][number] ? true : false>,
   Require<typeof attach extends { readonly actionId: "pay.attach" } ? true : false>,
   Require<"invoice" extends keyof WriteShape<typeof Evidence> ? true : false>,
   Require<Issued["invoice"] extends WriteShape<typeof Evidence>["invoice"] ? true : false>,
