@@ -117,6 +117,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     let _epoch = host.definition_read()?;
     let mut cell = host.cell()?;
     cell.advance_to(now);
+    let effective = cell.now();
     let mut work = DueWork {
         timers: 0,
         failed: Vec::new(),
@@ -125,9 +126,11 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     let due_rows = cell
         .owner()
         .read()
-        .eligible_due_action_timers(now.as_millis(), MAX_DUE_PER_TURN)
+        .eligible_due_action_timers(effective.as_millis(), MAX_DUE_PER_TURN.saturating_add(1))
         .map_err(Refusal::host)?;
-    for pending in due_rows {
+    let (take, more) =
+        norn_kernel::timer_schedule::dispatch_window(due_rows.len(), MAX_DUE_PER_TURN);
+    for pending in due_rows.into_iter().take(take) {
         let item = due_retry::timer_item(&pending.timer.timer_id);
         let due = match decode_due_timer(&pending) {
             Ok(due) => due,
@@ -138,6 +141,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
                         &item,
                         pending.commit_seq,
                         now.as_millis(),
+                        effective.as_millis(),
                         (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
                     )
                     .map_err(Refusal::host)?;
@@ -150,7 +154,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
         {
             continue;
         }
-        match deliver(host, &mut cell, &due, now) {
+        match deliver(host, &mut cell, &due, effective) {
             Ok(()) => {
                 cell.owner().clear_due_retry(&item).map_err(Refusal::host)?;
                 work.timers = work.timers.saturating_add(1);
@@ -162,6 +166,7 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
                         &item,
                         due.incarnation.0,
                         now.as_millis(),
+                        effective.as_millis(),
                         (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
                     )
                     .map_err(Refusal::host)?;
@@ -170,11 +175,13 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
         }
     }
     cell.owner().prune_timer_retries().map_err(Refusal::host)?;
-    work.next = cell
+    let pending = cell
         .owner()
         .read()
         .next_eligible_action_timer()
         .map_err(Refusal::host)?;
+    work.next =
+        norn_kernel::timer_schedule::wake_after_turn(effective.as_millis(), more, pending, None);
     Ok(work)
 }
 
@@ -798,8 +805,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        STUCK_RETRY_MS, TIMER_PRINCIPAL, action_refusal_to_host, load_retained_actions, next_due,
-        run_due,
+        MAX_DUE_PER_TURN, STUCK_RETRY_MS, TIMER_PRINCIPAL, action_refusal_to_host,
+        load_retained_actions, next_due, run_due,
     };
     use crate::action_cell::{admitted_install, admitted_store_on};
     use crate::authz::{AccessRequest, Authorizer, KernelAuthorizer, read_denied};
@@ -1879,5 +1886,127 @@ mod tests {
             "expected timer refusal commit record in typed history: {commits:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn clock_rollback_retry_floor_never_schedules_before_effective_now() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("clock-rollback-retry.sqlite");
+        let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
+        let deny_timer = Arc::new(AtomicBool::new(true));
+        let authz = ToggleTimerAuthz {
+            deny_timer: Arc::clone(&deny_timer),
+        };
+        let host = test_host(store, authz)?;
+
+        let due = 1_781_568_000_000_u64;
+        let issued_at = due.checked_sub(3_600_000).ok_or("underflow")?;
+        let effective = due.checked_add(10_000).ok_or("overflow")?;
+        let rolled_back = due.checked_sub(60_000).ok_or("underflow")?;
+        let expected_retry = effective.checked_add(STUCK_RETRY_MS).ok_or("overflow")?;
+        let _issued = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-rollback",
+            &json!({"pass": "p_rollback"}),
+            &json!({"valid_through": "2026-06-15"}),
+            issued_at,
+        )
+        .map_err(refused)?;
+        host.cell()
+            .map_err(refused)?
+            .advance_to(LogicalTime::from_millis(effective));
+
+        let failed = run_due(&host, LogicalTime::from_millis(rolled_back)).map_err(refused)?;
+        assert_eq!(
+            (failed.timers, failed.failed.len(), failed.next),
+            (0, 1, Some(expected_retry))
+        );
+        let retries = host
+            .cell()
+            .map_err(refused)?
+            .owner()
+            .read()
+            .due_retries("timer/")?;
+        assert_eq!(retries.len(), 1, "{retries:?}");
+        for retry in retries.values() {
+            assert!(retry.eligible_at >= effective, "{retry:?}");
+            assert_eq!(retry.eligible_at, expected_retry);
+        }
+
+        let before_retry = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        assert_eq!(
+            (
+                before_retry.timers,
+                before_retry.failed.len(),
+                before_retry.next
+            ),
+            (0, 0, Some(expected_retry))
+        );
+
+        deny_timer.store(false, Ordering::Release);
+        let retried = run_due(&host, LogicalTime::from_millis(expected_retry)).map_err(refused)?;
+        assert!(retried.failed.is_empty(), "{:?}", retried.failed);
+        assert_eq!((retried.timers, retried.next), (1, None));
+        assert_pass_status(&host, "p_rollback", "expired")
+    }
+
+    #[test]
+    fn run_due_overflow_returns_immediate_continuation_at_effective_now() -> Checked {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("overflow-continuation.sqlite");
+        let store = open_day_pass_store(&db_path, &day_pass_documents("UTC"))?;
+        let host = test_host(store, Floor)?;
+
+        let day1_due = 1_781_568_000_000_u64;
+        let day2_due = 1_781_654_400_000_u64;
+        let issued_at = day1_due.checked_sub(3_600_000).ok_or("underflow")?;
+        let overflow_count = MAX_DUE_PER_TURN.checked_add(2).ok_or("overflow")?;
+        for idx in 0..overflow_count {
+            let pass_id = format!("p_{idx:03}");
+            let key = format!("k-overflow-{idx:03}");
+            let at = issued_at
+                .checked_add(u64::try_from(idx)?)
+                .ok_or("overflow")?;
+            let _issued = invoke_input(
+                &host,
+                "clerk",
+                "passes.issue",
+                &key,
+                &json!({"pass": pass_id}),
+                &json!({"valid_through": "2026-06-15"}),
+                at,
+            )
+            .map_err(refused)?;
+        }
+        let _later = invoke_input(
+            &host,
+            "clerk",
+            "passes.issue",
+            "k-overflow-later",
+            &json!({"pass": "p_later"}),
+            &json!({"valid_through": "2026-06-16"}),
+            issued_at.checked_add(10_000).ok_or("overflow")?,
+        )
+        .map_err(refused)?;
+
+        let effective = day1_due.checked_add(1_000).ok_or("overflow")?;
+        let first = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        assert!(first.failed.is_empty(), "{:?}", first.failed);
+        assert_eq!(
+            (first.timers, first.next),
+            (MAX_DUE_PER_TURN, Some(effective))
+        );
+
+        let second = run_due(&host, LogicalTime::from_millis(effective)).map_err(refused)?;
+        assert!(second.failed.is_empty(), "{:?}", second.failed);
+        assert_eq!((second.timers, second.next), (2, Some(day2_due)));
+
+        for idx in 0..overflow_count {
+            let pass_id = format!("p_{idx:03}");
+            assert_pass_status(&host, &pass_id, "expired")?;
+        }
+        assert_pass_status(&host, "p_later", "active")
     }
 }

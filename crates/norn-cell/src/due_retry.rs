@@ -153,6 +153,7 @@ impl<E: SqlEngine> HostStore<E> {
         item: &str,
         incarnation: u64,
         now: u64,
+        floor: u64,
         (base_ms, cap_ms): (u64, u64),
     ) -> Result<DueRetry, CellError> {
         self.persist_pending_fence();
@@ -176,7 +177,7 @@ impl<E: SqlEngine> HostStore<E> {
             let retry = DueRetry {
                 incarnation,
                 attempts,
-                eligible_at: deadline(now, 0, backoff(attempts, base_ms, cap_ms))
+                eligible_at: deadline(now, floor, backoff(attempts, base_ms, cap_ms))
                     .ok_or(CellError::OutOfRange("retry eligibility"))?,
             };
             self.conn.execute(

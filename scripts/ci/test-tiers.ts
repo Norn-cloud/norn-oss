@@ -24,7 +24,7 @@ export type TsPackage = "authoring" | "sdk" | "reconcile"
 export type TsTestBucket = "fast" | "heavy"
 
 export interface ReleaseEvidenceRow {
-  readonly kind: "Property" | "Oracle" | "Insta" | "Example"
+  readonly kind: "Property" | "Oracle" | "Example"
   readonly package: string
   readonly target: string | null
   readonly test: string
@@ -506,7 +506,6 @@ const DIRECT_HEAVY_PATTERNS: readonly (readonly [string, RegExp])[] = [
   ["proptest", /\b(?:proptest|proptest_state_machine)!\s*[{(]|\bTestRunner::/],
   ["vopr-dst", /\b(?:run_vopr|VoprConfig|vopr_nightly|FaultedHost|Sabotage|run_dpor)\b/],
   ["fuzz-sim", /\b(?:fuzz_check|simulate_schedule|run_simulation)\b/],
-  ["insta", /\b(?:insta::)?assert_(?:[a-z_]*snapshot)!\s*[{(]/],
   ["expect-test", /\bexpect_test::(?:expect|expect_file)!\s*[{(]|\bexpect_file!\s*[{(]/],
 ]
 
@@ -779,7 +778,7 @@ export function parseReleaseEvidenceRows(root: string = REPO): Effect.Effect<rea
     const src = yield* readFileText(releasePath)
     const rows: ReleaseEvidenceRow[] = []
     const re =
-      /Evidence::(Property|Oracle|Insta|Example)\(\s*Row\s*\{\s*package:\s*"([^"]+)"\s*,\s*target:\s*(None|Some\("([^"]+)"\))\s*,\s*test:\s*"([^"]+)"\s*,?\s*\}/g
+      /Evidence::(Property|Oracle|Example)\(\s*Row\s*\{\s*package:\s*"([^"]+)"\s*,\s*target:\s*(None|Some\("([^"]+)"\))\s*,\s*test:\s*"([^"]+)"\s*,?\s*\}/g
     for (let m = re.exec(src); m !== null; m = re.exec(src)) {
       rows.push({
         kind: m[1] as ReleaseEvidenceRow["kind"],
@@ -1260,7 +1259,7 @@ export function verifyInventoryAndParity(
       if (tc.bucket !== "fast" && tc.bucket !== "release-evidence-heavy") {
         errors.push(`release.rs row ${row.package} ${row.test} is excluded from PR fast tier (${tc.bucket})`)
       }
-      if ((row.kind === "Property" || row.kind === "Insta") && tc.bucket !== "release-evidence-heavy") {
+      if (row.kind === "Property" && tc.bucket !== "release-evidence-heavy") {
         errors.push(`release.rs ${row.kind} row ${row.package} ${row.test} must be classified release-evidence-heavy`)
       }
     }
