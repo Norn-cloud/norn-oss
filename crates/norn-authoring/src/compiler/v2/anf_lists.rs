@@ -7,7 +7,7 @@ use tsrs_core::P;
 
 use super::{Core, Lowered, constant, ill_typed, lit};
 use crate::compiler::types::CompileError;
-use crate::compiler::v2::lambda::{DESTRUCTURED, lambda};
+use crate::compiler::v2::lambda::step;
 
 fn scalar(ty: &CoreType) -> bool {
     matches!(
@@ -144,30 +144,9 @@ impl Core<'_> {
             return Err(ill_typed(source, "E.agreeBy"));
         };
         let (fields, _) = self.list_fields(&elem, projection)?;
-        let body = lambda(self.scope, step_node)?;
-        let name = body.param;
-        if name == DESTRUCTURED
-            || !body.locals.is_empty()
-            || Some(name) == self.env.ctx
-            || self.env.members.contains_key(name)
-            || self.env.aliases.contains_key(name)
-            || self.env.locals.contains_key(name)
-            || self.fold_param(name).is_some()
-        {
-            return Err(CompileError::new(
-                "NORN-V2-LAMBDA",
-                "E.agreeBy takes one fresh row name and a when/value expression",
-                body.node,
-            ));
-        }
+        let body = step(step_node)?;
         let item = self.fresh(at)?;
-        self.folds.push((name, item, *elem));
-        let outer = std::mem::take(&mut self.lets);
-        let label = self.group_label(body.result, depth);
-        let lets = std::mem::replace(&mut self.lets, outer);
-        self.folds.pop();
-        let (result, _) = label?;
-        let step = Block { lets, result };
+        let (step, _) = self.list_step(&body, [(item, *elem)], depth, Self::group_label)?;
         self.bind(
             CoreType::Bool,
             Op::AgreeBy {

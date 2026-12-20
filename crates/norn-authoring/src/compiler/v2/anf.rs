@@ -48,6 +48,12 @@ pub(super) struct SettingConst {
 
 type Lowered = (ValueId, CoreType);
 
+struct ListBinding {
+    name: &'static str,
+    owner: P<Node>,
+    value: Lowered,
+}
+
 pub(super) struct Core<'a> {
     scope: &'a Scope,
     env: &'a Env<'a>,
@@ -57,7 +63,7 @@ pub(super) struct Core<'a> {
     lets: Vec<Let>,
     next: u32,
     active: Vec<&'static str>,
-    folds: Vec<(&'static str, ValueId, CoreType)>,
+    folds: Vec<ListBinding>,
 }
 
 impl<'a> Core<'a> {
@@ -122,7 +128,7 @@ impl<'a> Core<'a> {
         }
         let next = depth.saturating_add(1);
         if unwrapped.kind() == Kind::Identifier
-            && let Some(param) = self.fold_param(unwrapped.text())
+            && let Some(param) = self.list_binding(unwrapped)?
         {
             return Ok(param);
         }
@@ -281,7 +287,7 @@ impl<'a> Core<'a> {
             ));
         };
         let root_name = root.text();
-        if let Some(param) = self.fold_param(root_name) {
+        if let Some(param) = self.list_binding(root)? {
             return self.fields(param, &segments, node);
         }
         if let Some(segments) = self.ctx_segments(node) {

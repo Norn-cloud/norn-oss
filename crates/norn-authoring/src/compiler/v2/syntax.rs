@@ -229,6 +229,14 @@ impl Scope {
         None
     }
 
+    pub(super) fn has_binding(&self, name: &str) -> bool {
+        self.bindings.contains_key(name)
+    }
+
+    pub(super) fn imports_name(&self, name: &str) -> bool {
+        self.imports.contains_key(name)
+    }
+
     fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
         let decl = stmt.as_import_declaration();
         let specifier = decl.module_specifier;

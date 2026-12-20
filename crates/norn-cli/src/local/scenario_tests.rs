@@ -227,6 +227,55 @@ fn keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass() -> Result<
 }
 
 #[test]
+fn skipped_group_labels_do_not_evaluate_their_value_branch() -> Result<(), Box<dyn Error>> {
+    let workspace = TempWorkspace::new("conditional-label")?;
+    let source = workspace.write("model.ts", r#"import { Norn, T, E } from "@norn/authoring/v2"
+export const lab = Norn.domain({ namespace:"lab", version:"1.0.0", scope:["org","environment"], access:"lab.ops", timezone:"UTC" })
+const Slot = T.int({lo:1,hi:10})
+const Rows = T.list(T.record({ group: Slot, pos:Slot }),{maxLen:10})
+export const Batch = Norn.object(lab, { name:"Batch", implements:["core.Process"], properties:{rows:Rows} })
+export const bad = Norn.refusal(lab,{code:"inconsistent"})
+export const take = Norn.action(lab,{
+  id:"take", produces:{batch:Batch}, input:{rows:Batch.properties.rows,include:T.bool()}, refusal:[bad],
+  decide:ctx=>({
+    refuse:[Norn.refuseIf(!E.agreeBy(ctx.input.rows, ["group"], row => {
+      const offset = row.pos - 1
+      return {
+        when: ctx.input.include || offset > 0,
+        value: E.gt(E.div(E.int(1), offset, {scale:2,rounding:"half_even"}), E.dec("0.00")),
+      }
+    }),bad)],
+    write:{batch:{rows:ctx.input.rows}},
+  }),
+})
+export const ops=Norn.access(lab,{id:"ops",roles:["clerk"]})"#)?;
+    let take = |key: &str, include: bool, expect: Value| {
+        json!({
+            "op":"action","actionId":"lab.take","actor":{"userId":"reader","roles":["clerk"]},
+            "idempotencyKey":key,"input":{"ids":{"batch":key},"input":{
+                "rows":[{"group":1,"pos":1},{"group":1,"pos":2}], "include":include,
+            }},"expect":expect,
+        })
+    };
+    let path = workspace.write(
+        "labels.json",
+        &json!({
+            "name":"selected only", "org":"org_demo","env":"dev","steps":[
+                take("filtered", false, json!({"assertReceipt":true})),
+                take("included", true, json!({"refusalCode":"core.trap"})),
+            ]
+        })
+        .to_string(),
+    )?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn live_count_pins_scopes_and_records_once() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v2/count_recording.scenario.json");

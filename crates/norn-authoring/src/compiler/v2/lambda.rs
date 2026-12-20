@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsrs_ast::{Kind, Node, NodeFlags};
 use tsrs_core::P;
@@ -17,14 +17,15 @@ pub(super) struct Lambda {
     pub(super) result: P<Node>,
 }
 
-pub(super) struct Step {
+pub(super) struct Step<const N: usize> {
     pub(super) node: P<Node>,
-    pub(super) params: [&'static str; 2],
+    pub(super) params: [&'static str; N],
+    pub(super) locals: Vec<(&'static str, P<Node>)>,
     pub(super) result: P<Node>,
 }
 
 pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileError> {
-    let (node, params, body) = arrow(scope, input, 1)?;
+    let (node, params, body) = arrow(scope.deref(input), 1)?;
     let [param] = params.as_slice() else {
         return Err(refused(node, "a lambda takes exactly one parameter"));
     };
@@ -34,11 +35,9 @@ pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileErr
         (param.text(), BTreeMap::new())
     };
     let mut locals = BTreeMap::new();
-    let result = if body.kind() == Kind::Block {
-        block(body, param, &members, &mut locals)?
-    } else {
-        body
-    };
+    let result = block(body, |name, init| {
+        name != param && !members.contains_key(name) && locals.insert(name, init).is_none()
+    })?;
     Ok(Lambda {
         node,
         param,
@@ -48,29 +47,32 @@ pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileErr
     })
 }
 
-pub(super) fn step(scope: &Scope, input: P<Node>) -> Result<Step, CompileError> {
-    let (node, params, body) = arrow(scope, input, 2)?;
-    let [acc, elem] = params.as_slice() else {
-        return Err(refused(node, "a fold step takes (acc, elem)"));
-    };
-    let plain = |param: &P<Node>| param.kind() == Kind::Identifier;
-    if body.kind() == Kind::Block || !plain(acc) || !plain(elem) || acc.text() == elem.text() {
-        return Err(refused(
-            node,
-            "a fold step is (acc, elem) => expression with two distinct parameters",
-        ));
+pub(super) fn step<const N: usize>(input: P<Node>) -> Result<Step<N>, CompileError> {
+    let (node, args, body) = arrow(Scope::unwrap(input), N)?;
+    let mut names = BTreeSet::new();
+    let mut params = [""; N];
+    for (param, arg) in params.iter_mut().zip(args) {
+        if arg.kind() != Kind::Identifier || !names.insert(arg.text()) {
+            return Err(refused(arg, "a list step takes distinct plain identifiers"));
+        }
+        *param = arg.text();
     }
+    let mut locals = Vec::new();
+    let result = block(body, |name, init| {
+        locals.push((name, init));
+        names.insert(name)
+    })?;
     Ok(Step {
         node,
-        params: [acc.text(), elem.text()],
-        result: body,
+        params,
+        locals,
+        result,
     })
 }
 
 type Arrow = (P<Node>, Vec<P<Node>>, P<Node>);
 
-fn arrow(scope: &Scope, input: P<Node>, arity: usize) -> Result<Arrow, CompileError> {
-    let node = scope.deref(input);
+fn arrow(node: P<Node>, arity: usize) -> Result<Arrow, CompileError> {
     if node.kind() != Kind::ArrowFunction {
         return Err(refused(
             node,
@@ -145,10 +147,11 @@ fn destructured(pattern: P<Node>) -> Result<BTreeMap<&'static str, &'static str>
 
 fn block(
     body: P<Node>,
-    param: &str,
-    members: &BTreeMap<&'static str, &'static str>,
-    locals: &mut BTreeMap<&'static str, P<Node>>,
+    mut declare: impl FnMut(&'static str, P<Node>) -> bool,
 ) -> Result<P<Node>, CompileError> {
+    if body.kind() != Kind::Block {
+        return Ok(body);
+    }
     let Some((last, init)) = body.statements().split_last() else {
         return Err(refused(body, "a lambda block ends in a return"));
     };
@@ -169,11 +172,7 @@ fn block(
             let Some(init) = declaration.initializer() else {
                 return Err(refused(decl, "a lambda const needs an initializer"));
             };
-            if name.kind() != Kind::Identifier
-                || name.text() == param
-                || members.contains_key(name.text())
-                || locals.insert(name.text(), init).is_some()
-            {
+            if name.kind() != Kind::Identifier || !declare(name.text(), init) {
                 return Err(refused(
                     decl,
                     "a lambda const binds one new plain name, shadowing nothing",

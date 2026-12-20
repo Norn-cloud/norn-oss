@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
-use norn_ir::v2::core::{BinOp, CoreProgram, Op, ScaledOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ScaledOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
-use tsrs_ast::Node;
+use tsrs_ast::{Node, get_source_file_of_node, is_node_descendant_of};
 use tsrs_core::P;
 
-use super::{Core, Env, Lowered, ill_typed, unbounded};
+use super::{Core, Env, ListBinding, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
-use crate::compiler::v2::lambda::step;
+use crate::compiler::v2::lambda::{Step, step};
 use crate::compiler::v2::syntax::Scope;
 use crate::compiler::v2::types::rounding;
 
@@ -77,12 +77,24 @@ impl<'a> Core<'a> {
         Ok(id)
     }
 
-    pub(super) fn fold_param(&self, name: &str) -> Option<Lowered> {
-        self.folds
+    pub(super) fn list_binding(&self, reference: P<Node>) -> Result<Option<Lowered>, CompileError> {
+        let Some(current) = self.folds.last() else {
+            return Ok(None);
+        };
+        if get_source_file_of_node(reference) != get_source_file_of_node(current.owner) {
+            return Err(CompileError::new(
+                "NORN-V2-IMPORT",
+                "a list step cannot resolve a name inside an imported expression in the caller's scope",
+                reference,
+            ));
+        }
+        let name = reference.text();
+        Ok(self
+            .folds
             .iter()
             .rev()
-            .find(|(param, _, _)| *param == name)
-            .map(|(_, id, ty)| (*id, ty.clone()))
+            .find(|binding| binding.name == name && is_node_descendant_of(reference, binding.owner))
+            .map(|binding| binding.value.clone()))
     }
 
     pub(super) fn fields(
@@ -110,6 +122,71 @@ impl<'a> Core<'a> {
         Ok((id, ty))
     }
 
+    pub(super) fn list_step<const N: usize>(
+        &mut self,
+        step: &Step<N>,
+        args: [Lowered; N],
+        depth: usize,
+        lower: impl FnOnce(&mut Self, P<Node>, usize) -> Result<Lowered, CompileError>,
+    ) -> Result<(Block, CoreType), CompileError> {
+        let env = self.env;
+        for name in step
+            .params
+            .into_iter()
+            .chain(step.locals.iter().map(|(name, _)| *name))
+        {
+            if Some(name) == env.ctx
+                || env.members.contains_key(name)
+                || env.aliases.contains_key(name)
+                || env.locals.contains_key(name)
+                || self.scope.imports_name(name)
+                || self.folds.iter().any(|binding| binding.name == name)
+            {
+                return Err(fold_error(
+                    step.node,
+                    format!("list binding {name:?} shadows a name in scope"),
+                ));
+            }
+        }
+        let count = self.folds.len();
+        self.folds.extend(
+            step.params
+                .into_iter()
+                .zip(args)
+                .map(|(name, value)| ListBinding {
+                    name,
+                    owner: step.node,
+                    value,
+                }),
+        );
+        let outer = std::mem::take(&mut self.lets);
+        let mut lets = Vec::new();
+        let lowered = step
+            .locals
+            .iter()
+            .try_for_each(|&(name, init)| {
+                if self.scope.has_binding(name) {
+                    return Err(fold_error(
+                        init,
+                        format!("list binding {name:?} shadows a module declaration"),
+                    ));
+                }
+                let (local, ty) = self.block(init, depth)?;
+                lets.extend(local.lets);
+                self.folds.push(ListBinding {
+                    name,
+                    owner: step.node,
+                    value: (local.result, ty),
+                });
+                Ok(())
+            })
+            .and_then(|()| lower(self, step.result, depth));
+        lets.extend(std::mem::replace(&mut self.lets, outer));
+        self.folds.truncate(count);
+        let (result, ty) = lowered?;
+        Ok((Block { lets, result }, ty))
+    }
+
     pub(super) fn fold(
         &mut self,
         list: P<Node>,
@@ -126,32 +203,18 @@ impl<'a> Core<'a> {
             ));
         };
         let (init, init_ty) = self.lower(init, depth)?;
-        let step = step(self.scope, step_node)?;
-        let env = self.env;
-        for name in step.params {
-            if Some(name) == env.ctx
-                || env.members.contains_key(name)
-                || env.aliases.contains_key(name)
-                || env.locals.contains_key(name)
-                || self.fold_param(name).is_some()
-            {
-                return Err(fold_error(
-                    step.node,
-                    format!("fold parameter {name:?} shadows a name in scope"),
-                ));
-            }
-        }
+        let step = step(step_node)?;
         let mut acc_ty = core_ty::widen(&init_ty).unwrap_or(init_ty);
         for _ in 0..MAX_WIDENINGS {
             let tables = self.tables.clone();
             let acc = self.fresh(at)?;
             let item = self.fresh(at)?;
-            let [acc_name, elem_name] = step.params;
-            self.folds.push((acc_name, acc, acc_ty.clone()));
-            self.folds.push((elem_name, item, (*elem).clone()));
-            let lowered = self.block(step.result, depth);
-            self.folds.truncate(self.folds.len().saturating_sub(2));
-            let (body, ty) = lowered?;
+            let (body, ty) = self.list_step(
+                &step,
+                [(acc, acc_ty.clone()), (item, (*elem).clone())],
+                depth,
+                Self::lower,
+            )?;
             let joined = core_ty::join(&acc_ty, &ty).ok_or_else(|| ill_typed(at, "E.fold"))?;
             if joined == acc_ty {
                 let op = Op::Fold {
