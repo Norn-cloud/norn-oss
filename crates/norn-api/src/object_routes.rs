@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 mod indexed_grid;
+pub mod lineage;
 mod snapshot;
 
 pub(crate) use snapshot::{locked, locked_store, version_of};
