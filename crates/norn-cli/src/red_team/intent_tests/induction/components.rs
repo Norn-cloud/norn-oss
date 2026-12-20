@@ -124,9 +124,12 @@ export const access = Norn.access(acct, {{ id: "access", roles: ["editor"], gran
     )
 }
 
-fn assert_local_grades(source: &str, models: &BTreeMap<&'static str, String>) -> Result<()> {
+pub(super) fn assert_local_grades(
+    source: &str,
+    models: &BTreeMap<&'static str, String>,
+) -> Result<()> {
     let ctx = context();
-    let raw = fixture_envelopes("acct.ts", source)?;
+    let raw = fixture_envelopes("book.ts", source)?;
     let candidates = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&raw, &ctx)?;
     let proofs: Vec<Value> = serde_json::from_str(&honesty(&candidates, &ctx)?)?;
     let report: Value = serde_json::from_str(&grades(&candidates, &ctx)?)?;
@@ -134,7 +137,7 @@ fn assert_local_grades(source: &str, models: &BTreeMap<&'static str, String>) ->
         .pointer("/grades")
         .and_then(Value::as_array)
         .ok_or("missing grades")?;
-    assert_eq!((proofs.len(), items.len()), (LAWS.len(), LAWS.len()));
+    assert_eq!((proofs.len(), items.len()), (models.len(), models.len()));
     for (&law, model) in models {
         let proof = proofs
             .iter()

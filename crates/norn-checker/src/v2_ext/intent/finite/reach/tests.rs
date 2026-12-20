@@ -167,7 +167,7 @@ fn wide_shapes_preserve_one_field_variations_and_diagonals() -> Analysis<()> {
             match idx.checked_rem(3) {
                 Some(0) => int_range(0, 10),
                 Some(1) => CoreType::Bool,
-                _ => text(8),
+                Some(_) | None => text(8),
             }
         };
         medium.insert(format!("f{idx:02}"), ty);

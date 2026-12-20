@@ -40,10 +40,11 @@ fn rewrite_receipt(store: &HostStore, body: &ReceiptBody) -> TestResult {
 }
 
 fn assert_corrupt<T: std::fmt::Debug>(result: Result<T, CellError>) -> TestResult {
-    let Err(CellError::Quantity(QuantityError::Corrupt)) = result else {
-        return Err(format!("expected QuantityError::Corrupt, got {result:?}").into());
-    };
-    Ok(())
+    match result {
+        Err(CellError::Quantity(QuantityError::Corrupt)) => Ok(()),
+        Ok(value) => Err(format!("expected QuantityError::Corrupt, got Ok({value:?})").into()),
+        Err(error) => Err(format!("expected QuantityError::Corrupt, got Err({error:?})").into()),
+    }
 }
 
 #[test]
