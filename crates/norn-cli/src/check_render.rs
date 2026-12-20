@@ -393,37 +393,25 @@ fn structural_duplicates_summary(value: &Value) -> Option<Value> {
     if let Some(unavail) = unavailable(value) {
         return Some(unavail);
     }
-    let items = value
-        .get("nonTrivialDuplicates")
-        .and_then(Value::as_array)?;
+    let incomplete = |reason: String| Some(json!({"status":"unavailable","reason":reason}));
+    let items = match crate::red_team::structural::rows(value) {
+        Ok(items) => items,
+        Err(error) => return incomplete(error),
+    };
     let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut pairs: Vec<String> = Vec::new();
+    let mut pairs = Vec::new();
     let mut total = 0_usize;
     for item in items {
-        if item.get("waived").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
+        let row = match crate::red_team::structural::finding(item) {
+            Ok(Some(row)) => row,
+            Ok(None) => continue,
+            Err(error) => return incomplete(error),
+        };
         total = total.saturating_add(1);
-        let kind = item
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("candidate_exact");
-        let slot = by_kind.entry(kind).or_default();
+        let slot = by_kind.entry(row.kind).or_default();
         *slot = slot.saturating_add(1);
         if pairs.len() < 8 {
-            let left = item
-                .get("leftId")
-                .and_then(Value::as_str)
-                .unwrap_or("<unknown>");
-            let right = item
-                .get("rightId")
-                .and_then(Value::as_str)
-                .unwrap_or("<unknown>");
-            let bps = item
-                .get("similarityBps")
-                .and_then(Value::as_u64)
-                .unwrap_or(10_000);
-            pairs.push(format!("{left} ~ {right} ({bps} bps)"));
+            pairs.push(format!("{} ~ {} ({} bps)", row.left, row.right, row.score));
         }
     }
     (total > 0).then(|| {
@@ -783,6 +771,26 @@ mod tests {
     use super::CheckFormat;
     use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
+
+    #[test]
+    fn compact_reuse_keeps_invalid_waivers_and_incomplete_checks_visible() {
+        let mut report = json!({"status":"complete","decodeErrors":[], "nonTrivialDuplicates":[
+            {"kind":"candidate_near","leftId":"a.Item","rightId":"b.Card","similarityBps":9250,"waived":true,"waiverReason":"  "}
+        ]});
+        let summary = super::structural_duplicates_summary(&report);
+        assert_eq!(
+            summary.as_ref().and_then(|v| v.get("unwaived")),
+            Some(&json!(1))
+        );
+        report["decodeErrors"] = json!(["incomplete"]);
+        assert_eq!(
+            super::structural_duplicates_summary(&report)
+                .as_ref()
+                .and_then(|v| v.get("status"))
+                .and_then(Value::as_str),
+            Some("unavailable")
+        );
+    }
 
     #[test]
     fn feature_summary_omits_private_detail_and_rejects_stale_admission() {
