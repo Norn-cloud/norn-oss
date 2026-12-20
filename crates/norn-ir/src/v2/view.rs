@@ -118,12 +118,7 @@ pub enum SortDirection {
 
 #[must_use]
 pub fn is_view_scalar(ty: &CoreType) -> bool {
-    let scalar = if let CoreType::Option { inner } = ty {
-        inner.as_ref()
-    } else {
-        ty
-    };
-    match scalar {
+    match ty.non_optional() {
         CoreType::Bool
         | CoreType::Int(_)
         | CoreType::Decimal(_)

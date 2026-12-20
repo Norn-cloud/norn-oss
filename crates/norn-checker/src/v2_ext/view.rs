@@ -8,7 +8,7 @@ use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::label::{IntegrityLevel, LabelSet, grants_endorse};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{ViewIrV2, ViewValue, is_view_scalar};
+use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue, is_view_scalar};
 use serde_json::Value;
 
 use super::{Grants, SLOT, Site, World, approved, codes, describe, granted};
@@ -54,6 +54,21 @@ fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
                 format!(
                     "{}: column {} has unsupported view type",
                     view.view_id, column.name
+                ),
+            );
+        }
+        if let ViewValue::Aggregate {
+            fun: AggFn::Count,
+            path,
+        } = &column.value
+            && (path.is_some() || !matches!(column.ty, CoreType::Int(_)))
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/select/{col_index}"),
+                format!(
+                    "{}: count requires no source field and an integer result",
+                    view.view_id
                 ),
             );
         }

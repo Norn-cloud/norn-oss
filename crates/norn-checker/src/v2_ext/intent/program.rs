@@ -68,7 +68,7 @@ fn values(ty: &CoreType) -> Option<Vec<Cell>> {
         }
         return Some((range.lo..=range.hi).map(Cell::Int).collect());
     }
-    if let CoreType::Decimal(range) = ty {
+    if let Some((range, _)) = ty.decimal_parts() {
         let lo = norn_core::persisted::rescale(Dec::parse(&range.lo.0)?, range.scale)?;
         let hi = norn_core::persisted::rescale(Dec::parse(&range.hi.0)?, range.scale)?;
         if lo.mantissa().abs_diff(hi.mantissa()) >= u128::try_from(VALUE_LIMIT).ok()? {

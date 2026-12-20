@@ -49,7 +49,7 @@ flowchart LR
 
 - `Norn.goal` names the intended outcome, owner and priority. A parent links a more specific goal to an existing one.
 - `Norn.constraint` makes preservation of a row law mandatory for admission. A goal can have several constraints. A reward or a good metric cannot compensate for a failed constraint.
-- `Norn.objective` selects a numeric aggregate, its unit and the direction of improvement. The checker validates the reference and any declared bounds. Its status stays `unmeasured` until someone evaluates the metric against authorized data.
+- `Norn.objective` selects a numeric aggregate, its unit and the direction of improvement. For a fixed UCUM quantity, the compiler pins the Core unit catalog and the objective must use the exact unit code of the aggregate. Counts can use a descriptive unit such as `vouchers`. The checker validates the reference and any declared bounds. Its status stays `unmeasured` until someone evaluates the metric against authorized data.
 - `Norn.law` remains the single executable predicate. Declare supporting laws on the same row. The checker considers them together, including laws with no direct goal link.
 
 Run the example with a CLI that supports these declarations.

@@ -254,6 +254,80 @@ fn intent_recomputes_for_changed_writers_and_exact_decimal_rows() -> Result<()> 
 }
 
 #[test]
+fn quantity_objectives_and_row_proofs_preserve_the_fixed_unit() -> Result<()> {
+    let source = SOURCE
+        .replace(
+            "T.int({ lo: 0, hi: 3 })",
+            r#"T.decimal({scale:2,lo:"0.00",hi:"0.03",unit:{system:"ucum",code:"kg"}})"#,
+        )
+        .replace("rows: Agg.count()", r#"rows: Agg.sum("debit")"#)
+        .replace(r#"unitCode: "vouchers""#, r#"unitCode: "kg""#);
+    for function in ["sum", "min", "max"] {
+        let typed = source.replace("Agg.sum", &format!("Agg.{function}"));
+        let report = check(&typed, true)?;
+        let row = &report["obligations"]["intent"]["objects"][0];
+        assert_eq!(row["status"], "exhaustive-finite");
+        assert_eq!(row["analysis"]["states"], 32);
+        let wrong = typed.replace(r#"unitCode: "kg""#, r#"unitCode: "g""#);
+        assert!(fixture_envelopes("wrong.ts", &wrong).is_err());
+    }
+    let raw = fixture_envelopes("mass.ts", &source)?;
+    let mut artifacts: Vec<Value> = serde_json::from_str(&raw)?;
+    let entity = artifacts
+        .iter_mut()
+        .find(|a| a["artifactId"] == "book.Voucher.entity")
+        .ok_or("voucher")?;
+    assert_eq!(
+        entity["dependencies"],
+        json!([{
+            "artifactId": "core.units", "kind":"entity", "version":"1.0.0", "required":true
+        }])
+    );
+    entity["dependencies"] = json!([]);
+    let refuses = |artifacts: &str, code: &str| -> Result<()> {
+        let (report, admitted) = check_with_red_team(artifacts, &context())?;
+        let report: Value = serde_json::from_str(&report)?;
+        let findings = &report["diagnostics"]["diagnostics"];
+        assert!(
+            !admitted
+                && findings
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|d| d["code"] == code)),
+            "{findings}"
+        );
+        Ok(())
+    };
+    refuses(
+        &serde_json::to_string(&artifacts)?,
+        "core.values.unit_mismatch",
+    )?;
+    let mut forged: Vec<Value> = serde_json::from_str(&raw)?;
+    let metric = forged
+        .iter_mut()
+        .find_map(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/intents"))
+        .and_then(Value::as_array_mut)
+        .and_then(|items| items.iter_mut().find(|d| d["kind"] == "goals.Objective"))
+        .ok_or("objective")?;
+    metric["unitCode"] = json!("g");
+    refuses(
+        &serde_json::to_string(&forged)?,
+        "law.model.unknown_binding",
+    )?;
+    let column = forged
+        .iter_mut()
+        .find_map(|a| a.pointer_mut("/payload/extensions/norn.v2~11.0.0/views/0/select"))
+        .and_then(Value::as_array_mut)
+        .and_then(|items| items.iter_mut().find(|d| d["name"] == "rows"))
+        .ok_or("aggregate")?;
+    column["ty"]["unit"]["code"] = json!("g");
+    refuses(
+        &serde_json::to_string(&forged)?,
+        "metric.validation.unit_mismatch",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn goal_links_require_a_resolved_direct_metric_or_constraint() -> Result<()> {
     for keep_constraint in [true, false] {
         let mut definitions: Vec<Value> =

@@ -53,8 +53,12 @@ fn matches_stored(field: &Value, ty: &CoreType) -> bool {
         return kind == Some("integer")
             && *bounds == json!({"min":range.lo.to_string(),"max":range.hi.to_string()});
     }
-    if let CoreType::Decimal(range) = ty {
+    if let Some((range, unit)) = ty.decimal_parts() {
         return kind == Some("decimal")
+            && at(field, "/type/unit") == &json!(unit)
+            && at(field, "/type/perUnit").is_null()
+            && at(field, "/type/unitSource").is_null()
+            && at(field, "/type/currencySource").is_null()
             && at(field, "/type/scale").as_u64() == Some(u64::from(range.scale))
             && *bounds == json!({"min":range.lo,"max":range.hi})
             && at(field, "/type/rounding") == &json!(range.rounding);

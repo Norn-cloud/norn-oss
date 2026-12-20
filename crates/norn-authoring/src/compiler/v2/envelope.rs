@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::entity_v2::property::{CORE_UNIT_CATALOG_ID, CORE_UNIT_CATALOG_VERSION};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::CoreType;
@@ -533,6 +534,23 @@ impl<'a> Module<'a> {
     }
 
     fn dependencies(&self, id: &str) -> Vec<Value> {
+        let mut pins = self.module_dependencies(id);
+        if self.objects_by_name.get(id).is_some_and(|object| {
+            object.properties.iter().any(|(name, property)| {
+                !object.inherited.properties.contains(name)
+                    && property.contract.named.is_none()
+                    && matches!(property.ty.non_optional(), CoreType::Quantity(q) if q.unit.system == norn_ir::UnitSystem::Ucum)
+            })
+        }) {
+            pins.push(json!({
+                "artifactId": CORE_UNIT_CATALOG_ID, "kind": "entity",
+                "version": CORE_UNIT_CATALOG_VERSION, "required": true
+            }));
+        }
+        pins
+    }
+
+    fn module_dependencies(&self, id: &str) -> Vec<Value> {
         let Some(modules) = self.modules else {
             return Vec::new();
         };
@@ -850,12 +868,8 @@ fn primary_type(action: &ActionDecl) -> Option<&str> {
 }
 
 fn property_value(id: &str, property: &PropertyDecl, ledgered: bool) -> Value {
-    let ty = &property.ty;
-    let (inner, nullable) = if let CoreType::Option { inner } = ty {
-        (inner.as_ref(), true)
-    } else {
-        (ty, false)
-    };
+    let inner = property.ty.non_optional();
+    let nullable = matches!(property.ty, CoreType::Option { .. });
     let decimal = |spec: &norn_ir::v2::ty::DecimalTy,
                    unit: Option<&norn_ir::UnitRef>,
                    constraints: &mut Map<String, Value>| {

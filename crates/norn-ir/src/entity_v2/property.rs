@@ -5,6 +5,9 @@ use crate::MarkingId;
 use crate::members::WholeNumber;
 use crate::rule::JsonObject;
 
+pub const CORE_UNIT_CATALOG_ID: &str = "core.units";
+pub const CORE_UNIT_CATALOG_VERSION: &str = "1.0.0";
+
 pub const ISO_4217: [&str; 176] = [
     "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD",
     "BIF", "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF",

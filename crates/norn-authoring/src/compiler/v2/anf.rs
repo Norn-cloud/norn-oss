@@ -1062,22 +1062,8 @@ fn widest_decimal(scale: u8) -> Option<DecimalTy> {
 }
 
 fn decimal_info(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
-    match ty {
-        CoreType::Decimal(dec) => Some((dec.scale, None)),
-        CoreType::Quantity(qty) => Some((qty.amount.scale, Some(&qty.unit))),
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration
-        | CoreType::Option { .. }
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => None,
-    }
+    ty.decimal_parts()
+        .map(|(amount, unit)| (amount.scale, unit))
 }
 
 fn wide_numeric(scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use norn_ir::v2::intent::{Intent, numeric_metric};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::v2::view::ViewValue;
 use serde::de::DeserializeOwned;
 use tsrs_ast::{Kind, Node};
@@ -23,7 +24,12 @@ pub(super) enum Form {
 pub(super) struct References {
     goals: BTreeMap<String, String>,
     laws: BTreeMap<String, String>,
-    views: BTreeMap<String, (String, Vec<String>)>,
+    views: BTreeMap<String, Metrics>,
+}
+
+struct Metrics {
+    id: String,
+    columns: BTreeMap<String, CoreType>,
 }
 
 impl References {
@@ -41,13 +47,16 @@ impl References {
             let columns = view
                 .select
                 .iter()
-                .filter(|col| {
-                    matches!(col.value, ViewValue::Aggregate { .. }) && numeric_metric(&col.ty)
-                })
-                .map(|col| col.name.clone())
+                .filter(|col| matches!(col.value, ViewValue::Aggregate { .. }))
+                .map(|col| (col.name.clone(), col.ty.clone()))
                 .collect();
-            self.views
-                .insert(binding.to_owned(), (declared.id.clone(), columns));
+            self.views.insert(
+                binding.to_owned(),
+                Metrics {
+                    id: declared.id.clone(),
+                    columns,
+                },
+            );
         }
     }
 }
@@ -123,13 +132,17 @@ pub(super) fn intent(
             rationale: text("rationale")?,
         },
         Form::Objective => {
-            let (view, columns) =
+            let Metrics { id: view, columns } =
                 reference(scope, record.require("view")?, &refs.views, "Norn.view")?;
             let column = text("column")?;
-            if !columns.contains(&column) {
+            let unit_code = text("unitCode")?;
+            if !columns
+                .get(&column)
+                .is_some_and(|ty| numeric_metric(ty, &unit_code))
+            {
                 return Err(error(
                     record.require("column")?,
-                    format!("use a numeric aggregate of {view}"),
+                    format!("use a numeric aggregate of {view} and match its declared unit"),
                 ));
             }
             Intent::Objective {
@@ -140,7 +153,7 @@ pub(super) fn intent(
                 view: view.clone(),
                 column,
                 direction: keyword(scope, record.require("direction")?)?,
-                unit_code: text("unitCode")?,
+                unit_code,
                 target_value: integer("targetValue")?,
                 lower_bound: integer("lowerBound")?,
                 upper_bound: integer("upperBound")?,

@@ -125,6 +125,26 @@ pub(super) fn check(
             continue;
         };
         let id = field.id.as_str();
+        let stored_unit = if let PropertyType::Decimal { unit, .. } = ty {
+            unit.as_ref()
+        } else {
+            None
+        };
+        let output_unit = column
+            .ty
+            .non_optional()
+            .decimal_parts()
+            .and_then(|(_, unit)| unit);
+        if stored_unit != output_unit {
+            site.push(
+                metric::UNIT_MISMATCH,
+                &at,
+                format!(
+                    "{}: aggregate {} must preserve the unit of {root}.{id}",
+                    view.view_id, column.name
+                ),
+            );
+        }
         if *fun == AggFn::Sum
             && let Some(code) = sum_refusal(ty)
         {

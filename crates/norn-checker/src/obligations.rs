@@ -26,7 +26,7 @@ pub mod translation;
 )]
 mod translation_text_core;
 
-pub const GENERATOR_PROFILE: &str = "norn.application-obligations/14";
+pub const GENERATOR_PROFILE: &str = "norn.application-obligations/15";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {

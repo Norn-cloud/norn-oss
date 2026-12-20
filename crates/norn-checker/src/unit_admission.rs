@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::entity_v2::property::CORE_UNIT_CATALOG_ID as CATALOG;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, EnumValue, PropertyType, UnitSystem};
 
 use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::{Diagnostic, Span};
 
-const CATALOG: &str = concat!("core", ".", "units");
 const CODES: &str = concat!("core", ".", "units", ".", "code");
 const PACK_PREFIX: &str = "units.";
 const PACK_SUFFIX: &str = ".UnitDefinition.entity";

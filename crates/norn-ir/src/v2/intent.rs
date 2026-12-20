@@ -3,16 +3,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[must_use]
-pub fn numeric_metric(column: &CoreType) -> bool {
-    let ty = if let CoreType::Option { inner } = column {
-        inner.as_ref()
-    } else {
-        column
-    };
-    matches!(
-        ty,
-        CoreType::Int(_) | CoreType::Decimal(_) | CoreType::Quantity(_)
-    )
+pub fn numeric_metric(column: &CoreType, unit_code: &str) -> bool {
+    let ty = column.non_optional();
+    matches!(ty, CoreType::Int(_) | CoreType::Decimal(_))
+        || matches!(ty, CoreType::Quantity(quantity) if quantity.unit.code == unit_code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

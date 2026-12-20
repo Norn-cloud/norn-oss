@@ -170,7 +170,13 @@ impl<'a> Graph<'a> {
         {
             return Err(format!("{law} must resolve to one attached integrity law"));
         }
-        if let Intent::Objective { view, column, .. } = item {
+        if let Intent::Objective {
+            view,
+            column,
+            unit_code,
+            ..
+        } = item
+        {
             let Some(Some(metric)) = self.views.get(view.as_str()) else {
                 return Err(format!("unknown or ambiguous view {view}"));
             };
@@ -178,10 +184,12 @@ impl<'a> Graph<'a> {
                 at(col, "/name").as_str() == Some(column.as_str())
                     && at(col, "/value/kind").as_str() == Some("aggregate")
                     && serde_json::from_value(at(col, "/ty").clone())
-                        .is_ok_and(|ty| norn_ir::v2::intent::numeric_metric(&ty))
+                        .is_ok_and(|ty| norn_ir::v2::intent::numeric_metric(&ty, unit_code))
             });
             if !numeric {
-                return Err(format!("missing numeric aggregate {view}.{column}"));
+                return Err(format!(
+                    "expected numeric aggregate {view}.{column} with unit {unit_code}"
+                ));
             }
         }
         let def = serde_json::from_value(at(base, "/objectType").clone())

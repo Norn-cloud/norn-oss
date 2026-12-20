@@ -112,6 +112,28 @@ pub enum CoreType {
     JsonExt,
 }
 
+impl CoreType {
+    #[must_use]
+    pub fn non_optional(&self) -> &Self {
+        if let Self::Option { inner } = self {
+            inner
+        } else {
+            self
+        }
+    }
+
+    #[must_use]
+    pub fn decimal_parts(&self) -> Option<(&DecimalTy, Option<&UnitRef>)> {
+        if let Self::Decimal(amount) = self {
+            Some((amount, None))
+        } else if let Self::Quantity(quantity) = self {
+            Some((&quantity.amount, Some(&quantity.unit)))
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) fn record_members<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
 where
     D: serde::Deserializer<'de>,

@@ -34,21 +34,11 @@ pub(super) fn widest(scale: u8) -> Option<DecimalTy> {
 }
 
 pub(super) fn numeric(ty: &CoreType) -> Option<(u8, Option<&UnitRef>)> {
-    match ty {
-        CoreType::Int(_) => Some((0, None)),
-        CoreType::Decimal(dec) => Some((dec.scale, None)),
-        CoreType::Quantity(quantity) => Some((quantity.amount.scale, Some(&quantity.unit))),
-        CoreType::Bool
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration
-        | CoreType::Option { .. }
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => None,
+    if matches!(ty, CoreType::Int(_)) {
+        Some((0, None))
+    } else {
+        ty.decimal_parts()
+            .map(|(amount, unit)| (amount.scale, unit))
     }
 }
 
