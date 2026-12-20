@@ -165,9 +165,54 @@ impl ExactSum {
             r.is_some() ==> r.unwrap().count() == self.count() - 1,
             r.is_some() ==> r.unwrap().positives() == self.positives() - positive(term as int),
             r.is_some() ==> r.unwrap().negatives() == self.negatives() - positive(-(term as int)),
-            r.is_some() ==> r.unwrap().bounded()
+            r.is_some() ==> r.unwrap().net() == self.net() - term as int,
+            r.is_some() ==> r.unwrap().bounded(),
+            forall|xs: Seq<int>, i: int|
+                r.is_some()
+                && #[trigger] self.represents(xs)
+                && 0 <= i < xs.len()
+                && #[trigger] xs[i] == term as int
+                ==> r.unwrap().represents(xs.remove(i)),
+            forall|xs: Seq<int>, i: int|
+                #[trigger] self.represents(xs)
+                && valid_terms(xs)
+                && 0 <= i < xs.len()
+                && #[trigger] xs[i] == term as int
+                ==> r.is_some() && r.unwrap().represents(xs.remove(i))
     ))]
     pub const fn retract(mut self, term: i128) -> Option<Self> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|xs: Seq<int>, i: int|
+                #[trigger] self.represents(xs)
+                && 0 <= i < xs.len()
+                && #[trigger] xs[i] == term as int
+            implies
+                self.count() > 0
+                && self.positives() - positive(term as int) == subtotal(xs.remove(i), true)
+                && self.negatives() - positive(-(term as int)) == subtotal(xs.remove(i), false)
+                && self.positives() >= positive(term as int)
+                && self.negatives() >= positive(-(term as int))
+                && (valid_terms(xs) ==>
+                    self.positives() + self.negatives() - positive(term as int) - positive(-(term as int))
+                        <= (self.count() - 1) * (radix() / 2))
+            by {
+                remove_subtotal(xs, i, true);
+                remove_subtotal(xs, i, false);
+                if valid_terms(xs) {
+                    let rest = xs.remove(i);
+                    assert forall|j: int| 0 <= j < rest.len() implies
+                        -(radix() / 2) <= #[trigger] rest[j] < radix() / 2 by {
+                        if j < i {
+                            assert(rest[j] == xs[j]);
+                        } else {
+                            assert(rest[j] == xs[j + 1]);
+                        }
+                    }
+                    no_internal_overflow(rest);
+                }
+            }
+        }
         if self.terms == 0 {
             return None;
         }
@@ -287,6 +332,9 @@ verus! {
     }
     pub closed spec fn sum(xs: Seq<int>) -> int { subtotal(xs, true) - subtotal(xs, false) }
     pub closed spec fn mag(xs: Seq<int>) -> int { subtotal(xs, true) + subtotal(xs, false) }
+    pub open spec fn valid_terms(xs: Seq<int>) -> bool {
+        forall|j: int| 0 <= j < xs.len() ==> -(radix() / 2) <= #[trigger] xs[j] < radix() / 2
+    }
 
     proof fn empty_represents_empty() ensures ExactSum::EMPTY.represents(Seq::empty()), ExactSum::EMPTY.bounded() {}
 
@@ -294,6 +342,43 @@ verus! {
         ensures subtotal(xs.push(t), pos) == subtotal(xs, pos) + positive(if pos { t } else { -t }),
     {
         assert(xs.push(t).drop_last() =~= xs);
+    }
+
+    proof fn subtotal_nonneg(xs: Seq<int>, pos: bool)
+        ensures subtotal(xs, pos) >= 0,
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let pre = xs.drop_last();
+            subtotal_nonneg(pre, pos);
+            assert(pre.push(xs.last()) =~= xs);
+            append(pre, xs.last(), pos);
+        }
+    }
+
+    proof fn remove_subtotal(xs: Seq<int>, i: int, pos: bool)
+        requires 0 <= i < xs.len(),
+        ensures
+            subtotal(xs, pos)
+                == subtotal(xs.remove(i), pos) + positive(if pos { xs[i] } else { -xs[i] }),
+            subtotal(xs.remove(i), pos) >= 0,
+    {
+        let left = xs.take(i);
+        let mid = seq![xs[i]];
+        let right = xs.skip(i + 1);
+        let rest = xs.remove(i);
+        let rebuilt = rest.push(xs[i]);
+        assert(xs =~= (left + mid) + right);
+        assert(rest =~= left + right);
+        assert(rebuilt =~= rest + mid);
+        vstd::seq_lib::lemma_multiset_commutative(left + mid, right);
+        vstd::seq_lib::lemma_multiset_commutative(left, mid);
+        vstd::seq_lib::lemma_multiset_commutative(left, right);
+        vstd::seq_lib::lemma_multiset_commutative(rest, mid);
+        assert(xs.to_multiset() =~= rebuilt.to_multiset());
+        perm_subtotal(xs, rebuilt, pos);
+        append(rest, xs[i], pos);
+        subtotal_nonneg(rest, pos);
     }
 
     proof fn perm_subtotal(a: Seq<int>, b: Seq<int>, pos: bool)
