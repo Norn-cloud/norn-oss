@@ -179,15 +179,22 @@ export function packPath(dir:string,id:string) {
 }
 
 export function checkPackProject(dir:string,id:string) {
-  return inspectPack(dir,id,packPath(dir,id),false)
+  return inspectPack(dir,id,false).path
 }
 
 export function checkViewProject(dir:string,id:string) {
-  if (!viewPack.test(id)) throw Error("Invalid report pack name.")
-  return inspectPack(dir,id,resolve(dir,"../packs",id),true)
+  return inspectPack(dir,id,true).path
 }
 
-function inspectPack(dir:string,id:string,root:string,report:boolean) {
+export function checkedCatalog(dir:string) {
+  const packs=[...packIds(dir).map(id=>inspectPack(dir,id,false)),...viewPackIds(dir).map(id=>inspectPack(dir,id,true))]
+  if (!packs.length) throw Error("The Work package must declare at least one typed app or report pack")
+  return packs
+}
+
+function inspectPack(dir:string,id:string,report:boolean) {
+  if (report && !viewPack.test(id)) throw Error("Invalid report pack name.")
+  const root=report ? resolve(dir,"../packs",id) : packPath(dir,id)
   const packsRoot=projectDir(resolve(dir,"../packs"))
   const path=projectDir(root)
   if (relative(packsRoot,path)!==id) throw Error("Install Studio app packs at packs/<id>.")
@@ -227,7 +234,7 @@ function inspectPack(dir:string,id:string,root:string,report:boolean) {
     throw Error("Choose a typed report screen in exact/.")
   if (!files.has("studio.json") || ![...files].some(file=>file.startsWith("src/")))
     throw Error("App packs need a Studio projection and typed Norn source.")
-  return path
+  return {id,path,files}
 }
 
 function inferScreenSource(code:string,screen:string,id:string) {

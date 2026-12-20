@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { cashCount } from "../exact/cash-count.ts"
 import { receivables } from "../exact/receivables.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
-import { checkFiles, fileHash, matchesPageRelease, pageRelease } from "../scripts/operations-files.ts"
+import { writeReleaseManifest, writeWebRelease } from "./release-fixture.ts"
+import { checkFiles, matchesPageRelease, pageRelease } from "../scripts/operations-files.ts"
 import { openReleases } from "../scripts/operations-release.ts"
 import { hash } from "../scripts/screen-admission.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
@@ -58,28 +59,6 @@ function createCashCountFixture() {
 function screenWithWidgets(original: string, imports: readonly string[], blocks: readonly string[]) {
   const withImports = replaceOnce(original, "{ CashAccount }", `{ CashAccount, ${imports.join(", ")} }`)
   return replaceOnce(withImports, "UI.workQueue(12),", ["UI.workQueue(12),", ...blocks.map(block => `    ${block},`)].join("\n"))
-}
-
-async function writeReleaseManifest(root: string, pages: readonly unknown[]) {
-  const hashes: Record<string, string> = {}
-  for await (const name of new Bun.Glob("**/*").scan({ cwd: root, onlyFiles: true })) {
-    if (name !== "release.json") hashes[name] = await fileHash(join(root, name))
-  }
-  writeFileSync(join(root, "release.json"), JSON.stringify({
-    version: 1,
-    platform: process.platform,
-    arch: process.arch,
-    interface: "a".repeat(64),
-    pages,
-    hashes,
-  }, null, 2) + "\n")
-}
-
-function writeReleaseFile(root: string, file: string, content: string, mode?: number) {
-  const full = join(root, file)
-  mkdirSync(dirname(full), { recursive: true })
-  writeFileSync(full, content)
-  if (mode !== undefined) chmodSync(full, mode)
 }
 
 describe("Operations release versions", () => {
@@ -294,11 +273,7 @@ describe("Operations release versions", () => {
         widgetReceipt: admittedWithWidgets.widgetReceipt,
       }, plainContent)).toThrow("Unexpected widget receipt for packaged page cash-count")
 
-      writeReleaseFile(fixture.root, "bin/norn", "native", 0o755)
-      writeReleaseFile(fixture.root, "work.js", "")
-      writeReleaseFile(fixture.root, "web/index.html", "")
-      writeReleaseFile(fixture.root, "web/routes.json", JSON.stringify({ base: "/work/", origin: "https://studio.example.com" }))
-
+      writeWebRelease(fixture.root)
       await writeReleaseManifest(fixture.root, [widgetEntry])
       const checkedWithWidget = await checkFiles(fixture.root)
       expect(checkedWithWidget.pages).toEqual([widgetEntry])

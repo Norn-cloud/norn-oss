@@ -3,7 +3,7 @@ import { createReadStream, lstatSync, readFileSync, readdirSync, openSync, readS
 import { join } from "node:path"
 import * as Schema from "effect/Schema"
 import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
-import { checkPackProject, packIds } from "./work-sources.ts"
+import { checkedCatalog } from "./work-sources.ts"
 
 export async function fileHash(path: string) {
   const digest = createHash("sha256")
@@ -28,12 +28,12 @@ export function assertPackageFile(root:string,path:string) {
   } finally { closeSync(descriptor) }
 }
 
-function allowedReleasePath(path:string) {
+function allowedReleasePath(path:string,catalog:ReadonlySet<string>) {
   return ["norn.json","work.js","README.md","WORK-HOST.md","LICENSE","NOTICE","bin/norn","web/index.html","web/routes.json",
     "definitions/studio-ui/norn.json"].includes(path) ||
     /^web\/(?:assets\/)?[a-zA-Z0-9._/-]+\.(?:js|mjs|css|json|html|map|svg|png|jpg|jpeg|webp|woff2?|ttf|ico|txt|plan|wasm)$/.test(path) ||
     /^definitions\/studio-ui\/exact\/[a-zA-Z0-9._-]+\.norn\.ts$/.test(path) ||
-    /^packs\/[a-zA-Z0-9-]+\/(?:norn\.json|studio\.json|(?:src|exact|scenarios)\/[a-zA-Z0-9._-]+\.(?:norn\.ts|screen\.ts|json))$/.test(path) ||
+    catalog.has(path) ||
     /^licenses\/[a-zA-Z0-9._-]+$/.test(path) || /^examples\/[a-zA-Z0-9._-]+\.csv$/.test(path)
 }
 
@@ -122,7 +122,9 @@ export async function checkFiles(root: string) {
   const required = ["norn.json","bin/norn","work.js","definitions/studio-ui/norn.json",...(mode==="web"?["web/index.html","web/routes.json"]:[])]
   if (!required.every(key => Object.hasOwn(hashes,key)))
     throw Error("Incomplete Work release manifest")
-  const unexpected = Object.keys(hashes).find(path=>!allowedReleasePath(path))
+  const packs=checkedCatalog(join(root,"definitions"))
+  const files=new Set(packs.flatMap(({id,files})=>Array.from(files,file=>"packs/"+id+"/"+file)))
+  const unexpected = Object.keys(hashes).find(path=>!allowedReleasePath(path,files))
   if (unexpected) throw Error("Unexpected package path " + unexpected)
   if (new Set(release.pages.map(page => page.id)).size !== release.pages.length)
     throw Error("Duplicate Work page release metadata")
@@ -142,7 +144,7 @@ export async function checkFiles(root: string) {
         if (!Object.keys(hashes).some(key => key.startsWith(file + "/"))) throw Error("Unexpected package directory " + file)
         await inspect(file + "/")
       } else {
-        if (!allowedReleasePath(file)) throw Error("Unexpected package path " + file)
+        if (!allowedReleasePath(file,files)) throw Error("Unexpected package path " + file)
         try { assertPackageFile(root,file) }
         catch { throw Error("Unexpected or executable package file " + file) }
         if (!missing.delete(file)) throw Error("Unexpected or executable package file " + file)
@@ -152,11 +154,6 @@ export async function checkFiles(root: string) {
   }
   await inspect("")
   if (missing.size) throw Error("Missing package file " + missing.values().next().value)
-  const ids=packIds(join(root,"definitions"))
-  for (const id of ids) checkPackProject(join(root,"definitions"),id)
-  if (!ids.length) throw Error("The Work package must declare at least one typed app pack")
-  const packageIds=readdirSync(join(root,"packs"),{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort()
-  if (packageIds.join("\n")!==[...ids].sort().join("\n")) throw Error("The package must contain exactly the declared app packs")
   let origin: string | null = null
   if ("mode" in release) origin = release.origin
   else {

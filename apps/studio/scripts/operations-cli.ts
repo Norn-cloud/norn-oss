@@ -4,7 +4,8 @@ import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
-import { addPack, studioPacks } from "./studio-packs.ts"
+import { addPack } from "./studio-packs.ts"
+import { checkedStudioPacks } from "./hosted-project.ts"
 import { hostedDirectory } from "./operations-directory.ts"
 import { blank, makeDesign, type StudioAccess } from "./studio-project.ts"
 import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
@@ -104,7 +105,7 @@ async function main([command, data, ...args]: string[]) {
         throw Error("The installed application differs from the packaged page " + adapter.id)
     }
     const installed = blank()
-    for (const pack of studioPacks(dir)) addPack(installed,pack)
+    for (const pack of checkedStudioPacks(dir)) addPack(installed,pack)
     const target = {id:"local",environmentId:"dev"}
     if (installed.objects.length) {
       const {pages} = compileProject(dir,target,installed,[])

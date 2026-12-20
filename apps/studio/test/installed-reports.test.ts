@@ -3,7 +3,9 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { workSession } from "../exact/work-session.ts"
-import { copyCatalog } from "../scripts/hosted-project.ts"
+import { checkedStudioPacks, copyCatalog } from "../scripts/hosted-project.ts"
+import { checkFiles } from "../scripts/operations-files.ts"
+import { writeReleaseManifest, writeWebRelease } from "./release-fixture.ts"
 import { installedReports } from "../scripts/installed-reports.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 import { runOperationsHost } from "../scripts/operations-host.ts"
@@ -97,6 +99,43 @@ test("a report-only selection follows the project and source lock without treati
     json(join(pack,"studio.json"),manifest)
     copyFileSync(join(pack,"src/orders.ts"),join(pack,"src/orders.norn.ts"))
     expect(()=>installedReports(original)).toThrow(/one typed module/)
+  } finally { rmSync(root,{recursive:true,force:true}) }
+},15000)
+
+test("the release verifier uses the same pack selection and file rules as the installed catalog",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"studio-view-package-"))
+  try {
+    const {definitions,source}=fixture(root)
+    const snapshot=resolve(definitions,"..")
+    const report=join(snapshot,"packs/business-orders")
+    writeWebRelease(snapshot)
+    async function check() {
+      await writeReleaseManifest(snapshot,[])
+      return checkFiles(snapshot)
+    }
+    expect((await check()).pages).toEqual([])
+    expect(checkedStudioPacks(definitions)).toEqual([])
+    const app=join(snapshot,"packs/app-cash-count")
+    cpSync(resolve(import.meta.dir,"../packs/app-cash-count"),app,{recursive:true})
+    await expect(check()).rejects.toThrow(/Unexpected package path/)
+    json(join(snapshot,"norn.json"),{...project,sources:[...project.sources,"packs/app-cash-count/src"]})
+    expect((await check()).mode).toBe("web")
+    expect(checkedStudioPacks(definitions)).toHaveLength(1)
+    const file=join(report,"exact/overview.screen.ts")
+    renameSync(source,join(report,"src/orders.norn.ts"))
+    const renamed=screen.replace("orders.ts","orders.norn.ts")
+    writeFileSync(file,renamed)
+    expect((await check()).mode).toBe("web")
+    expect(checkedStudioPacks(definitions)).toHaveLength(1)
+    const extra=join(app,"src/extra.ts")
+    writeFileSync(extra,"")
+    await expect(check()).rejects.toThrow(/Unexpected app pack file/)
+    rmSync(extra)
+    writeFileSync(file,renamed.replace('id:"orders"','id:"cash-count"'))
+    json(join(report,"studio.json"),{...manifest,pages:[{...page,id:"cash-count"}]})
+    expect(()=>checkedStudioPacks(definitions)).toThrow(/distinct ids/)
+    rmSync(file)
+    await expect(check()).rejects.toThrow(/typed report screen/)
   } finally { rmSync(root,{recursive:true,force:true}) }
 },15000)
 
