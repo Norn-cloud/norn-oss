@@ -11,163 +11,52 @@ from snapshot import LEAN, capture
 
 
 ALLOWED_AXIOMS = frozenset({"Classical.choice", "propext", "Quot.sound"})
-
-
-def _is_ident_start(ch):
-    return (ch.isalpha() or ch == "_") and ch not in "λΠΣ"
-
-
-def _is_ident_continue(ch):
-    return ch.isalnum() or ch in "_'?!"
-
-
-def _skip_ws_and_comments(text, pos):
-    n = len(text)
-    while pos < n:
-        if text[pos].isspace():
-            pos += 1
-        elif text.startswith("--", pos):
-            end = text.find("\n", pos)
-            pos = n if end < 0 else end + 1
-        elif text.startswith("/-", pos):
-            cdepth = 1
-            pos += 2
-            while pos < n and cdepth:
-                if text.startswith("/-", pos):
-                    cdepth += 1
-                    pos += 2
-                elif text.startswith("-/", pos):
-                    cdepth -= 1
-                    pos += 2
-                else:
-                    pos += 1
-            if cdepth:
-                raise ValueError("unclosed comment")
-        else:
-            break
-    return pos
+ALLOWED_NON_ASCII = frozenset("¬·×‹›←→↔∀∃∈∉∧∨≠≤≥⊢▸⟨⟩λΠΣ")
+SIMPLE_STRING_RE = re.compile(r'"[A-Za-z0-9._/-]*"')
+FORBIDDEN_LEXEME_RE = re.compile(r"/-|-/|--|[«»\\`!]")
 
 
 def lean_code(text):
-    code = []
+    for ch in text:
+        code = ord(ch)
+        if code < 32:
+            if ch != "\n":
+                raise ValueError("control characters are not allowed")
+        elif code >= 127:
+            if ch not in ALLOWED_NON_ASCII:
+                raise ValueError("unsupported non-ASCII character is not allowed")
+    if FORBIDDEN_LEXEME_RE.search(text):
+        raise ValueError("comments, escapes, guillemets, backticks, and bang tokens are not allowed")
     pos = 0
-    depth = 0
-    in_ident = False
-    while pos < len(text):
-        if text.startswith("/-", pos):
-            if depth == 0:
-                code.append(" ")
-                in_ident = False
-            depth += 1
-            pos += 2
-        elif depth and text.startswith("-/", pos):
-            depth -= 1
-            pos += 2
-            in_ident = False
-        elif depth:
-            if text[pos] == "\n":
-                code.append("\n")
-            pos += 1
-        elif text.startswith("--", pos):
-            end = text.find("\n", pos)
-            pos = len(text) if end < 0 else end
-            in_ident = False
-        elif text[pos] == "«":
-            end = text.find("»", pos + 1)
-            if end < 0:
-                raise ValueError("unclosed guillemet identifier")
-            inner = text[pos + 1:end]
-            code.append("«»" + "\n" * inner.count("\n"))
-            pos = end + 1
-            in_ident = True
-        elif text[pos] == "!":
-            nxt = _skip_ws_and_comments(text, pos + 1)
-            if nxt < len(text) and text[nxt] == '"':
-                raise ValueError("interpolated string literal is not allowed")
-            if nxt < len(text) and text[nxt] == "r":
-                hash_end = nxt + 1
-                while hash_end < len(text) and text[hash_end] == "#":
-                    hash_end += 1
-                if hash_end < len(text) and text[hash_end] == '"':
-                    raise ValueError("interpolated raw string literal is not allowed")
-            code.append(text[pos])
-            pos += 1
-        elif text[pos] == "r":
-            hash_end = pos + 1
-            while hash_end < len(text) and text[hash_end] == "#":
-                hash_end += 1
-            if hash_end < len(text) and text[hash_end] == '"':
-                if in_ident:
-                    raise ValueError("ambiguous raw string literal is not allowed")
-                closer = '"' + "#" * (hash_end - pos - 1)
-                end = text.find(closer, hash_end + 1)
-                if end < 0:
-                    raise ValueError("unclosed raw string")
-                inner = text[hash_end + 1:end]
-                code.append('""' + "\n" * inner.count("\n"))
-                pos = end + len(closer)
-                in_ident = False
-            else:
-                code.append(text[pos])
-                pos += 1
-                in_ident = True
-        elif text[pos] == "'":
-            if text.startswith(('"\'', '\\"\''), pos + 1):
-                raise ValueError("quote character literal is not allowed")
-            if not in_ident:
-                end = pos + 1
-                if end < len(text) and text[end] == "\\":
-                    end += 2
-                    while end < len(text) and text[end] not in ("'", "\n"):
-                        end += 1
-                    if end < len(text) and text[end] == "'":
-                        pos = end + 1
-                        code.append("''")
-                        in_ident = False
-                        continue
-                elif end + 1 < len(text) and text[end] not in ("'", "\n") and text[end + 1] == "'":
-                    pos = end + 2
-                    code.append("''")
-                    in_ident = False
-                    continue
-            code.append(text[pos])
-            pos += 1
-        elif text[pos] == '"':
-            pos += 1
-            newlines = 0
-            while pos < len(text) and text[pos] != '"':
-                if text[pos] == "{":
-                    raise ValueError("braces in string literal are not allowed")
-                if text[pos] == "\\":
-                    if pos + 1 < len(text) and text[pos + 1] == "{":
-                        raise ValueError("braces in string literal are not allowed")
-                    if pos + 1 < len(text) and text[pos + 1] == "\n":
-                        newlines += 1
-                    pos += 2
-                else:
-                    if text[pos] == "\n":
-                        newlines += 1
-                    pos += 1
-            if pos >= len(text):
-                raise ValueError("unclosed string")
-            pos += 1
-            code.append('""' + "\n" * newlines)
-            in_ident = False
-        else:
-            ch = text[pos]
-            code.append(ch)
-            in_ident = _is_ident_continue(ch) if in_ident else _is_ident_start(ch)
-            pos += 1
-    if depth:
-        raise ValueError("unclosed comment")
-    return "".join(code)
+    while True:
+        idx = text.find("'", pos)
+        if idx < 0:
+            break
+        if idx == 0 or not (text[idx - 1].isascii() and (text[idx - 1].isalnum() or text[idx - 1] == "_")):
+            raise ValueError("character literals and non-suffix single quotes are not allowed")
+        nxt = text[idx + 1] if idx + 1 < len(text) else ""
+        if nxt in ("'", '"') or (nxt.isascii() and (nxt.isalnum() or nxt == "_")):
+            raise ValueError("character literals and non-suffix single quotes are not allowed")
+        pos = idx + 1
+    pos = 0
+    while True:
+        idx = text.find('"', pos)
+        if idx < 0:
+            break
+        if idx > 0 and text[idx - 1] not in (" ", "\n", "(", "[", "{", "⟨", ",", "=", ":"):
+            raise ValueError("prefixed or attached string literal is not allowed")
+        match = SIMPLE_STRING_RE.match(text, idx)
+        if match is None:
+            raise ValueError("only simple ASCII identifier string literals are allowed")
+        pos = match.end()
+    return text
 
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 QUALIFIED = rf"{IDENT}(?:\.{IDENT})*"
 FORBIDDEN_DECL_RE = re.compile(
     r"@\[|#eval\b|\b(?:"
-    r"attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma|"
+    r"axiom|attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma|"
     r"macro|macro_rules|elab|elab_rules|syntax|declare_syntax_cat|notation|"
     r"prefix|infix|infixl|infixr|postfix|run_cmd|run_meta|run_elab|run_tac|by_elab|"
     r"initialize|builtin_initialize|builtin_syntax|builtin_elab|builtin_macro|"
@@ -392,58 +281,36 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
-    if lean_code("def x' := '\\''\n") != "def x' := ''\n":
+    if lean_code('def x\' := "open"\n') != 'def x\' := "open"\n':
         return False
-    lexer_spoofs = (
+    rejected_literals = (
+        'theorem x /- comment -/ : True := trivial\n',
+        'theorem x : True := trivial -- comment\n',
+        '/--/ " -/\naxiom bad : False\n',
+        'def T := { x : Int //-1 < x }\naxiom bad : False\ndef u : Nat := 1 -- -/\n',
+        'def g (s : S) : Nat := s.r"\\" "\naxiom bad : False\n-- "\n',
+        'def g (℘r : String → Nat) : Nat := ℘r"\\" "\naxiom bad : False\n-- "\n',
+        'def g : Nat := f `r"\\" "\naxiom bad : False\n-- "\n',
         'def «q"» := 1\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
         'def s := r#"a " \\ b"#\nelab "x" : command => pure ()\ndef tail := "ok"\n',
-        'def s := `(λr"\\" => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-    )
-    for sample in lexer_spoofs:
-        stripped = lean_code(sample)
-        if "macro_rules" not in stripped and "elab" not in stripped:
-            return False
-        try:
-            extract_theorems([(pathlib.Path("Spoof.lean"), stripped)])
-        except ValueError:
-            continue
-        return False
-    rejected_literals = (
-        'def q := \'"\'\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def q := \'\\"\'\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s := f?\'"\'"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s := f!\'"\'"\nelab "x" : command => pure ()\ndef tail := "ok"\n',
-        'def b : Bool := !\'"\'.isAlpha\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def b : Bool := !r"\\".isEmpty\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s := `(λ\'"\' => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s := `(λ\'\\"\' => 1)\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!"{"\\""}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!"{\'"\'}"\naxiom fake : False\ndef tail := "ok"\n',
-        'def s : String := m!"{"\\""}"\ntheorem hidden : False := by sorry\ndef tail := "ok"\n',
-        'def s : String := f!"{\'"\'}"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!r#"\\""#\naxiom fake : False\ndef tail := "ok"\n',
-        'def s : String := s! "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!\n"{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := println! "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s! /- c -/ "ok"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
-        'def s : String := s! -- c\n"ok"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
-        'def s : String := s! r"\\"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := s!\nr#"\\""#\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := "{"\\""}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
-        'def s : String := "plain {x}"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\n',
-        'def s := foo_r"\\"\naxiom fake : False\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def q := \'"\'\naxiom fake : False\n',
+        'def q := \'\\"\'\naxiom fake : False\n',
+        'def q := \'a\'\n',
+        'def s : String := s!"{"\\""}"\n',
+        'def s : String := s! "{"\\""}"\n',
+        'def s : String := "plain {x}"\n',
+        'def s : String := "a b"\n',
+        'def s := foo_r"ok"\n',
+        'def broken := "unclosed',
+        'def broken := «unclosed',
+        'def broken := r#"unclosed"',
+        'def bad := 1\r\ntheorem hidden : False := sorry\n',
+        'def bad := 1\u2028theorem hidden : False := sorry\n',
     )
     for sample in rejected_literals:
         try:
             lean_code(sample)
-            return False
-        except ValueError:
-            pass
-    for broken in ('def broken := "unclosed', 'def broken := «unclosed', 'def broken := r#"unclosed"'):
-        try:
-            lean_code(broken)
             return False
         except ValueError:
             pass
@@ -550,8 +417,7 @@ def main():
     proof_holes = any("sorryAx" in axioms for axioms in parsed.values())
     proof_holes = proof_holes or bool(re.search(r"\b(?:sorry|admit|native_decide)\b", source))
     custom_axioms = re.findall(r"(?im)^\s*(?:(?:private|protected|unsafe|noncomputable)\s+)*axiom\s+([^\s:]+)", source)
-    parser_ok = parser_fixture_check() and lean_code(
-        'theorem x /- sorry /- admit -/ -/ := "--" -- sorry\n  sorry') == 'theorem x   := "" \n  sorry'
+    parser_ok = parser_fixture_check()
     uses = upstream.audit()
     snapshot = json.loads(pathlib.Path("snapshot.json").read_bytes())
     if capture(pathlib.Path("../..")) != snapshot or capture(pathlib.Path(original_root)) != snapshot:
