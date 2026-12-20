@@ -35,8 +35,8 @@ pub(super) fn count(
         return None;
     }
     let subject_values = subject.state.values.as_ref()?;
-    let version = match (&binding.eligibility, eligibility) {
-        (Some(_), Some(grant)) => grant.source.expected,
+    let visible_version = match (&binding.eligibility, eligibility) {
+        (Some(_), Some(_)) => None,
         (None, None) => {
             let authority = bound.iter().find(|row| row.name == binding.authority)?;
             let authority_values = authority.state.values.as_ref()?;
@@ -48,7 +48,7 @@ pub(super) fn count(
             {
                 return None;
             }
-            authority.state.version
+            Some(authority.state.version)
         }
         _ => return None,
     };
@@ -62,11 +62,13 @@ pub(super) fn count(
             "subjectVersion".to_owned(),
             RuntimeValue::from(subject.state.version.0.to_string()),
         ),
-        (
+    ]);
+    if let Some(version) = visible_version {
+        values.insert(
             "authorityVersion".to_owned(),
             RuntimeValue::from(version.0.to_string()),
-        ),
-    ]);
+        );
+    }
     if basis == DecisionBasis::RecordCount {
         if text(subject_values, &binding.actor_field)? != call.actor {
             return None;

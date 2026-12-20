@@ -139,7 +139,17 @@ fn saved_counts_defer_only_the_bound_action_to_the_server() -> Res {
         now_ms: 10,
         authz: &policies,
     };
-    let count = wasm::decide(&ctx, &msg("begin_count", "one"));
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let grant = || Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "server-only".into(),
+        key: &signer,
+    };
+    let begin = msg("begin_count", "one");
+    assert!(policies.issue(&defs, &sup, &begin, grant()).is_err());
+    policies.issue(&defs, &sup, &msg("reconcile_count", "two"), grant())?;
+    let count = wasm::decide(&ctx, &begin);
     assert!(count.commit.is_none() && count.preflight.optimistic_preview.is_none());
     assert_eq!(
         count.preflight.refusal.ok_or("local refusal")?.code,
