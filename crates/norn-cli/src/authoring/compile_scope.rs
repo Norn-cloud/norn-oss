@@ -132,7 +132,9 @@ mod tests {
 
     use crate::authoring::{CompileArgs, execute_compile};
     use serde_json::Value;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
+
+    const TASK_V2_TS: &str = "import { Norn, T } from \"@norn/authoring/v2\"\nexport const tasks = Norn.domain({ namespace: \"tasks\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"tasks.desk\" })\nexport const desk = Norn.access(tasks, { id: \"desk\", roles: [\"member\"] })\nexport const Task = Norn.object(tasks, { name: \"Task\", implements: [\"tasks.Item\"], properties: { title: T.text({ maxBytes: 128 }) } })\n";
 
     fn compile_args(path: PathBuf, scope: Option<(&str, &str)>) -> CompileArgs {
         CompileArgs {
@@ -154,7 +156,7 @@ mod tests {
         let project = base.join("project");
         std::fs::create_dir(&project).unwrap();
         let relative = super::lexical_relative(&project, &std::env::current_dir().unwrap());
-        let pinned = super::TrustedDir::open(Path::new(&relative)).unwrap();
+        let pinned = super::TrustedDir::open(std::path::Path::new(&relative)).unwrap();
         assert_eq!(
             pinned.project_parent(Some(&base)).unwrap().unwrap().0,
             project
@@ -183,9 +185,7 @@ mod tests {
             let manifest =
                 serde_json::json!({"sources":[dir],"scope":{"orgId":org,"environmentId":env}});
             std::fs::write(root.join("norn.json"), manifest.to_string())?;
-            let task = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tools/norn-ts/fixtures/quickstart/task.ts");
-            std::fs::copy(task, root.join(&rel))?;
+            std::fs::write(root.join(&rel), TASK_V2_TS)?;
             let absolute = std::fs::canonicalize(root.join(&rel))?;
             let inherited = execute_compile(&compile_args(absolute.clone(), None));
             let orphan_task = orphan_dir.path().join(&file);
@@ -197,11 +197,13 @@ mod tests {
                 inherited.stdout, inherited.stderr
             );
             let artifacts: Vec<Value> = serde_json::from_str(&inherited.stdout)?;
-            let first = artifacts.first().ok_or("no compiled artifacts")?;
-            let text = |pointer: &str| first.pointer(pointer).and_then(Value::as_str);
-            assert_eq!(text("/scope/orgId"), Some(org.as_str()));
-            assert_eq!(text("/scope/environmentId"), Some(env.as_str()));
-            assert_eq!(text("/provenance/sourcePath"), Some(rel.as_str()));
+            assert!(!artifacts.is_empty(), "no compiled artifacts");
+            for artifact in &artifacts {
+                let text = |pointer: &str| artifact.pointer(pointer).and_then(Value::as_str);
+                assert_eq!(text("/scope/orgId"), Some(org.as_str()));
+                assert_eq!(text("/scope/environmentId"), Some(env.as_str()));
+                assert_eq!(text("/provenance/sourcePath"), Some(rel.as_str()));
+            }
             assert!(!inherited.stdout.contains(&root.display().to_string()));
             assert_eq!(orphan.exit_code, 2, "{}", orphan.stderr);
             assert!(

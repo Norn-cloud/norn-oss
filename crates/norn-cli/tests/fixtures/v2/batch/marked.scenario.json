@@ -1,0 +1,88 @@
+{
+  "name": "v2 batch marked",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../marked.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "store.add",
+      "idempotencyKey": "add-a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "a" }, "input": {} },
+      "expect": { "assertReceipt": true }
+    },
+    {
+      "op": "action",
+      "actionId": "store.add",
+      "idempotencyKey": "add-a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "input": { "ids": { "item": "a" }, "input": {} },
+      "expect": { "replayed": true }
+    },
+    {
+      "op": "defs",
+      "actor": { "userId": "op", "roles": ["owner"] },
+      "expect": { "minDefinitions": 1, "version": 2 }
+    },
+    {
+      "op": "defs",
+      "actor": { "userId": "g1", "roles": ["guest"] },
+      "expect": { "refusalCode": "authz.denied" }
+    },
+    {
+      "op": "get_object",
+      "type": "store.Item",
+      "id": "a",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "expect": { "version": 1 }
+    },
+    {
+      "op": "reveal",
+      "actor": { "userId": "c1", "roles": ["clerk"] },
+      "type": "store.Item",
+      "id": "a",
+      "property": "price",
+      "purpose": "review",
+      "idempotencyKey": "clerk-price",
+      "expectedVersion": 2,
+      "expectStatus": 403
+    },
+    {
+      "op": "reveal",
+      "actor": { "userId": "a1", "roles": ["auditor"] },
+      "type": "store.Item",
+      "id": "a",
+      "property": "price",
+      "purpose": "review",
+      "idempotencyKey": "auditor-stale",
+      "expectedVersion": 2,
+      "expectStatus": 412,
+      "expect": { "refusalCode": "object.version_mismatch" }
+    },
+    {
+      "op": "reveal",
+      "actor": { "userId": "a1", "roles": ["auditor"] },
+      "type": "store.Item",
+      "id": "a",
+      "property": "flag",
+      "purpose": "review",
+      "idempotencyKey": "auditor-flag",
+      "expectStatus": 403
+    },
+    {
+      "op": "reveal",
+      "actor": { "userId": "a1", "roles": ["auditor"] },
+      "type": "store.Item",
+      "id": "a",
+      "property": "price",
+      "purpose": "review",
+      "idempotencyKey": "auditor-price",
+      "expectedVersion": 1,
+      "expectValue": true,
+      "expectMarkings": ["store.secret"]
+    }
+  ]
+}

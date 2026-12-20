@@ -208,7 +208,7 @@ impl<'a> Core<'a> {
             Some((Namespace::Norn, "match", call)) => self.matching(call, next),
             Some((Namespace::Norn, "setting", call)) => Err(CompileError::new(
                 "NORN-V2-SETTING",
-                "declare the Norn.setting above this lambda and name its binding",
+                "declare Norn.setting at module scope and reference its binding in the lambda",
                 call,
             )),
             Some((

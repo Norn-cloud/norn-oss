@@ -25,6 +25,67 @@ fn format_and_import_extraction_preserve_v2_module_semantics() {
 }
 
 #[test]
+fn first_token_controls_punctuation_and_statement_boundaries() {
+    for (source, expected) in [
+        (
+            "export const item={a:1,b:2};",
+            "export const item = { a: 1, b: 2 }\n",
+        ),
+        (
+            "const x:number=1;\nif(x) run();",
+            "const x: number = 1\nif (x) run()\n",
+        ),
+        ("const x=1; const y=2;", "const x = 1; const y = 2\n"),
+        ("call();\n(next)();", "call();\n(next)()\n"),
+        ("call();\n[1].map(f);", "call();\n[1].map(f)\n"),
+        ("call();\nnext();", "call()\nnext()\n"),
+        ("type Result={id:number};", "type Result = { id:number }\n"),
+    ] {
+        let formatted = format_source("/app/punctuation.ts", source).unwrap();
+        assert_eq!(formatted, expected);
+        assert_eq!(
+            format_source("/app/punctuation.ts", &formatted).unwrap(),
+            formatted
+        );
+    }
+}
+
+#[test]
+fn formatter_preserves_boundaries_before_expression_continuations() {
+    let path = "/app/boundary.ts";
+    for next in [
+        "<Foo>bar",
+        "*bar",
+        ".bar",
+        "=bar",
+        "?.bar",
+        ">bar",
+        "+bar",
+        "-bar",
+        "/x/.test(bar)",
+        "`bar`",
+        "? x : y",
+        ",bar",
+        "&& bar",
+        "??= bar",
+    ] {
+        let source = format!("foo();\n{next};");
+        let formatted = format_source(path, &source).unwrap();
+        assert!(
+            formatted.starts_with("foo();\n"),
+            "{source:?} became {formatted:?}"
+        );
+    }
+    let comment = "foo();\n/* next statement */ <Foo>bar;";
+    assert!(
+        format_source(path, comment)
+            .unwrap()
+            .starts_with("foo();\n")
+    );
+    assert_eq!(format_source(path, "foo();\nbar;").unwrap(), "foo()\nbar\n");
+}
+
+#[test]
 fn arrow_spacing_reaches_a_fixed_point_across_line_breaks() {
     for (source, expected) in [
         ("const f = a=>a", "const f = a => a\n"),
