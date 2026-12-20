@@ -20,6 +20,17 @@ pub(crate) const OBLIGATIONS_SUBTYPE_GUARD: &str = "obligations-subtype-writer-m
 pub(crate) const VERUS_MANIFEST_GUARD: &str = "verus-manifest";
 pub(crate) const VERUS_MANIFEST_PATH: &str = "crates/norn-skeleton-guard/verus-manifest.json";
 
+const RETIRED_DUPLICATE_VERUS_MODULES: &[(&str, &str)] = &[(
+    "crates/norn-expr/src/fuel_core.rs",
+    "crates/norn-core/src/fuel_core.rs",
+)];
+
+pub(crate) fn retired_duplicate_replacement(path: &str) -> Option<&'static str> {
+    RETIRED_DUPLICATE_VERUS_MODULES
+        .iter()
+        .find_map(|&(retired, canonical)| (retired == path).then_some(canonical))
+}
+
 const RAW_LINK_METHODS: [&str; 4] = [
     "links",
     "links_touching",

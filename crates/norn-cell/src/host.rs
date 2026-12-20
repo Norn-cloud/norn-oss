@@ -16,8 +16,8 @@ use norn_kernel::{
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactKey, FactMutation, FactState,
     FactVersion, LedgerSeq, LinkKey, LinkMutation, LinkReadTarget, LinkState, LogicalTime,
     Observed, OwnedRowsCommitProof, Performed, PredicateActionRead, PredicateObject,
-    PredicateQuery, PredicateReadMember, Proposed, WrittenLinkVersion, WrittenVersion,
-    check_commit_identifiers,
+    PredicateQuery, PredicateReadMember, Proposed, SliceLimits, SliceMeter, WrittenLinkVersion,
+    WrittenVersion, check_commit_identifiers,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -452,30 +452,32 @@ fn load_link_targets<S: SqlEngine>(
     source: &FactKey,
     source_type: &str,
     link: &str,
-    max_targets: usize,
-    max_key_bytes: u64,
+    limits: SliceLimits,
 ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+    let max_targets = usize::try_from(limits.max_records).unwrap_or(usize::MAX);
     let Some(targets) = reader.link_targets_with_versions(
         MAIN_WORLD,
         source_type,
         link,
         &source.key,
         max_targets.saturating_add(1),
-        max_key_bytes,
+        limits.max_canonical_bytes,
     )?
     else {
         return Ok(None);
     };
-    if targets.len() > max_targets {
-        return Ok(None);
-    }
-    let mut reads: Vec<_> = targets
-        .into_iter()
-        .map(|(target, target_type, version)| LinkReadTarget {
+    let mut meter = SliceMeter::new(limits);
+    let mut reads = Vec::with_capacity(targets.len());
+    for (target, target_type, version) in targets {
+        let bytes = u64::try_from(target.len()).unwrap_or(u64::MAX);
+        if meter.admit_record(bytes, 1).is_err() {
+            return Ok(None);
+        }
+        reads.push(LinkReadTarget {
             version: FactVersion(version),
             key: LinkKey::new(source.clone(), link, FactKey::new(target_type, target)),
-        })
-        .collect();
+        });
+    }
     sort_link_read_targets(reader, &mut reads);
     Ok(Some(reads))
 }
@@ -564,14 +566,7 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
             return Ok(Some(Vec::new()));
         };
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
-        load_link_targets(
-            self.0,
-            source,
-            &src_ty,
-            link,
-            usize::try_from(limits.max_records).unwrap_or(usize::MAX),
-            limits.max_canonical_bytes,
-        )
+        load_link_targets(self.0, source, &src_ty, link, limits)
     }
 }
 
@@ -1233,13 +1228,15 @@ where
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
+        let mut limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
+        limits.max_records = u32::try_from(max_targets).unwrap_or(u32::MAX);
+        limits.max_canonical_bytes = max_key_bytes;
         load_link_targets(
             &self.store.read(),
             source,
             source.object_type.as_str(),
             link,
-            max_targets,
-            max_key_bytes,
+            limits,
         )
     }
     fn fact_property_markings(

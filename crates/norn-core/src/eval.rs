@@ -374,35 +374,34 @@ fn run_on_slice(
         compiled,
         inputs,
         elide_mode,
-        budget,
         tzdb,
         slots,
         fold_borrows: Vec::new(),
         indexes: BTreeMap::new(),
-        fuel: 0,
+        fuel: crate::fuel::TurnFuel::new(budget),
         executed: ExecutedMask::default(),
     };
-    let exit = match machine.block(&compiled.body) {
+    let (exit, fuel_used) = match machine.block(&compiled.body) {
         Ok(slot) => {
             let value = machine
                 .slot_into_value(slot)
                 .ok_or(ContractError::Internal("unbound value"))?;
-            EvalExit::Value(value)
+            (EvalExit::Value(value), machine.fuel.spent())
         }
-        Err(Stop::Trap(site)) => EvalExit::Trap(site),
-        Err(Stop::Fuel) => EvalExit::OutOfFuel,
+        Err(Stop::Trap(site)) => (EvalExit::Trap(site), machine.fuel.spent()),
+        Err(Stop::Fuel(used)) => (EvalExit::OutOfFuel, used),
         Err(Stop::Internal(why)) => return Err(ContractError::Internal(why)),
     };
     Ok(EvalReport {
         exit,
         executed_reads: machine.executed.into_footprint(&compiled.read_paths),
-        fuel_used: machine.fuel,
+        fuel_used,
     })
 }
 
 pub(crate) enum Stop {
     Trap(TrapSite),
-    Fuel,
+    Fuel(u64),
     Internal(&'static str),
 }
 
@@ -496,24 +495,20 @@ struct Machine<'a> {
     compiled: &'a CompiledProgram,
     inputs: &'a ValidatedInputs,
     elide_mode: ElideMode<'a>,
-    budget: u64,
     tzdb: &'a dyn TimeZoneResolver,
     slots: &'a mut [FrameSlot],
     fold_borrows: Vec<&'a Value>,
     indexes: BTreeMap<ValueId, lists::Index<'a>>,
-    fuel: u64,
+    fuel: crate::fuel::TurnFuel,
     executed: ExecutedMask,
 }
 
 impl<'a> Machine<'a> {
     #[inline]
     fn charge(&mut self, units: u64) -> Result<(), Stop> {
-        self.fuel = self.fuel.saturating_add(units);
-        if self.fuel > self.budget {
-            Err(Stop::Fuel)
-        } else {
-            Ok(())
-        }
+        self.fuel
+            .charge(units)
+            .map_err(|exhausted| Stop::Fuel(exhausted.used))
     }
 
     #[inline]
@@ -521,17 +516,20 @@ impl<'a> Machine<'a> {
         if steps == 0 {
             return Ok(());
         }
-        let total = steps.saturating_mul(width);
-        let next = self.fuel.saturating_add(total);
-        if next <= self.budget {
-            self.fuel = next;
-            return Ok(());
+        let remaining = self.fuel.remaining();
+        if let Some(total) = steps.checked_mul(width)
+            && total <= remaining
+        {
+            return self.charge(total);
         }
-        let remaining = self.budget.saturating_sub(self.fuel);
         let steps_to_exceed = remaining.checked_div(width).unwrap_or(0).saturating_add(1);
         let actual = steps_to_exceed.min(steps);
-        self.fuel = self.fuel.saturating_add(actual.saturating_mul(width));
-        Err(Stop::Fuel)
+        let Some(units) = actual.checked_mul(width) else {
+            self.charge(1)?;
+            self.charge(u64::MAX)?;
+            return Err(Stop::Fuel(u64::MAX));
+        };
+        self.charge(units)
     }
 
     #[inline]

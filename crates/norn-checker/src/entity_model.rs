@@ -12,6 +12,8 @@ use crate::entity_instance::{
     EffectiveProperty, InvariantPresence, LinkPresence,
 };
 use crate::object_types::{Resolved, codes};
+use crate::obligations::text_format_tag;
+use crate::obligations::translation_text_core::{modeled_text_domain, text_format_subset};
 use crate::property_types::{
     TypeIndex, TypeResolution, error, resolve_type, span_at, with_contract,
 };
@@ -741,8 +743,24 @@ fn interface_type_narrows(actual: &PropertyType, expected: &PropertyType) -> boo
                 && unit_source == required_partition
         }
         (PropertyType::Integer { .. }, PropertyType::Integer { .. })
-        | (PropertyType::Text { .. }, PropertyType::Text { format: None })
         | (PropertyType::JsonExt { .. }, PropertyType::JsonExt { schema: None }) => true,
+        (
+            PropertyType::Text {
+                format: actual_format,
+            },
+            PropertyType::Text {
+                format: expected_format,
+            },
+        ) => {
+            if let (Some(source), Some(target)) = (
+                modeled_text_domain(actual_format.map(text_format_tag)),
+                modeled_text_domain(expected_format.map(text_format_tag)),
+            ) {
+                text_format_subset(source, target)
+            } else {
+                expected_format.is_none() || actual_format == expected_format
+            }
+        }
         (PropertyType::Enum { values }, PropertyType::Text { format: None }) => !values.is_empty(),
         (PropertyType::Enum { values }, PropertyType::Enum { values: allowed }) => {
             let domain: BTreeSet<_> = allowed.iter().map(|v| &v.value).collect();
