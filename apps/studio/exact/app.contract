@@ -2782,11 +2782,11 @@ component TypeNeighbors
         path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.5 opacity=0.65
         path d=node.arrow fill=tagInk(node.tone)
     for node in nodes key=node.id
-      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=7 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 36) height=72 width=148 box-sizing="border-box" padding="0 12px" border-radius=13 box-shadow="shadow.control" background-color="surface.island" overflow="visible"
-        row gap=7 align-items="center"
+      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius=13 box-shadow="shadow.control" background-color="surface.island" overflow="visible"
+        row gap=7 align-items="center" min-width=0
           row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
             image node.icon color=tagInk(node.tone) font-size=16 aria-hidden=true
-          text node.label class=RecordLabel font="type.strong" color="ink.primary"
+          text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
         text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.muted" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
           for role in node.roles key=role.id

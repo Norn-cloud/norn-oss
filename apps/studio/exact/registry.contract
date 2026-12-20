@@ -834,11 +834,11 @@ component OrgIdentity
     chevron: bool
   resource locale = exactPage() as shape PageLocale
   view
-    OrgMark(initials=initials, logo=logo, tone=tone, size=28)
+    OrgMark(initials=initials, logo=logo, tone=tone, size=26)
     column flex=1 min-width=0 gap=1
       text name font="type.strong" direction=labelDirection(name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       if context != ""
-        text formatOrgContext(context) font="type.meta" color="space.caption" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        text formatOrgContext(context) font="type.meta" color="space.caption" text-align="start" min-width=0 line-clamp=2 overflow-wrap="anywhere"
     if chevron
       column flex-shrink=0 align-items="center" aria-hidden=true
         image glyph("chevron") rotate=-90 class=IconMicro color="space.caption"
@@ -857,21 +857,22 @@ component OrgTrigger
     raised: bool
     choose: action
     tid: string
+  derive fullTitle = context != "" ? `${name} · ${formatOrgContext(context)}` : name
   view
     if canSwitch and dense
-      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=name aria-haspopup="dialog" aria-expanded=open testId=tid width=32 min-height=32 flex-shrink=0 padding=0 justify-content="center" border-radius="radius.pill" background-color="transparent"
+      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=fullTitle aria-haspopup="dialog" aria-expanded=open testId=tid width=32 min-height=32 flex-shrink=0 padding=0 justify-content="center" border-radius="radius.pill" background-color="transparent"
         OrgMark(initials=initials, logo=logo, tone=tone, size=28)
     else if canSwitch and raised
-      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=name aria-haspopup="dialog" aria-expanded=open testId=tid flex="0 1 auto" max-width="100%" padding-inline="6px 10px" border-radius="radius.pill" background-color="surface.island" box-shadow="shadow.control"
+      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=fullTitle aria-haspopup="dialog" aria-expanded=open testId=tid flex="0 1 auto" max-width="100%" gap=6 padding="4px 0" padding-inline="6px 10px" border-radius="radius.pill" background-color="surface.island" box-shadow="shadow.control"
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=true)
     else if canSwitch
-      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=name aria-haspopup="dialog" aria-expanded=open testId=tid flex=1 padding-inline="6px 8px" border-radius="radius.card" background-color="transparent"
+      button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=fullTitle aria-haspopup="dialog" aria-expanded=open testId=tid flex=1 gap=6 padding="4px 4px" border-radius="radius.card" background-color="transparent"
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=true)
     else if dense
-      row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" role="img" aria-label=name title=name testId=tid
+      row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" role="img" aria-label=name title=fullTitle testId=tid
         OrgMark(initials=initials, logo=logo, tone=tone, size=28)
     else
-      row align-items="center" gap=8 min-width=0 min-height=40 flex=(raised ? "0 1 auto" : "1") max-width="100%" padding-inline="6px 8px" testId=tid
+      row align-items="center" gap=6 min-width=0 min-height=40 flex=(raised ? "0 1 auto" : "1") max-width="100%" padding="4px 4px" title=fullTitle testId=tid
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=false)
 
 component OrgOption
