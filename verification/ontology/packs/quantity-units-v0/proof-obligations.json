@@ -55,7 +55,7 @@
     },
     {
       "obligationId": "quantity-ontology.conservative-mapping",
-      "claim": "Every promoted external mapping is evidence-bearing and exact mappings require explicit human ratification.",
+      "claim": "Accepted external mappings require evidence references and a named reviewer. An exact match also requires an active term, a ratifier identifier and a UTC ratification time.",
       "status": "implemented_executable",
       "evidenceClasses": [
         "runtime_enforcement"
@@ -72,7 +72,7 @@
     },
     {
       "obligationId": "quantity-ontology.mapping-provenance",
-      "claim": "Every QUDT mapping records bounded integer confidence and reviewer identity/time, and any supersession points directly to an active mapping for the same Norn term and pinned QUDT source.",
+      "claim": "Every accepted QUDT mapping has integer confidence from 0 to 10,000 basis points and a reviewer identifier and timestamp. A replacement must be a distinct terminal mapping for the same term and declared source.",
       "status": "verified_mapping_arithmetic_and_runtime",
       "evidenceClasses": [
         "checked_mapping_arithmetic",
@@ -89,7 +89,7 @@
         "crates/norn-checker/src/ontology/tests.rs",
         "verification/ontology/packs/quantity-units-v0/pack.json"
       ],
-      "residual": "Verus proves the MappingFacts confidence-bound and direct-replacement predicates in mapping_core.rs and validate_ontology_pack enforces reviewer principal syntax and UTC timestamps in mapping.rs; cryptographic authentication of reviewer identities and external QUDT artifacts remains outside the checker."
+      "residual": "Verus checks the confidence bound and direct replacement conditions on MappingFacts. The runtime validates identifiers and timestamps. It does not authenticate reviewers or the external QUDT files."
     },
     {
       "obligationId": "quantity-ontology.qudt-pin",
@@ -113,11 +113,12 @@
     },
     {
       "obligationId": "quantity-ontology.ucum-reference-isolation",
-      "claim": "UCUM remains reference-only: no UCUM content, table, code mapping, or derived conversion is present in this pack.",
-      "status": "implemented_executable",
+      "claim": "The declared UCUM source stays reference-only and supplies no mappings, vendored tables or conversion rules.",
+      "status": "partial_executable",
       "evidenceClasses": [
         "runtime_enforcement",
-        "bounded_static_check"
+        "bounded_static_check",
+        "open_gap"
       ],
       "implementedBy": [
         "norn_checker::validate_ontology_pack",
@@ -129,7 +130,8 @@
         "crates/norn-checker/src/ontology/mapping.rs",
         "crates/norn-checker/src/ontology/tests.rs",
         "verification/ontology/scripts/semantic-check.ts"
-      ]
+      ],
+      "residual": "The runtime refuses mappings from study-only sources. The offline checks cover source declarations, evidence references and projection flags. They cannot establish that arbitrary text or OWL and SHACL files contain no copied tables or conversion rules."
     },
     {
       "obligationId": "quantity-ontology.no-conversion-authority",
@@ -155,7 +157,7 @@
     },
     {
       "obligationId": "quantity-ontology.term-reference-resolution",
-      "claim": "A unit instance's quantityKind reference resolves to an active admitted quantity-kind term or subclass rather than merely a syntactically valid Norn term ID.",
+      "claim": "A unit instance passes the quantityKind check only if the referenced term is active in the validated registry and is the declared quantity kind or a subclass.",
       "status": "implemented_executable",
       "evidenceClasses": [
         "runtime_enforcement"

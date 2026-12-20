@@ -8,6 +8,25 @@ import {
 const ROOT = repoRootFromScript(import.meta.dir, 3)
 const MAX_DERIVED_BYTES = 5 * 1024 * 1024
 const SHA256_RE = /^[0-9a-f]{64}$/
+const GIT_SHA_RE = /^[\da-f]{40}$/
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const UTC_INSTANT_RE = /^(\d{4})-(\d{2})-(\d{2})t(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?z$/i
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const
+const ALLOWED_RELATIONS = new Set(["exact_match", "close_match", "broad_match", "narrow_match", "related_match"])
+const QUDT_REPO = "https://github.com/qudt/qudt-public-repo"
+const MAPPING_PROVENANCE_OBLIGATIONS = new Map([
+  ["norn.ontology-pack.company-commerce", "ontology.mapping-provenance"],
+  ["norn.ontology-pack.quantity-units", "quantity-ontology.mapping-provenance"],
+])
+const MAPPING_ARITHMETIC_IMPL_REFS = [
+  "crates/norn-checker/src/ontology/mapping_core.rs",
+  "crates/norn-checker/src/ontology/mapping.rs",
+  "norn_checker::validate_ontology_pack",
+] as const
+const MAPPING_ARITHMETIC_EVIDENCE_REFS = [
+  "crates/norn-checker/src/ontology/mapping_core.rs",
+  "crates/norn-checker/src/ontology/mapping.rs",
+] as const
 const FULL_CLAIMS = new Set(["implemented_executable", "verified_mapping_arithmetic_and_runtime"])
 const RESIDUAL_REQUIRED = new Set([
   "partial_executable", "open_gap", "sampled_external_semantics", "open_foundational_proof", "open_no_exact_mapping_claims_v0",
@@ -66,6 +85,32 @@ const rec = (v: unknown): JsonRecord => (isRec(v) ? v : {})
 const str = (v: unknown): string => (typeof v === "string" ? v : "")
 const isRemote = (p: string): boolean => p.startsWith("http://") || p.startsWith("https://")
 const isReviewer = (v: string): boolean => /^(?:principal\.|user:)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(v)
+
+function isCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const maxDay = month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] ?? 0)
+  return day <= maxDay
+}
+
+function isDate(v: string): boolean {
+  const m = DATE_RE.exec(v)
+  return m !== null && isCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))
+}
+
+function isUtcInstant(v: string): boolean {
+  if (!v.endsWith("Z")) return false
+  const m = UTC_INSTANT_RE.exec(v)
+  return m !== null && isCalendarDate(Number(m[1]), Number(m[2]), Number(m[3])) && Number(m[4]) <= 23 && Number(m[5]) <= 59 && Number(m[6]) <= 59
+}
+
+function httpsHost(v: string): string {
+  if (!v.startsWith("https://") || !URL.canParse(v)) return ""
+  const url = new URL(v)
+  return url.username || url.password ? "" : url.hostname.replace(/\.$/, "")
+}
+
+const isUcumHost = (host: string): boolean => host === "ucum.org" || host.endsWith(".ucum.org")
 
 function citedFile(root: string, path: string): boolean {
   return !path.includes("\\") && path.split("/").every(p => p !== "" && p !== "." && p !== "..") && isRegularFile(join(root, path))
@@ -182,14 +227,23 @@ export function checkOntologyVerification(
       fail(!lifecycle || str(bundle.lifecycle) !== lifecycle, `${packId}: registry lifecycle disagrees with pack.json`)
       const sourcesArr = records(payload.sources, `${packId}.sources`)
       const sourcesById = new Map(sourcesArr.map(s => [str(s.sourceId), s]))
+      fail(sourcesById.has("") || sourcesById.size !== sourcesArr.length, `${packId}: missing or duplicate sourceId`)
       const unauthenticatedRemoteSources: string[] = []
       for (const s of sourcesArr) {
-        let hasLocal = false
+        fail(s.importer !== undefined && !isRec(s.importer), `${packId}: source ${str(s.sourceId)} has invalid importer`)
+        const referenceOnly = s.importMode === "map_only" || s.importMode === "study_only"
+        if (s.importMode === "map_only") unauthenticatedRemoteSources.push(str(s.sourceId))
         for (const f of records(s.files === undefined ? [] : s.files, `${packId}.source[${str(s.sourceId)}].files`)) {
           const p = str(f.path)
-          if (!isRemote(p)) { hasLocal = true; yield* pin(join(root, p), str(f.sha256), `${packId}.source[${str(s.sourceId)}].${p}`) }
+          const label = `${packId}.source[${str(s.sourceId)}].${p}`
+          if (referenceOnly) {
+            fail(!httpsHost(p) || !SHA256_RE.test(str(f.sha256)), `${label}: reference-only files require remote HTTPS and a sha256 pin`)
+          } else if (isRemote(p) || !citedFile(root, p)) {
+            errors.push(`${label}: expected a vendored file`)
+          } else {
+            yield* pin(join(root, p), str(f.sha256), label)
+          }
         }
-        if (str(s.importMode) === "map_only" && !hasLocal) unauthenticatedRemoteSources.push(str(s.sourceId))
       }
 
       const termsArr = records(payload.terms, `${packId}.terms`)
@@ -212,15 +266,48 @@ export function checkOntologyVerification(
       }
 
       let unreviewedMappings = 0
+      let exactMatchMappings = 0
+      const byId = new Map(mappingsArr.map(m => [str(m.mappingId), m]))
+      fail(byId.has("") || byId.size !== mappingsArr.length, `${packId}: missing or duplicate mappingId`)
       const activeIris: string[] = []
       for (const m of mappingsArr) {
-        const [mId, by, srcId] = [str(m.mappingId), str(m.reviewedBy), str(m.sourceId)]
+        const [mId, by, srcId, relation] = [str(m.mappingId), str(m.reviewedBy), str(m.sourceId), str(m.relation)]
+        fail(!ALLOWED_RELATIONS.has(relation), `${packId}: invalid relation for ${mId}`)
+        fail(!terms.has(str(m.termId)), `${packId}: unknown term for ${mId}`)
+        const confidence = m.confidenceBasisPoints
+        fail(typeof confidence !== "number" || !Number.isInteger(confidence) || confidence < 0 || confidence > 10_000,
+          `${packId}: invalid confidenceBasisPoints for ${mId}`)
         fail(by === "principal.synthetic-reviewer", `${packId}: mapping ${mId} must not use principal.synthetic-reviewer`)
         if (by === "unreviewed") unreviewedMappings++
         else fail(!isReviewer(by), `${packId}: invalid reviewer for ${mId}`)
+        fail(typeof m.reviewedAt !== "string" || !isUtcInstant(m.reviewedAt), `${packId}: invalid reviewedAt for ${mId}`)
+        const evidenceRefs = strings(m.evidenceRefs, `${packId}.mappings[${mId}].evidenceRefs`)
+        fail(evidenceRefs.length === 0, `${packId}: mapping ${mId} requires non-empty evidenceRefs`)
+        const hasRatifiedBy = m.ratifiedBy !== undefined
+        const hasRatifiedAt = m.ratifiedAt !== undefined
+        fail(hasRatifiedBy !== hasRatifiedAt, `${packId}: mapping ${mId} must pair ratifiedBy and ratifiedAt`)
+        if (hasRatifiedBy) {
+          fail(
+            typeof m.ratifiedBy !== "string" || m.ratifiedBy === "principal.synthetic-reviewer" || !isReviewer(m.ratifiedBy),
+            `${packId}: invalid or synthetic ratifiedBy for ${mId}`,
+          )
+        }
+        if (hasRatifiedAt) {
+          fail(typeof m.ratifiedAt !== "string" || !isUtcInstant(m.ratifiedAt), `${packId}: invalid ratifiedAt for ${mId}`)
+        }
+        if (relation === "exact_match") {
+          exactMatchMappings++
+          fail(!hasRatifiedBy || !hasRatifiedAt, `${packId}: exact_match mapping ${mId} requires ratifiedBy and ratifiedAt`)
+          fail(str(terms.get(str(m.termId))?.status) !== "active", `${packId}: exact_match mapping ${mId} requires an active term`)
+        }
         const src = sourcesById.get(srcId)
         fail(!src || str(src.importMode) === "study_only", `${packId}: mapping ${mId} cites unknown or study_only source ${srcId}`)
-        if (m.supersededByMappingId === undefined || m.supersededByMappingId === null) activeIris.push(str(m.externalIri))
+        if (m.supersededByMappingId === undefined) activeIris.push(str(m.externalIri))
+        else {
+          const next = byId.get(str(m.supersededByMappingId))
+          fail(!next || next === m || next.supersededByMappingId !== undefined || next.termId !== m.termId || next.sourceId !== srcId,
+            `${packId}: invalid supersededByMappingId for ${mId}`)
+        }
       }
       fail(activeIris.length !== new Set(activeIris).size, `${packId}: duplicate active mapping externalIri`)
       fail(unreviewedMappings > 0 && lifecycle !== "proposed", `${packId}: unreviewed pack must stay lifecycle=proposed`)
@@ -231,6 +318,74 @@ export function checkOntologyVerification(
       if (packId === "norn.ontology-pack.quantity-units") {
         for (const req of QUANTITY_FORBIDDEN) fail(!forbidden.has(req), `${packId}: forbiddenUses missing ${req}`)
         for (const flag of QUANTITY_BOUNDARY) fail(rec(contract.quantityBoundary)[flag] !== false, `${packId}: quantityBoundary.${flag} must be false`)
+
+        const ucumSource = sourcesById.get("source.ucum")
+        fail(!ucumSource, `${packId}: missing required study_only source source.ucum`)
+        for (const s of sourcesArr) {
+          const sId = str(s.sourceId)
+          const sHost = httpsHost(str(s.canonicalUrl))
+          if (sId === "source.ucum" || sId.toLowerCase().includes("ucum") || isUcumHost(sHost)) {
+            fail(str(s.importMode) !== "study_only", `${packId}: UCUM source ${sId} must remain importMode=study_only`)
+            fail(str(s.redistribution) !== "reference_only", `${packId}: UCUM source ${sId} must remain redistribution=reference_only`)
+            fail(s.importer !== undefined, `${packId}: UCUM source ${sId} must not declare an importer`)
+            fail(Array.isArray(s.files) && s.files.length > 0, `${packId}: UCUM source ${sId} must not declare vendored or mapped files`)
+            fail(
+              !str(s.releaseId).trim() || !str(s.license).trim() || !isDate(str(s.releasedAt)) || !isDate(str(s.retrievedAt)) || str(s.releasedAt) > str(s.retrievedAt) || !isUcumHost(sHost),
+              `${packId}: UCUM source ${sId} has invalid reference metadata`,
+            )
+          }
+        }
+
+        const qudtSource = sourcesById.get("source.qudt")
+        const qudtProvenancePath = paths.get("qudtProvenance")
+        fail(!qudtSource, `${packId}: missing required map_only source source.qudt`)
+        fail(!qudtProvenancePath, `${packId}: missing registry artifact qudtProvenance`)
+        if (qudtSource) {
+          fail(str(qudtSource.importMode) !== "map_only", `${packId}: source.qudt must remain importMode=map_only`)
+          fail(str(qudtSource.redistribution) !== "reference_only", `${packId}: source.qudt must remain redistribution=reference_only`)
+          fail(qudtSource.importer !== undefined, `${packId}: source.qudt must not declare an importer`)
+          const qudtReleaseId = str(qudtSource.releaseId)
+          const releaseParts = qudtReleaseId.split("@")
+          const qudtTag = releaseParts.length === 2 ? (releaseParts[0] ?? "") : ""
+          const qudtCommit = releaseParts.length === 2 ? (releaseParts[1] ?? "") : ""
+          fail(!qudtTag || !(GIT_SHA_RE.test(qudtCommit) || SHA256_RE.test(qudtCommit)), `${packId}: source.qudt releaseId must be <release>@<commit>`)
+          const qudtUrl = str(qudtSource.canonicalUrl)
+          fail(
+            !httpsHost(qudtUrl) || !str(qudtSource.license).trim() || !isDate(str(qudtSource.releasedAt)) || !isDate(str(qudtSource.retrievedAt)) || str(qudtSource.releasedAt) > str(qudtSource.retrievedAt),
+            `${packId}: source.qudt has invalid provenance metadata`,
+          )
+          const pins = [qudtTag, qudtCommit]
+          fail(!pins.some(pin => qudtUrl === `${QUDT_REPO}/tree/${pin}`), `${packId}: source.qudt canonicalUrl drifts from releaseId`)
+          fail(mappingsArr.length === 0, `${packId}: quantity-units pack has no QUDT mappings`)
+          for (const m of mappingsArr) {
+            const id = str(m.mappingId)
+            fail(m.sourceId !== "source.qudt" || httpsHost(str(m.externalIri)) !== "qudt.org",
+              `${packId}: mapping ${id} must cite source.qudt and a QUDT term`)
+            const refs = strings(m.evidenceRefs, `${packId}.mappings[${id}].evidenceRefs`)
+            const blobs = refs.filter(ref => ref.startsWith(`${QUDT_REPO}/blob/`))
+            fail(refs.some(ref => isUcumHost(httpsHost(ref))), `${packId}: mapping ${id} evidenceRefs must not reference UCUM`)
+            fail(!blobs.length || blobs.some(ref => !pins.some(pin => ref.startsWith(`${QUDT_REPO}/blob/${pin}/`))),
+              `${packId}: mapping ${id} requires QUDT evidence at the declared release`)
+          }
+          if (qudtProvenancePath) {
+            const qudtProvenance = yield* loadJson(root, qudtProvenancePath)
+            fail(str(qudtProvenance.manifest_version) !== "norn.verification.sources.v1", `${packId}: qudt-provenance.json has unsupported manifest_version`)
+            fail(!isDate(str(qudtProvenance.retrieved_at)) || str(qudtProvenance.retrieved_at) !== str(qudtSource.retrievedAt), `${packId}: qudt-provenance.json retrieved_at drifts from source.qudt.retrievedAt`)
+            const provSources = records(qudtProvenance.sources, `${packId}.qudtProvenance.sources`)
+            const qudtProvs = provSources.filter(s => str(s.id) === "SRC-QUDT")
+            fail(qudtProvs.length !== 1, `${packId}: qudt-provenance.json must define exactly one SRC-QUDT source`)
+            const prov = qudtProvs[0]
+            if (qudtProvs.length === 1 && prov) {
+              fail(str(prov.locator) !== qudtUrl, `${packId}: qudt-provenance.json locator drifts from source.qudt.canonicalUrl`)
+              fail(str(prov.commit) !== qudtCommit, `${packId}: qudt-provenance.json commit drifts from source.qudt.releaseId`)
+              fail(str(prov.version) !== `${qudtTag} (${str(qudtSource.releasedAt)})`, `${packId}: qudt-provenance.json version drifts from source.qudt releaseId/releasedAt`)
+              fail(str(prov.license) !== str(qudtSource.license), `${packId}: qudt-provenance.json license drifts from source.qudt.license`)
+              fail(str(prov.intake) !== "map-vocabulary", `${packId}: qudt-provenance.json SRC-QUDT intake must be map-vocabulary`)
+              const provRefs = records(prov.refs, `${packId}.qudtProvenance.SRC-QUDT.refs`)
+              fail(provRefs.length === 0 || provRefs.some(r => !str(r.path).trim() || !str(r.purpose).trim()), `${packId}: qudt-provenance.json SRC-QUDT refs must be non-empty`)
+            }
+          }
+        }
       }
       if (packId === "norn.ontology-pack.company-commerce") {
         for (const [termId, iri] of REQUIRED_COMMERCE) fail(!terms.has(termId) || !shapes.has(termId) || !mappingsArr.some(m => m.termId === termId && m.externalIri === iri), `${packId}: missing required mapping ${termId} -> ${iri}`)
@@ -250,6 +405,7 @@ export function checkOntologyVerification(
       fail(obligations.length === 0, `${packId}: proof-obligations.json has no obligations`)
       totalObligations += obligations.length
 
+      const mappingProvenanceId = MAPPING_PROVENANCE_OBLIGATIONS.get(packId)
       const [seenIds, statusCounts, evidenceClassCounts] = [new Set<string>(), {} as Record<string, number>, {} as Record<string, number>]
       for (const ob of obligations) {
         const [obId, status, claim, residual] = [str(ob.obligationId), str(ob.status), str(ob.claim), str(ob.residual)]
@@ -261,17 +417,31 @@ export function checkOntologyVerification(
         fail(!vocab.has(status) || !ALLOWED_STATUSES.has(status), `${packId}/${obId}: invalid status ${status}`)
         statusCounts[status] = (statusCounts[status] ?? 0) + 1
         fail(classes.length === 0, `${packId}/${obId}: missing evidenceClasses`)
+        fail(ob.residual !== undefined && (typeof ob.residual !== "string" || !ob.residual.trim()), `${packId}/${obId}: invalid residual`)
         fail(FULL_CLAIMS.has(status) && (openGap || !classes.includes("runtime_enforcement") || !implementedBy.length || !evidence.length),
           `${packId}/${obId}: executable claims require implementation and runtime evidence without an open gap`)
-        fail(status === "verified_mapping_arithmetic_and_runtime" && (!obId.endsWith(".mapping-provenance") || !classes.includes("checked_mapping_arithmetic")),
-          `${packId}/${obId}: verified mapping claims require checked mapping provenance`)
+        fail(classes.includes("runtime_enforcement") && !implementedBy.some(ref => ref.startsWith("norn_checker::") && exportedSymbols.has(ref.slice("norn_checker::".length))),
+          `${packId}/${obId}: runtime enforcement requires a checker export in implementedBy`)
+        fail(status === "verified_mapping_arithmetic_and_runtime" && (obId !== mappingProvenanceId || !classes.includes("checked_mapping_arithmetic")),
+          `${packId}/${obId}: verified mapping claims require the registered mapping-provenance obligation and checked_mapping_arithmetic`)
         for (const c of classes) { fail(!ALLOWED_CLASSES.has(c), `${packId}/${obId}: unknown evidenceClass ${c}`); evidenceClassCounts[c] = (evidenceClassCounts[c] ?? 0) + 1 }
         fail(RESIDUAL_REQUIRED.has(status) && !residual.trim(), `${packId}/${obId}: status ${status} requires residual`)
         for (const ref of [...implementedBy, ...evidence]) {
           if (ref.startsWith("norn_checker::")) fail(!exportedSymbols.has(ref.slice("norn_checker::".length)), `${packId}/${obId}: stale norn_checker symbol ${ref}`)
           else fail(!citedFile(root, ref), `${packId}/${obId}: stale or non-path evidence ref ${ref}`)
         }
-        fail(classes.includes("checked_mapping_arithmetic") && !implementedBy.includes("crates/norn-checker/src/ontology/mapping_core.rs"), `${packId}/${obId}: checked_mapping_arithmetic must cite mapping_core.rs`)
+        if (classes.includes("checked_mapping_arithmetic")) {
+          fail(obId !== mappingProvenanceId, `${packId}/${obId}: checked_mapping_arithmetic is only valid for the registered mapping-provenance obligation`)
+          fail(
+            !MAPPING_ARITHMETIC_IMPL_REFS.every(ref => implementedBy.includes(ref)),
+            `${packId}/${obId}: checked_mapping_arithmetic requires mapping_core.rs, mapping.rs, and norn_checker::validate_ontology_pack in implementedBy`,
+          )
+          fail(
+            !MAPPING_ARITHMETIC_EVIDENCE_REFS.every(ref => evidence.includes(ref)),
+            `${packId}/${obId}: checked_mapping_arithmetic requires mapping_core.rs and mapping.rs in evidence`,
+          )
+        }
+        fail(exactMatchMappings > 0 && status === "open_no_exact_mapping_claims_v0", `${packId}/${obId}: pack with exact_match mappings cannot claim open_no_exact_mapping_claims_v0`)
         fail(unreviewedMappings > 0 && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unreviewed proposal cannot claim ${status} without open_gap`)
         fail(unauthenticatedRemoteSources.length > 0 && (obId.endsWith(".pinned-sources") || obId.endsWith(".qudt-pin")) && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unauthenticated remote source pin cannot claim ${status} without open_gap`)
         for (const [suffix, allowed] of SUFFIX_RULES) fail(obId.endsWith(suffix) && (!allowed.has(status) || !openGap), `${packId}/${obId}: ${suffix} must be ${[...allowed].join("|")} with open_gap`)
