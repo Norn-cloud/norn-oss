@@ -406,15 +406,20 @@ fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>
     Ok(roles)
 }
 
-fn preflight_reveal_policy_changes(
+fn preflight_reveal_policy_changes<E: SqlEngine>(
+    engine: &E,
     previous_model: &Model,
     candidate_model: &Model,
     previous: Option<&str>,
     candidate: &str,
 ) -> Result<(), CellError> {
-    let Some(prev) = previous else { return Ok(()) };
-    let prior = crate::observation_quality::fields(prev)?;
+    let prior = previous
+        .map(crate::observation_quality::fields)
+        .transpose()?
+        .unwrap_or_default();
     let next = crate::observation_quality::fields(candidate)?;
+    let prior_effective = crate::observation_quality::effective_fields(previous_model, &prior);
+    let next_effective = crate::observation_quality::effective_fields(candidate_model, &next);
     let loses_fields = |old: &crate::observation_quality::EvidenceFields,
                         new: &crate::observation_quality::EvidenceFields| {
         old.iter().any(|(ty, properties)| {
@@ -422,17 +427,19 @@ fn preflight_reveal_policy_changes(
                 .is_none_or(|current| !properties.is_subset(current))
         })
     };
-    if loses_fields(&prior, &next)
-        || loses_fields(
-            &crate::observation_quality::effective_fields(previous_model, &prior),
-            &crate::observation_quality::effective_fields(candidate_model, &next),
-        )
-    {
+    if loses_fields(&prior, &next) || loses_fields(&prior_effective, &next_effective) {
         return Err(CellError::DefinitionMigrationRefused(
             "cannot remove the quarantine of a review evidence type".into(),
         ));
     }
-    let old = reveal_roles(prev)?;
+    if let Some(prev) = previous {
+        check_reveal_roles(prev, candidate)?;
+    }
+    preflight_new_evidence_values(engine, previous_model, &prior_effective, next_effective)
+}
+
+fn check_reveal_roles(previous: &str, candidate: &str) -> Result<(), CellError> {
+    let old = reveal_roles(previous)?;
     for (marking, new_roles) in reveal_roles(candidate)? {
         if new_roles
             .iter()
@@ -449,17 +456,9 @@ fn preflight_reveal_policy_changes(
 fn preflight_new_evidence_values<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
-    candidate_model: &Model,
-    previous_set: Option<&str>,
-    candidate_set: &str,
+    prior: &crate::observation_quality::EvidenceFields,
+    candidate: crate::observation_quality::EvidenceFields,
 ) -> Result<(), CellError> {
-    let prior = previous_set
-        .map(crate::observation_quality::fields)
-        .transpose()?
-        .unwrap_or_default();
-    let candidate = crate::observation_quality::fields(candidate_set)?;
-    let prior = crate::observation_quality::effective_fields(previous_model, &prior);
-    let candidate = crate::observation_quality::effective_fields(candidate_model, &candidate);
     let reader = crate::HostReader::new(engine, previous_model);
     for (object_type, properties) in candidate {
         if !previous_model.has_type(object_type.as_str()) {
