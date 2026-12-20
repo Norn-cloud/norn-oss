@@ -11,7 +11,7 @@ use norn_ir::v2::timer::{
 };
 use serde_json::Value;
 
-use super::{SLOT, Site, World, array, at, codes, law_flow, member};
+use super::{SLOT, Site, World, array, at, codes, law_flow};
 
 struct TimerContext<'a> {
     action_id: &'a str,
@@ -200,7 +200,7 @@ fn check_binding_date_property<'a>(
             ),
         );
     }
-    let Some(object) = world.objects.get(object_type) else {
+    if !world.objects.contains_key(object_type) {
         site.push(
             codes::CORE_ADMIT,
             &format!("{ptr}/at/property"),
@@ -210,8 +210,8 @@ fn check_binding_date_property<'a>(
             ),
         );
         return None;
-    };
-    let prop_decl = member(at(object, "/properties"), property);
+    }
+    let prop_decl = world.field(object_type, property);
     let is_non_optional_date = at(prop_decl, "/type/kind").as_str() == Some("date")
         && at(prop_decl, "/nullable").as_bool() != Some(true);
     if !is_non_optional_date {

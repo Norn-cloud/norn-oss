@@ -209,7 +209,7 @@ impl Bindings {
     }
 
     #[must_use]
-    pub(crate) fn of_action(action: &Value, objects: &BTreeMap<String, Value>) -> Self {
+    pub(super) fn of_action(action: &Value, world: &super::World) -> Self {
         fn text<'v>(value: &'v Value, pointer: &str) -> &'v str {
             at(value, pointer).as_str().unwrap_or_default()
         }
@@ -236,16 +236,15 @@ impl Bindings {
             })
             .collect();
         let links_of = |object_type: &str| {
-            let mut out = Vec::new();
-            let Some(object) = objects.get(object_type) else {
-                return out;
-            };
-            for (link, decl) in at(object, "/links").as_object().into_iter().flatten() {
-                if let Some(target) = at(decl, "/target").as_str() {
-                    out.push((link.clone(), target.to_owned()));
+            let mut out = BTreeMap::new();
+            for object in world.shapes(object_type) {
+                for (link, decl) in at(object, "/links").as_object().into_iter().flatten() {
+                    if let Some(target) = at(decl, "/target").as_str() {
+                        out.entry(link.clone()).or_insert_with(|| target.to_owned());
+                    }
                 }
             }
-            out
+            out.into_iter().collect()
         };
         Self::new(&bindings, &writes, &links_of)
     }

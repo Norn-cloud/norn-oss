@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 
 use norn_core::{Abs, AdmittedCore, Totality, admit_core};
 use norn_ir::v2::{
-    claims::BindingMode,
     core::{BinOp, Block, CoreProgram, Let, Op, Param, UnOp},
     idx::{Idx, IdxVec, ParamId, ValueId},
     ty::CoreType,
 };
 
-use super::{Action, Program, Result, Shape};
+use super::{Program, Result, Shape, projection::Projection};
 use crate::v2_ext::env;
 
 const MAX_BINDINGS: u32 = 192;
@@ -50,11 +49,11 @@ impl Formula {
     fn substitute(&self, id: ValueId, ty: &CoreType) -> Result<ValueId> {
         let slot = usize::try_from(id.raw()).map_err(|why| why.to_string())?;
         let source = self.terms.get(slot).ok_or("unknown condition variable")?;
-        if ty
-            .decimal_parts()
-            .is_some_and(|(dec, _)| dec.rounding.is_some())
-            || !crate::ifc::v2::admission::within(&Abs::of(&source.ty)?, &Abs::of(ty)?)
-        {
+        let exact = matches!(ty, CoreType::Bool | CoreType::Int(_))
+            || ty
+                .decimal_parts()
+                .is_some_and(|(dec, _)| dec.rounding.is_none());
+        if !exact || !crate::ifc::v2::admission::within(&Abs::of(&source.ty)?, &Abs::of(ty)?) {
             return Err("incompatible writer substitution".into());
         }
         Ok(id)
@@ -143,12 +142,12 @@ pub(super) fn condition(
     shape: &Shape,
     laws: &BTreeMap<String, Program>,
     target: &Program,
-    action: &Action,
+    action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
     let mut formula = Formula::default();
     let mut hypotheses = Vec::new();
     let empty = Slots::new();
-    let before = if action.binding.mode == BindingMode::Produce {
+    let before = if action.creates {
         Slots::new()
     } else {
         let row = formula.variables(shape)?;
@@ -158,14 +157,14 @@ pub(super) fn condition(
         row
     };
     let input = formula.variables(&action.inputs)?;
-    for refusal in &action.refusals {
+    for &refusal in &action.refusals {
         let guard = formula.append(refusal, &before, &input)?;
         hypotheses.push(formula.not(guard)?);
     }
     let mut after = before.clone();
-    for (field, rule) in &action.writes {
+    for (&field, &rule) in &action.writes {
         let value = formula.append(rule, &before, &input)?;
-        after.insert(field.clone(), value);
+        after.insert(field.to_owned(), value);
     }
     if after.keys().ne(shape.keys()) {
         return Err("constructor leaves a field uninitialized".into());

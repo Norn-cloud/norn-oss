@@ -133,7 +133,7 @@ impl<'a> Graph<'a> {
                     unresolved = Some(unresolved.map_or(id, |previous: &str| previous.min(id)));
                 }
             }
-            for parent in super::object_parents(payload) {
+            for parent in crate::v2_ext::inheritance::object_parents(payload) {
                 if let Some(subject) = graph.subjects.get_mut(parent) {
                     subject
                         .boundaries

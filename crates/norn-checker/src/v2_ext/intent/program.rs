@@ -253,6 +253,29 @@ impl Program {
         Ok(program)
     }
 
+    pub(super) fn read_fields(&self) -> impl Iterator<Item = &str> {
+        self.reads.iter().map(|path| path.property.as_str())
+    }
+
+    pub(super) fn include_inputs(&self, inputs: &mut Shape) -> Result<()> {
+        let program = self.total_program()?;
+        let mut valid = true;
+        each_op(program, &mut |op| {
+            if let Op::Param { param } = op {
+                if let Some(slot) = program.params.get(*param) {
+                    inputs
+                        .entry(slot.name.clone())
+                        .or_insert_with(|| slot.ty.clone());
+                } else {
+                    valid = false;
+                }
+            }
+        });
+        valid
+            .then_some(())
+            .ok_or_else(|| format!("unbound input in {}", self.id))
+    }
+
     pub(super) fn total_program(&self) -> Result<&norn_ir::v2::core::CoreProgram> {
         if !self.facts.total() {
             return Err(format!("{} is not a total expression", self.id));

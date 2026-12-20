@@ -382,10 +382,13 @@ fn lower_core_to_dag(
     let mut dag = LinearDag::new();
     let mut env: BTreeMap<ValueId, LinearVal> = BTreeMap::new();
     for binding in &program.body.lets {
-        if let Some((ty, _)) = binding.ty.decimal_parts()
-            && (ty.scale != scale || ty.rounding.is_some())
-        {
-            return Err("rounded or rescaled binding in linear expression".to_owned());
+        let exact = matches!(binding.ty, CoreType::Bool | CoreType::Int(_))
+            || binding
+                .ty
+                .decimal_parts()
+                .is_some_and(|(ty, _)| ty.scale == scale && ty.rounding.is_none());
+        if !exact {
+            return Err("unsupported, rounded or rescaled binding in linear expression".to_owned());
         }
         let val = lower_core_op_dag(&binding.op, &domains, &env, &mut dag, scale, scale_factor)?;
         env.insert(binding.id, val);

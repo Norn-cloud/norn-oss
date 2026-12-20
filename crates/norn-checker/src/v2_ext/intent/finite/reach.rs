@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{Abs, Dec, TurnFuel, Value as Cell};
+use norn_core::{Abs, Date, Dec, TurnFuel, Value as Cell};
 use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::ty::CoreType;
 
@@ -46,7 +46,7 @@ impl<'a> Search<'a> {
                 self.trials = self.trials.saturating_add(1);
                 let Some(after) = action
                     .result(before, input, fuel)
-                    .map_err(|why| why.writer(*id))?
+                    .map_err(|why| why.writer(id))?
                 else {
                     continue;
                 };
@@ -103,12 +103,35 @@ fn field_samples(name: &str, ty: &CoreType) -> Analysis<Vec<Cell>> {
             .iter()
             .take(MAX_SAMPLES)
             .for_each(|s| push(Cell::Text(s.clone()))),
+        Abs::Text { .. } => ["a", "", "ab"]
+            .into_iter()
+            .for_each(|s| push(Cell::Text(s.to_owned()))),
+        Abs::Date { lo, hi } => [
+            Date::new(2026, 1, 1),
+            Date::new(2000, 1, 1),
+            Some(*lo),
+            Some(*hi),
+        ]
+        .into_iter()
+        .flatten()
+        .for_each(|d| push(Cell::Date(d))),
+        Abs::Opt { may_none, .. } => {
+            let CoreType::Option { inner } = ty else {
+                return Err(format!("unsupported input domain for {name}").into());
+            };
+            if matches!(inner.as_ref(), CoreType::Option { .. }) {
+                return Err(format!("unsupported input domain for {name}").into());
+            }
+            if *may_none {
+                push(Cell::None);
+            }
+            for val in field_samples(name, inner)? {
+                push(Cell::Some(Box::new(val)));
+            }
+        }
         Abs::Currency
-        | Abs::Text { .. }
         | Abs::Instant
-        | Abs::Date { .. }
         | Abs::Duration
-        | Abs::Opt { .. }
         | Abs::List { .. }
         | Abs::Record(_)
         | Abs::Json => return Err(format!("unsupported input domain for {name}").into()),

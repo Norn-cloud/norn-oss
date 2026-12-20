@@ -255,7 +255,8 @@
     "proof:history_consumes_at_most_once": "proof fn history_consumes_at_most_once(state: KeyState, ops: Seq<(KeyMode, u64)>)\n        ensures successful_consumes(state, ops) <= 1,\n        decreases ops.len(),"
   },
   "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs": {
-    "@specification": "ebe5ddd52cdf7cc1d24597ef00142637470a2c1edc64dc9fc34830811ed94d2b",
+    "@specification": "f45acfdfdac64d0aa84691db105591564ac36d40a2dc9c5da77bf17711614845",
+    "accumulate_observation": "r => ensures\n    r == next_observation(previous, existential, found, closure, policy),",
     "check_watermark": "r => ensures\n    r == spec_watermark(watermark_ms, now_ms, max_lag_ms, filter_matches),\n    spec_closed(r) <==> (filter_matches && fresh(watermark_ms, now_ms, max_lag_ms)),\n    filter_matches && now_ms < watermark_ms ==> r == ClosureState::Stale,",
     "eval_exists": "r => ensures r == spec_exists(has_witness, closure)",
     "eval_forall": "r => ensures\n    r == spec_forall(has_counterexample, closure),",
@@ -263,6 +264,7 @@
     "kleene_and": "r => ensures r == spec_and(a, b)",
     "kleene_not": "r => ensures r == spec_not(a)",
     "kleene_or": "r => ensures r == spec_or(a, b)",
+    "proof:folded_law_requires_sufficient_evidence": "proof fn folded_law_requires_sufficient_evidence(rows: Seq<(bool, ClosureState, UnknownGate)>, existential: bool)\n        ensures\n            (fold_observations(rows, existential).0 == TriVal::True) <==>\n                (if existential { coverage(rows).0 } else { !coverage(rows).0 && coverage(rows).1 }),\n            (fold_observations(rows, existential).0 == TriVal::False) <==>\n                (if existential { !coverage(rows).0 && coverage(rows).1 } else { coverage(rows).0 }),\n            (fold_observations(rows, existential).0 == TriVal::Unknown) <==>\n                (!coverage(rows).0 && !coverage(rows).1),\n            (fold_observations(rows, existential).1 == UnknownGate::Refuse) <==> coverage(rows).2,\n            (folded_gate(rows, existential) == LawGate::Admit) <==>\n                (if existential { coverage(rows).0 } else { !coverage(rows).0 && coverage(rows).1 }),\n            (folded_gate(rows, existential) == LawGate::EvidenceMissing) <==>\n                (!coverage(rows).0 && !coverage(rows).1 && coverage(rows).2),\n            (folded_gate(rows, existential) == LawGate::NeedsApproval) <==>\n                (!coverage(rows).0 && !coverage(rows).1 && !coverage(rows).2),\n        decreases rows.len(),",
     "proof:unknown_never_admits": "proof fn unknown_never_admits(verdict: TriVal, policy: UnknownGate)\n        ensures\n            (spec_gate(verdict, policy) == LawGate::Admit) <==> (verdict == TriVal::True),\n            verdict == TriVal::Unknown ==> spec_gate(verdict, policy) != LawGate::Admit,",
     "slice_complete": "r => ensures r == spec_closed(closure)"
   },

@@ -22,6 +22,7 @@ BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
 AMOUNTS = "crates/norn-kernel/src/quantity/amount_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
+LAW_GATE = "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs"
 CAS = "crates/norn-kernel/src/commit_versions.rs"
 COUNTER = "crates/norn-kernel/src/counter_identity.rs"
 HISTORY = "crates/norn-cell/src/history_selection.rs"
@@ -221,6 +222,18 @@ CONTROLS = [
     ("consume-twice", "execution-refinement", CLAIMS, "decide",
      "KeyState::Consumed) => {\n            Err(KeyRefusal::AlreadyConsumed)",
      "KeyState::Consumed) => {\n            Ok(version)"),
+    ("grant-empty-existential", "execution-refinement", LAW_GATE, "accumulate_observation",
+     "TriVal::False", "TriVal::True"),
+    ("forget-earlier-refusal", "execution-refinement", LAW_GATE, "accumulate_observation",
+     "UnknownGate::Refuse => UnknownGate::Refuse,", "UnknownGate::Refuse => policy,"),
+    ("ignore-row-counterexample", "execution-refinement", LAW_GATE, "accumulate_observation",
+     "kleene_and(prior, eval_forall(found, closure))", "prior"),
+    ("accept-incomplete-coverage", "execution-refinement", LAW_GATE, "accumulate_observation",
+     "eval_forall(found, closure)", "eval_forall(found, ClosureState::Closed)"),
+    ("drop-earlier-witness", "feature-completeness", LAW_GATE, "accumulate_observation",
+     "kleene_or(prior, eval_exists(found, closure))", "eval_exists(found, closure)"),
+    ("admit-without-evidence", "execution-refinement", LAW_GATE, "gate_write_law",
+     "UnknownGate::Refuse => LawGate::EvidenceMissing,", "UnknownGate::Refuse => LawGate::Admit,"),
     ("keep-original-leg-sign", "execution-refinement", AMOUNTS, "reverse_amount",
      "0_i128.checked_sub(value)", "Some(value)"),
     ("reverse-a-reversal", "execution-refinement", AMOUNTS, "reversal_eligible",

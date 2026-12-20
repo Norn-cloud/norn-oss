@@ -8,7 +8,7 @@ use norn_ir::v2::decision::{CountBinding, DecisionBasis};
 use norn_ir::v2::ty::CoreType;
 use serde_json::Value;
 
-use super::{World, array, at, decode, member};
+use super::{World, array, at, decode};
 
 pub fn validate_count_contract(
     binding: &CountBinding,
@@ -335,15 +335,8 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
     let count = declaration(action, basis)?;
     let binding = &count.binding;
     let field = |ty: &str, name: &str, kind: &str| -> Result<(), String> {
-        let obj = world
-            .objects
-            .get(ty)
-            .ok_or_else(|| format!("count needs a V2 declaration for {ty}"))?;
-        let prop = member(at(obj, "/properties"), name);
-        if at(prop, "/type/kind") != kind
-            || !array(at(prop, "/markings")).is_empty()
-            || !array(at(obj, "/markings")).is_empty()
-        {
+        let prop = world.field(ty, name);
+        if at(prop, "/type/kind") != kind || !world.unmarked_field(ty, name) {
             return Err(format!("count needs unmarked {kind} {ty}.{name}"));
         }
         Ok(())
@@ -352,11 +345,7 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
     field(&count.subject, &binding.actor_field, "text")?;
     field(&count.subject, &binding.scope_field, "text")?;
     field(&count.authority, &binding.active_field, "enum")?;
-    let authority = world
-        .objects
-        .get(&count.authority)
-        .ok_or("unknown count authority")?;
-    let active = member(at(authority, "/properties"), &binding.active_field);
+    let active = world.field(&count.authority, &binding.active_field);
     if !array(at(active, "/type/values"))
         .iter()
         .any(|value| value == "active")
@@ -369,13 +358,11 @@ pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Resu
     if let (Some(source), Some(instrument)) = (&binding.source, &count.instrument) {
         let observation = count
             .evidence
-            .as_ref()
-            .and_then(|ty| world.objects.get(ty))
+            .as_deref()
             .ok_or("count evidence needs a V2 declaration")?;
-        let measure = member(at(observation, "/properties"), &source.measurement_field);
+        let measure = world.field(observation, &source.measurement_field);
         let ty = serde_json::from_value(at(measure, "/type").clone()).map_err(|e| e.to_string())?;
-        if !array(at(observation, "/markings")).is_empty()
-            || !array(at(measure, "/markings")).is_empty()
+        if !world.unmarked_field(observation, &source.measurement_field)
             || !nonnegative_measurement(&ty)
         {
             return Err("count evidence needs a public subject link and an unmarked nonnegative measurement".into());

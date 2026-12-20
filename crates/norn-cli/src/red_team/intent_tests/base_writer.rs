@@ -3,17 +3,7 @@ use serde_json::{Value, json};
 
 use super::{Result, SOURCE, check_with_red_team, context, fixture_envelopes};
 
-const LAWS: [&str; 2] = ["book.balanced", "book.matching_draft"];
-
-fn s<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
-    v.pointer(p).and_then(Value::as_str)
-}
-
-fn find<'a>(v: &'a Value, p: &str, k: &str, want: &str) -> Result<&'a Value> {
-    let list = v.pointer(p).and_then(Value::as_array).ok_or(p)?;
-    let hit = |r: &&Value| s(r, k) == Some(want);
-    list.iter().find(hit).ok_or_else(|| want.into())
-}
+use super::journal::{LAWS, check_row, s};
 
 fn split_wide(writes: &str, dep: bool) -> Result<(Vec<Value>, Vec<Value>)> {
     let src = format!(
@@ -46,42 +36,6 @@ fn run(arts: &[Value], extra: &[Value], ok: bool) -> Result<(Value, String)> {
     Ok((report, ctx))
 }
 
-fn check_row(rep: &Value, writers: &[&str], proved: bool) -> Result<(String, String)> {
-    let intent = rep.pointer("/obligations/intent").ok_or("intent")?;
-    let row = find(intent, "/objects", "/objectType", "book.Voucher")?;
-    let rule = find(intent, "/records", "/law", "book.balanced")?;
-    let want = if proved { "checked-proof" } else { "unknown" };
-    assert_eq!(s(row, "/status"), Some(want));
-    assert_eq!(s(rule, "/status"), Some(want));
-    assert_eq!(row.get("writers"), Some(&json!(writers)));
-    if !proved {
-        let code = "law.model.closure_refused";
-        let _ = find(rep, "/diagnostics/diagnostics", "/code", code)?;
-        assert_eq!(row.get("modelDigests"), Some(&json!({})));
-        assert!(row.pointer("/analysis/writerCertificates").is_none());
-        return Ok((String::new(), String::new()));
-    }
-    let a = row.get("analysis").ok_or("analysis")?;
-    let n = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64);
-    let count = u64::try_from(writers.len())?;
-    assert_eq!(n(a, "witnessedWriters"), Some(count));
-    let certs = a.get("writerCertificates").and_then(Value::as_object);
-    let certs = certs.ok_or("certs")?;
-    assert_eq!(certs.len(), writers.len());
-    for w in writers {
-        for l in LAWS {
-            let e = certs.get(*w).and_then(|m| m.get(l)).ok_or("cert")?;
-            let ok = s(e, "/certificate").is_some_and(|v| v.starts_with("sha256:"));
-            assert!(ok && n(e, "branches").is_some_and(|b| b > 0));
-        }
-    }
-    let d1 = s(row, "/modelDigests/book.balanced").ok_or("d1")?;
-    let d2 = s(row, "/modelDigests/book.matching_draft").ok_or("d2")?;
-    assert!(d1.starts_with("sha256:") && d2.starts_with("sha256:") && d1 != d2);
-    let p = "/writerCertificates/book.create/book.balanced/certificate";
-    Ok((d1.to_owned(), s(a, p).ok_or("c")?.to_owned()))
-}
-
 fn verify_closure(separate: bool) -> Result<()> {
     let ok_w = "debit: ctx.input.amount, credit: ctx.input.amount";
     let (book, safe) = split_wide(ok_w, separate)?;
@@ -93,7 +47,7 @@ fn verify_closure(separate: bool) -> Result<()> {
         let b = if separate { &book } else { custom };
         let (rep, ctx) = run(a, b, ok)?;
         let got = check_row(&rep, &all, ok)?;
-        assert!(!ok || (got.0 != base.0 && got.1 != base.1));
+        assert!(!ok || got.iter().zip(&base).all(|(a, b)| a != b));
         if !separate {
             let raw = serde_json::to_string(&book)?;
             let proofs: Vec<Value> = serde_json::from_str(&honesty(&raw, &ctx)?)?;

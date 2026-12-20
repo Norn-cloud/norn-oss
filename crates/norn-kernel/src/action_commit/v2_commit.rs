@@ -16,8 +16,7 @@ use super::v2_labels::{
     ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear_with_outcome,
 };
 use super::v2_lcwa::{
-    Kleene, KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law,
-    eval_exists_slice, eval_forall_slice, evaluate_slice_closure,
+    LawAdmission, SliceCoverage, UnknownPolicy, accumulate, admit_write_law, evaluate_slice_closure,
 };
 use super::v2_witness::{
     AuthzProof, CertifiedParts, ClaimsVerified, CommitChecks, IfcCleared, ReplayChecked, Snap,
@@ -239,29 +238,13 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         let mut verdicts = BTreeMap::new();
         for law in plan.laws {
             let closure = evaluate_slice_closure(law.coverage, plan.now_ms);
-            let verdict: KleeneVal = match law.observation {
-                LawObservation::Exists { witness } => eval_exists_slice(witness, closure),
-                LawObservation::Forall { counterexample } => {
-                    eval_forall_slice(counterexample, closure)
-                }
+            let (exists, found) = match law.observation {
+                LawObservation::Exists { witness } => (true, witness),
+                LawObservation::Forall { counterexample } => (false, counterexample),
             };
-            let exists = matches!(law.observation, LawObservation::Exists { .. });
-            let identity = if exists {
-                KleeneVal::KnownFalse
-            } else {
-                KleeneVal::KnownTrue
-            };
-            let (prior, policy) = verdicts
-                .entry((law.id.as_str(), exists))
-                .or_insert((identity, law.policy));
-            *prior = match (*prior, verdict) {
-                (KleeneVal::Unknown(a), KleeneVal::Unknown(b)) => KleeneVal::Unknown(a.min(b)),
-                (a, b) if exists => a.kleene_or(b),
-                (a, b) => a.kleene_and(b),
-            };
-            if law.policy == UnknownPolicy::Refuse {
-                *policy = UnknownPolicy::Refuse;
-            }
+            let key = (law.id.as_str(), exists);
+            let prior = verdicts.get(&key).copied();
+            verdicts.insert(key, accumulate(prior, exists, found, closure, law.policy));
         }
         let (mut missing, mut approval) = (None, None);
         for ((id, _), (verdict, policy)) in verdicts {
@@ -521,7 +504,7 @@ mod tests {
         v2_lcwa::{
             LawAdmission::{self, EvidenceMissing, NeedsApproval, Violated},
             SliceCoverage, UnknownPolicy,
-            UnknownReason::{IncompleteScope, StaleWatermark},
+            UnknownReason::{IncompleteScope, OpenProperty, RedactedSlice, StaleWatermark},
         },
     };
     use super::{
@@ -788,5 +771,116 @@ mod tests {
                 );
             }
         });
+    }
+    fn permutations<T: Copy>([a, b, c]: [T; 3]) -> [[T; 3]; 6] {
+        [
+            [a, b, c],
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+        ]
+    }
+
+    #[test]
+    fn verify_claims_folds_multi_row_laws_order_independently_and_prioritizes_refusals() {
+        let bound = record(1, true);
+        let (native, partial) = (SliceCoverage::Native, SliceCoverage::Partial);
+        let (refuse, approve) = (UnknownPolicy::Refuse, UnknownPolicy::RequireApproval);
+        let declared = |watermark_ms| SliceCoverage::Declared {
+            watermark_ms,
+            max_lag_ms: 5,
+            filter_matches: true,
+        };
+        let (fresh, stale) = (declared(95), declared(0));
+        let forall = |id: &str, counterexample, coverage, policy| WriteLaw {
+            id: id.to_owned(),
+            observation: O::Forall { counterexample },
+            coverage,
+            policy,
+        };
+        let exists = |id: &str, witness, coverage, policy| WriteLaw {
+            id: id.to_owned(),
+            observation: O::Exists { witness },
+            coverage,
+            policy,
+        };
+        let u_ok = forall("u", false, native, refuse);
+        let u_fresh = forall("u", false, fresh, approve);
+        let u_bad = forall("u", true, native, approve);
+        let u_bad_open = forall("u", true, partial, approve);
+        let u_stale = forall("u", false, stale, approve);
+        let u_part = forall("u", false, partial, approve);
+        let ex_yes = exists("e", true, native, approve);
+        let ex_yes_open = exists("e", true, partial, refuse);
+        let ex_no = exists("e", false, native, approve);
+        let ex_no_refuse = exists("e", false, native, refuse);
+        let ex_open = exists("e", false, stale, approve);
+        let app_law = forall("a_approval", false, stale, approve);
+        let miss_law = forall("b_missing", false, partial, refuse);
+        let vio_law = forall("c_violated", true, native, approve);
+        let ok_law = forall("z_admit", false, native, refuse);
+        let redacted = forall("u", false, SliceCoverage::Redacted, approve);
+        let missing_field = forall("u", false, SliceCoverage::OpenProperty, refuse);
+        let same_id = exists("u", false, native, approve);
+        for (rows, expected) in [
+            ([&u_ok, &u_ok, &u_fresh], None),
+            (
+                [&redacted, &u_ok, &u_ok],
+                Some(("u", EvidenceMissing(RedactedSlice))),
+            ),
+            (
+                [&redacted, &missing_field, &u_fresh],
+                Some(("u", EvidenceMissing(OpenProperty))),
+            ),
+            ([&same_id, &u_ok, &u_fresh], Some(("u", Violated))),
+            ([&u_ok, &u_ok, &u_bad], Some(("u", Violated))),
+            ([&u_ok, &u_stale, &u_bad_open], Some(("u", Violated))),
+            (
+                [&u_fresh, &u_fresh, &u_stale],
+                Some(("u", NeedsApproval(StaleWatermark))),
+            ),
+            (
+                [&u_ok, &u_fresh, &u_stale],
+                Some(("u", EvidenceMissing(StaleWatermark))),
+            ),
+            (
+                [&u_ok, &u_part, &u_stale],
+                Some(("u", EvidenceMissing(IncompleteScope))),
+            ),
+            ([&ex_yes, &ex_no, &ex_no], None),
+            ([&ex_yes_open, &ex_no, &ex_open], None),
+            ([&ex_no, &ex_no, &ex_no], Some(("e", Violated))),
+            (
+                [&ex_no, &ex_no, &ex_open],
+                Some(("e", NeedsApproval(StaleWatermark))),
+            ),
+            (
+                [&ex_no, &ex_no_refuse, &ex_open],
+                Some(("e", EvidenceMissing(StaleWatermark))),
+            ),
+            (
+                [&app_law, &miss_law, &vio_law],
+                Some(("c_violated", Violated)),
+            ),
+            (
+                [&app_law, &miss_law, &ok_law],
+                Some(("b_missing", EvidenceMissing(IncompleteScope))),
+            ),
+            (
+                [&app_law, &ok_law, &ok_law],
+                Some(("a_approval", NeedsApproval(StaleWatermark))),
+            ),
+        ] {
+            let want = expected.map(|(id, admission)| V2Stop::Law {
+                law: id.to_owned(),
+                admission,
+            });
+            for order in permutations(rows) {
+                let laws = order.map(Clone::clone);
+                assert_eq!(run(true, None, &bound, &laws, &allow).err(), want);
+            }
+        }
     }
 }

@@ -9,6 +9,7 @@ pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
 mod fuel;
 pub use fuel::rule_fuel_risks;
+mod inheritance;
 pub(crate) mod intent;
 pub mod law_flow;
 mod obligations;
@@ -242,6 +243,7 @@ struct World {
     objects: BTreeMap<String, Value>,
     actions: BTreeMap<String, Value>,
     governed: BTreeMap<String, Vec<GovernedLaw>>,
+    parents: BTreeMap<String, String>,
     policies: BTreeMap<String, Grants>,
     declassifies: BTreeMap<String, Grants>,
 }
@@ -297,11 +299,17 @@ impl World {
     fn from_declared(declared: &[(&ArtifactEnvelope, Value)]) -> Self {
         let markings = crate::markings::marking_catalog(declared.iter().map(|(a, _)| *a));
         let mut objects = BTreeMap::new();
+        let mut parents = BTreeMap::new();
         let mut actions = BTreeMap::new();
         let mut governed: BTreeMap<String, Vec<GovernedLaw>> = BTreeMap::new();
         let mut policies = BTreeMap::new();
         let mut declassifies = BTreeMap::new();
         for (artifact, payload) in declared {
+            if let Some(name) = at(payload, "/objectType/name").as_str()
+                && let Some(parent) = inheritance::object_parents(payload).next()
+            {
+                parents.insert(name.to_owned(), parent.to_owned());
+            }
             if let Some(ext) = payload.pointer(EXT)
                 && let Some(object) = ext.get("object")
                 && let Some(name) = at(object, "/name").as_str()
@@ -345,6 +353,7 @@ impl World {
             objects,
             actions,
             governed,
+            parents,
             policies,
             declassifies,
         }
@@ -355,10 +364,10 @@ impl World {
         action: &Value,
         writes: &law_flow::Writes,
     ) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
-        let shape = law_flow::Bindings::of_action(action, &self.objects);
+        let shape = law_flow::Bindings::of_action(action, self);
         let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
         for (binding, object_type) in law_flow::written(action) {
-            for law in self.governed.get(object_type).into_iter().flatten() {
+            for law in self.governing_laws(object_type) {
                 let Some(law) = law.decoded.as_ref() else {
                     continue;
                 };
@@ -380,6 +389,9 @@ impl World {
                                     |row| self.catalog.join(&row, &write.label),
                                 )
                             }
+                            _ if path.alias == law.trigger => self
+                                .read_from(object_type, path)
+                                .unwrap_or_else(|| self.every.clone()),
                             _ => self
                                 .read(&law.slice_aliases, path)
                                 .unwrap_or_else(|| self.every.clone()),
@@ -746,17 +758,13 @@ impl World {
             return Err("expected a distinct second pin named mandate".into());
         }
         let field = |ty: &str, name: &str| -> Result<(), String> {
-            let obj = self.objects.get(ty).ok_or("unknown authority object")?;
-            let prop = member(at(obj, "/properties"), name);
+            let prop = self.field(ty, name);
             let kind = at(prop, "/type/kind").as_str();
             let optional_branch = ty == mandate.object_type.as_str()
                 && name == "branch_id"
                 && kind == Some("option")
                 && at(prop, "/type/inner/kind").as_str() == Some("text");
-            if (kind != Some("text") && !optional_branch)
-                || !array(at(prop, "/markings")).is_empty()
-                || !array(at(obj, "/markings")).is_empty()
-            {
+            if (kind != Some("text") && !optional_branch) || !self.unmarked_field(ty, name) {
                 return Err(format!("authority needs unmarked text {ty}.{name}"));
             }
             Ok(())
@@ -795,32 +803,11 @@ impl World {
             .into_iter()
             .flat_map(|m| m.keys());
         mapping.validate(&contract, inputs, |ty, prop| {
-            self.objects
-                .get(ty.as_str())
-                .and_then(|object| object.get("properties"))
-                .and_then(|fields| fields.get(prop.as_str()))
-                .and_then(|field| field.pointer("/type/kind"))
+            self.field(ty.as_str(), prop.as_str())
+                .pointer("/type/kind")
                 .and_then(Value::as_str)
                 == Some("text")
         })
-    }
-
-    fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, String> {
-        let row = self.row(object_type)?;
-        let object = at(
-            self.objects.get(object_type).unwrap_or(&NULL),
-            "/properties",
-        );
-        let own = self.marked(at(member(object, property), "/markings"))?;
-        Ok(self.catalog.join(&row, &own))
-    }
-
-    fn row(&self, object_type: &str) -> Result<LabelSet, String> {
-        let object = self
-            .objects
-            .get(object_type)
-            .ok_or_else(|| format!("whose object type {object_type} no v2 declaration declares"))?;
-        self.marked(at(object, "/markings"))
     }
 
     fn marked(&self, ids: &Value) -> Result<LabelSet, String> {
@@ -831,16 +818,18 @@ impl World {
     }
 
     fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
-        let mut object_type = aliases.get(&path.alias)?.clone();
-        let mut label = self.row(&object_type).ok()?;
+        self.read_from(aliases.get(&path.alias)?, path)
+    }
+
+    fn read_from<'a>(&'a self, mut object_type: &'a str, path: &ReadPath) -> Option<LabelSet> {
+        let mut label = self.row(object_type).ok()?;
         for hop in &path.hops {
-            let links = at(self.objects.get(&object_type)?, "/links");
-            object_type = at(member(links, hop.as_str()), "/target")
-                .as_str()?
-                .to_owned();
-            label = self.catalog.join(&label, &self.row(&object_type).ok()?);
+            object_type = self
+                .shapes(object_type)
+                .find_map(|obj| at(member(at(obj, "/links"), hop.as_str()), "/target").as_str())?;
+            label = self.catalog.join(&label, &self.row(object_type).ok()?);
         }
-        let own = self.sink(&object_type, path.property.as_str()).ok()?;
+        let own = self.sink(object_type, path.property.as_str()).ok()?;
         Some(self.catalog.join(&label, &own))
     }
 

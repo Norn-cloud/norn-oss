@@ -284,10 +284,7 @@ fn check_writes(
         }
         if checked_laws.insert(object_type)
             && world
-                .governed
-                .get(object_type)
-                .into_iter()
-                .flatten()
+                .governing_laws(object_type)
                 .any(|law| law.on_unknown_require_approval)
         {
             site.push(
@@ -385,24 +382,23 @@ fn check_relations(
 }
 
 fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bool {
-    let Some(object) = world.objects.get(object_type) else {
-        return false;
-    };
-    if !at(object, "/lifecycle").is_null()
-        && at(object, "/lifecycle/property")
-            .as_str()
-            .unwrap_or("status")
-            == property
-    {
-        return true;
-    }
-    array(at(object, "/lifecycles"))
-        .iter()
-        .any(|lc| at(lc, "/property").as_str() == Some(property))
+    world.shapes(object_type).any(|object| {
+        if !at(object, "/lifecycle").is_null()
+            && at(object, "/lifecycle/property")
+                .as_str()
+                .unwrap_or("status")
+                == property
+        {
+            return true;
+        }
+        array(at(object, "/lifecycles"))
+            .iter()
+            .any(|lc| at(lc, "/property").as_str() == Some(property))
+    })
 }
 
 fn has_naming_series(world: &World, object_type: &str) -> bool {
-    world.objects.get(object_type).is_some_and(|object| {
+    world.shapes(object_type).any(|object| {
         !at(object, "/namingSeries").is_null()
             || array(at(object, "/identity"))
                 .iter()

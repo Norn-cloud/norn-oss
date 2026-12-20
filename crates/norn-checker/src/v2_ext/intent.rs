@@ -28,13 +28,6 @@ const MAX_GOAL_DEPTH: usize = 64;
 const EXHAUSTIVE: &str = "exhaustive-finite";
 const CHECKED: &str = "checked-proof";
 
-fn object_parents(payload: &Value) -> impl Iterator<Item = &str> {
-    at(payload, "/objectType/extends")
-        .as_str()
-        .into_iter()
-        .chain(at(at(payload, EXT), "/object/extends").as_str())
-}
-
 struct Writer<'a> {
     artifact: &'a str,
     extension: &'a Value,

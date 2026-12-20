@@ -146,6 +146,74 @@ verus! {
         }
     }
 
+    spec fn next_observation(
+        previous: Option<(TriVal, UnknownGate)>, existential: bool,
+        found: bool, closure: ClosureState, policy: UnknownGate,
+    ) -> (TriVal, UnknownGate) {
+        let (prior, held) = match previous {
+            Some(pair) => pair,
+            None => (if existential { TriVal::False } else { TriVal::True }, UnknownGate::RequireApproval),
+        };
+        let verdict = if existential {
+            spec_or(prior, spec_exists(found, closure))
+        } else {
+            spec_and(prior, spec_forall(found, closure))
+        };
+        (verdict, if held == UnknownGate::Refuse { UnknownGate::Refuse } else { policy })
+    }
+
+    spec fn fold_observations(rows: Seq<(bool, ClosureState, UnknownGate)>, existential: bool) -> (TriVal, UnknownGate)
+        decreases rows.len(),
+    {
+        if rows.len() == 0 {
+            (if existential { TriVal::False } else { TriVal::True }, UnknownGate::RequireApproval)
+        } else {
+            let (found, closure, policy) = rows.last();
+            let previous = if rows.len() == 1 { None } else {
+                Some(fold_observations(rows.drop_last(), existential))
+            };
+            next_observation(previous, existential, found, closure, policy)
+        }
+    }
+
+    spec fn coverage(rows: Seq<(bool, ClosureState, UnknownGate)>) -> (bool, bool, bool)
+        decreases rows.len(),
+    {
+        if rows.len() == 0 { (false, true, false) } else {
+            let (found, closure, policy) = rows.last();
+            let (seen, complete, strict) = coverage(rows.drop_last());
+            (seen || found, complete && spec_closed(closure), strict || policy == UnknownGate::Refuse)
+        }
+    }
+
+    spec fn folded_gate(rows: Seq<(bool, ClosureState, UnknownGate)>, existential: bool) -> LawGate {
+        let (verdict, policy) = fold_observations(rows, existential);
+        spec_gate(verdict, policy)
+    }
+
+    #[verifier::verify]
+    proof fn folded_law_requires_sufficient_evidence(rows: Seq<(bool, ClosureState, UnknownGate)>, existential: bool)
+        ensures
+            (fold_observations(rows, existential).0 == TriVal::True) <==>
+                (if existential { coverage(rows).0 } else { !coverage(rows).0 && coverage(rows).1 }),
+            (fold_observations(rows, existential).0 == TriVal::False) <==>
+                (if existential { !coverage(rows).0 && coverage(rows).1 } else { coverage(rows).0 }),
+            (fold_observations(rows, existential).0 == TriVal::Unknown) <==>
+                (!coverage(rows).0 && !coverage(rows).1),
+            (fold_observations(rows, existential).1 == UnknownGate::Refuse) <==> coverage(rows).2,
+            (folded_gate(rows, existential) == LawGate::Admit) <==>
+                (if existential { coverage(rows).0 } else { !coverage(rows).0 && coverage(rows).1 }),
+            (folded_gate(rows, existential) == LawGate::EvidenceMissing) <==>
+                (!coverage(rows).0 && !coverage(rows).1 && coverage(rows).2),
+            (folded_gate(rows, existential) == LawGate::NeedsApproval) <==>
+                (!coverage(rows).0 && !coverage(rows).1 && !coverage(rows).2),
+        decreases rows.len(),
+    {
+        if rows.len() != 0 {
+            folded_law_requires_sufficient_evidence(rows.drop_last(), existential);
+        }
+    }
+
     #[verifier::verify]
     proof fn kleene_monotone_in_information(a1: TriVal, a2: TriVal, b1: TriVal, b2: TriVal)
         requires
@@ -258,6 +326,40 @@ pub(crate) const fn eval_forall(has_counterexample: bool, closure: ClosureState)
     } else {
         TriVal::Unknown
     }
+}
+
+#[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == next_observation(previous, existential, found, closure, policy),
+))]
+pub(crate) const fn accumulate_observation(
+    previous: Option<(TriVal, UnknownGate)>,
+    existential: bool,
+    found: bool,
+    closure: ClosureState,
+    policy: UnknownGate,
+) -> (TriVal, UnknownGate) {
+    let (prior, held) = match previous {
+        Some(pair) => pair,
+        None => (
+            if existential {
+                TriVal::False
+            } else {
+                TriVal::True
+            },
+            UnknownGate::RequireApproval,
+        ),
+    };
+    let verdict = if existential {
+        kleene_or(prior, eval_exists(found, closure))
+    } else {
+        kleene_and(prior, eval_forall(found, closure))
+    };
+    let effective = match held {
+        UnknownGate::Refuse => UnknownGate::Refuse,
+        UnknownGate::RequireApproval => policy,
+    };
+    (verdict, effective)
 }
 
 #[must_use]

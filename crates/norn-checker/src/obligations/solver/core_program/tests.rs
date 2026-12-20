@@ -210,6 +210,19 @@ fn rejects_out_of_fragment_programs() -> TestResult {
         )?;
         b.bin(BinOp::Eq, amount, floor)
     })?;
+    let nested = run(|b, _| {
+        let mut floor = |name: &str, lo: &str, hi: &str| {
+            let param = b.params.push(Param {
+                name: name.to_owned(),
+                ty: dec_ty(2, lo, hi, None),
+            })?;
+            let inner = Box::new(dec_ty(0, "0", "10", Some(Rounding::Floor)));
+            b.emit(CoreType::Option { inner }, Op::Param { param })
+        };
+        let left = floor("left", "1.10", "1.90")?;
+        let right = floor("right", "1.00", "1.00")?;
+        b.bin(BinOp::Ne, left, right)
+    })?;
     let d2 = dec_ty(2, "0.00", "10.00", None);
     let d3 = dec_ty(3, "0.000", "10.000", None);
     let d2r = dec_ty(2, "0.00", "10.00", Some(Rounding::HalfEven));
@@ -221,6 +234,7 @@ fn rejects_out_of_fragment_programs() -> TestResult {
         ("declassify", true, taut(Vec::new(), Some(false))?),
         ("endorse", true, taut(Vec::new(), Some(true))?),
         ("rounded_param", true, rounded),
+        ("optional_rounding", true, nested),
         ("trapping", false, trapping),
     ] {
         assert_eq!(totality == Totality::Total, total, "{name}");

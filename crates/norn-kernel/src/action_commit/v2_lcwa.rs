@@ -166,14 +166,45 @@ pub const fn eval_aggregate_slice(
     }
 }
 
-#[must_use]
-pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAdmission {
-    let gate = match policy {
+const fn gate(policy: UnknownPolicy) -> UnknownGate {
+    match policy {
         UnknownPolicy::Refuse => UnknownGate::Refuse,
         UnknownPolicy::RequireApproval => UnknownGate::RequireApproval,
+    }
+}
+
+pub(super) fn accumulate(
+    previous: Option<(KleeneVal, UnknownPolicy)>,
+    existential: bool,
+    found: bool,
+    closure: SliceClosure,
+    policy: UnknownPolicy,
+) -> (KleeneVal, UnknownPolicy) {
+    let reason = match previous {
+        Some((KleeneVal::Unknown(a), _)) => match closure {
+            SliceClosure::Open(b) => a.min(b),
+            SliceClosure::Closed => a,
+        },
+        _ => closure.reason(),
     };
+    let (verdict, effective) = lcwa::accumulate_observation(
+        previous.map(|(v, p)| (tri(v), gate(p))),
+        existential,
+        found,
+        closure.state(),
+        gate(policy),
+    );
+    let merged = match effective {
+        UnknownGate::Refuse => UnknownPolicy::Refuse,
+        UnknownGate::RequireApproval => UnknownPolicy::RequireApproval,
+    };
+    (lift(verdict, reason), merged)
+}
+
+#[must_use]
+pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAdmission {
     let reason = first_reason(verdict, verdict);
-    match lcwa::gate_write_law(tri(verdict), gate) {
+    match lcwa::gate_write_law(tri(verdict), gate(policy)) {
         LawGate::Admit => LawAdmission::Admit,
         LawGate::Violated => LawAdmission::Violated,
         LawGate::EvidenceMissing => LawAdmission::EvidenceMissing(reason),

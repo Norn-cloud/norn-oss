@@ -1,15 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use norn_core::TurnFuel;
+use norn_core::{Abs, TurnFuel};
+use norn_ir::ValueLimits;
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::program::{Analysis, Program, Result, Row, Shape, enumerable, rows};
 use super::{Assessment, Subject, repair};
 
 mod condition;
 mod induction;
+mod lifecycle;
+mod projection;
 mod reach;
 use crate::v2_ext::{EXT, array, at, trigger};
 
@@ -47,36 +51,179 @@ fn limited(value: &Value, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn matches_constraints(
+    constraints: Option<&Value>,
+    mut expected: Map<String, Value>,
+    nullable: bool,
+) -> bool {
+    if nullable {
+        expected.insert("nullable".to_owned(), Value::Bool(true));
+    }
+    if expected.is_empty() {
+        constraints.is_none()
+    } else {
+        constraints == Some(&Value::Object(expected))
+    }
+}
+
+fn matches_enum_type(stored_type: &Value, values: &BTreeSet<String>) -> bool {
+    let Some(object) = stored_type.as_object() else {
+        return false;
+    };
+    if values.is_empty()
+        || object.len() != 2
+        || object.get("kind").and_then(Value::as_str) != Some("enum")
+    {
+        return false;
+    }
+    let Some(items) = object.get("values").and_then(Value::as_array) else {
+        return false;
+    };
+    if items.len() != values.len() {
+        return false;
+    }
+    let mut options = BTreeSet::new();
+    for item in items {
+        let Some(entry) = item.as_object() else {
+            return false;
+        };
+        if entry.len() != 1 {
+            return false;
+        }
+        let Some(label) = entry.get("value").and_then(Value::as_str) else {
+            return false;
+        };
+        if !options.insert(label) {
+            return false;
+        }
+    }
+    values.iter().map(String::as_str).eq(options)
+}
+
+fn plain_text_within_stored_ceiling(max_bytes: u32) -> bool {
+    let limits = ValueLimits::DEFAULT;
+    let ceiling = limits
+        .default_string_max_bytes
+        .min(u64::from(limits.default_string_max_chars))
+        .min(limits.hard_string_max_bytes);
+    u64::from(max_bytes) <= ceiling
+}
+
 fn matches_stored(field: &Value, ty: &CoreType) -> bool {
-    let kind = at(field, "/type/kind").as_str();
-    let bounds = at(field, "/constraints");
-    if *ty == CoreType::Bool {
-        return kind == Some("boolean") && bounds.is_null();
+    let Some(stored_type) = field.get("type") else {
+        return false;
+    };
+    let constraints = field.get("constraints");
+    let (inner, nullable) = if let CoreType::Option { inner } = ty {
+        (inner.as_ref(), true)
+    } else {
+        (ty, false)
+    };
+    match inner {
+        CoreType::Bool => {
+            *stored_type == json!({"kind": "boolean"})
+                && matches_constraints(constraints, Map::new(), nullable)
+        }
+        CoreType::Int(range) => {
+            range.lo <= range.hi
+                && *stored_type == json!({"kind": "integer"})
+                && matches_constraints(
+                    constraints,
+                    Map::from_iter([
+                        ("min".to_owned(), json!(range.lo.to_string())),
+                        ("max".to_owned(), json!(range.hi.to_string())),
+                    ]),
+                    nullable,
+                )
+        }
+        CoreType::Decimal(_) | CoreType::Quantity(_) => {
+            let Some((range, unit)) = inner.decimal_parts() else {
+                return false;
+            };
+            if Abs::of(inner).is_err() {
+                return false;
+            }
+            let mut expected_type = Map::from_iter([
+                ("kind".to_owned(), json!("decimal")),
+                ("scale".to_owned(), json!(range.scale)),
+            ]);
+            if let Some(unit) = unit {
+                expected_type.insert("unit".to_owned(), json!(unit));
+            }
+            if let Some(rounding) = &range.rounding {
+                expected_type.insert("rounding".to_owned(), json!(rounding));
+            }
+            *stored_type == Value::Object(expected_type)
+                && matches_constraints(
+                    constraints,
+                    Map::from_iter([
+                        ("min".to_owned(), json!(range.lo)),
+                        ("max".to_owned(), json!(range.hi)),
+                    ]),
+                    nullable,
+                )
+        }
+        CoreType::Enum { values } => {
+            matches_enum_type(stored_type, values)
+                && matches_constraints(constraints, Map::new(), nullable)
+        }
+        CoreType::Text { max_bytes } => {
+            plain_text_within_stored_ceiling(*max_bytes)
+                && *stored_type == json!({"kind": "text"})
+                && matches_constraints(constraints, Map::new(), nullable)
+        }
+        CoreType::Date => {
+            *stored_type == json!({"kind": "date"})
+                && matches_constraints(constraints, Map::new(), nullable)
+        }
+        CoreType::Option { .. }
+        | CoreType::Currency
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
     }
-    if let CoreType::Int(range) = ty {
-        return kind == Some("integer")
-            && *bounds == json!({"min":range.lo.to_string(),"max":range.hi.to_string()});
+}
+
+fn plain_keys(object: &Value, stored: &Value, fields: &Shape) -> bool {
+    let (keys, indices) = (object.get("unique"), stored.get("identity"));
+    if keys.is_none() && indices.is_none() {
+        return true;
     }
-    if let Some((range, unit)) = ty.decimal_parts() {
-        return kind == Some("decimal")
-            && at(field, "/type/unit") == &json!(unit)
-            && at(field, "/type/perUnit").is_null()
-            && at(field, "/type/unitSource").is_null()
-            && at(field, "/type/currencySource").is_null()
-            && at(field, "/type/scale").as_u64() == Some(u64::from(range.scale))
-            && *bounds == json!({"min":range.lo,"max":range.hi})
-            && at(field, "/type/rounding") == &json!(range.rounding);
+    let (Some(Value::Array(keys)), Some(Value::Array(indices))) = (keys, indices) else {
+        return false;
+    };
+    if keys.is_empty() || keys.len() != indices.len() || keys.len() > MAX_RULES {
+        return false;
     }
-    if let CoreType::Enum { values } = ty {
-        let options: BTreeSet<_> = array(at(field, "/type/values"))
-            .iter()
-            .filter_map(|v| at(v, "/value").as_str())
-            .collect();
-        return kind == Some("enum")
-            && bounds.is_null()
-            && values.iter().map(String::as_str).eq(options);
+    let mut seen = BTreeSet::new();
+    for (i, (key, index)) in keys.iter().zip(indices).enumerate() {
+        let Some(parts) = key.as_array() else {
+            return false;
+        };
+        if parts.is_empty() || parts.len() > fields.len() {
+            return false;
+        }
+        let mut names = Vec::new();
+        for part in parts {
+            let Some(name) = part.as_str() else {
+                return false;
+            };
+            if names.contains(&name)
+                || matches!(fields.get(name), None | Some(CoreType::Option { .. }))
+            {
+                return false;
+            }
+            names.push(name);
+        }
+        if !seen.insert(names)
+            || index != &json!({"name": format!("unique_{i}"), "properties": key})
+        {
+            return false;
+        }
     }
-    false
+    true
 }
 
 fn properties(subject: &Subject<'_>) -> Result<Shape> {
@@ -92,37 +239,63 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
             "scope",
             "timezone",
             "implements",
+            "unique",
+            "lifecycle",
         ],
     )?;
+    let object_type = subject
+        .payload
+        .get("objectType")
+        .ok_or("missing a typed definition")?;
     limited(
-        at(subject.payload, "/objectType"),
-        &["name", "properties", "implements", "invariants"],
+        object_type,
+        &[
+            "name",
+            "properties",
+            "implements",
+            "invariants",
+            "identity",
+            "lifecycles",
+        ],
     )?;
-    let fields = at(object, "/properties")
-        .as_object()
+    let fields = object
+        .get("properties")
+        .and_then(Value::as_object)
         .ok_or("missing row properties")?;
     let mut shape = Shape::new();
     for (name, prop) in fields {
         limited(prop, &["type"])?;
-        let ty =
-            serde_json::from_value(at(prop, "/type").clone()).map_err(|why| why.to_string())?;
+        let raw_type = prop.get("type").ok_or("missing property type")?;
+        let ty = serde_json::from_value(raw_type.clone()).map_err(|why| why.to_string())?;
         shape.insert(name.clone(), ty);
     }
-    let stored = array(at(subject.payload, "/objectType/properties"));
+    let stored = object_type
+        .get("properties")
+        .and_then(Value::as_array)
+        .ok_or("missing or inconsistent row fields")?;
     if shape.is_empty()
         || stored.len() != shape.len()
-        || at(object, "/name").as_str() != Some(subject.name)
+        || object.get("name").and_then(Value::as_str) != Some(subject.name)
+        || object_type.get("name").and_then(Value::as_str) != Some(subject.name)
     {
         return Err("missing or inconsistent row fields".to_owned());
     }
+    let mut seen = BTreeSet::new();
     for field in stored {
         limited(field, &["id", "type", "constraints"])?;
-        let key = at(field, "/id").as_str().ok_or("missing property id")?;
-        if !shape.get(key).is_some_and(|ty| matches_stored(field, ty)) {
-            return Err(format!(
-                "{key} needs a matching plain finite Core and stored type"
-            ));
+        let key = field
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("missing property id")?;
+        if !seen.insert(key) {
+            return Err(format!("duplicate stored property {key}"));
         }
+        if !shape.get(key).is_some_and(|ty| matches_stored(field, ty)) {
+            return Err(format!("{key} needs a matching plain Core and stored type"));
+        }
+    }
+    if !plain_keys(object, object_type, &shape) {
+        return Err("row proofs require matching plain unique keys".to_owned());
     }
     Ok(shape)
 }
@@ -148,6 +321,12 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
         return Err("the project exhausted its finite analysis budget".into());
     }
     let shape = checked_shape(subject)?;
+    let lifecycle = lifecycle::Lifecycle::load(
+        at(at(subject.payload, EXT), "/object"),
+        at(subject.payload, "/objectType"),
+        &shape,
+    )?
+    .map(Rc::new);
     let mut laws = BTreeMap::new();
     for (law, raw) in &subject.laws {
         let alias = trigger(raw);
@@ -166,7 +345,7 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
     }
     let mut actions = BTreeMap::new();
     for (id, writer) in &subject.writers {
-        let action = Action::load(subject.name, &shape, writer.extension)
+        let action = Action::load(subject.name, &shape, writer.extension, lifecycle.clone())
             .map_err(|why| format!("{id}: {why}"))?;
         if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys()) {
             return Err(format!(
@@ -214,13 +393,19 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
 
 struct Action {
     binding: ResourceBinding,
+    lifecycle: Option<Rc<lifecycle::Lifecycle>>,
     inputs: Shape,
     refusals: Vec<Program>,
     writes: BTreeMap<String, Program>,
 }
 
 impl Action {
-    fn load(name: &str, shape: &Shape, extension: &Value) -> Result<Self> {
+    fn load(
+        name: &str,
+        shape: &Shape,
+        extension: &Value,
+        lifecycle: Option<Rc<lifecycle::Lifecycle>>,
+    ) -> Result<Self> {
         limited(extension, &["action", "refusals"])?;
         let action = at(extension, "/action");
         limited(
@@ -302,6 +487,7 @@ impl Action {
         }
         Ok(Self {
             binding: binding.clone(),
+            lifecycle,
             inputs,
             refusals,
             writes,
@@ -317,6 +503,13 @@ impl Action {
         let mut after = before.clone();
         for (name, program) in &self.writes {
             after.insert(name.clone(), program.eval(before, input, fuel)?);
+        }
+        if self
+            .lifecycle
+            .as_ref()
+            .is_some_and(|lc| !lc.allows(before, &after))
+        {
+            return Ok(None);
         }
         Ok(Some(after))
     }
