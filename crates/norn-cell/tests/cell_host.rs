@@ -1334,7 +1334,7 @@ fn hegel_seed_replay_and_shrinking_match_executed_transitions() {
     assert!(cov_a.max_trace_len() >= 1, "{cov_a}");
 }
 
-fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
+fn read_pin_commits(alias: bool) -> [LawCommit; 6] {
     let rel_01 = LinkKey::new(law_key(0), LAW_LINK, law_key(1));
     let rel_02 = LinkKey::new(law_key(0), LAW_LINK, law_key(2));
     let target = if alias { law_alias(2) } else { law_key(2) };
@@ -1344,8 +1344,8 @@ fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
         filter: BTreeMap::new(),
         window: None,
     };
-    vec![
-        CellOp::Commit(CellCommit {
+    [
+        CellCommit {
             writes: vec![
                 fw_put(law_key(0), FactVersion::ABSENT, law_values(10)),
                 fw_put(law_key(1), FactVersion::ABSENT, law_values(20)),
@@ -1362,12 +1362,8 @@ fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
                 lk(own_02, 0, true, json!({})),
             ],
             ..CellCommit::empty()
-        }),
-        CellOp::Commit(CellCommit {
-            reads: vec![FactExpectation {
-                key: law_alias(2),
-                expected: FactVersion(1),
-            }],
+        },
+        CellCommit {
             writes: vec![fw_put(law_key(2), FactVersion(1), law_values(31))],
             link_reads: vec![LinkReadExpectation {
                 source: law_key(0),
@@ -1391,16 +1387,16 @@ fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
                 }],
             }],
             ..CellCommit::empty()
-        }),
-        CellOp::Commit(CellCommit {
+        },
+        CellCommit {
             link_reads: vec![LinkReadExpectation {
                 source: law_key(0),
                 link: LAW_LINK.to_owned(),
                 targets: Vec::new(),
             }],
             ..CellCommit::empty()
-        }),
-        CellOp::Commit(CellCommit {
+        },
+        CellCommit {
             predicate_reads: vec![PredicateReadExpectation {
                 predicate: child_pred,
                 members: vec![PredicateReadMember {
@@ -1409,12 +1405,12 @@ fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
                 }],
             }],
             ..CellCommit::empty()
-        }),
-        CellOp::Commit(CellCommit {
+        },
+        CellCommit {
             writes: vec![fw_put(law_alias(2), FactVersion(2), law_values(32))],
             ..CellCommit::empty()
-        }),
-        CellOp::Commit(CellCommit {
+        },
+        CellCommit {
             writes: vec![FactWrite {
                 key: law_key(1),
                 expected: FactVersion(1),
@@ -1422,8 +1418,89 @@ fn read_pin_regression_sequence(alias: bool) -> Vec<CellOp> {
             }],
             links: vec![lk(rel_01, 1, false, json!({}))],
             ..CellCommit::empty()
-        }),
+        },
     ]
+}
+
+fn assert_read_pins<H: SimulatedCell>(alias: bool) {
+    let [
+        setup,
+        update,
+        stale_link,
+        stale_predicate,
+        wrong_type,
+        delete,
+    ] = read_pin_commits(alias);
+    let mut host = H::sim_new();
+    host.commit(setup).expect("setup");
+    let mut duplicate = update.clone();
+    duplicate.reads.push(FactExpectation {
+        key: law_alias(2),
+        expected: FactVersion(1),
+    });
+    assert!(matches!(
+        host.commit(duplicate),
+        Err(CommitError::DuplicateKey { key }) if key == law_key(2)
+    ));
+    host.commit(update).expect("fresh link and predicate pins");
+    for key in [law_key(2), law_alias(2)] {
+        assert_eq!(
+            host.load_bounded(&key, 4096).expect("load"),
+            Some(BoundedFact {
+                concrete_type: Some(ObjectTypeName(LAW_CHILD.to_owned())),
+                state: FactState {
+                    version: FactVersion(2),
+                    values: Some(law_values(31))
+                }
+            })
+        );
+    }
+    assert!(matches!(
+        host.commit(stale_link),
+        Err(CommitError::LinkReadConflict { source_key, link })
+            if source_key == law_key(0) && link == LAW_LINK
+    ));
+    assert!(matches!(
+        host.commit(stale_predicate),
+        Err(CommitError::PredicateReadConflict { object_type }) if object_type.as_str() == LAW_CHILD
+    ));
+    assert!(matches!(
+        host.commit(wrong_type),
+        Err(CommitError::TypeMismatch { key, concrete })
+            if key == law_alias(2) && concrete.as_str() == LAW_CHILD
+    ));
+    host.commit(delete).expect("remove incident link and fact");
+    let targets = host
+        .read_link_targets(&law_key(0), LAW_OWNER, 1, 4096)
+        .expect("owner read")
+        .expect("bounded");
+    let stored = if alias { law_alias(2) } else { law_key(2) };
+    assert_eq!(
+        targets,
+        vec![LinkReadTarget {
+            key: LinkKey::new(law_key(0), LAW_OWNER, stored),
+            version: FactVersion(1)
+        }]
+    );
+    let declared = LinkKey::new(law_key(0), LAW_OWNER, law_alias(2));
+    host.commit(CellCommit {
+        link_reads: vec![LinkReadExpectation {
+            source: law_key(0),
+            link: LAW_OWNER.to_owned(),
+            targets,
+        }],
+        links: vec![lk(declared.clone(), 1, true, json!({}))],
+        ..CellCommit::empty()
+    })
+    .expect("reassert owner at its declared type");
+    assert_eq!(
+        host.read_link_targets(&law_key(0), LAW_OWNER, 1, 4096)
+            .expect("owner after reset"),
+        Some(vec![LinkReadTarget {
+            key: declared,
+            version: FactVersion(2)
+        }])
+    );
 }
 
 #[test]
@@ -1434,13 +1511,24 @@ fn host_replay_and_independent_observables_regression() {
         .map(|case| case.name)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(names.len(), NORMAL.len() + FAULTS.len() + NETWORK.len());
+    for alias in [false, true] {
+        assert_read_pins::<norn_testkit::cell_host::MemoryCell<LawEvent, LawCommand, LawInput>>(
+            alias,
+        );
+        assert_read_pins::<LawSqlite<false>>(alias);
+        assert_read_pins::<LawSqlite<true>>(alias);
+        assert_read_pins::<LawSqlite<false, CallbackLawEngine>>(alias);
+    }
     for (name, alias) in ["memory", "disk", "callback"]
         .into_iter()
         .flat_map(|name| [(name, false), (name, true)])
     {
         let history = HostHistory {
             host: name.into(),
-            steps: read_pin_regression_sequence(alias),
+            steps: read_pin_commits(alias)
+                .into_iter()
+                .map(CellOp::Commit)
+                .collect(),
         };
         let json = serde_json::to_string(&history).expect("encode history");
         assert_eq!(history.replay_saved(&json), Ok(()));

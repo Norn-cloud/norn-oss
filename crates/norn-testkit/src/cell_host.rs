@@ -87,6 +87,25 @@ pub struct LedgerEntry<E> {
 pub type Responder<C, I> = Box<dyn FnMut(&Command<C>) -> I>;
 
 #[derive(Debug, Clone)]
+struct StoredLink {
+    target_type: ObjectTypeName,
+    state: LinkState,
+}
+
+impl StoredLink {
+    fn read(&self, source: &FactKey, key: &LinkKey) -> LinkReadTarget {
+        LinkReadTarget {
+            key: LinkKey::new(
+                source.clone(),
+                key.link.clone(),
+                FactKey::new(self.target_type.as_str(), &key.target.key),
+            ),
+            version: self.state.version,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct CellCore<E, C, I> {
     now: LogicalTime,
     seq: LedgerSeq,
@@ -96,7 +115,7 @@ struct CellCore<E, C, I> {
     law_artifacts: Vec<ArtifactEnvelope>,
     facts: BTreeMap<FactKey, FactState>,
     concrete: BTreeMap<FactKey, ObjectTypeName>,
-    links: BTreeMap<LinkKey, LinkState>,
+    links: BTreeMap<LinkKey, StoredLink>,
     ledger: Vec<LedgerEntry<E>>,
     outbox: Vec<Command<C>>,
     generations: BTreeMap<CommandId, Generation>,
@@ -226,9 +245,12 @@ impl<E, C, I> CellCore<E, C, I> {
             };
             self.links.insert(
                 canonical,
-                LinkState {
-                    version: v.version,
-                    values,
+                StoredLink {
+                    target_type: w.key.target.object_type,
+                    state: LinkState {
+                        version: v.version,
+                        values,
+                    },
                 },
             );
         }
@@ -239,22 +261,11 @@ impl<E, C, I> CellCore<E, C, I> {
         let model = CommitModel::new(&catalog);
         let canonical_source = model.canonical(source);
         let mut targets = Vec::new();
-        for (key, state) in &self.links {
-            if key.source != canonical_source || key.link != link || !state.exists() {
+        for (key, slot) in &self.links {
+            if key.source != canonical_source || key.link != link || !slot.state.exists() {
                 continue;
             }
-            let mut key = key.clone();
-            key.source = source.clone();
-            let canonical_target = model.canonical(&key.target);
-            key.target.object_type = self
-                .concrete
-                .get(&canonical_target)
-                .cloned()
-                .unwrap_or(canonical_target.object_type);
-            targets.push(LinkReadTarget {
-                key,
-                version: state.version,
-            });
+            targets.push(slot.read(source, key));
         }
         targets
     }
@@ -318,7 +329,7 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
             .core
             .links
             .get(k)
-            .map_or(FactVersion::ABSENT, |s| s.version))
+            .map_or(FactVersion::ABSENT, |slot| slot.state.version))
     }
     fn link_targets(
         &self,
@@ -328,11 +339,11 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
         let catalog = self.core.catalog();
         let canonical_source = CommitModel::new(&catalog).canonical(source);
         let (mut reads, mut bytes) = (Vec::new(), 0usize);
-        for (key, state) in self
+        for (key, slot) in self
             .core
             .links
             .iter()
-            .filter(|(k, s)| k.source == canonical_source && k.link == link && s.exists())
+            .filter(|(k, s)| k.source == canonical_source && k.link == link && s.state.exists())
         {
             bytes = bytes.saturating_add(key.target.key.len());
             if reads.len() == 1_000 || bytes > 262_144 {
@@ -340,7 +351,7 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
             }
             reads.push(LinkReadTarget {
                 key: key.clone(),
-                version: state.version,
+                version: slot.state.version,
             });
         }
         Ok(Some(reads))
@@ -362,7 +373,10 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
         excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
         Ok(Some(self.core.links.iter().any(|(k, s)| {
-            k.source == *source && k.link == link && s.exists() && !excluded.contains(&k.target)
+            k.source == *source
+                && k.link == link
+                && s.state.exists()
+                && !excluded.contains(&k.target)
         })))
     }
     fn has_link_source(
@@ -375,7 +389,10 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
         let catalog = self.core.catalog();
         let model = CommitModel::new(&catalog);
         Ok(Some(self.core.links.iter().any(|(k, s)| {
-            if k.target != *target || k.link != link || !s.exists() || excluded.contains(&k.source)
+            if k.target != *target
+                || k.link != link
+                || !s.state.exists()
+                || excluded.contains(&k.source)
             {
                 return false;
             }
@@ -393,7 +410,7 @@ impl<E, C, I> CommitView for CoreView<'_, E, C, I> {
             .core
             .links
             .iter()
-            .filter(|(l, s)| s.exists() && (l.source == *k || l.target == *k))
+            .filter(|(l, s)| s.state.exists() && (l.source == *k || l.target == *k))
             .map(|(l, _)| l.clone())
             .collect())
     }
@@ -611,7 +628,11 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, Infallible> {
         let catalog = self.core.catalog();
         let canonical = CommitModel::new(&catalog).canonical_link(key);
-        Ok(self.core.links.get(&canonical).cloned().unwrap_or_default())
+        Ok(self
+            .core
+            .links
+            .get(&canonical)
+            .map_or_else(LinkState::default, |slot| slot.state.clone()))
     }
     fn read_predicate(
         &self,
@@ -651,8 +672,8 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
         let model = CommitModel::new(&catalog);
         let canonical_source = model.canonical(source);
         let (mut targets, mut key_bytes) = (Vec::new(), 0_u64);
-        for (key, state) in &self.core.links {
-            if key.source != canonical_source || key.link != link || !state.exists() {
+        for (key, slot) in &self.core.links {
+            if key.source != canonical_source || key.link != link || !slot.state.exists() {
                 continue;
             }
             key_bytes =
@@ -660,19 +681,7 @@ impl<E: 'static, C, I: Clone + norn_kernel::serde::Serialize> CellHost for Memor
             if targets.len() == max_targets || key_bytes > max_key_bytes {
                 return Ok(None);
             }
-            let mut key = key.clone();
-            key.source = source.clone();
-            let canonical_target = model.canonical(&key.target);
-            key.target.object_type = self
-                .core
-                .concrete
-                .get(&canonical_target)
-                .cloned()
-                .unwrap_or(canonical_target.object_type);
-            targets.push(LinkReadTarget {
-                key,
-                version: state.version,
-            });
+            targets.push(slot.read(source, key));
         }
         Ok(Some(targets))
     }
@@ -1143,7 +1152,7 @@ impl CellModel {
         self.core
             .links
             .get(&CommitModel::new(&cat).canonical_link(key))
-            .map_or(FactVersion::ABSENT, |s| s.version)
+            .map_or(FactVersion::ABSENT, |slot| slot.state.version)
     }
     fn commit(&mut self, commit: &LawCommit) -> Result<CommitReceipt, CommitError<Infallible>> {
         let (CommitVersions { written, linked }, fact_keys, link_keys) = {
@@ -1572,8 +1581,7 @@ impl CellModel {
                         .core
                         .links
                         .get(&m.canonical_link(&law_link_key(n)))
-                        .cloned()
-                        .unwrap_or_default())
+                        .map_or_else(LinkState::default, |slot| slot.state.clone()))
                 })
                 .collect(),
             clock: Ok(self.core.next_timer()),
@@ -1673,7 +1681,7 @@ impl CellModel {
         self.core
             .links
             .iter()
-            .filter(|(_, s)| s.exists())
+            .filter(|(_, s)| s.state.exists())
             .map(|(k, _)| {
                 let src = self
                     .core

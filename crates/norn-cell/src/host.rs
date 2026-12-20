@@ -1209,28 +1209,14 @@ where
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, CellError> {
-        let reader = self.store.read();
-        let Some(mut targets) = load_link_targets(
-            &reader,
+        load_link_targets(
+            &self.store.read(),
             source,
             source.object_type.as_str(),
             link,
             max_targets,
             max_key_bytes,
-        )?
-        else {
-            return Ok(None);
-        };
-        for read in &mut targets {
-            let target = &mut read.key.target;
-            let Some((ty, _, _)) =
-                reader.root_row(MAIN_WORLD, target.object_type.as_str(), &target.key)?
-            else {
-                return Ok(None);
-            };
-            target.object_type = ObjectTypeName(ty);
-        }
-        Ok(Some(targets))
+        )
     }
     fn fact_property_markings(
         &self,
