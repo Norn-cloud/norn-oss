@@ -1,23 +1,27 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::{Model, StoreOptions, kernel_record_types_recording_claim_deltas};
-use norn_ir::ActionRoot;
+use norn_ir::{ActionRoot, MarkingId};
 use norn_kernel::action_commit::v2_exec::V2Policy;
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost,
-    DecisionTurn, FactVersion, LinkKey, LinkReadTarget, LogicalTime, TypeCatalog, World,
+    DecisionTurn, FactKey, FactVersion, LinkKey, LinkReadTarget, LogicalTime, TypeCatalog, World,
     commit_action,
 };
-use norn_testkit::cell_host::{LAW_OWNER, LAW_THING, law_alias, law_key, law_values};
+use norn_testkit::cell_host::{LAW_CHILD, LAW_OWNER, LAW_THING, law_alias, law_key, law_values};
 use serde_json::json;
 
 use super::{JsonHost, dec, fw_put, law_model, lk, sim_dir};
 
+const SOURCE: &str = "law.Document";
+
 struct Access {
     policy: V2Policy,
-    allow_target: bool,
+    denied: Option<FactKey>,
 }
 
 impl ActionAuthorizer for Access {
@@ -30,7 +34,7 @@ impl ActionAuthorizer for Access {
     }
 
     fn authorize_read(&self, req: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if !self.allow_target && req.target == &law_alias(2) {
+        if self.denied.as_ref() == Some(req.target) {
             return Err(ActionDenial::Invisible);
         }
         Ok(())
@@ -55,10 +59,10 @@ fn set_owner() -> ActionRoot {
         "idempotent":true, "ledgered":true,
         "inputSchema":{"type":"object","properties":{"ownerId":{"type":"string"}}},
         "outputSchema":{"type":"object","properties":{}},
-        "writes":[{"entityKind":LAW_THING,"change":"modified"}],
+        "writes":[{"entityKind":SOURCE,"change":"modified"}],
         "extensions":{"norn.v2/1.0.0":{"action":{
             "contract":{"actionId":"law.setOwner","actionVersion":"2","bindings":[
-                {"mode":"pin","name":"row","objectType":LAW_THING}
+                {"mode":"pin","name":"row","objectType":SOURCE}
             ]},
             "inputSchema":{"ownerId":text},
             "linkWrites":[{"alias":"row","link":LAW_OWNER,"rule":rule}]
@@ -90,18 +94,105 @@ fn call<'a>(action: &'a ActionRoot, id: u8, key: &str) -> ActionCall<'a> {
     }
 }
 
-#[test]
-fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
+fn assert_target_denials(
+    cell: &mut JsonHost,
+    catalog: &TypeCatalog<'_>,
+    request: &ActionCall<'_>,
+    policy: &V2Policy,
+) {
+    let before = cell.owner().image().expect("before denial");
+    for key in [law_alias(2), law_key(2)] {
+        let mut access = Access {
+            policy: policy.clone(),
+            denied: Some(key.clone()),
+        };
+        let denied = commit_action(cell, catalog, request, &access);
+        assert!(
+            matches!(denied, Err(ActionRefusal::TargetNotFound)),
+            "{key:?}: {denied:?}"
+        );
+        assert_eq!(cell.owner().image().expect("after denial"), before);
+        access.denied = None;
+        access.policy.markings.push(dec(json!({
+            "id":"law.secret","label":"Secret","severity":"high","category":"law",
+            "mask":{"kind":"redacted"}
+        })));
+        access.policy.objects.insert(
+            key.object_type.clone(),
+            vec![MarkingId("law.secret".into())],
+        );
+        let uncleared = commit_action(cell, catalog, request, &access);
+        assert!(
+            matches!(uncleared, Err(ActionRefusal::TargetNotFound)),
+            "{key:?}: {uncleared:?}"
+        );
+        assert_eq!(
+            cell.owner().image().expect("after clearance refusal"),
+            before
+        );
+    }
+}
+
+fn assert_missing_target_evidence(
+    path: &Path,
+    cell: &mut JsonHost,
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    access: &Access,
+) {
+    let has_evidence = |version| {
+        cell.owner()
+            .read()
+            .effective_markings(norn_cell::MAIN_WORLD, LAW_CHILD, "k2", version)
+            .expect("child evidence")
+            .is_some()
+    };
+    assert!(has_evidence(Some(1)) && has_evidence(None));
+    let engine = NativeEngine::open(path, StoreOptions::default()).expect("open for fault");
+    engine.execute(
+        "DELETE FROM _norn_marking_snapshot WHERE world=?1 AND object_type=?2 AND id=?3 AND version=1 AND is_current=0",
+        &[norn_cell::MAIN_WORLD.into(), LAW_CHILD.into(), "k2".into()],
+    ).expect("drop only the historical child evidence");
+    assert!(!has_evidence(Some(1)) && has_evidence(None));
+    let before = cell.owner().read().head_commit_seq().expect("head");
+    let result = commit_action(cell, catalog, &call(action, 2, "missing"), access);
+    assert!(
+        matches!(
+            &result,
+            Err(ActionRefusal::V2Domain { refusal, .. }) if refusal.code == "ifc.v2.unknown_marking"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        cell.owner()
+            .read()
+            .head_commit_seq()
+            .expect("unchanged head"),
+        before
+    );
+}
+
+fn owner_model() -> Model {
     let mut defs = kernel_record_types_recording_claim_deltas();
     defs.extend(law_model().object_types().cloned());
-    let model = Model::from_definitions(&defs, &[]).expect("model");
+    defs.push(dec(json!({
+        "name":SOURCE,"properties":[{"id":"v","type":{"kind":"integer"}}],
+        "links":[{"id":LAW_OWNER,"target":LAW_THING,"cardinality":{"to":"one","from":"many"}}]
+    })));
+    Model::from_definitions(&defs, &[]).expect("model")
+}
+
+#[test]
+fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
+    let model = owner_model();
+    let source = FactKey::new(SOURCE, "k0");
     let catalog = TypeCatalog::new(model.object_types());
     let action = set_owner();
     let reset = call(&action, 2, "reset");
-    let declared = LinkKey::new(law_key(0), LAW_OWNER, law_alias(2));
+    let declared = LinkKey::new(source.clone(), LAW_OWNER, law_alias(2));
     let mut policy = V2Policy::default();
     policy.links.insert(
-        (law_key(0).object_type, LAW_OWNER.into()),
+        (source.object_type.clone(), LAW_OWNER.into()),
         law_alias(2).object_type,
     );
     for stored in [law_alias(2), law_key(2)] {
@@ -121,11 +212,13 @@ fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
         };
         let mut cell = open();
         cell.commit(CellCommit {
-            writes: (0..=2)
-                .map(|id| fw_put(law_key(id), FactVersion::ABSENT, law_values(id)))
-                .collect(),
+            writes: vec![
+                fw_put(source.clone(), FactVersion::ABSENT, law_values(0)),
+                fw_put(law_key(1), FactVersion::ABSENT, law_values(1)),
+                fw_put(law_key(2), FactVersion::ABSENT, law_values(2)),
+            ],
             links: vec![lk(
-                LinkKey::new(law_key(0), LAW_OWNER, stored),
+                LinkKey::new(source.clone(), LAW_OWNER, stored),
                 0,
                 true,
                 json!({}),
@@ -133,17 +226,11 @@ fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
             ..CellCommit::empty()
         })
         .expect("seed subtype owner");
-        let mut access = Access {
+        assert_target_denials(&mut cell, &catalog, &reset, &policy);
+        let access = Access {
             policy: policy.clone(),
-            allow_target: false,
+            denied: None,
         };
-        let before = cell.owner().image().expect("before denial");
-        assert!(matches!(
-            commit_action(&mut cell, &catalog, &reset, &access),
-            Err(ActionRefusal::TargetNotFound)
-        ));
-        assert_eq!(cell.owner().image().expect("after denial"), before);
-        access.allow_target = true;
         let ActionOutcome::Committed {
             receipt, record, ..
         } = commit_action(&mut cell, &catalog, &reset, &access).expect("set existing target by ID")
@@ -160,14 +247,14 @@ fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
             ActionOutcome::Replayed { record }
         );
         assert_eq!(
-            cell.read_link_targets(&law_key(0), LAW_OWNER, 1, 4096)
+            cell.read_link_targets(&source, LAW_OWNER, 1, 4096)
                 .expect("owner after replay"),
             Some(vec![LinkReadTarget {
                 key: declared.clone(),
                 version: FactVersion(2)
             }])
         );
-        let other = LinkKey::new(law_key(0), LAW_OWNER, law_key(1));
+        let other = LinkKey::new(source.clone(), LAW_OWNER, law_key(1));
         let ActionOutcome::Committed { receipt, .. } =
             commit_action(&mut cell, &catalog, &call(&action, 1, "move"), &access)
                 .expect("change owner")
@@ -177,12 +264,13 @@ fn setting_a_subtype_owner_by_id_preserves_one_logical_edge() {
         assert_eq!(receipt.linked.len(), 2);
         assert!(!cell.load_link(&declared).expect("previous owner").exists());
         assert_eq!(
-            cell.read_link_targets(&law_key(0), LAW_OWNER, 1, 4096)
+            cell.read_link_targets(&source, LAW_OWNER, 1, 4096)
                 .expect("new owner"),
             Some(vec![LinkReadTarget {
                 key: other,
                 version: FactVersion(1)
             }])
         );
+        assert_missing_target_evidence(&path, &mut cell, &catalog, &action, &access);
     }
 }
