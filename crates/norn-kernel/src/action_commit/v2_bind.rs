@@ -8,7 +8,7 @@ use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ActionRoot, JsonValue, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
+    ActionRoot, JsonValue, LinkId, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
     SliceReadPolicy,
 };
 use serde::Deserialize;
@@ -31,7 +31,7 @@ use super::super::types::{
 use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
 use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{
-    ClearanceStage, HostSnapshot, LabelRefusal, instantiate, occurrences,
+    ClearanceStage, HostSnapshot, LabelRefusal, check_link_edge_visible, instantiate, occurrences,
 };
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
@@ -151,8 +151,7 @@ fn bind<H: CellHost + ?Sized>(
                     .and_then(|&at| bound.get(at))
                     .ok_or_else(|| invalid(&format!("ids.{from}")))?;
                 let target = ObjectTypeName(binding.object_type.as_str().to_owned());
-                link_cleared(host, source, &target, clearance)?;
-                read_target(host, &source.key, link, log)?.map(|key| key.key)
+                resolve_linked_target(host, source, (link, &target), log, clearance)?
             }
             None => None,
         };
@@ -577,8 +576,7 @@ fn bind_one<H: CellHost + ?Sized>(
                 .and_then(Option::as_ref)
                 .ok_or_else(|| invalid(&format!("ids.{from}")))?;
             let target = ObjectTypeName(binding.object_type.as_str().to_owned());
-            link_cleared(host, source, &target, clearance)?;
-            read_target(host, &source.key, link, log)?.map(|key| key.key)
+            resolve_linked_target(host, source, (link, &target), log, clearance)?
         }
         None => None,
     };
@@ -749,12 +747,12 @@ fn series_scope_values<H: CellHost + ?Sized>(
     Ok((proposed, scope_label, scope_paths))
 }
 
-pub(super) fn link_cleared<H: CellHost + ?Sized>(
+fn endpoint_label<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
     target: &ObjectTypeName,
-    (policy, labels, clearance): Clearance<'_>,
-) -> Result<(), Refused<H::Error>> {
+    (policy, labels): (&V2Policy, &LabelCatalog),
+) -> Result<LabelSet, Refused<H::Error>> {
     let refused = |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal)));
     let mut label = labels.join(
         &policy.object_label(labels, &source.key.object_type),
@@ -773,14 +771,60 @@ pub(super) fn link_cleared<H: CellHost + ?Sized>(
             instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(refused)?;
         label = labels.join(&label, &occurrence);
     }
+    Ok(label)
+}
+
+fn resolve_linked_target<H: CellHost + ?Sized>(
+    host: &H,
+    source: &Bound,
+    (link, target): (&str, &ObjectTypeName),
+    log: &LinkLog,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<Option<String>, Refused<H::Error>> {
+    let label = endpoint_label(host, source, target, (policy, labels))?;
+    if !labels.flows_to(&label, clearance) {
+        return Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label,
+            bound: clearance.clone(),
+        }))));
+    }
+    let Some(target_key) = read_target(host, &source.key, link, log)? else {
+        return Ok(None);
+    };
+    let edge = LinkKey::new(source.key.clone(), link, target_key.clone());
+    let path = ReadPath {
+        alias: source.name.clone(),
+        hops: vec![LinkId(link.to_owned())],
+        property: PropertyId(String::new()),
+    };
+    check_link_edge_visible(
+        host,
+        labels,
+        clearance,
+        &label,
+        (&edge, &path),
+        !policy.markings.is_empty(),
+    )
+    .map_err(|refusal| stopped(V2Stop::Labels(Box::new(refusal))))?;
+    Ok(Some(target_key.key))
+}
+
+pub(super) fn link_cleared<H: CellHost + ?Sized>(
+    host: &H,
+    source: &Bound,
+    target: &ObjectTypeName,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<(), Refused<H::Error>> {
+    let label = endpoint_label(host, source, target, (policy, labels))?;
     if labels.flows_to(&label, clearance) {
         return Ok(());
     }
-    Err(refused(LabelRefusal::Uncleared {
+    Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
         stage: ClearanceStage::CommitPc,
         label,
         bound: clearance.clone(),
-    }))
+    }))))
 }
 
 pub(super) fn read_target<H: CellHost + ?Sized>(
@@ -996,4 +1040,158 @@ pub(super) fn shape<X>(
         out
     };
     Ok(law_flow::Bindings::new(&bindings, &writes, &links_of))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Error as E;
+
+    use norn_checker::ifc::v2::lattice::LabelCatalog;
+    use norn_ir::v2::claims::BindingMode;
+    use norn_ir::v2::label::LabelSet;
+    use norn_ir::{MarkingId, MarkingIr, MarkingSeverity, MaskPolicy, ObjectTypeName};
+
+    use super::{Bound, resolve_linked_target};
+    use crate::action_commit::types::ActionRefusal;
+    use crate::action_commit::v2_exec::V2Policy;
+    use crate::cell_host::{
+        CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
+        FactVersion, LinkKey, LinkMarkingsLookup, LinkReadTarget, LinkState, Observed, Performed,
+    };
+    use crate::refusal::RefusalCategory;
+
+    struct MarkedLinkHost {
+        edge: LinkKey,
+        markings: LinkMarkingsLookup,
+    }
+
+    impl CellHost for MarkedLinkHost {
+        type Event = ();
+        type Command = ();
+        type Input = ();
+        type Error = E;
+
+        fn load(&self, _: &FactKey) -> Result<FactState, E> {
+            Ok(FactState::default())
+        }
+
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> {
+            Ok(LinkState::default())
+        }
+
+        fn read_link_targets(
+            &self,
+            source: &FactKey,
+            link: &str,
+            _: usize,
+            _: u64,
+        ) -> Result<Option<Vec<LinkReadTarget>>, E> {
+            if source == &self.edge.source && link == self.edge.link {
+                Ok(Some(vec![LinkReadTarget {
+                    key: self.edge.clone(),
+                    version: FactVersion(1),
+                }]))
+            } else {
+                Ok(Some(Vec::new()))
+            }
+        }
+
+        fn fact_property_markings(
+            &self,
+            _: &FactKey,
+            _: FactVersion,
+            _: Option<&[&str]>,
+        ) -> Result<Option<BTreeSet<String>>, E> {
+            Ok(Some(BTreeSet::new()))
+        }
+
+        fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, E> {
+            if key == &self.edge {
+                Ok(self.markings.clone())
+            } else {
+                Ok(LinkMarkingsLookup::Known(BTreeSet::new()))
+            }
+        }
+
+        fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> {
+            Err(CommitError::ObservationAuthorization)
+        }
+
+        fn perform(&mut self) -> Result<Option<Performed<()>>, E> {
+            Ok(None)
+        }
+
+        fn observe(&mut self) -> Result<Option<Observed<()>>, E> {
+            Ok(None)
+        }
+
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn resolve_linked_target_enforces_link_edge_ifc_markings() -> Result<(), String> {
+        let marking = MarkingIr {
+            id: MarkingId("pii.salary".to_owned()),
+            label: "Salary".to_owned(),
+            severity: MarkingSeverity::High,
+            category: "pii".to_owned(),
+            mask: MaskPolicy::Null {},
+        };
+        let catalog = LabelCatalog::new([&marking]);
+        let cleared = catalog
+            .label([&marking.id])
+            .map_err(|unknown| format!("unknown marking {}", unknown.0.as_str()))?;
+        let uncleared = LabelSet::default();
+        let target_type = ObjectTypeName("hr.Payroll".to_owned());
+        let source_key = FactKey::new("hr.Employee", "emp-1");
+        let target_key = FactKey::new(target_type.as_str(), "pay-1");
+        let edge = LinkKey::new(source_key.clone(), "payroll", target_key);
+        let host = MarkedLinkHost {
+            edge,
+            markings: LinkMarkingsLookup::Known(BTreeSet::from(["pii.salary".to_owned()])),
+        };
+        let source = Bound {
+            name: "emp".to_owned(),
+            mode: BindingMode::Pin,
+            key: source_key,
+            state: FactState {
+                version: FactVersion(1),
+                values: Some(BTreeMap::new()),
+            },
+        };
+        let mut policy = V2Policy::default();
+        policy.markings.push(marking);
+        let log = RefCell::new(BTreeMap::new());
+        let refused = resolve_linked_target(
+            &host,
+            &source,
+            ("payroll", &target_type),
+            &log,
+            (&policy, &catalog, &uncleared),
+        );
+        assert!(matches!(
+            refused,
+            Err(ActionRefusal::V2Domain {
+                category: RefusalCategory::Permission,
+                refusal,
+            }) if refusal.code == "ifc.v2.uncleared"
+        ));
+        let admitted = resolve_linked_target(
+            &host,
+            &source,
+            ("payroll", &target_type),
+            &log,
+            (&policy, &catalog, &cleared),
+        );
+        assert_eq!(admitted, Ok(Some("pay-1".to_owned())));
+        Ok(())
+    }
 }

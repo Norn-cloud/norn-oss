@@ -76,10 +76,19 @@ impl AcyclicRoles {
                         .collect();
                     for (edge, add) in changes {
                         if edge.source == node && edge.link == link {
-                            if *add {
-                                targets.insert(edge.target.clone());
-                            } else {
-                                targets.remove(&edge.target);
+                            match super::overlay_core::edge_delta(
+                                super::overlay_core::EdgePresence::from_live(
+                                    targets.contains(&edge.target),
+                                ),
+                                super::overlay_core::EdgeMutation::from_add(*add),
+                            ) {
+                                super::overlay_core::EdgeDelta::Insert => {
+                                    targets.insert(edge.target.clone());
+                                }
+                                super::overlay_core::EdgeDelta::Remove => {
+                                    targets.remove(&edge.target);
+                                }
+                                super::overlay_core::EdgeDelta::Keep => {}
                             }
                         }
                     }

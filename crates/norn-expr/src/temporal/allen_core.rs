@@ -5,7 +5,7 @@ use vstd::prelude::*;
 
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) enum EndpointOrder {
+pub enum EndpointOrder {
     Less,
     Equal,
     Greater,
@@ -42,7 +42,7 @@ verus! {
         }
     }
 
-    spec fn spec_converse(relation: AllenRelation) -> AllenRelation {
+    pub open spec fn spec_converse(relation: AllenRelation) -> AllenRelation {
         match relation {
             AllenRelation::Before => AllenRelation::After,
             AllenRelation::Meets => AllenRelation::MetBy,
@@ -60,7 +60,7 @@ verus! {
         }
     }
 
-    spec fn spec_shares_instant(relation: AllenRelation) -> bool {
+    pub open spec fn spec_shares_instant(relation: AllenRelation) -> bool {
         match relation {
             AllenRelation::Before
             | AllenRelation::Meets
@@ -78,7 +78,7 @@ verus! {
         }
     }
 
-    spec fn spec_holds_orders(
+    pub open spec fn spec_holds_orders(
         relation: AllenRelation,
         start_end: EndpointOrder,
         other_start_end: EndpointOrder,
@@ -137,7 +137,7 @@ verus! {
         }
     }
 
-    spec fn spec_classify_orders(
+    pub open spec fn spec_classify_orders(
         start_end: EndpointOrder,
         other_start_end: EndpointOrder,
         start_other_start: EndpointOrder,
@@ -445,7 +445,7 @@ verus! {
     #![verifier::proof_note("converse")]
     r == spec_converse(relation),
 ))]
-pub(crate) const fn converse(relation: AllenRelation) -> AllenRelation {
+pub const fn converse(relation: AllenRelation) -> AllenRelation {
     match relation {
         AllenRelation::Before => AllenRelation::After,
         AllenRelation::Meets => AllenRelation::MetBy,
@@ -468,7 +468,7 @@ pub(crate) const fn converse(relation: AllenRelation) -> AllenRelation {
     #![verifier::proof_note("shares_instant")]
     r == spec_shares_instant(relation),
 ))]
-pub(crate) const fn shares_instant(relation: AllenRelation) -> bool {
+pub const fn shares_instant(relation: AllenRelation) -> bool {
     match relation {
         AllenRelation::Before
         | AllenRelation::Meets
@@ -494,7 +494,7 @@ pub(crate) const fn shares_instant(relation: AllenRelation) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == (order == EndpointOrder::Less),
 ))]
-pub(crate) const fn is_less(order: EndpointOrder) -> bool {
+pub const fn is_less(order: EndpointOrder) -> bool {
     match order {
         EndpointOrder::Less => true,
         EndpointOrder::Equal | EndpointOrder::Greater => false,
@@ -544,7 +544,7 @@ const fn is_greater(order: EndpointOrder) -> bool {
         other_end_start,
     ),
 ))]
-pub(crate) const fn holds(
+pub const fn holds(
     relation: AllenRelation,
     start_end: EndpointOrder,
     other_start_end: EndpointOrder,
@@ -595,7 +595,7 @@ pub(crate) const fn holds(
         other_end_start,
     ),
 ))]
-pub(crate) const fn classify(
+pub const fn classify(
     start_end: EndpointOrder,
     other_start_end: EndpointOrder,
     start_other_start: EndpointOrder,
