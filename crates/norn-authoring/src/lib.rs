@@ -17,7 +17,7 @@ pub use fmt::{
 };
 pub use imports::{
     ExtractedUiString, ModuleImports, extract_module_imports, extract_relative_module_specifiers,
-    scan_t_call_sites,
+    is_ui_dependency, project_ui_dependency, scan_t_call_sites,
 };
 pub use program::{AuthoringProgram, DiagnosticDoc, Profile, default_compiler_options};
 pub use vfs::{BoundedVfs, VfsLimits, normalize_virtual_path};

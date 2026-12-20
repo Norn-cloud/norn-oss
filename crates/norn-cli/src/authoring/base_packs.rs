@@ -53,7 +53,7 @@ pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<
     out
 }
 
-fn is_synthesized_entity(artifact: &Value) -> bool {
+pub(super) fn is_synthesized_entity(artifact: &Value) -> bool {
     artifact.get("kind").and_then(Value::as_str) == Some("entity")
         && artifact
             .get("payload")
@@ -62,6 +62,41 @@ fn is_synthesized_entity(artifact: &Value) -> bool {
             .and_then(|v2| v2.get("synthesizedStub"))
             .and_then(Value::as_bool)
             == Some(true)
+}
+
+pub(super) fn generated_stub_key(value: &Value) -> Option<Value> {
+    if !is_synthesized_entity(value) || value.get("lifecycle")?.as_str()? != "draft" {
+        return None;
+    }
+    let name = value.pointer("/payload/interface/name")?.as_str()?;
+    let payload = serde_json::json!({
+        "entityVersion": "2.0",
+        "interface": { "name": name },
+        "extensions": { (norn_authoring::v2::EXTENSION_KEY): { "synthesizedStub": true } }
+    });
+    let provenance = value.get("provenance")?.as_object()?;
+    if name.is_empty()
+        || value.get("artifactId")?.as_str()? != format!("{name}.entity")
+        || value.get("payload")? != &payload
+        || provenance.len() != 2
+        || provenance.get("source")?.as_str()? != "authoring_sdk"
+        || provenance.get("sourcePath")?.as_str()?.is_empty()
+    {
+        return None;
+    }
+    let mut key = value.clone();
+    key.get_mut("provenance")?
+        .as_object_mut()?
+        .remove("sourcePath")?;
+    Some(key)
+}
+
+pub(crate) fn same_generated_interface_stub(left: &str, right: &str) -> bool {
+    fn parse(raw: &str) -> Option<Value> {
+        generated_stub_key(&serde_json::from_str(raw).ok()?)
+    }
+
+    parse(left).is_some_and(|key| parse(right).as_ref() == Some(&key))
 }
 
 fn is_shadowed_v2_stub(artifact: &Value, base_names: &BTreeSet<String>) -> bool {
@@ -387,7 +422,7 @@ fn load_pinned_base_pack(
                     boundary_root: scope.boundary_root,
                     sources: crate::authoring::CompileSourceOptions {
                         allow_empty: false,
-                        provenance_root: None,
+                        provenance_root: parent_dir.display_path(),
                     },
                 };
                 let compiled = compile_single_file_pinned(
@@ -428,7 +463,7 @@ fn load_base_directory(
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
-                provenance_root: None,
+                provenance_root: root_dir.display_path(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)?;
@@ -447,7 +482,7 @@ fn load_base_directory(
             boundary_root: scope.boundary_root,
             sources: crate::authoring::CompileSourceOptions {
                 allow_empty: false,
-                provenance_root: None,
+                provenance_root: root_dir.display_path(),
             },
         };
         let compiled = compile_directory_pinned(root_dir, None, &opts, budget)?;
@@ -751,7 +786,8 @@ fn exact_artifact_key(raw: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let id = value.get("artifactId").and_then(Value::as_str)?.to_owned();
     value.get("version").and_then(Value::as_str)?;
-    let canonical = norn_authoring::compact_canonical_json(&value).ok()?;
+    let key = generated_stub_key(&value);
+    let canonical = norn_authoring::compact_canonical_json(key.as_ref().unwrap_or(&value)).ok()?;
     Some((id, canonical))
 }
 
@@ -1241,6 +1277,67 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
                 json!([expected])
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn generated_interface_stub_equivalence_ignores_only_source_path() -> TestResult {
+        let stub = |source_path: &str, version: &str, extra: Option<(&str, Value)>| {
+            let mut payload = json!({
+                "entityVersion": "2.0",
+                "interface": { "name": "canon.Catalog" },
+                "extensions": {
+                    (norn_authoring::v2::EXTENSION_KEY): { "synthesizedStub": true }
+                }
+            });
+            if let Some((key, value)) = extra {
+                payload[key] = value;
+            }
+            json!({
+                "irVersion": "0.1",
+                "artifactId": "canon.Catalog.entity",
+                "kind": "entity",
+                "namespace": "canon",
+                "name": "Catalog",
+                "version": version,
+                "lifecycle": "draft",
+                "scope": { "orgId": "org_demo", "environmentId": "dev" },
+                "dependencies": [],
+                "provenance": { "source": "authoring_sdk", "sourcePath": source_path },
+                "payload": payload
+            })
+            .to_string()
+        };
+        let first = stub("first.ts", "1.0.0", None);
+        let second = stub("second.ts", "1.0.0", None);
+        let changed_version = stub("second.ts", "2.0.0", None);
+        let changed_payload = stub(
+            "second.ts",
+            "1.0.0",
+            Some(("properties", json!({ "code": { "kind": "text" } }))),
+        );
+
+        assert!(super::same_generated_interface_stub(&first, &second));
+        let merged = super::merge_raw_base_artifacts(
+            "{}",
+            vec![
+                serde_json::value::RawValue::from_string(first.clone())?,
+                serde_json::value::RawValue::from_string(second)?,
+            ],
+        )?;
+        let normalized: Value = serde_json::from_str(&merged)?;
+        assert_eq!(
+            normalized["base"],
+            json!([serde_json::from_str::<Value>(&first)?])
+        );
+        assert!(!super::same_generated_interface_stub(
+            &first,
+            &changed_version
+        ));
+        assert!(!super::same_generated_interface_stub(
+            &first,
+            &changed_payload
+        ));
         Ok(())
     }
 

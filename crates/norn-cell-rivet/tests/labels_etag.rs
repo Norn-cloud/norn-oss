@@ -103,11 +103,13 @@ impl WireResponse {
     }
 }
 
-fn send_get(
+fn send_request(
     addr: SocketAddr,
+    method: &str,
     path: &str,
     auth: Option<&str>,
-    if_none_match: &[String],
+    validator_name: &str,
+    validators: &[String],
 ) -> Result<WireResponse> {
     let mut stream = TcpStream::connect(addr).context("connect to rivet router")?;
     stream
@@ -117,15 +119,17 @@ fn send_get(
         .set_write_timeout(Some(Duration::from_secs(5)))
         .context("set write timeout")?;
 
-    let mut request =
-        format!("GET {path} HTTP/1.1\r\nhost: {addr}\r\norigin: {ORIGIN}\r\nconnection: close\r\n");
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {addr}\r\norigin: {ORIGIN}\r\nconnection: close\r\n"
+    );
     if let Some(auth) = auth {
         request.push_str("authorization: ");
         request.push_str(auth);
         request.push_str("\r\n");
     }
-    for validator in if_none_match {
-        request.push_str("if-none-match: ");
+    for validator in validators {
+        request.push_str(validator_name);
+        request.push_str(": ");
         request.push_str(validator);
         request.push_str("\r\n");
     }
@@ -256,6 +260,12 @@ impl Harness {
                             })
                             .to_string(),
                         )
+                    } else if actor_path.ends_with("reveal") {
+                        let pin = request
+                            .headers()
+                            .get(http::header::IF_MATCH)
+                            .and_then(|v| v.to_str().ok());
+                        json_actor_response(200, json!({"pin":pin}).to_string())
                     } else if actor_path == LABELS_PATH {
                         let catalog = catalog_for(gw_version.load(Ordering::SeqCst));
                         let encoded =
@@ -277,7 +287,15 @@ impl Harness {
         });
 
         let client = Client::new(ClientConfig::new(format!("http://default:t@{engine_addr}")));
-        let r = Arc::new(router::Router::new(client, vec![ORIGIN.to_owned()]));
+        let make_router = || router::Router::new(client.clone(), vec![ORIGIN.to_owned()]);
+        for invalid in ["", "dev,", "dev, ,prod", "dev/*", "*"] {
+            assert!(make_router().with_tenant_environments(invalid).is_err());
+        }
+        let r = Arc::new(
+            make_router()
+                .with_tenant_environments("qa, dev")
+                .map_err(anyhow::Error::msg)?,
+        );
         tokio::spawn(async move {
             let _served = axum::serve(router_listener, router::app(r)).await;
         });
@@ -299,9 +317,18 @@ impl Harness {
         let path = path.to_owned();
         let auth = auth.map(str::to_owned);
         let validators: Vec<String> = if_none_match.iter().map(|v| (*v).to_owned()).collect();
-        tokio::task::spawn_blocking(move || send_get(addr, &path, auth.as_deref(), &validators))
-            .await
-            .context("join HTTP client task")?
+        tokio::task::spawn_blocking(move || {
+            send_request(
+                addr,
+                "GET",
+                &path,
+                auth.as_deref(),
+                "if-none-match",
+                &validators,
+            )
+        })
+        .await
+        .context("join HTTP client task")?
     }
 }
 
@@ -341,6 +368,17 @@ async fn assert_denied_callers_refused_with_known_etag(
         }
     }
 
+    for path in [
+        "/v1/labels?orgId=org_a&environmentId=prod",
+        "/v1/definitions?orgId=org_a&environmentId=dev2",
+        "/v2/analytics/range?orgId=org_a&environmentId=prod",
+        "/v2/search/query?orgId=org_a&environmentId=prod",
+    ] {
+        let denied = harness.get(path, Some(valid_auth), &[known_etag]).await?;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert!(denied.header("etag").is_none());
+        assert_eq!(denied.json()?.get("code"), Some(&json!("scope.denied")));
+    }
     harness.actor_deny.store(true, Ordering::SeqCst);
     for validator in [known_etag, "*"] {
         let cell_denied = harness
@@ -356,6 +394,28 @@ async fn assert_denied_callers_refused_with_known_etag(
     }
     harness.actor_deny.store(false, Ordering::SeqCst);
     Ok(())
+}
+
+#[tokio::test]
+async fn reveal_forwards_one_strong_version_and_refuses_duplicate_headers() -> Result<()> {
+    let harness = Harness::start().await?;
+    let addr = harness.router_addr;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let auth = format!("Bearer {DEV_SECRET}");
+        let pin = "\"37\"".to_owned();
+        for suffix in ["/reveal", ":reveal"] {
+            let path = format!("/v1/objects/demo.Item/i{suffix}?orgId=org_a&environmentId=dev");
+            let send =
+                |pins: &[String]| send_request(addr, "POST", &path, Some(&auth), "if-match", pins);
+            let fresh = send(std::slice::from_ref(&pin))?;
+            assert_eq!(fresh.status, StatusCode::OK);
+            assert_eq!(fresh.json()?.get("pin"), Some(&json!(pin)));
+            let duplicate = send(&[pin.clone(), pin.clone()])?;
+            assert_eq!(duplicate.status, StatusCode::BAD_REQUEST);
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[tokio::test]

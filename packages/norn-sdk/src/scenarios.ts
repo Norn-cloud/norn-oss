@@ -3,7 +3,7 @@ import type {
   ActionId, ActionInput, ActionMapShape, CallOptions, Immutable, NornClient, ObjectFields, ObjectMapShape,
   Operation, RouteResult, Success, UntypedActions, UntypedObjects,
 } from "./client.ts"
-import type { components, paths } from "./generated/norn-api.ts"
+import type { components, paths } from "./legacy/generated/norn-api.ts"
 import { objectRecord, type ObjectRecord } from "./resources.ts"
 
 type Wire = components["schemas"]

@@ -83,7 +83,9 @@ pub fn parse_route_target(path: &str, query: &str) -> Result<RouteTarget, RouteE
 #[doc = "`pub struct Router`"]
 pub struct Router {
     client: Client,
+    tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
+    git_hosting_enabled: bool,
 }
 
 impl fmt::Debug for Router {
@@ -96,10 +98,35 @@ impl Router {
     #[must_use]
     #[doc = "`pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self`"]
     pub const fn new(client: Client, allowed_origins: Vec<String>) -> Self {
+        Self::new_with_git_hosting(client, allowed_origins, false)
+    }
+
+    #[must_use]
+    #[doc = "`pub const fn new_with_git_hosting(client: Client, allowed_origins: Vec<String>, enabled: bool) -> Self`"]
+    pub const fn new_with_git_hosting(
+        client: Client,
+        allowed_origins: Vec<String>,
+        enabled: bool,
+    ) -> Self {
         Self {
             client,
+            tenant_environments: None,
             allowed_origins,
+            git_hosting_enabled: enabled,
         }
+    }
+
+    #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
+    pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str> {
+        let mut allowed = Vec::new();
+        for name in names.split(',').map(str::trim) {
+            if !scope_part(name, 64) {
+                return Err("NORN_TENANT_ENVIRONMENTS requires comma-separated environment IDs");
+            }
+            allowed.push(name.to_owned());
+        }
+        self.tenant_environments = Some(allowed);
+        Ok(self)
     }
 
     #[doc = "`pub async fn serve(self: Arc<Self>, request: Request) -> Response`"]
@@ -122,7 +149,7 @@ impl Router {
                     ("access-control-allow-origin", origin.to_owned()),
                     (
                         "access-control-allow-headers",
-                        "authorization, content-type, if-none-match".to_owned(),
+                        "authorization, content-type, if-match, if-none-match".to_owned(),
                     ),
                     ("access-control-expose-headers", "etag".to_owned()),
                     (
@@ -137,10 +164,17 @@ impl Router {
     }
 
     async fn dispatch(&self, request: Request) -> Response {
+        let path = request.uri().path().to_owned();
+        if !self.git_hosting_enabled && path.split('/').nth(1) == Some("git") {
+            return json_refusal(
+                StatusCode::NOT_FOUND,
+                "route.not_found",
+                "the requested route is unavailable",
+            );
+        }
         if request.method() == Method::OPTIONS {
             return StatusCode::NO_CONTENT.into_response();
         }
-        let path = request.uri().path().to_owned();
         if norn_api::route_table::is_public_health(request.method().as_str(), &path) {
             return (StatusCode::OK, "ok").into_response();
         }
@@ -151,6 +185,13 @@ impl Router {
         };
         let (actor_name, actor_key, scope, limit) =
             resolve_actor_dispatch(&target, request.method().as_str(), &path);
+        if self
+            .tenant_environments
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&scope.environment_id))
+        {
+            return json_refusal(StatusCode::FORBIDDEN, "scope.denied", "access denied");
+        }
         if actor_name != CELL_ACTOR
             && crate::access::authorize(&target, request.method(), request.uri(), request.headers())
                 .await
@@ -158,18 +199,16 @@ impl Router {
         {
             return json_refusal(StatusCode::FORBIDDEN, "authz.denied", "access denied");
         }
+        if let Err(err) = norn_api::http_server::validate_reveal_headers(
+            request.method().as_str(),
+            &path,
+            request.headers(),
+        ) {
+            return json_refusal(StatusCode::BAD_REQUEST, &err.code, &err.message);
+        }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
-        let reserve_bytes = if has_body {
-            parts
-                .headers
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<usize>().ok())
-                .map_or(limit, |declared| declared.min(limit).max(1))
-        } else {
-            1
-        };
+        let reserve_bytes = ingress_reservation(has_body, &parts.headers, limit);
         let Some(_ingress_permit) = global_ingress_budget().try_acquire(reserve_bytes) else {
             return json_refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -201,18 +240,10 @@ impl Router {
             self.client
                 .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
         else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor is unavailable",
-            );
+            return actor_unavailable("the actor is unavailable");
         };
         let Ok(answered) = handle.fetch(&forwarded, parts.method, headers, body).await else {
-            return json_refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "host.unavailable",
-                "the actor did not answer",
-            );
+            return actor_unavailable("the actor did not answer");
         };
         let status = answered.status();
         let out = response_headers(answered.headers());
@@ -220,11 +251,7 @@ impl Router {
             Body::empty()
         } else {
             let Ok(bytes) = answered.bytes().await else {
-                return json_refusal(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "host.unavailable",
-                    "the actor response body was interrupted",
-                );
+                return actor_unavailable("the actor response body was interrupted");
             };
             Body::from(bytes)
         };
@@ -233,6 +260,17 @@ impl Router {
         *response.headers_mut() = out;
         response
     }
+}
+
+fn ingress_reservation(has_body: bool, headers: &HeaderMap, limit: usize) -> usize {
+    if !has_body {
+        return 1;
+    }
+    headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .map_or(limit, |declared| declared.min(limit).max(1))
 }
 
 fn resolve_actor_dispatch(
@@ -339,6 +377,7 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
             "authorization"
                 | "content-encoding"
                 | "content-type"
+                | "if-match"
                 | "if-none-match"
                 | "x-norn-dev-token"
                 | "x-norn-actor"
@@ -420,6 +459,10 @@ pub(crate) fn scope_part(part: &str, max_len: usize) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+}
+
+fn actor_unavailable(message: &str) -> Response {
+    json_refusal(StatusCode::SERVICE_UNAVAILABLE, "host.unavailable", message)
 }
 
 fn json_refusal(status: StatusCode, code: &str, message: &str) -> Response {

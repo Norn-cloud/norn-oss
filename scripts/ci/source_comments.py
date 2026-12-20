@@ -58,7 +58,7 @@ def docker_comments(path):
 
 def rivet_docs(path):
     lines = path.read_text().splitlines()
-    root = path.name == "lib.rs" or path.parent.name in {"tests", "bin"}
+    root = path.name in {"lib.rs", "build.rs"} or path.parent.name in {"tests", "bin"}
     output = ['#![doc = module_path!()]'] if root else []
     if root and lines[:1] == output:
         lines = lines[1:]

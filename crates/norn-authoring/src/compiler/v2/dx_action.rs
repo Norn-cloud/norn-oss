@@ -122,7 +122,7 @@ pub(super) fn action(
         inputs: &params,
         objects: &registry.objects,
         base_objects: &registry.base_objects,
-        settings: &registry.settings,
+        settings: &registry.locals.settings,
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses, moves)?;
     let read = read_aliases(&lowered);
@@ -144,12 +144,28 @@ pub(super) fn action(
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
     let confidential_outcome = parse_confidential_outcome(scope, &record)?;
+    let contract = ActionContractV2 {
+        action_id: action_id.clone(),
+        action_version: ActionVersionV2::V2,
+        bindings,
+    };
+    let (decision_basis, count_binding) = match record.get("decisionBasis") {
+        Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
+            let (basis, binding) =
+                super::dx_count::count_binding(scope, registry, node, &contract)?;
+            (Some(basis), Some(binding))
+        }
+        Some(node) => {
+            let name = scope.string(node)?;
+            let basis = norn_ir::v2::decision::DecisionBasis::parse(name)
+                .filter(|basis| !basis.is_count())
+                .ok_or_else(|| name_error(node, name))?;
+            (Some(basis), None)
+        }
+        None => (None, None),
+    };
     let mut decl = ActionDecl {
-        contract: ActionContractV2 {
-            action_id: action_id.clone(),
-            action_version: ActionVersionV2::V2,
-            bindings,
-        },
+        contract,
         input_schema: inputs,
         slice,
         writes: finished.writes,
@@ -168,14 +184,8 @@ pub(super) fn action(
         distinct_from,
         confidential_outcome,
         review: None,
-        decision_basis: record
-            .get("decisionBasis")
-            .map(|node| {
-                let name = scope.string(node)?;
-                norn_ir::v2::decision::DecisionBasis::parse(name)
-                    .ok_or_else(|| name_error(node, name))
-            })
-            .transpose()?,
+        decision_basis,
+        count_binding,
     };
     if decl.decision_basis.is_some() {
         decl.system_params.insert(
@@ -500,6 +510,16 @@ fn bindings(
                 return Err(name_error(prop, name));
             }
             let object_type = object_ref(scope, registry, value)?;
+            if mode != BindingMode::Pin && registry.is_foreign_project_object(&object_type.0) {
+                return Err(CompileError::new(
+                    "NORN-V2-CLAIM",
+                    format!(
+                        "{} belongs to another module; import its module to consume or produce it",
+                        object_type.0
+                    ),
+                    prop,
+                ));
+            }
             if mode == BindingMode::Consume
                 && registry
                     .object(&object_type.0)
@@ -552,8 +572,18 @@ fn targets(
                 format!("{name:?} is not a consumes, pins or produces binding"),
             ));
         };
-        let decl = registry.object(&resource.object_type.0);
-        for (property, expr, at) in scope.entries(value)? {
+        let entries = scope.entries(value)?;
+        if !entries.is_empty() && registry.is_foreign_project_object(&resource.object_type.0) {
+            return Err(write_error(
+                prop,
+                format!(
+                    "{} belongs to another module; import its module to write to it",
+                    resource.object_type.0
+                ),
+            ));
+        }
+        let decl = registry.local_or_base_object(&resource.object_type.0);
+        for (property, expr, at) in entries {
             let mut target = Target {
                 binding: name.to_owned(),
                 object_type: resource.object_type.clone(),
@@ -745,7 +775,7 @@ fn refusal_decl<'r>(
     (node.kind() == Kind::Identifier)
         .then(|| scope.symbol(node.text()))
         .flatten()
-        .and_then(|key| registry.refusals.get(key))
+        .and_then(|key| registry.locals.refusals.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-NAME",

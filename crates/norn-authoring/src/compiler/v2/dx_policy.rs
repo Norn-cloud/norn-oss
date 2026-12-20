@@ -45,7 +45,10 @@ pub(super) fn setting_decl(
         ty: decl.ty.clone(),
         value: literal(&decl.ty, &decl.value),
     };
-    registry.settings.insert(binding.to_owned(), constant);
+    registry
+        .locals
+        .settings
+        .insert(binding.to_owned(), constant);
     Ok(declared(
         DefinitionKind::Setting,
         decl.key.clone(),
@@ -61,7 +64,10 @@ pub(super) fn ledger_decl(
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let (decl, core) = ledger(scope, registry, domain, spec)?;
-    registry.ledgers.insert(binding.to_owned(), decl.clone());
+    registry
+        .locals
+        .ledgers
+        .insert(binding.to_owned(), decl.clone());
     let mut out = declared(
         DefinitionKind::Ledger,
         decl.id.clone(),
@@ -261,13 +267,23 @@ fn ledger(
 ) -> Result<(LedgerDecl, Option<(String, CoreProgram)>), CompileError> {
     let record = scope.record(spec, &LEDGER_MEMBERS, &["id", "on", "quantity"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(scope, registry, record.require("on")?)?;
+    let on_node = record.require("on")?;
+    let object_type = object_ref(scope, registry, on_node)?;
+    let Some(decl) = registry.local_object(&object_type.0) else {
+        return Err(CompileError::new(
+            "NORN-V2-LEDGER",
+            format!(
+                "ledger {id} tracks {}, which no Norn.object of this module declares",
+                object_type.0
+            ),
+            on_node,
+        ));
+    };
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
-    let property = registry
-        .objects
-        .get(&object_type.0)
-        .and_then(|decl| decl.properties.get(quantity))
+    let property = decl
+        .properties
+        .get(quantity)
         .filter(|prop| matches!(prop.ty, CoreType::Int(_) | CoreType::Decimal(_)))
         .ok_or_else(|| {
             CompileError::new(
@@ -462,6 +478,14 @@ fn role_markings(
     Ok(out)
 }
 
+pub(super) fn is_failed_action(scope: &Scope, registry: &Registry, input: P<Node>) -> bool {
+    let node = Scope::unwrap(input);
+    node.kind() == Kind::Identifier
+        && scope
+            .symbol(node.text())
+            .is_some_and(|key| registry.locals.failed_actions.contains(key))
+}
+
 pub(super) fn action_ref(
     scope: &Scope,
     registry: &Registry,
@@ -471,7 +495,7 @@ pub(super) fn action_ref(
     if node.kind() == Kind::Identifier
         && let Some(id) = scope
             .symbol(node.text())
-            .and_then(|key| registry.actions.get(key))
+            .and_then(|key| registry.locals.actions.get(key))
     {
         return Ok(id.clone());
     }

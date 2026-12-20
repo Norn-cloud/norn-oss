@@ -360,7 +360,11 @@ fn merge_extra_base_layers(
             };
             let trimmed = raw.get().trim();
             if let Some(existing) = seen_by_id.get(&id) {
-                if existing == trimmed {
+                if existing == trimmed
+                    || crate::authoring::base_packs::same_generated_interface_stub(
+                        existing, trimmed,
+                    )
+                {
                     continue;
                 }
                 return Err(PackLoadError::Io(format!(
@@ -387,9 +391,9 @@ fn load_base_layers_with_budget(
     total_budget: u64,
 ) -> Result<LoadedBaseLayers, PackLoadError> {
     let mut budget = total_budget;
-    let mut base_artifacts = Vec::new();
+    let mut base_artifacts: Vec<Box<RawValue>> = Vec::new();
     let mut questions = CollectedQuestions::default();
-    let mut seen_base_ids = BTreeSet::new();
+    let mut seen_base_ids = BTreeMap::<String, usize>::new();
     let mut loaded_foundation = false;
     let _base_stage = crate::cache::stage("base_compile");
     for base_path in base_paths {
@@ -411,12 +415,21 @@ fn load_base_layers_with_budget(
                     base_path.display()
                 )));
             };
-            if !seen_base_ids.insert(id.clone()) {
+            if let Some(index) = seen_base_ids.get(&id) {
+                if base_artifacts.get(*index).is_some_and(|existing| {
+                    crate::authoring::base_packs::same_generated_interface_stub(
+                        existing.get(),
+                        raw.get(),
+                    )
+                }) {
+                    continue;
+                }
                 return Err(PackLoadError::Io(format!(
                     "{}: duplicate base artifactId `{id}`",
                     base_path.display()
                 )));
             }
+            seen_base_ids.insert(id, base_artifacts.len());
             base_artifacts.push(raw);
         }
     }
@@ -803,4 +816,69 @@ fn artifact_id_of(raw: &RawValue) -> Option<String> {
     serde_json::from_str::<ArtifactIdHeader>(raw.get())
         .ok()
         .map(|header| header.artifact_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PackLoadError, artifact_id_of, load_base_layers_bounded};
+    use crate::test_support::TempWorkspace;
+
+    #[test]
+    fn base_sources_share_only_generated_interface_stubs() {
+        let scratch = TempWorkspace::new("base-interface-stubs").expect("scratch");
+        let files = ["first", "second"].map(|ns| {
+            let source = r#"import { Norn, T } from "@norn/authoring/v2"
+export const app = Norn.domain({ namespace: "sample", version: "1.0.0", scope: ["org", "environment"], access: "sample.read", timezone: "UTC" })
+export const item = Norn.object(app, { name: "Item", implements: ["canon.Catalog"], properties: { id: T.text({ maxBytes: 16 }), code: T.text({ maxBytes: 16 }), label: T.text({ maxBytes: 32 }) } })
+export const reader = Norn.access(app, { id: "read", roles: ["viewer"] })
+"#.replace("sample", ns);
+            scratch.write(&format!("{ns}.ts"), &source).expect("source")
+        });
+        let load = |paths: &[std::path::PathBuf]| {
+            let base =
+                load_base_layers_bounded(paths, "org_demo", "dev", None).unwrap_or_else(|error| {
+                    match error {
+                        PackLoadError::Io(msg) | PackLoadError::Diagnostics(msg) => panic!("{msg}"),
+                    }
+                });
+            base.base_artifacts
+                .iter()
+                .filter_map(|raw| artifact_id_of(raw))
+                .collect::<Vec<_>>()
+        };
+        let ids = load(&files);
+        assert_eq!(
+            ids.iter()
+                .filter(|id| *id == "canon.Catalog.entity")
+                .count(),
+            1
+        );
+        assert!(ids.contains(&"first.Item.entity".to_owned()));
+        assert!(ids.contains(&"second.Item.entity".to_owned()));
+        let [first, second] = files;
+        let ids = load(&["foundation".into(), first, second]);
+        assert!(!ids.contains(&"canon.Catalog.entity".to_owned()));
+        assert!(ids.contains(&"canon.Catalog.interface".to_owned()));
+    }
+
+    #[test]
+    fn base_sources_still_reject_conflicting_real_artifacts() {
+        let scratch = TempWorkspace::new("base-real-conflicts").expect("scratch");
+        let source = |property: &str| {
+            format!(
+                "import {{ Norn, T }} from \"@norn/authoring/v2\"\nexport const demo = Norn.domain({{ namespace: \"demo\", version: \"1.0.0\", scope: [\"org\", \"environment\"], access: \"demo.read\", timezone: \"UTC\" }})\nexport const item = Norn.object(demo, {{ name: \"Item\", implements: [\"core.Process\"], properties: {{ code: T.text({{ maxBytes: 16 }}), {property}: T.text({{ maxBytes: 32 }}) }} }})\nexport const reader = Norn.access(demo, {{ id: \"read\", roles: [\"viewer\"] }})\n"
+            )
+        };
+        let first = scratch
+            .write("first.ts", &source("label"))
+            .expect("first source");
+        let second = scratch
+            .write("second.ts", &source("description"))
+            .expect("second source");
+
+        let result = load_base_layers_bounded(&[first, second], "org_demo", "dev", None);
+        assert!(
+            matches!(result, Err(PackLoadError::Io(message)) if message.contains("duplicate base artifactId `demo.Item.entity`"))
+        );
+    }
 }

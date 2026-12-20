@@ -19,7 +19,14 @@ compaction require admin or owner. Search checks each live document against
 the main world's cell projection before scoring. A stale, masked, withheld or
 mismatched row contributes no hits.
 
-Git requires a readable, unarchived `code.Repository` and the admitted
+Git hosting is disabled by default. Set
+`NORN_GIT_HOSTING_ENABLED=true` to register the repository actor, admit Git
+routes and install the governance bridge. The runner requires an HTTPS
+engine endpoint, a persistent lake directory and JWT authorization for this
+mode. It accepts only `true` and `false`. When disabled,
+`/git/*` returns the same 404 for signed-in and anonymous callers.
+
+When enabled, Git requires a readable, unarchived `code.Repository` and the admitted
 `norn-code` pack. Pushes require member, admin or owner. Supply one binding
 per updated ref with Git's `http.extraHeader` option, for example
 
@@ -40,34 +47,43 @@ A later refusal or manifest conflict can still prevent the batch from landing.
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.
 
-## Building
+## Install the runner
 
-This crate is its own Cargo workspace, excluded from the root. Rivet's
-`sqlite-embedded` links `libsqlite3-sys` 0.30, and `norn-cell`'s native engine
-links 0.41. Cargo allows one `links = "sqlite3"` per lockfile, so this crate
-uses a separate workspace and builds `norn-cell` without its native feature.
-Enabling native SQLite here fails to resolve.
-`.cargo/config.toml` sets the SQLite compile options Rivet's VFS requires.
+Download `norn-cell-rivet-linux-x86_64.tar.gz`, `norn-linux-x86_64.tar.gz`,
+`norn-registry.tar.gz` and `SHA256SUMS` from the same CLI release. Check the
+archives before installing them. Both binaries include their source revision
+in `commit.txt`.
 
 ```sh
-cd crates/norn-cell-rivet
-cargo build --locked --release                         # the runner
-cargo build --locked --release --features conformance  # the test build the suite runs
+sha256sum --check SHA256SUMS
+tar -xzf norn-cell-rivet-linux-x86_64.tar.gz norn-cell-rivet
 ```
 
-## Running
+For a source build, run `cargo build --locked --release --bin norn-cell-rivet`
+inside `crates/norn-cell-rivet`. That workspace selects Rivet's SQLite library
+and loads the VFS flags from its own `.cargo/config.toml`.
 
-Join the engine at `RIVET_ENDPOINT` (`https://default:<token>@<engine>:6420`; plaintext only to loopback or with `NORN_RIVET_PLAINTEXT_ENGINE=single-host`) and serve on `NORN_LISTEN` / `PORT` (default `127.0.0.1:8787`). Host variables follow the shared hosted cell contract:
+## Run a signed cell
 
-- `NORN_HOST_ISSUER`, `NORN_HOST_JWKS_URL`, `NORN_LINEAGE_KEY`, `NORN_SESSION_KEY`
-- `NORN_TENANT_ENVIRONMENTS`, `ALLOWED_ORIGINS`, `NORN_SYNC_STEP_MS`
-- `NORN_SOURCES`, `NORN_SECRET_*`, `NORN_S3_*` (scoped per `orgId`/`environmentId`, SOURCE-SCOPE-1)
-- `NORN_OLAP_URL`, `NORN_OLAP_SIGNING_KEY`
-- `NORN_TELEMETRY_POSTHOG_KEY`/`POSTHOG_API_KEY`, `NORN_TELEMETRY_POSTHOG_HOST`, `NORN_TELEMETRY_NORN_URL` (pluggable IFC-safe `TelemetrySink`: `PostHogSink` + `NornEventSink`)
+Point `RIVET_ENDPOINT` at an existing engine pool. Use HTTPS outside isolated
+local tests. The runner listens on `127.0.0.1:8787` by default. Set
+`NORN_LISTEN` to choose another address. Setting just `PORT` listens on all
+IPv4 interfaces.
 
-## Universal `SessionActor`
+Set `NORN_JWT_ISSUER` and `NORN_JWKS_URL` together or configure
+`NORN_OIDC_ISSUER` for discovery. The default `NORN_JWT_AUDIENCE` is
+`norn-cell`. A signed request carries matching `norn.org` and `norn.env`
+claims for the explicit `orgId` and `environmentId` query parameters.
+`NORN_TENANT_ENVIRONMENTS` optionally restricts the runner to a comma-separated
+list of exact environment IDs before actor lookup. `NORN_ALLOWED_ORIGINS`
+lists the browser origins allowed by CORS.
 
-Alongside `CellActor`, this host serves `SessionActor` (`session/{kind}/{orgId}/{envId}/{resourceKey}` for `crdt`, `presence`, `connector`, `stream`) over `norn.session.v1` with signed capabilities, live revocation, Loro-compatible `CrdtDriver`, RAM-only presence, and governed `CellActor` checkpoints/control.
+New cells load the CLI foundation. Existing cells reopen their installed
+definitions. Read the catalog at `GET /v1/definitions`. Plan tenant artifacts
+at `POST /v1/cell/definitions:plan` and apply against the returned base version
+at `POST /v1/cell/definitions:apply`. Submit `ids`, `input` and `idempotencyKey`
+to `POST /v2/actions/{actionId}`. Use `/preflight` on that route to preview.
+Object and view reads remain under `/v1`.
 
 ## RivetKit upgrades
 
@@ -75,5 +91,5 @@ RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). A RivetK
 
 ## Not covered yet
 
-- WebSocket hibernation: open sockets keep actors awake (idle `SessionActor` compacts CRDT state and sleeps via `on_sleep`).
+- WebSocket hibernation.
 - Streaming request bodies.

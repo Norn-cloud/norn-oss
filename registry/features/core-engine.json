@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "core-engine",
   "title": "Core Engine & IR Semantics",
@@ -19,22 +19,8 @@
       "status": "implemented",
       "evidenceTier": "bounded",
       "surfaces": [
-        "gate:approval-fencing-quint",
-        "gate:approval-fencing-quint-typecheck",
-        "gate:hosted-timers-conformance",
-        "gate:hosted-timers-progress-quint",
-        "gate:hosted-timers-progress-sim",
-        "gate:hosted-timers-quint",
-        "gate:hosted-timers-quint-typecheck",
-        "gate:hosted-timers-variants",
-        "gate:kernel-inline-verus",
-        "gate:kernel-v2-commit-admission",
-        "gate:kernel-v2-commit-admission-typecheck",
-        "gate:kernel-v2-commit-conformance",
-        "gate:transition-closed-custom-effect-quint",
-        "gate:transition-closed-custom-effect-quint-typecheck",
-        "gate:transition-domain-authority-quint",
-        "gate:transition-domain-authority-quint-typecheck"
+        "gate:proof-pins",
+        "gate:verus-manifest"
       ],
       "sourcePaths": [
         "crates/norn-kernel/src/version_check.rs",
@@ -45,29 +31,18 @@
         "crates/norn-checker/src/v2_ext/action_timers.rs"
       ],
       "invariants": [
-        "approval-fencing-quint",
-        "approval-fencing-quint-typecheck",
-        "hosted-timers-conformance",
-        "hosted-timers-progress-quint",
-        "hosted-timers-progress-sim",
-        "hosted-timers-quint",
-        "hosted-timers-quint-typecheck",
-        "hosted-timers-variants",
-        "kernel-inline-verus",
-        "kernel-v2-commit-admission",
-        "kernel-v2-commit-admission-typecheck",
-        "kernel-v2-commit-conformance",
-        "transition-closed-custom-effect-quint",
-        "transition-closed-custom-effect-quint-typecheck",
-        "transition-domain-authority-quint",
-        "transition-domain-authority-quint-typecheck"
+        "model:verification/kernel-v2/models/approval.spock",
+        "model:verification/kernel-v2/models/timers.spock",
+        "model:verification/kernel-v2/models/outbox.spock",
+        "theorem:crates/norn-kernel/src/timer_schedule.rs#deadline_never_wraps_or_precedes_floor",
+        "theorem:crates/norn-kernel/src/version_check.rs#successor_strict"
       ],
+      "evidenceScope": "The models bound approval, wake-up and delivery histories. The two arithmetic proofs cover the deadline floor and successor relation. Actual delivery depends on the selected host.",
       "probe": {
-        "drive": "Inspect the Spock models in `verification/kernel-v2/models/` and the Quint models in `verification/hosted-timers-v1/models/` (run them in CI or a disposable sandbox, never local `cargo`/`rustc`); separately against a local `norn dev` cell, (1) drive a parked approval-gated action (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body) -> self-approval refusal -> reviewer `POST /v1/decisions/{id}:decide` returning `call: {committed: false, state: \"not_executed\"}` -> requester retry of the exact call to execute the approved action, and (2) exercise hosted timer/outbox scheduling and delivery independently.",
-        "observableEndState": "Requester self-approval and stale-revision decisions fail closed with state unchanged; for a parked action, reviewer approval records only the decision and returns `not_executed` until the requester retries the exact call under their own authority (`APPROVAL-RECOVERY-1`), distinct from flow decisions and timer delivery; separately, scheduled hosted timers/outbox work wake and deliver without duplicate execution.",
+        "drive": "Run the enrolled approval, timers and outbox models. Independently drive a signed request through a separate reviewer, try the same actor and a stale revision, then exercise a timer across restart on a host with scheduling enabled.",
+        "observableEndState": "The rejected reviews leave the request unchanged. The permitted review records one decision. Collect the delivery receipt and read the resulting state after recovery.",
         "gotchas": [
-          "`hosted-timers-quint`, `hosted-timers-progress-quint`, and `approval-fencing-quint` are Quint model checks on Veil (5-step / 10-step bounds) — evidence is `bounded`, never `checked-proof`; `kernel-inline-verus` is the checked Verus proof of the version successor and committed-deletion predicates.",
-          "Keep parked-action approval distinct from flow decisions and timer delivery: reviewer approval of a parked action returns `not_executed` and never executes the action or fires timers until the requester retries the exact call; test with a distinct `--as reviewer` principal."
+          "A successful approval provides no evidence about the host timer. Record a missing scheduler as a coverage gap."
         ]
       }
     },
@@ -79,20 +54,13 @@
         "crates/norn-ir/schema/artifact_envelope.schema.json"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:artifact-direct-write-predicate-runtime",
-        "gate:artifact-governance-active-pointer-lean",
-        "gate:artifact-governance-active-pointer-quint",
-        "gate:artifact-governance-active-pointer-quint-typecheck",
-        "gate:artifact-governance-checker-receipt-lean",
-        "gate:artifact-governance-lean",
-        "gate:artifact-governance-quint",
-        "gate:artifact-governance-quint-typecheck",
         "ir:business_pack",
         "ir:customization",
         "ir:labels",
-        "ir:setting"
+        "ir:setting",
+        "gate:verus-manifest"
       ],
       "sourcePaths": [
         "crates/norn-ir/src/artifact_governance.rs",
@@ -105,15 +73,10 @@
         "crates/norn-api/src/cell_definitions.rs"
       ],
       "invariants": [
-        "artifact-direct-write-predicate-runtime",
-        "artifact-governance-active-pointer-lean",
-        "artifact-governance-active-pointer-quint",
-        "artifact-governance-active-pointer-quint-typecheck",
-        "artifact-governance-checker-receipt-lean",
-        "artifact-governance-lean",
-        "artifact-governance-quint",
-        "artifact-governance-quint-typecheck"
+        "theorem:crates/norn-ir/src/artifact_governance.rs#direct_artifact_write_truth_table",
+        "checker:crates/norn-checker/src/receipt.rs"
       ],
+      "evidenceScope": "The truth table covers direct artifact write eligibility. Installation, version checks and activation require host evidence.",
       "probe": {
         "drive": "Inspect `direct_artifact_write_allowed` in `crates/norn-ir/src/artifact_governance.rs`, run `norn check --source fixtures/authoring_v2/commerce/commerce.ts --org example --env local`, and verify direct Approved/Active writes are refused unless routed through governed admission and install.",
         "observableEndState": "Checker returns `admitted: true` with a deterministic `receiptSha256` for draft/proposed definitions, while direct persistence of Approved/Active authority-bearing artifacts is refused.",
@@ -132,17 +95,10 @@
         "crates/norn-ir/schema/action.schema.json"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:kernel-binding-correspondence",
-        "gate:kernel-commit-order-correspondence",
-        "gate:kernel-inline-verus",
-        "gate:kernel-l1-reference",
-        "gate:kernel-l1-version-correspondence",
-        "gate:transition-closed-custom-effect-lean",
-        "gate:transition-domain-authority-lean",
-        "gate:transition-lean",
-        "ir:action"
+        "ir:action",
+        "gate:laws"
       ],
       "sourcePaths": [
         "crates/norn-ir/src/action.rs",
@@ -156,21 +112,17 @@
         "crates/norn-cell/src/host/v2_commit.rs"
       ],
       "invariants": [
-        "kernel-binding-correspondence",
-        "kernel-commit-order-correspondence",
-        "kernel-inline-verus",
-        "kernel-l1-reference",
-        "kernel-l1-version-correspondence",
-        "transition-closed-custom-effect-lean",
-        "transition-domain-authority-lean",
-        "transition-lean"
+        "law:atomic-commit",
+        "law:trustworthy-reopen",
+        "theorem:crates/norn-kernel/src/commit_versions.rs#cas_safe",
+        "model:verification/kernel-v2/admission.mjs"
       ],
+      "evidenceScope": "The theorem concerns a version comparison. The model explores bounded admission traces. The registered runtime checks exercise commit and reopen separately.",
       "probe": {
-        "drive": "Submit a signed action through POST /v2/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId> with a pinned object, an optional output and an idempotency key. Read the stored value. Retry the same request, then try a conflicting payload and a stale version with a fresh key. Check proof scope in verification/coverage-v1/promoted-gates.json.",
-        "observableEndState": "The first call commits atomically and returns a receipt with the in-range stamp stored exactly once. Identical replay returns the same receipt without duplicate effects. A conflicting payload or stale revision leaves state unchanged. The linked Lean, Verus and Aeneas obligations must also pass without proof holes.",
+        "drive": "Submit POST /v2/actions/{actionId} with signed scope, a pinned object, optional output and an idempotency key. Read the stored value, reopen the same cell and replay. Try changed input and a stale pin.",
+        "observableEndState": "The write persists once, the receipt survives restart and both invalid requests leave the record unchanged.",
         "gotchas": [
-          "The optional output cases in crates/norn-core/tests/cases.rs exercise value bounds. A workflow run on the same revision does not prove that either host executed those cases.",
-          "Bounded Quint checks for approval fencing, hosted timers, and v2 commit admission live under `core-approval-fencing-and-timers` (`bounded`), separate from these unbounded Lean/Verus proofs."
+          "Record the client, host, version, backend and recovered state. A passing model alone cannot demonstrate durable recovery."
         ]
       }
     },
@@ -182,18 +134,10 @@
         "crates/norn-ir/schema/policy.schema.json"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:authority-quint",
-        "gate:authority-quint-typecheck",
-        "gate:authorization-authority-commit-lean",
-        "gate:authorization-commit-quint",
-        "gate:authorization-commit-quint-typecheck",
-        "gate:authorization-lean",
-        "gate:authorization-scope-exactness-lean",
-        "gate:authorization-scope-exactness-quint",
-        "gate:authorization-scope-exactness-quint-typecheck",
-        "ir:policy"
+        "ir:policy",
+        "gate:route-authz-coverage"
       ],
       "sourcePaths": [
         "crates/norn-authz/src/pdp.rs",
@@ -202,19 +146,15 @@
         "crates/norn-kernel/src/authz.rs",
         "crates/norn-ir/src/access.rs",
         "crates/norn-api/src/policy.rs",
-        "crates/norn-kernel/src/action_commit/v2_labels.rs"
+        "crates/norn-kernel/src/action_commit/v2_labels.rs",
+        "crates/norn-authz/src/scope_core.rs",
+        "crates/norn-api/src/policy_actions.rs"
       ],
       "invariants": [
-        "authority-quint",
-        "authority-quint-typecheck",
-        "authorization-authority-commit-lean",
-        "authorization-commit-quint",
-        "authorization-commit-quint-typecheck",
-        "authorization-lean",
-        "authorization-scope-exactness-lean",
-        "authorization-scope-exactness-quint",
-        "authorization-scope-exactness-quint-typecheck"
+        "theorem:crates/norn-authz/src/scope_core.rs#dimensions_injective",
+        "checker:crates/norn-checker/src/markings.rs"
       ],
+      "evidenceScope": "Scope dimensions have an injective encoding. Permission, marking and disclosure decisions still require positive and negative checks with real principals.",
       "probe": {
         "drive": "Start a local `norn dev` cell with a named restricted principal (`norn.json` `dev.principals`), invoke a governed action with a missing role or mismatched org/env scope, then retry as an authorized principal.",
         "observableEndState": "Unauthorized or out-of-scope requests fail closed with structured refusal diagnostics and leave cell state unchanged; authorized requests commit and return a receipt.",
@@ -233,11 +173,10 @@
       "status": "implemented",
       "evidenceTier": "bounded",
       "surfaces": [
-        "gate:kernel-v2-projection-trust",
-        "gate:kernel-v2-projection-trust-typecheck",
         "ir:derived",
         "ir:model",
-        "ir:widget"
+        "ir:widget",
+        "gate:proof-pins"
       ],
       "sourcePaths": [
         "crates/norn-ui-checker/src/lib.rs",
@@ -247,15 +186,15 @@
         "crates/norn-checker/src/v2_ext/view.rs"
       ],
       "invariants": [
-        "kernel-v2-projection-trust",
-        "kernel-v2-projection-trust-typecheck",
-        "checker:crates/norn-ui-checker/src/lib.rs"
+        "model:verification/kernel-v2/projection.mjs",
+        "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
+      "evidenceScope": "The model covers bounded projection histories. DataFusion, the local reader, widget bindings and their live access checks require separate observations.",
       "probe": {
-        "drive": "Compile a fixture containing derived views, model metadata, and `W.widget` definitions via `norn compile`, then admit via `norn check` and verify `norn-ui-checker` Ring-1 admission rules.",
-        "observableEndState": "Admitted derived views remain pure/recompute-on-read with no IO, predictive models stay opaque outside authority paths, and invalid widget bindings fail admission deterministically.",
+        "drive": "Admit a typed Norn.view over an object with a declared currency. Commit one row per currency, read the grouped view and try it under a denied role.",
+        "observableEndState": "Each result carries its correct currency and total. An unauthorized principal gets a refusal. Compare the same input across the backends in use.",
         "gotchas": [
-          "Projection correspondence across exact cell, IVM, and OLAP backends is tracked per backend profile; never treat a single-backend pass as full projection correspondence."
+          "Widget admission and the query result are independent checks."
         ]
       }
     },
@@ -270,9 +209,6 @@
       "status": "partial",
       "evidenceTier": "unverified",
       "surfaces": [
-        "gate:law-exceptions-correspondence",
-        "gate:norm-precedence-decision-correspondence",
-        "gate:preservation-correspondence",
         "ir:law"
       ],
       "sourcePaths": [
@@ -281,16 +217,12 @@
         "crates/norn-kernel/src/action_commit/v2_write_laws.rs"
       ],
       "invariants": [
-        "law-exceptions-correspondence",
-        "norm-precedence-decision-correspondence",
-        "preservation-correspondence"
+        "checker:crates/norn-checker/src/law_honesty.rs",
+        "checker:crates/norn-checker/src/v2_ext/law_flow.rs"
       ],
       "probe": {
-        "drive": "Historical acceptance target. Confirm the current equivalent before running this probe. Compile and check a pack defining `Norn.law`, `Norn.obligation`, `Norn.prohibition`, and `Norn.permission` via `norn check --source <pack>`, then inspect `norn explain law <id> --defs <artifacts> --format json`.",
-        "observableEndState": "Checker admits sound laws and rejects weakened inherited interface laws (`law.model.weakens_inherited`); `norn explain` reports explicit proof status without fabricating verified claims.",
-        "gotchas": [
-          "Defeasible `unless` runtime commit evaluation and `severity: { override }` remain explicitly tracked engine gaps (`core.laws.unsupported_semantics`); report them honestly."
-        ]
+        "drive": "Check an inherited law, try a weaker child declaration, then exercise a write that violates the original obligation. Inspect the checker explanation and durable state.",
+        "observableEndState": "The weakening and invalid write are refused with the relevant law. Record any missing explanation or unsupported exception handling separately."
       }
     },
     {
@@ -301,24 +233,15 @@
         "crates/norn-ir/schema/interface_def.schema.json"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:ontology-authority-lean",
-        "gate:ontology-closed-entity-ir-rust",
-        "gate:ontology-mapping-provenance-lean",
-        "gate:ontology-mapping-provenance-quint",
-        "gate:ontology-mapping-provenance-quint-typecheck",
-        "gate:ontology-model",
-        "gate:ontology-relation-authority-quint",
-        "gate:ontology-relation-authority-quint-typecheck",
-        "gate:ontology-runtime-rust",
-        "gate:ontology-semantic-differential",
         "ir:connector",
         "ir:defined_concept",
         "ir:entity",
         "ir:mapping",
         "ir:relation",
-        "ir:source_schema"
+        "ir:source_schema",
+        "gate:verus-manifest"
       ],
       "sourcePaths": [
         "crates/norn-ir/src/mapping.rs",
@@ -327,20 +250,15 @@
         "crates/norn-checker/src/entity_artifacts/named.rs",
         "crates/norn-authoring/src/compiler/v2/types.rs",
         "crates/norn-cell/src/mapping_bundle.rs",
-        "crates/norn-cli/src/authoring/relationship_reachability.rs"
+        "crates/norn-cli/src/authoring/relationship_reachability.rs",
+        "crates/norn-ir/src/v2/integrity.rs"
       ],
       "invariants": [
-        "ontology-authority-lean",
-        "ontology-closed-entity-ir-rust",
-        "ontology-mapping-provenance-lean",
-        "ontology-mapping-provenance-quint",
-        "ontology-mapping-provenance-quint-typecheck",
-        "ontology-model",
-        "ontology-relation-authority-quint",
-        "ontology-relation-authority-quint-typecheck",
-        "ontology-runtime-rust",
-        "ontology-semantic-differential"
+        "checker:crates/norn-checker/src/entity_model.rs",
+        "checker:crates/norn-checker/src/admission_analysis.rs",
+        "theorem:crates/norn-ir/src/v2/integrity.rs#untrusted_taint_never_reaches_a_trusted_sink"
       ],
+      "evidenceScope": "The theorem covers integrity labels. Resolving ancestry, validating each field and tracing a mapped value to its source are separate obligations.",
       "probe": {
         "drive": "Compile `fixtures/authoring_v2/business_treasury/business_treasury.ts` with `norn compile fixtures/authoring_v2/business_treasury/business_treasury.ts --org org_demo --env dev --out <tmp>/core.json` and run `norn check --artifacts <tmp>/core.json --context <tmp>/context.json`.",
         "observableEndState": "Entity, relation, defined_concept, connector, source_schema, and mapping artifacts match canonical JSON IR (`fixtures/ir/synthetic-contact.source_schema.json`, `fixtures/ir/synthetic-rows.mapping.json`) and pass checker admission.",
@@ -353,40 +271,17 @@
     },
     {
       "id": "core-quantity-ledger",
-      "title": "Exact quantity ledger, reservations, batches, units, and Cala boundary",
+      "title": "Exact quantities, reservations, batches and units",
       "domain": "core-engine",
       "specContracts": [
         "crates/norn-ir/src/quantity_ledger.rs",
         "crates/norn-ir/src/posting.rs"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "bounded",
       "surfaces": [
-        "gate:cala-boundary",
-        "gate:core-value-ledger-lean",
-        "gate:core-value-ledger-quint",
-        "gate:core-value-ledger-quint-typecheck",
-        "gate:exact-arith-correspondence",
-        "gate:generic-posting-runtime",
-        "gate:kernel-v2-quantity-ledger",
-        "gate:kernel-v2-quantity-ledger-typecheck",
-        "gate:quantity-authority-lean",
-        "gate:quantity-authority-quint",
-        "gate:quantity-authority-quint-typecheck",
-        "gate:quantity-authority-runtime-unit",
-        "gate:quantity-batch-lean",
-        "gate:quantity-batch-quint",
-        "gate:quantity-batch-quint-typecheck",
-        "gate:quantity-lean",
-        "gate:quantity-quint",
-        "gate:quantity-quint-typecheck",
-        "gate:quantity-reservation-lean",
-        "gate:quantity-reservation-quint",
-        "gate:quantity-reservation-quint-typecheck",
-        "gate:quantity-runtime",
-        "gate:quantity-unit-dimension-lean",
-        "gate:quantity-unit-dimension-quint",
-        "gate:quantity-unit-dimension-quint-typecheck"
+        "gate:laws",
+        "gate:proof-pins"
       ],
       "sourcePaths": [
         "crates/norn-ir/src/quantity_ledger.rs",
@@ -398,32 +293,12 @@
         "crates/norn-cell/src/quantity.rs"
       ],
       "invariants": [
-        "cala-boundary",
-        "core-value-ledger-lean",
-        "core-value-ledger-quint",
-        "core-value-ledger-quint-typecheck",
-        "exact-arith-correspondence",
-        "generic-posting-runtime",
-        "kernel-v2-quantity-ledger",
-        "kernel-v2-quantity-ledger-typecheck",
-        "quantity-authority-lean",
-        "quantity-authority-quint",
-        "quantity-authority-quint-typecheck",
-        "quantity-authority-runtime-unit",
-        "quantity-batch-lean",
-        "quantity-batch-quint",
-        "quantity-batch-quint-typecheck",
-        "quantity-lean",
-        "quantity-quint",
-        "quantity-quint-typecheck",
-        "quantity-reservation-lean",
-        "quantity-reservation-quint",
-        "quantity-reservation-quint-typecheck",
-        "quantity-runtime",
-        "quantity-unit-dimension-lean",
-        "quantity-unit-dimension-quint",
-        "quantity-unit-dimension-quint-typecheck"
+        "law:quantity-conservation",
+        "model:verification/kernel-v2/models/quantity-ledger.spock",
+        "theorem:crates/norn-ir/src/exact_sum.rs#permutation",
+        "checker:crates/norn-checker/src/quantity_ledger.rs"
       ],
+      "evidenceScope": "Exact summation is invariant under permutation. The finite ledger model and the registered conservation check do not cover every posting, reservation, unit conversion or storage failure.",
       "probe": {
         "drive": "Inspect the quantity conservation evidence in `norn-gate registry laws`, and drive a balanced posting + over-reservation refusal against a local `norn dev` cell hosting an inventory/accounting pack.",
         "observableEndState": "Balanced exact decimal postings commit atomically with conserved totals; unbalanced, unit-mismatched, or over-reserved mutations refuse with zero partial writes.",
@@ -440,9 +315,8 @@
         "crates/norn-ir/src/rule.rs"
       ],
       "status": "implemented",
-      "evidenceTier": "checked-proof",
+      "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:kernel-decider-correspondence",
         "ir:rule"
       ],
       "sourcePaths": [
@@ -453,7 +327,7 @@
         "crates/norn-checker/src/table_analysis.rs"
       ],
       "invariants": [
-        "kernel-decider-correspondence",
+        "checker:crates/norn-checker/src/jdm_profile.rs",
         "checker:crates/norn-checker/src/table_analysis.rs"
       ],
       "probe": {

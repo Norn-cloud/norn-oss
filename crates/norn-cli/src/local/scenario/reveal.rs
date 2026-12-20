@@ -21,6 +21,7 @@ pub(crate) struct RevealStep {
     pub(crate) property: String,
     pub(crate) purpose: Option<String>,
     pub(crate) idempotency_key: Option<String>,
+    pub(crate) expected_version: Option<std::num::NonZeroU64>,
     pub(crate) actor: Option<LocalActor>,
     pub(crate) scope: StepScope,
     pub(crate) expect: RevealExpect,
@@ -36,6 +37,7 @@ pub(super) fn run_reveal_step(
     let request = NornRevealRequest {
         property: step.property.clone(),
         purpose: step.purpose.clone(),
+        expected_version: step.expected_version,
         idempotency_key: step
             .idempotency_key
             .clone()

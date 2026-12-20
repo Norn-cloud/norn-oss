@@ -55,12 +55,19 @@ const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment"
 
 #[derive(Default)]
 pub(super) struct Registry {
-    domains: BTreeMap<String, DomainDecl>,
     pub(super) objects: BTreeMap<String, ObjectDecl>,
     pub(super) base_objects: BTreeMap<String, ObjectDecl>,
+    pub(super) locals: LocalNames,
+}
+
+#[derive(Default)]
+pub(super) struct LocalNames {
+    objects: BTreeSet<String>,
+    pub(super) domains: BTreeMap<String, DomainDecl>,
     object_bindings: BTreeMap<String, ObjectTypeName>,
     pub(super) refusals: BTreeMap<String, RefusalDecl>,
     pub(super) actions: BTreeMap<String, String>,
+    pub(super) failed_actions: BTreeSet<String>,
     pub(super) settings: BTreeMap<String, SettingConst>,
     pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
@@ -72,6 +79,41 @@ impl Registry {
             .get(name)
             .or_else(|| self.base_objects.get(name))
     }
+
+    pub(super) fn local_object(&self, name: &str) -> Option<&ObjectDecl> {
+        self.objects
+            .get(name)
+            .filter(|_| self.locals.objects.contains(name))
+    }
+
+    pub(super) fn local_or_base_object(&self, name: &str) -> Option<&ObjectDecl> {
+        self.local_object(name)
+            .or_else(|| self.base_objects.get(name))
+    }
+
+    pub(super) fn is_foreign_project_object(&self, name: &str) -> bool {
+        !self.locals.objects.contains(name) && self.objects.contains_key(name)
+    }
+}
+
+enum InvariantSource {
+    Local(ObjectTypeName),
+    Base(ObjectTypeName),
+}
+
+pub(super) struct DeferredInvariants {
+    pub(super) domain: DomainDecl,
+    pub(super) name: String,
+    pub(super) object_type: ObjectTypeName,
+    pub(super) invariants_node: Option<P<Node>>,
+    parent: Option<InvariantSource>,
+    pub(super) spec: P<Node>,
+}
+
+pub(super) struct LoweredInvariants {
+    pub(super) invariants: Vec<RulePayloadV3>,
+    pub(super) inherited: BTreeSet<String>,
+    pub(super) cores: Vec<(String, CoreProgram)>,
 }
 
 pub(super) struct Declared {
@@ -88,94 +130,123 @@ pub(super) fn lower(
     binding: &str,
     call: P<Node>,
     origins: &mut OriginMap,
-) -> Result<Declared, CompileError> {
+) -> Result<(Declared, Option<DeferredInvariants>), CompileError> {
     origins
         .spans
         .insert(scope.origin_key(binding, ""), scope.span(call));
     if builder == Builder::Domain {
         let decl = domain(scope, call)?;
-        registry.domains.insert(binding.to_owned(), decl.clone());
-        return Ok(Declared {
-            kind: DefinitionKind::Domain,
-            id: decl.namespace.clone(),
-            payload: Payload::Domain(decl),
-            cores: Vec::new(),
-        });
+        registry
+            .locals
+            .domains
+            .insert(binding.to_owned(), decl.clone());
+        return Ok((
+            Declared {
+                kind: DefinitionKind::Domain,
+                id: decl.namespace.clone(),
+                payload: Payload::Domain(decl),
+                cores: Vec::new(),
+            },
+            None,
+        ));
     }
     let (domain, spec) = domain_args(scope, registry, call)?;
-    match builder {
-        Builder::Object => object(scope, registry, &domain, binding, spec),
+    if builder == Builder::Object {
+        return object(scope, registry, &domain, binding, spec);
+    }
+    let declared = match builder {
         Builder::Refusal => {
             let decl = refusal(scope, registry, &domain, spec)?;
-            registry.refusals.insert(binding.to_owned(), decl.clone());
-            Ok(Declared {
+            registry
+                .locals
+                .refusals
+                .insert(binding.to_owned(), decl.clone());
+            Declared {
                 kind: DefinitionKind::Refusal,
                 id: decl.code.clone(),
                 payload: Payload::Refusal(decl),
                 cores: Vec::new(),
-            })
+            }
         }
         Builder::Action => {
             let (id, decl, cores) =
                 super::dx_action::action(scope, registry, &domain, binding, spec, origins)?;
-            registry.actions.insert(binding.to_owned(), id.clone());
             registry
+                .locals
+                .actions
+                .insert(binding.to_owned(), id.clone());
+            registry
+                .locals
                 .action_bindings
                 .insert(id.clone(), decl.contract.bindings.clone());
-            Ok(Declared {
+            Declared {
                 kind: DefinitionKind::Action,
                 id,
                 payload: Payload::ActionDecl(Box::new(decl)),
                 cores,
-            })
-        }
-        Builder::Law => {
-            let record = scope.record(
-                spec,
-                &["id", "on", "invariant", "onUnknown"],
-                &["id", "on", "invariant"],
-            )?;
-            let id = local_id(scope, &domain, record.require("id")?)?;
-            let on_node = record.require("on")?;
-            let on = object_ref(scope, registry, on_node)?;
-            if !registry.objects.contains_key(&on.0) {
-                return Err(CompileError::new(
-                    "NORN-V2-LAW",
-                    format!(
-                        "law {id} holds on {}, which no Norn.object of this module declares; the law would bind no rows",
-                        on.0
-                    ),
-                    on_node,
-                ));
             }
-            let invariant = record.require("invariant")?;
-            let (mut payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
-            payload.on_unknown = super::defs::unknown_policy(scope, &record)?;
-            origins.spans.insert(
-                scope.origin_key(binding, "invariant"),
-                scope.span(invariant),
-            );
-            Ok(Declared {
-                kind: DefinitionKind::Law,
-                id: id.clone(),
-                payload: Payload::Rule(payload),
-                cores: vec![(id, core)],
-            })
         }
-        Builder::Setting => super::dx_policy::setting_decl(scope, registry, &domain, binding, spec),
-        Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, binding, spec),
-        Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec),
-        Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
-        Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins),
+        Builder::Law => domain_law(scope, registry, &domain, binding, spec, origins)?,
+        Builder::Setting => {
+            super::dx_policy::setting_decl(scope, registry, &domain, binding, spec)?
+        }
+        Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, binding, spec)?,
+        Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec)?,
+        Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec)?,
+        Builder::View => super::dx_view::view(scope, registry, &domain, binding, spec, origins)?,
         Builder::Lexicon => {
-            super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)
+            super::dx_lexicon::lexicon(scope, Some(&domain), binding, spec, origins)?
         }
-        Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
-            "NORN-V2-DOMAIN",
-            "this builder does not take a Norn.domain(...) binding",
-            call,
-        )),
+        Builder::Object | Builder::Rule | Builder::Affine | Builder::Domain => {
+            return Err(CompileError::new(
+                "NORN-V2-DOMAIN",
+                "this builder does not take a Norn.domain(...) binding",
+                call,
+            ));
+        }
+    };
+    Ok((declared, None))
+}
+
+fn domain_law(
+    scope: &Scope,
+    registry: &Registry,
+    domain: &DomainDecl,
+    binding: &str,
+    spec: P<Node>,
+    origins: &mut OriginMap,
+) -> Result<Declared, CompileError> {
+    let record = scope.record(
+        spec,
+        &["id", "on", "invariant", "onUnknown"],
+        &["id", "on", "invariant"],
+    )?;
+    let id = local_id(scope, domain, record.require("id")?)?;
+    let on_node = record.require("on")?;
+    let on = object_ref(scope, registry, on_node)?;
+    if registry.local_object(&on.0).is_none() {
+        return Err(CompileError::new(
+            "NORN-V2-LAW",
+            format!(
+                "law {id} holds on {}, which no Norn.object of this module declares; the law would bind no rows",
+                on.0
+            ),
+            on_node,
+        ));
     }
+    let invariant = record.require("invariant")?;
+    let (mut payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
+    payload.on_unknown = super::defs::unknown_policy(scope, &record)?;
+    origins.spans.insert(
+        scope.origin_key(binding, "invariant"),
+        scope.span(invariant),
+    );
+    Ok(Declared {
+        kind: DefinitionKind::Law,
+        id: id.clone(),
+        payload: Payload::Rule(payload),
+        cores: vec![(id, core)],
+    })
 }
 
 fn domain_args(
@@ -194,7 +265,7 @@ fn domain_args(
     let decl = (name.kind() == Kind::Identifier)
         .then(|| scope.symbol(name.text()))
         .flatten()
-        .and_then(|key| registry.domains.get(key))
+        .and_then(|key| registry.locals.domains.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-DOMAIN",
@@ -286,24 +357,40 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
     })
 }
 
-fn object(
+fn object_type_name(
     scope: &Scope,
-    registry: &mut Registry,
+    registry: &Registry,
     domain: &DomainDecl,
-    binding: &str,
-    spec: P<Node>,
-) -> Result<Declared, CompileError> {
-    let record = scope.record(spec, &OBJECT_MEMBERS, &["name", "properties"])?;
-    let name_node = record.require("name")?;
+    name_node: P<Node>,
+) -> Result<(String, String), CompileError> {
     let name = scope.string(name_node)?;
     let type_name = format!("{}.{name}", domain.namespace);
-    if !is_object_type_name(&type_name) || registry.objects.contains_key(&type_name) {
+    if !is_object_type_name(&type_name) {
         return Err(CompileError::new(
             "NORN-V2-NAME",
             format!("{name:?} must be a new PascalCase type name"),
             name_node,
         ));
     }
+    if registry.objects.contains_key(&type_name) {
+        return Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("duplicate definition id {type_name:?}"),
+            name_node,
+        ));
+    }
+    Ok((name.to_owned(), type_name))
+}
+
+fn object(
+    scope: &Scope,
+    registry: &mut Registry,
+    domain: &DomainDecl,
+    binding: &str,
+    spec: P<Node>,
+) -> Result<(Declared, Option<DeferredInvariants>), CompileError> {
+    let record = scope.record(spec, &OBJECT_MEMBERS, &["name", "properties"])?;
+    let (name, type_name) = object_type_name(scope, registry, domain, record.require("name")?)?;
     let consumption = match record.get("consumption") {
         None => ConsumptionMode::Unrestricted,
         Some(node) => consumption(scope, node)?,
@@ -344,34 +431,86 @@ fn object(
     let rows = parent
         .as_ref()
         .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
-    let inherited = super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    let invariant_source = parent.as_ref().map(|object| {
+        if registry.locals.objects.contains(&object.name.0) {
+            InvariantSource::Local(object.name.clone())
+        } else {
+            InvariantSource::Base(object.name.clone())
+        }
+    });
+    super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
     super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     if let Some(node) = record.get("catalog") {
         decl.catalog = super::dx_catalog::lower(scope, &decl, node)?;
     }
+    let invariants_node = record.get("invariants");
     let object_type = decl.name.clone();
-    registry.objects.insert(type_name.clone(), decl);
+    registry.locals.objects.insert(type_name.clone());
+    registry.objects.insert(type_name.clone(), decl.clone());
     registry
+        .locals
         .object_bindings
         .insert(binding.to_owned(), object_type.clone());
-    let (mut invariants, mut cores) =
-        invariants(scope, registry, domain, name, &object_type, &record)?;
-    let inherited_invariants =
-        super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
-    let decl = registry
-        .objects
-        .get_mut(&type_name)
-        .map(|decl| {
-            decl.invariants = invariants;
-            decl.inherited.invariants = inherited_invariants;
-            decl.clone()
-        })
-        .ok_or_else(|| CompileError::new("NORN-V2-NAME", "object vanished", spec))?;
-    Ok(Declared {
-        kind: DefinitionKind::Object,
-        id: type_name,
-        payload: Payload::Object(Box::new(decl)),
+    let pending =
+        (invariants_node.is_some() || decl.extends.is_some()).then(|| DeferredInvariants {
+            domain: domain.clone(),
+            name,
+            object_type,
+            invariants_node,
+            parent: invariant_source,
+            spec,
+        });
+    Ok((
+        Declared {
+            kind: DefinitionKind::Object,
+            id: type_name,
+            payload: Payload::Object(Box::new(decl)),
+            cores: Vec::new(),
+        },
+        pending,
+    ))
+}
+
+pub(super) fn lower_deferred_invariants(
+    scope: &Scope,
+    registry: &Registry,
+    deferred: &DeferredInvariants,
+) -> Result<LoweredInvariants, CompileError> {
+    let (mut invariants, mut cores) = invariants(
+        scope,
+        registry,
+        &deferred.domain,
+        &deferred.name,
+        &deferred.object_type,
+        deferred.invariants_node,
+    )?;
+    let inherited_rules = if let Some(source) = &deferred.parent {
+        let parent = match source {
+            InvariantSource::Local(name) => registry.local_object(&name.0),
+            InvariantSource::Base(name) => registry.base_objects.get(&name.0),
+        }
+        .ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-EXTENDS",
+                "invariant source is unavailable",
+                deferred.spec,
+            )
+        })?;
+        parent.invariants.clone()
+    } else {
+        Vec::new()
+    };
+    let inherited = super::dx_object::rebind(
+        inherited_rules,
+        &deferred.object_type,
+        &mut invariants,
+        &mut cores,
+        deferred.spec,
+    )?;
+    Ok(LoweredInvariants {
+        invariants,
+        inherited,
         cores,
     })
 }
@@ -429,11 +568,11 @@ fn invariants(
     domain: &DomainDecl,
     name: &str,
     object_type: &ObjectTypeName,
-    record: &Record,
+    node: Option<P<Node>>,
 ) -> Result<Invariants, CompileError> {
     let mut cores = Vec::new();
     let mut invariants = Vec::new();
-    if let Some(node) = record.get("invariants") {
+    if let Some(node) = node {
         for (invariant, value, prop) in scope.entries(node)? {
             if !is_member_id(invariant) {
                 return Err(name_error(prop, invariant));
@@ -619,7 +758,7 @@ pub(super) fn object_ref(
     if node.kind() == Kind::Identifier
         && let Some(name) = scope
             .symbol(node.text())
-            .and_then(|key| registry.object_bindings.get(key))
+            .and_then(|key| registry.locals.object_bindings.get(key))
     {
         return Ok(name.clone());
     }
@@ -803,10 +942,9 @@ pub(super) fn value_type(
             && let ["properties", property] = segments.as_slice()
             && let Some(type_name) = scope
                 .symbol(root.text())
-                .and_then(|key| registry.object_bindings.get(key))
+                .and_then(|key| registry.locals.object_bindings.get(key))
             && let Some(prop) = registry
-                .objects
-                .get(&type_name.0)
+                .local_object(&type_name.0)
                 .and_then(|decl| decl.properties.get(*property))
         {
             return Ok(prop.ty.clone());
@@ -877,7 +1015,7 @@ pub(super) fn row_program(
         inputs: &inputs,
         objects: &registry.objects,
         base_objects: &registry.base_objects,
-        settings: &registry.settings,
+        settings: &registry.locals.settings,
     };
     let (core, ty) = Core::program(scope, &env, row.result)?;
     let slice = vec![SliceDeclaration {

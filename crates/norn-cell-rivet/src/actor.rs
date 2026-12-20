@@ -165,22 +165,8 @@ impl CellActor {
         let next_due = self
             .cell
             .call(move |slot| -> Result<Option<u64>, String> {
-                if slot.runtime.is_none() {
-                    let engine = slot.open_engine();
-                    let runtime = CellRuntime::open_engine(
-                        engine,
-                        scope,
-                        now_u64,
-                        &LocalCellPacks::default(),
-                        None,
-                    )
-                    .map_err(|refusal| refusal.message)?;
-                    slot.runtime = Some(runtime);
-                }
-                let Some(runtime) = slot.runtime.as_ref() else {
-                    return Err("cell unavailable".to_owned());
-                };
-                let _advanced = runtime.advance_clock_to(now_u64);
+                let runtime =
+                    runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
                 let work = runtime
                     .run_due_timers()
                     .map_err(|refusal| refusal.message)?;
@@ -218,6 +204,11 @@ impl CellActor {
         };
         if let Some(refused) = collect_body(&mut req, limit).await {
             return refused.into();
+        }
+        if let Err(refusal) =
+            norn_api::http_server::validate_reveal_headers(&method, &raw_path, req.headers())
+        {
+            return into_rivet_response(HttpResponse::refusal(&refusal)).into();
         }
         let headers = collect_headers(req.headers());
         let Ok(body) = String::from_utf8(req.into_body()) else {
@@ -274,6 +265,43 @@ impl CellActor {
     }
 }
 
+fn runtime_on_slot(
+    slot: &mut crate::thread::Slot,
+    scope: CellScope,
+    now: u64,
+) -> Result<&CellRuntime<crate::engine::RivetEngine>, Refusal> {
+    if slot.runtime.is_none() {
+        type Artifacts = Vec<Box<serde_json::value::RawValue>>;
+        static FOUNDATION: OnceLock<serde_json::Result<Artifacts>> = OnceLock::new();
+        let base_artifacts = FOUNDATION
+            .get_or_init(|| {
+                serde_json::from_slice(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/foundation_artifacts.json"
+                )))
+            })
+            .as_ref()
+            .map_err(Refusal::host)?;
+        let packs = LocalCellPacks {
+            base_artifacts,
+            ..LocalCellPacks::default()
+        };
+        slot.runtime = Some(CellRuntime::open_engine(
+            slot.open_engine(),
+            scope,
+            now,
+            &packs,
+            None,
+        )?);
+    }
+    let runtime = slot
+        .runtime
+        .as_ref()
+        .ok_or_else(|| Refusal::host("cell unavailable"))?;
+    let _advanced = runtime.advance_clock_to(now);
+    Ok(runtime)
+}
+
 fn dispatch_on_slot(
     slot: &mut crate::thread::Slot,
     scope: CellScope,
@@ -282,26 +310,17 @@ fn dispatch_on_slot(
     now: u64,
     is_mutating: bool,
 ) -> (HttpResponse, Option<u64>) {
-    if slot.runtime.is_none() {
-        let engine = slot.open_engine();
-        match CellRuntime::open_engine(engine, scope, now, &LocalCellPacks::default(), None) {
-            Ok(runtime) => slot.runtime = Some(runtime),
-            Err(refusal) => return (HttpResponse::refusal(&refusal), None),
-        }
-    }
-    match slot.runtime.as_ref() {
-        Some(runtime) => {
-            let _advanced = runtime.advance_clock_to(now);
-            let resp = runtime.dispatch(http_req, actor);
-            let next_due = if is_mutating {
-                runtime.next_due_timer().ok().flatten()
-            } else {
-                None
-            };
-            (resp, next_due)
-        }
-        None => (unavailable_response("cell unavailable"), None),
-    }
+    let runtime = match runtime_on_slot(slot, scope, now) {
+        Ok(runtime) => runtime,
+        Err(refusal) => return (HttpResponse::refusal(&refusal), None),
+    };
+    let resp = runtime.dispatch(http_req, actor);
+    let next_due = if is_mutating {
+        runtime.next_due_timer().ok().flatten()
+    } else {
+        None
+    };
+    (resp, next_due)
 }
 
 fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {

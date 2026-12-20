@@ -2,119 +2,121 @@
   "schemaVersion": 1,
   "stopGap": {
     "status": "stop-gap",
-    "retirementTrigger": "Retire once TARGET Norn authoring (concept({ ... }), pinned packs) hosts the feature ontology natively in a Norn cell."
+    "retirementTrigger": "Retire this stop-gap registry when Norn native authoring (typed concept declarations and pinned packs) can represent and govern its feature ontology in a cell."
   },
   "domain": "api-and-hosts",
   "title": "HTTP API & Cell Host Surface",
-  "summary": "Selected OpenAPI v1 HTTP routes served by norn-api / norn-cell hosts: provisioning, governed definitions, objects, actions, runs, decisions, inbox, questions, transforms, datasets, privacy guard, and MCP.",
+  "summary": "The HTTP entries cover the generated operations in the native route table. The typed V2 action transport is separate. A missing route stays visible as a gap even when a library, fixture or previous client defines the operation.",
   "features": [
     {
       "id": "api-actions-and-runs",
-      "title": "Action invocation and multi-step flow runs API",
+      "title": "Signed action execution and recovery of multi-step work",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json"
+        "crates/norn-api/src/route_table.rs",
+        "tools/norn-ts/src/client/http.ts"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
-        "http:GET /v1/actions",
-        "http:GET /v1/runs/{id}",
-        "http:POST /v1/actions/{actionId}",
-        "http:POST /v1/runs"
+        "ir:action"
       ],
       "sourcePaths": [
         "crates/norn-api/src/actions.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-cell/src/flow_run.rs",
-        "crates/norn-kernel/src/action_commit/v2_commit.rs"
+        "crates/norn-kernel/src/action_commit/v2_commit.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-api/src/actions/v2.rs",
+        "crates/norn-api/src/actions/v2/native.rs",
+        "tools/norn-ts/src/client/index.ts",
+        "tools/norn-ts/src/client/http.ts",
+        "crates/norn-api/tests/v2_actions.rs",
+        "packages/norn-sdk/src/index.ts",
+        "tools/norn-ts/src/testing.ts",
+        "tools/norn-ts/examples/signed-project.ts"
       ],
       "invariants": [
-        "kernel-commit-order-correspondence",
-        "kernel-binding-correspondence"
+        "law:atomic-commit",
+        "law:trustworthy-reopen"
       ],
+      "evidenceScope": "The signed purchase request sample exercises V2 actions, cross-workspace refusal, recovery and replay in a disposable local cell. Hosted login and general multi-step recovery remain unverified.",
       "probe": {
-        "drive": "Against a running `norn dev` cell (bearer token from `.norn/dev.json`), call `GET /v1/actions?orgId=<orgId>&environmentId=<environmentId>`, invoke an admitted action via `POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `{\"input\": {...}, \"idempotencyKey\": \"...\"}` in the JSON request body, and start/inspect a flow via `POST /v1/runs?orgId=<orgId>&environmentId=<environmentId>` + `GET /v1/runs/{id}?orgId=<orgId>&environmentId=<environmentId>`.",
-        "observableEndState": "`GET /v1/actions` lists admitted actions with schemas; `POST /v1/actions/{actionId}` returns receipt/pending/refused envelope; `GET /v1/runs/{id}` reflects durable run state.",
+        "drive": "Submit the same authorized intent to POST /v2/actions/{actionId}/preflight and POST /v2/actions/{actionId}. Reopen the cell, replay the identical key, then try changed input and a different role.",
+        "observableEndState": "Preflight leaves the record unchanged. One accepted write survives restart, its receipt is stable and the other requests refuse.",
         "gotchas": [
-          "Explicit scope travels in the query string (`?orgId=<orgId>&environmentId=<environmentId>`), and mutating action calls require a non-blank `idempotencyKey` field in the JSON request body (never custom scope or `Idempotency-Key` headers)."
+          "The legacy /v1/actions and /v1/runs endpoints are absent from this native host. V2 action types come from the typed client and the installed contract."
         ]
       }
     },
     {
       "id": "api-cell-definitions-and-provision",
-      "title": "Cell provisioning and governed definition plan/apply/install API",
+      "title": "Provision a cell and plan, apply and inspect installed definitions",
       "domain": "api-and-hosts",
       "specContracts": [
+        "crates/norn-api/src/route_table.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
+      "status": "partial",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
         "http:GET /v1/definitions",
-        "http:GET /v1/definitions/{id}",
-        "http:GET /v1/definitions:list",
         "http:POST /v1/cell/definitions:apply",
         "http:POST /v1/cell/definitions:plan",
         "http:POST /v1/cell:provision",
-        "http:POST /v1/definitions/{id}:retire",
-        "http:POST /v1/definitions:admit",
-        "http:POST /v1/definitions:install"
+        "gate:route-authz-coverage"
       ],
       "sourcePaths": [
         "crates/norn-api/src/provision.rs",
         "crates/norn-api/src/cell_definitions.rs",
         "crates/norn-api/src/routes.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-cli/src/local/dev_server.rs",
         "crates/norn-api/tests/host_perimeter.rs",
         "crates/norn-api/src/host/definition_cache.rs",
-        "crates/norn-api/src/host/install_backfill.rs"
+        "crates/norn-api/src/host/install_backfill.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs",
+        "crates/norn-cell-rivet/src/router.rs",
+        "crates/norn-cell-rivet/src/lib.rs",
+        "crates/norn-cli/src/cell_source.rs"
       ],
       "invariants": [
-        "artifact-governance-lean",
-        "artifact-governance-active-pointer-lean",
-        "artifact-governance-checker-receipt-lean"
+        "checker:crates/norn-checker/src/receipt.rs"
       ],
       "probe": {
-        "drive": "Target a provisioned hosted cell / Rivet instance for `POST /v1/cell:provision`, `POST /v1/cell/definitions:plan`, `POST /v1/cell/definitions:apply` (with `expectedVersion`), `POST /v1/definitions:install`, and `POST /v1/definitions/{id}:retire`; read back via `GET /v1/definitions?orgId=<orgId>&environmentId=<environmentId>`, `GET /v1/definitions:list`, and `GET /v1/definitions/{id}` (read and `:admit` routes are also served on `norn dev`).",
-        "observableEndState": "On a provisioned hosted cell, plan reports the exact diff without mutating state, apply advances the definition revision atomically via CAS on `expectedVersion`, and catalog endpoints return the active definitions with matching digest. Use `norn serve` for a durable self-hosted cell and `norn dev` for a loopback development cell.",
+        "drive": "With an authorized owner, read the current catalog, plan a typed change, apply it at the observed version and repeat the plan. Attempt a stale apply and an ordinary member write. Test provisioning separately on an empty trusted host.",
+        "observableEndState": "The plan has no side effects. One apply changes the catalog. Repeating the plan yields no changes. The stale version and member requests leave it unchanged.",
         "gotchas": [
-          "Applying against a stale `expectedVersion` or as a non-admin/non-owner principal must fail closed.",
-          "Use a provisioned hosted cell or durable self-hosted `norn serve` when validating hosted plan/apply behavior; `norn dev` is an ephemeral source-backed development cell."
+          "Definitions list, staging, admit and retire operations from previous clients have no matching native routes. A plan depends on the cell already having its intended foundation."
         ]
       }
     },
     {
       "id": "api-decisions-and-inbox",
-      "title": "Human approvals, decision queue, and inbox API",
+      "title": "Independent review and an authorized decision queue",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json"
+        "crates/norn-api/src/route_table.rs",
+        "crates/norn-ir/src/v2/review.rs"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
-      "surfaces": [
-        "http:GET /v1/decisions",
-        "http:GET /v1/decisions:requested",
-        "http:GET /v1/inbox",
-        "http:POST /v1/decisions/{id}:decide"
-      ],
+      "status": "partial",
+      "evidenceTier": "unverified",
+      "surfaces": [],
       "sourcePaths": [
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-kernel/src/decision_commit.rs",
-        "crates/norn-kernel/src/action_commit/approval.rs"
+        "crates/norn-kernel/src/action_commit/approval.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-api/src/actions/v2.rs",
+        "tools/norn-ts/src/client/review.ts",
+        "crates/norn-checker/src/red_team/sod.rs"
       ],
       "invariants": [
-        "approval-fencing-quint",
-        "approval-fencing-quint-typecheck"
+        "checker:crates/norn-checker/src/red_team/sod.rs"
       ],
       "probe": {
-        "drive": "Trigger an approval-gated action as developer (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `{\"input\": {...}, \"idempotencyKey\": \"...\"}` returning `202` pending), inspect `GET /v1/decisions:requested` and `GET /v1/inbox`, attempt self-approval (must refuse `404`), approve via `POST /v1/decisions/{id}:decide?orgId=<orgId>&environmentId=<environmentId>` using the reviewer token from `.norn/dev.json` (`{\"choice\":\"approve\",\"idempotencyKey\":\"...\"}`), verify the action has not executed yet (`call: {committed: false, state: \"not_executed\"}`), and then retry the exact original `POST /v1/actions/{actionId}` call as developer to execute it; test flow-step `norn.decision@1` decisions separately.",
-        "observableEndState": "Self-approval fails closed; for a parked action, reviewer approval records the decision in `DECISION-LEDGER-1` and returns `call: {committed: false, state: \"not_executed\"}` without mutating target state, and only the requester's retry of the exact call commits the approved action under the requester's own authority (`APPROVAL-RECOVERY-1`). (Separately, deciding a flow-step decision records the resolution and commits the flow run's result turn.)",
+        "drive": "Use different signed users for submission and review. Load a permitted queue through an admitted view. Attempt self-review, a stale decision and a second application of the same decision.",
+        "observableEndState": "The reviewer sees only assigned work, a valid decision persists once and rejected decisions leave the target unchanged.",
         "gotchas": [
-          "The requester principal can never decide their own pending approval; always read `reviewer.tokenFile` from `.norn/dev.json`.",
-          "Keep parked-action approvals distinct from flow decisions: reviewer approval of a parked action runs nothing (`not_executed`) and waits for the requester to retry the exact call."
+          "V2 review actions and business approvals have distinct contracts. A standalone /v1/inbox or /v1/decisions endpoint is unavailable here."
         ]
       }
     },
@@ -123,211 +125,173 @@
       "title": "Hosted HTTP MCP JSON-RPC endpoint",
       "domain": "api-and-hosts",
       "specContracts": [
+        "crates/norn-api/src/route_table.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "http:POST /v1/mcp"
+        "http:POST /v1/mcp",
+        "gate:route-authz-coverage"
       ],
       "sourcePaths": [
         "crates/norn-api/src/mcp.rs",
         "crates/norn-projections/src/mcp.rs",
-        "sdks/openapi/norn-api.openapi.json"
+        "crates/norn-api/src/runtime.rs"
       ],
-      "invariants": [
-        "authorization-scope-exactness-lean"
-      ],
+      "invariants": [],
       "probe": {
-        "drive": "Send a JSON-RPC 2.0 `tools/list` request to `POST /v1/mcp?orgId=<orgId>&environmentId=<environmentId>` on a running `norn dev` cell with bearer auth, then invoke a returned tool via `tools/call`.",
-        "observableEndState": "`tools/list` returns the cell's live admitted tools with JSON Schemas and catalog digest; `tools/call` routes through the same cell authority and returns a receipt or typed refusal.",
-        "gotchas": [
-          "Discovery never installs definitions; unauthenticated or out-of-scope MCP calls refuse closed."
-        ]
+        "drive": "Run tools/list with a signed principal, call a permitted tool and repeat outside the approved workspace.",
+        "observableEndState": "The scoped tool returns a result. A missing or mismatched principal cannot read the workspace through the tool."
       }
     },
     {
       "id": "api-objects-and-review",
-      "title": "Object query, detail, facets, profile, links, lineage, history, quarantine, and export API",
+      "title": "Authorized object lists, detail and evidence navigation",
       "domain": "api-and-hosts",
       "specContracts": [
+        "crates/norn-api/src/route_table.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
         "http:GET /v1/objects/{type}",
-        "http:GET /v1/objects/{type}/{id}",
-        "http:GET /v1/objects/{type}/{id}/findings",
-        "http:GET /v1/objects/{type}/{id}/history",
-        "http:GET /v1/objects/{type}/{id}/lineage",
-        "http:GET /v1/objects/{type}/{id}/links",
-        "http:GET /v1/objects/{type}:export",
-        "http:GET /v1/objects/{type}:facets",
-        "http:GET /v1/objects/{type}:profile",
-        "http:GET /v1/objects/{type}:quarantined"
+        "http:GET /v1/objects/{type}/{id}"
       ],
       "sourcePaths": [
         "crates/norn-api/src/object_routes.rs",
         "crates/norn-api/src/object_query.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-api/src/object_routes/indexed_grid.rs",
         "crates/norn-cell/src/read/links.rs",
-        "crates/norn-cell/src/link_lineage.rs"
+        "crates/norn-cell/src/link_lineage.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
-      "invariants": [
-        "ontology-runtime-rust",
-        "data-lineage-lean"
-      ],
+      "invariants": [],
+      "evidenceScope": "The list and detail paths are present. Traceability needs a real source claim, a field selection and separate authorization.",
       "probe": {
-        "drive": "Create or load objects in a local `norn dev` cell, then query `GET /v1/objects/{type}`, `GET /v1/objects/{type}/{id}`, `/links`, `/lineage`, `/history`, `/findings`, `:facets`, `:profile`, `:quarantined`, and `:export`.",
-        "observableEndState": "All read routes enforce caller scope/markings, return exact canonical fields and deterministic pagination, and surface quarantined findings with provenance.",
+        "drive": "Create a record under a signed grant and read the returned key through list and detail. Repeat after role revocation and in another workspace. Follow a lineage link only if the host offers it.",
+        "observableEndState": "Both reads identify the same authorized record. The other principals cannot see the data. A visible lineage control must reach the exact source field.",
         "gotchas": [
-          "Unauthorized object reads or unknown types must return typed refusals rather than empty success lists."
+          "The current host lacks the historical facets, history, links, lineage, profile, quarantine and export endpoints."
         ]
       }
     },
     {
       "id": "api-privacy-guard-and-reveal",
-      "title": "Marked property reveal and LLM privacy guard prompt/restore API",
+      "title": "Authorized disclosure of marked properties and prompt protection",
       "domain": "api-and-hosts",
       "specContracts": [
+        "crates/norn-api/src/route_table.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
-        "http:POST /v1/guard/{id}:restore",
-        "http:POST /v1/guard:prompt",
         "http:POST /v1/objects/{type}/{id}/reveal"
       ],
       "sourcePaths": [
         "crates/norn-api/src/privacy.rs",
         "crates/norn-ir/src/marking.rs",
         "crates/norn-checker/src/markings.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-api/src/policy.rs",
-        "crates/norn-api/src/privacy/disclosure.rs"
+        "crates/norn-api/src/privacy/disclosure.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
       "invariants": [
-        "authorization-scope-exactness-lean",
-        "authorization-lean"
+        "checker:crates/norn-checker/src/markings.rs"
       ],
       "probe": {
-        "drive": "On a cell with marked PII properties, confirm default object reads redact marked fields, call `POST /v1/objects/{type}/{id}/reveal` with an authorized role (and verify denial without it), then run `POST /v1/guard:prompt` followed by `POST /v1/guard/{id}:restore`.",
-        "observableEndState": "Marked values stay redacted on standard reads; authorized reveal records audit receipt; guard pseudonymizes prompt text and restores original tokens only for the matching session/scope.",
+        "drive": "Read a marked field with a restricted principal. Try a purpose-bound reveal with the appropriate grant, then without it and after revocation.",
+        "observableEndState": "Only the authorized reveal discloses the field. Read and write permissions remain independently checked.",
         "gotchas": [
-          "Never log revealed secrets or unredacted prompt bodies into verification evidence artifacts."
+          "Reveal does not implement the previous prompt and restore endpoints."
         ]
       }
     },
     {
       "id": "api-questions-and-metrics",
-      "title": "Questions, metrics catalog, evaluation, and numeric trace API",
+      "title": "Installed views, labels, decision queries and saved questions",
       "domain": "api-and-hosts",
       "specContracts": [
+        "crates/norn-api/src/route_table.rs",
         "sdks/openapi/norn-api.openapi.json"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
+      "status": "partial",
+      "evidenceTier": "unverified",
       "surfaces": [
-        "http:GET /v1/questions/{question}/answer",
-        "http:GET /v1/questions/{question}/trace",
-        "http:GET /v1/questions:catalog",
-        "http:GET /v1/questions:metrics",
-        "http:POST /v1/questions:evaluate",
-        "http:POST /v1/questions:trace"
+        "http:GET /v1/labels",
+        "http:GET /v1/views/{viewId}",
+        "http:POST /v1/views/{viewId}/decision"
       ],
       "sourcePaths": [
         "crates/norn-cell/src/compute.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-ir/src/metric.rs",
         "crates/norn-checker/src/metric_interchange.rs",
-        "crates/norn-api/src/view_routes.rs"
+        "crates/norn-api/src/view_routes.rs",
+        "crates/norn-api/src/runtime.rs",
+        "crates/norn-api/src/label_routes.rs",
+        "tools/norn-ts/src/client/http.ts"
       ],
       "invariants": [
-        "assurance-ivm-composition-lean",
-        "bi-additivity-lean"
+        "checker:crates/norn-checker/src/v2_ext/view.rs",
+        "checker:crates/norn-checker/src/metric_interchange.rs"
       ],
       "probe": {
-        "drive": "Query `GET /v1/questions:catalog` and `GET /v1/questions:metrics` on a `norn dev` cell, fetch `GET /v1/questions/{question}/answer` and `/trace`, and execute an ad-hoc `POST /v1/questions:evaluate` + `POST /v1/questions:trace`.",
-        "observableEndState": "Answers return exact decimal values, frontier/revision pins, and contribution trace rows matching the underlying authorized object snapshot.",
+        "drive": "Read labels and an installed view as an authorized user. Compare rows with committed records, repeat with a disallowed role and test a decision on a compatible view.",
+        "observableEndState": "The scoped rows agree with the source records and a denial is distinguishable from an empty result. Record the decision separately.",
         "gotchas": [
-          "As-of-knowledge and as-of-effective cutoffs must agree on canonical totals at the same revision frontier."
+          "An installed view cannot stand in for the absent /v1/questions:evaluate endpoint used by earlier dashboard readers."
         ]
       }
     },
     {
       "id": "api-scenarios",
-      "title": "Scenario forks: what-if worlds under the live rules",
+      "title": "Scenario forks and isolated what-if analysis",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json"
+        "crates/norn-api/src/route_table.rs"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
-      "surfaces": [
-        "http:GET /v1/scenarios",
-        "http:GET /v1/scenarios/{scenarioId}",
-        "http:GET /v1/scenarios/{scenarioId}/actions",
-        "http:GET /v1/scenarios/{scenarioId}/objects/{type}",
-        "http:GET /v1/scenarios/{scenarioId}/objects/{type}/{id}",
-        "http:GET /v1/scenarios/{scenarioId}/questions/{question}/answer",
-        "http:GET /v1/scenarios/{scenarioId}:diff",
-        "http:POST /v1/scenarios/{scenarioId}/actions/{actionId}",
-        "http:POST /v1/scenarios/{scenarioId}:discard",
-        "http:POST /v1/scenarios/{scenarioId}:propose",
-        "http:POST /v1/scenarios:fork"
-      ],
+      "status": "partial",
+      "evidenceTier": "unverified",
+      "surfaces": [],
       "sourcePaths": [
         "crates/norn-cell/src/fork.rs",
         "packages/norn-sdk/src/scenarios.ts",
-        "sdks/openapi/norn-api.openapi.json",
-        "crates/norn-cli/src/local/scenario_run.rs"
+        "crates/norn-cli/src/local/scenario_run.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
       "invariants": [],
       "probe": {
-        "drive": "On `norn dev`, fork with `POST /v1/scenarios:fork?orgId=<orgId>&environmentId=<environmentId>` (`{\"name\":\"what-if\"}`), call an action through `POST /v1/scenarios/{id}/actions/{actionId}`, read the record through `GET /v1/scenarios/{id}/objects/{type}/{objectId}` and on live through `GET /v1/objects/{type}/{objectId}`, then `GET /v1/scenarios/{id}:diff`, `POST /v1/scenarios/{id}:propose` and `POST /v1/scenarios/{id}:discard`.",
-        "observableEndState": "The scenario holds the committed record and live does not; the diff lists it as `added`; a call refused on live is refused identically inside the scenario; propose parks each call as a pending live decision when an approval gates its action and refuses `scenario.approval_required` otherwise, committing nothing on live; after discard the scenario answers `404 scenario.not_found`.",
+        "drive": "Use a disposable project and compare the scenario result to the original records. Inspect available host operations before offering a shared fork or proposal.",
+        "observableEndState": "The local trace can be repeated without changing the source project. A hosted fork still requires independent authorization and isolation evidence.",
         "gotchas": [
-          "A host without a forker answers `501 scenario.forks_unavailable`.",
-          "Scenarios live in host memory: a restart or a definitions reload on `norn dev` drops them."
+          "The native scenario runner and storage fork library do not provide the previous scenario HTTP API."
         ]
       }
     },
     {
       "id": "api-transforms-and-datasets",
-      "title": "Declarative transforms, dataset loads, and row lineage API",
+      "title": "Dataset ingestion, transformation and row attribution",
       "domain": "api-and-hosts",
       "specContracts": [
-        "sdks/openapi/norn-api.openapi.json"
+        "crates/norn-api/src/route_table.rs"
       ],
-      "status": "implemented",
-      "evidenceTier": "runtime-enforced",
-      "surfaces": [
-        "http:GET /v1/datasets/{type}/rows/{row}:lineage",
-        "http:GET /v1/transforms/{transform}/plan",
-        "http:GET /v1/transforms/{transform}/rows",
-        "http:GET /v1/transforms/{transform}/rows/{row}/lineage",
-        "http:POST /v1/datasets:load",
-        "http:POST /v1/transforms/{transform}:refresh",
-        "http:POST /v1/transforms:compile"
-      ],
+      "status": "partial",
+      "evidenceTier": "unverified",
+      "surfaces": [],
       "sourcePaths": [
         "crates/norn-cell/src/dataset_manifest.rs",
-        "sdks/openapi/norn-api.openapi.json",
         "crates/norn-cell/src/mapping_bundle.rs",
-        "crates/norn-cell/src/compute/lineage.rs"
+        "crates/norn-cell/src/compute/lineage.rs",
+        "crates/norn-api/src/runtime.rs"
       ],
-      "invariants": [
-        "data-lineage-lean",
-        "assurance-linear-conservation-lean"
-      ],
+      "invariants": [],
       "probe": {
-        "drive": "Load dataset rows via `POST /v1/datasets:load`, compile/inspect a transform via `POST /v1/transforms:compile` and `GET /v1/transforms/{transform}/plan`, refresh via `POST /v1/transforms/{transform}:refresh`, and read `GET /v1/transforms/{transform}/rows` plus both dataset and transform row `:lineage` endpoints.",
-        "observableEndState": "Transform rows materialize deterministically over the authorized snapshot and every row lineage response traces back to exact contributing source rows and revisions.",
+        "drive": "Import a typed sample with immutable source references, inspect a mapped value and retry with missing or contradictory evidence. Check where each operation is served.",
+        "observableEndState": "A claim can be followed to the right source version. Invalid input must stay out of trusted records. Record missing transport support separately.",
         "gotchas": [
-          "Optional DuckDB/DataFusion analytical backends must match the exact cell evaluator over the same snapshot."
+          "Dataset and transformation libraries do not expose the historical dataset and transform endpoints on this native host."
         ]
       }
     }

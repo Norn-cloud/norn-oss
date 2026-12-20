@@ -1,5 +1,5 @@
 import { Data, Effect, Option, Schema, Result } from "effect"
-import type { components, paths } from "./generated/norn-api.ts"
+import type { components, paths } from "./legacy/generated/norn-api.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
 import { readDocument, type ExactDocument } from "./documents.ts"
 import { resources, type Objects, type Questions, type Decisions } from "./resources.ts"

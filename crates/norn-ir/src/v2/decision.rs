@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +9,8 @@ pub enum DecisionBasis {
     CompanyMandate,
     BranchMandate,
     RecordObservation,
+    BeginCount,
+    RecordCount,
 }
 
 pub const DECISION_CAPABILITY: &str = "__norn_decision_basis_v1";
@@ -18,6 +22,8 @@ impl DecisionBasis {
             Self::CompanyMandate => "companyMandate",
             Self::BranchMandate => "branchMandate",
             Self::RecordObservation => "recordObservation",
+            Self::BeginCount => "beginCount",
+            Self::RecordCount => "recordCount",
         }
     }
 
@@ -27,10 +33,40 @@ impl DecisionBasis {
             Self::CompanyMandate,
             Self::BranchMandate,
             Self::RecordObservation,
+            Self::BeginCount,
+            Self::RecordCount,
         ]
         .into_iter()
         .find(|basis| basis.name() == name)
     }
+
+    #[must_use]
+    pub const fn is_count(self) -> bool {
+        matches!(self, Self::BeginCount | Self::RecordCount)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CountBinding {
+    pub subject: String,
+    pub actor_field: String,
+    pub authority: String,
+    pub principal_field: String,
+    pub issuer_field: String,
+    pub active_field: String,
+    pub scope_field: String,
+    pub authority_scope_field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CountSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CountSource {
+    pub binding: String,
+    pub key: BTreeMap<String, String>,
+    pub measurement_field: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -2,6 +2,8 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 65_536;
 
 pub const PROVISION_MAX_BODY_BYTES: usize = 1_048_576;
 
+pub const DEFINITION_CHANGE_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
 pub const LARGE_COMPUTE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 pub const DISAGGREGATED_BULK_MAX_BODY_BYTES: usize = 33_554_432;
@@ -108,14 +110,14 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/cell/definitions:plan",
-        max_body_bytes: PROVISION_MAX_BODY_BYTES,
+        max_body_bytes: DEFINITION_CHANGE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Reads,
     },
     RouteMeta {
         method: "POST",
         template: "/v1/cell/definitions:apply",
-        max_body_bytes: PROVISION_MAX_BODY_BYTES,
+        max_body_bytes: DEFINITION_CHANGE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         effect: RouteEffect::Commits,
     },
@@ -330,6 +332,21 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
 }
 
 #[must_use]
+pub fn http_body_bytes(method: &str, path: &str) -> usize {
+    let Some(route) = lookup(method, path) else {
+        return DEFAULT_MAX_BODY_BYTES;
+    };
+    if matches!(
+        route.template,
+        "/v1/cell/definitions:plan" | "/v1/cell/definitions:apply"
+    ) {
+        route.max_body_bytes
+    } else {
+        route.max_body_bytes.min(LARGE_COMPUTE_MAX_BODY_BYTES)
+    }
+}
+
+#[must_use]
 pub fn authz_policy(method: &str, path: &str) -> AuthzPolicy {
     lookup(method, path).map_or(AuthzPolicy::CellAuthz, |entry| entry.authz)
 }
@@ -381,5 +398,50 @@ pub fn template_matches(template: &str, path: &str) -> bool {
             (None, None) => return true,
             (Some(_), None) | (None, Some(_)) => return false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DEFINITION_CHANGE_MAX_BODY_BYTES, PROVISION_MAX_BODY_BYTES, http_body_bytes, max_body_bytes,
+    };
+
+    #[test]
+    fn definition_changes_have_a_route_specific_http_bound() {
+        for path in ["/v1/cell/definitions:plan", "/v1/cell/definitions:apply"] {
+            assert_eq!(
+                max_body_bytes("POST", path),
+                DEFINITION_CHANGE_MAX_BODY_BYTES
+            );
+            assert_eq!(
+                http_body_bytes("POST", path),
+                DEFINITION_CHANGE_MAX_BODY_BYTES
+            );
+        }
+        assert_eq!(
+            max_body_bytes("POST", "/v1/cell:provision"),
+            PROVISION_MAX_BODY_BYTES
+        );
+        assert_eq!(
+            http_body_bytes("POST", "/v1/cell:provision"),
+            PROVISION_MAX_BODY_BYTES
+        );
+        assert_eq!(
+            http_body_bytes("POST", "/v2/actions/example.run"),
+            crate::actions::MAX_ACTION_BODY_BYTES
+        );
+        assert_eq!(
+            http_body_bytes("POST", "/v1/cell/definitions:plan/extra"),
+            super::DEFAULT_MAX_BODY_BYTES
+        );
+        assert_eq!(
+            http_body_bytes("GET", "/v1/cell/definitions:plan"),
+            super::DEFAULT_MAX_BODY_BYTES
+        );
+        assert_eq!(
+            http_body_bytes("POST", "/v2/analytics/segments"),
+            super::LARGE_COMPUTE_MAX_BODY_BYTES
+        );
     }
 }

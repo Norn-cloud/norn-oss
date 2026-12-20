@@ -4,12 +4,12 @@ A message can describe a transaction without identifying it uniquely. Keep the o
 
 ## Run locally
 
-Use Bun and a Norn CLI with native action review. The example was exercised with CLI revision `a51039039f3851646f8ab5acc354c3cc8472f4ab`. Install the client dependencies once from the repository root.
+Use Bun and a Norn CLI with native action review. The example was exercised with CLI revision `9b5514b23a6de6baa31c77cc121e6ed83a734a07`. Install the client dependencies once from the repository root.
 
 ```sh
 (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts)
 cd packs/lake-intent
-norn check --source src --org org_demo --env dev --format compact
+norn check --source . --foundation --strict-anchoring --forbid-structural-duplicates --format compact
 bun try.ts "I sent Ahmed 5k for site expenses"
 bun try.ts "I want time off next weekend"
 bun inbox.ts --typing "I want time o"
@@ -30,6 +30,12 @@ Use [scopedInbox](adapter/scoped.ts) on the server. Derive the principal, bearer
 Enable SQLite foreign keys and initialize the exported schema. A trusted indexer writes the observation and its allowed candidate rows in one transaction. Key each grant by organization, environment, tenant, actor and reference. Store only authorized extracted segments and aliases, with a pinned target revision and expiry in Unix seconds. Protect this index like the source material. Delete the observation grant to revoke its candidates. Mark incomplete windows with `complete=0`. More than 32 candidates require a narrower window.
 
 The adapter checks signed reads and audited reveals for the source digest, locator and candidate titles. Set `inference_digest` to null unless external processing is authorized. Use `inferenceDigest` over the approved text and tasks, or the fixed attachment instruction, tasks and data URI shown in [the demo](scoped-demo.ts). Raw attachment bytes must match the retained source digest. Candidate labels and aliases stay local. Changes detected after dispatch suppress the response. Revocation cannot recall a request already sent. Review stages evidence without accepting a business action.
+
+## Upgrade an existing review cell
+
+The v2 definitions use the foundation registry. Serve source with `--base foundation`. When copying only the source into a project on the CLI above, include the installed directory in the project's `sources` and enable `foundation` and `strictAnchoring`.
+
+For an existing cell, migrate the records and producer together before switching definitions. The trusted adapter copies the target or draft key into `input.id` for `register` and `stage`. For `observe`, it copies the stable observation key into `input.observation_id`, the locator's source into `source_system`, and the event and capture instants into `occurred_at` and `observed_at`. Preserve the original locator, digest and evidence. The observable property is content and the payload digest comes from the same original digest. Never substitute migration time for a missing timestamp or resubmit old writes with a changed payload and the old idempotency key.
 
 ## Use the adapters
 

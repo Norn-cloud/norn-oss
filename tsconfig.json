@@ -41,7 +41,6 @@
     "fixtures/authoring_v2/treasury/app.ts",
     "fixtures/authoring_v2/treasury/generated/norn.ts",
     "fixtures/authoring_v2/treasury/treasury.ts",
-    "fixtures/examples/purchase-requests/src/erpnext.ts",
     "fixtures/examples/purchase-requests/src/purchasing.ts",
     "fixtures/packs/erpnext-rest/rest.ts",
     "fixtures/packs/odoo-rest/rest.ts",

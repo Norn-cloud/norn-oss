@@ -1,9 +1,18 @@
-use tsrs_ast::{ExternalModuleIndicatorOptions, Kind, Node, SourceFile, SourceFileParseOptions};
+use std::collections::{BTreeMap, BTreeSet};
+
+use tsrs_ast::{
+    ExternalModuleIndicatorOptions, Kind, Node, NodeFlags, SourceFile, SourceFileParseOptions,
+    tag_names_are_equivalent,
+};
 use tsrs_core::arena::Region;
 use tsrs_core::{P, ensure_script_kind_from_file_name, tspath};
 use tsrs_parser::parse_source_file_owned;
 
 use crate::compiler::types::{node_end, node_start, node_text_static};
+
+const MAX_PROJECT_UI_SCAN_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROJECT_UI_SCAN_NODES: usize = 100_000;
+const JSX_UI_MARKER: &str = "<jsx>";
 
 fn is_properly_terminated_string_literal(raw: &str) -> bool {
     let bytes = raw.as_bytes();
@@ -46,6 +55,250 @@ fn statement_module_specifier(stmt: P<Node>) -> Option<P<Node>> {
     } else {
         None
     }
+}
+
+fn call_module_specifier(node: P<Node>) -> Option<P<Node>> {
+    if node.kind() == Kind::ExternalModuleReference {
+        return Some(node.as_external_module_reference().expression());
+    }
+    if node.kind() != Kind::CallExpression {
+        return None;
+    }
+    let call = node.as_call_expression();
+    let callee = call.expression();
+    if !(callee.kind() == Kind::ImportKeyword
+        || callee.kind() == Kind::Identifier && callee.text() == "require")
+    {
+        return None;
+    }
+    call.arguments().nodes().first().copied()
+}
+
+#[must_use]
+pub fn is_ui_dependency(specifier: &str) -> bool {
+    if let Some(location) = specifier
+        .strip_prefix("https://")
+        .or_else(|| specifier.strip_prefix("http://"))
+        && let Some((_, path)) = location.split_once('/')
+    {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        return path
+            .match_indices('/')
+            .map(|(index, _)| path.get(index.saturating_add(1)..).unwrap_or_default())
+            .chain(std::iter::once(path))
+            .any(ui_package);
+    }
+    ui_package(specifier)
+}
+
+fn ui_package(specifier: &str) -> bool {
+    let candidate = specifier.strip_prefix("npm:").unwrap_or(specifier);
+    let Some((_, rest)) = candidate
+        .split_once('/')
+        .filter(|_| candidate.starts_with('@'))
+    else {
+        return matches!(
+            candidate.split(['/', '@']).next(),
+            Some(
+                "react"
+                    | "react-dom"
+                    | "react-native"
+                    | "next"
+                    | "preact"
+                    | "vue"
+                    | "svelte"
+                    | "solid-js"
+                    | "lit"
+                    | "lit-html"
+                    | "ember-source"
+                    | "gatsby"
+                    | "astro"
+                    | "nuxt"
+                    | "alpinejs"
+                    | "mithril"
+                    | "inferno"
+            )
+        );
+    };
+    let scope = candidate.split('/').next().unwrap_or_default();
+    let name = rest.split(['/', '@']).next().unwrap_or_default();
+    matches!(
+        (scope, name),
+        (
+            "@angular",
+            "core" | "platform-browser" | "elements" | "router"
+        ) | ("@builder.io", "qwik")
+            | ("@stencil", "core")
+            | ("@remix-run" | "@lit", "react")
+            | ("@solidjs", "router" | "start")
+            | (
+                "@vue",
+                "runtime-core" | "runtime-dom" | "compiler-sfc" | "server-renderer"
+            )
+            | ("@sveltejs", "kit")
+            | ("@ember", "component" | "application")
+    )
+}
+
+#[derive(Default)]
+struct AngleSyntax {
+    openings: BTreeMap<u32, Option<u32>>,
+    boundaries: BTreeSet<u32>,
+    closings: BTreeSet<u32>,
+    recovered: bool,
+}
+
+impl AngleSyntax {
+    fn record(&mut self, file: P<SourceFile>, node: P<Node>) {
+        match node.kind() {
+            Kind::VariableDeclaration
+            | Kind::FunctionDeclaration
+            | Kind::ClassDeclaration
+            | Kind::ReturnStatement
+            | Kind::ThrowStatement => {
+                self.boundaries.insert(node_start(file, node));
+            }
+            Kind::TypeAssertionExpression => {
+                self.openings.insert(node_start(file, node), None);
+            }
+            Kind::ArrowFunction if node.as_arrow_function().type_parameters().is_some() => {
+                self.openings
+                    .insert(node_start(file, node), Some(node_end(node)));
+            }
+            Kind::RegularExpressionLiteral => {
+                if let Some(offset) = node_start(file, node).checked_sub(1)
+                    && let Ok(index) = usize::try_from(offset)
+                    && file.get().text().as_bytes().get(index) == Some(&b'<')
+                {
+                    self.closings.insert(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn paired(&self, file: P<SourceFile>, node: P<Node>) -> bool {
+        if self.recovered {
+            return true;
+        }
+        let start = node_start(file, node);
+        let Some(end) = self.openings.get(&start) else {
+            return false;
+        };
+        let close = node_start(file, node.as_jsx_element().closing_element);
+        self.closings.contains(&close)
+            && end.is_none_or(|limit| close < limit)
+            && self
+                .boundaries
+                .range(..close)
+                .next_back()
+                .is_none_or(|boundary| *boundary <= start)
+    }
+}
+
+fn complete_jsx(file: P<SourceFile>, node: P<Node>, hints: Option<&AngleSyntax>) -> bool {
+    match node.kind() {
+        Kind::JsxElement => {
+            if hints.is_some_and(|syntax| !syntax.paired(file, node)) {
+                return false;
+            }
+            let element = node.as_jsx_element();
+            let open = element.opening_element;
+            let close = element.closing_element;
+            let tag = open.as_jsx_opening_element().tag_name;
+            let end_tag = close.as_jsx_closing_element().tag_name();
+            let arrow_span = hints.is_some_and(|syntax| {
+                syntax
+                    .openings
+                    .get(&node_start(file, node))
+                    .is_some_and(Option::is_some)
+            });
+            (!open.flags().intersects(NodeFlags::ThisNodeHasError) || arrow_span)
+                && node_text_static(file, open).ends_with('>')
+                && !close.flags().intersects(NodeFlags::ThisNodeHasError)
+                && !node_text_static(file, tag).is_empty()
+                && node_text_static(file, close).ends_with('>')
+                && tag_names_are_equivalent(tag, end_tag)
+        }
+        Kind::JsxSelfClosingElement => {
+            hints.is_none_or(|syntax| syntax.recovered)
+                && node_text_static(file, node).ends_with("/>")
+                && !node_text_static(file, node.as_jsx_self_closing_element().tag_name).is_empty()
+        }
+        Kind::JsxFragment => {
+            hints.is_none_or(|syntax| syntax.recovered)
+                && !node_text_static(file, node.as_jsx_fragment().closing_fragment).is_empty()
+        }
+        _ => false,
+    }
+}
+
+pub fn project_ui_dependency(
+    file_name: &str,
+    source: &str,
+) -> Result<Option<String>, &'static str> {
+    if source.len() > MAX_PROJECT_UI_SCAN_BYTES {
+        return Err("project source exceeds the UI scan byte limit");
+    }
+    let syntax = match synthetic_virtual_file_name(file_name) {
+        "/input.tsx" | "/input.jsx" => "/input.ts",
+        other => other,
+    };
+    let mut remaining = MAX_PROJECT_UI_SCAN_NODES;
+    let (dependency, angles) = scan_ui_syntax(source, syntax, None, &mut remaining)?;
+    if dependency.is_none()
+        && (angles.recovered || (!angles.openings.is_empty() && !angles.closings.is_empty()))
+    {
+        return scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut remaining)
+            .map(|(found, _)| found);
+    }
+    Ok(dependency)
+}
+
+fn scan_ui_syntax(
+    source: &str,
+    effective_name: &str,
+    hints: Option<&AngleSyntax>,
+    remaining: &mut usize,
+) -> Result<(Option<String>, AngleSyntax), &'static str> {
+    let region = Region::new_scratch(64_usize.saturating_mul(1_024));
+    let _scope = region.enter();
+    let opts = SourceFileParseOptions {
+        file_name: effective_name.to_owned(),
+        path: tspath::to_path(effective_name, "/", true),
+        external_module_indicator_options: ExternalModuleIndicatorOptions::default(),
+    };
+    let script_kind = ensure_script_kind_from_file_name(effective_name);
+    let file = parse_source_file_owned(opts, source.to_owned(), script_kind);
+    *remaining = remaining
+        .checked_sub(file.node_count.get())
+        .ok_or("project source exceeds the UI scan node limit")?;
+    let mut angles = AngleSyntax {
+        recovered: !file.diagnostics().is_empty(),
+        ..AngleSyntax::default()
+    };
+    let record = hints.is_none() && !angles.recovered && source.contains("</");
+    let mut pending = file.statements.nodes().to_vec();
+    while let Some(node) = pending.pop() {
+        if complete_jsx(file, node, hints) {
+            return Ok((Some(JSX_UI_MARKER.to_owned()), angles));
+        }
+        if let Some(specifier) =
+            statement_module_specifier(node).or_else(|| call_module_specifier(node))
+            && crate::compiler::types::is_string_literal_like(specifier)
+            && is_ui_dependency(specifier.text())
+        {
+            return Ok((Some(specifier.text().to_owned()), angles));
+        }
+        if record {
+            angles.record(file, node);
+        }
+        node.for_each_child(&mut |child| {
+            pending.push(child);
+            false
+        });
+    }
+    Ok((None, angles))
 }
 
 fn synthetic_virtual_file_name(file_name: &str) -> &'static str {
@@ -230,4 +483,189 @@ fn jsx_message(
         content_hash,
         text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JSX_UI_MARKER, is_ui_dependency, project_ui_dependency};
+
+    #[test]
+    fn project_ui_imports_are_syntax_not_text() {
+        for (input, expected) in [
+            ("import type { Component } from 'react'", Some("react")),
+            ("import React = require('react')", Some("react")),
+            ("import Storage = require('./storage')", None),
+            (
+                "import('https://esm.sh/react@19?dev')",
+                Some("https://esm.sh/react@19?dev"),
+            ),
+            (
+                "import 'https://cdn.example/npm/@vue/runtime-dom@3/index.js'",
+                Some("https://cdn.example/npm/@vue/runtime-dom@3/index.js"),
+            ),
+            ("import 'https://example.org/reactive?package=react'", None),
+            ("export { createApp } from 'vue'", Some("vue")),
+            (
+                "const app = require('@angular/core')",
+                Some("@angular/core"),
+            ),
+            ("const app = import('solid-js/web')", Some("solid-js/web")),
+            (
+                "const app = import(`react-dom/client`)",
+                Some("react-dom/client"),
+            ),
+            ("const app = <Widget />", Some(JSX_UI_MARKER)),
+            ("// import 'react'\nconst note = '<Widget />'", None),
+            ("const value = <T>input", None),
+            (
+                "const copy = <T>(x: T): T => x; const entries: Record<string, unknown> = {}",
+                None,
+            ),
+            (
+                "const copy = <T>(x: T): T => x; const ids = new Map<string, number>()",
+                None,
+            ),
+            (
+                "const copy = <T,>(x: T) => x; const app = <Widget />",
+                Some(JSX_UI_MARKER),
+            ),
+            ("const app = <label>Allowed</label>", Some(JSX_UI_MARKER)),
+            ("const id = <T>(x: T) => x; import 'react'", Some("react")),
+            ("const app = <>text</>", Some(JSX_UI_MARKER)),
+            ("import { rule } from '@norn/authoring/v2'", None),
+        ] {
+            assert_eq!(
+                project_ui_dependency("entry.ts", input).unwrap().as_deref(),
+                expected
+            );
+        }
+        for name in [
+            "entry.ts",
+            "entry.TS",
+            "entry.mts",
+            "entry.MTS",
+            "entry.cts",
+            "entry.CTS",
+            "entry.tsx",
+            "entry.TSX",
+            "entry.jsx",
+            "entry.js",
+            "entry.mjs",
+            "entry.cjs",
+        ] {
+            assert_eq!(
+                project_ui_dependency(name, "const app = <label>Allowed</label>; // explanation")
+                    .unwrap()
+                    .as_deref(),
+                Some(JSX_UI_MARKER),
+                "{name}"
+            );
+        }
+        assert!(!is_ui_dependency("reactish"));
+        assert!(!is_ui_dependency("@norn/authoring/v2"));
+        assert!(is_ui_dependency("npm:react@18.0.0"));
+        assert!(is_ui_dependency("@angular/core/testing"));
+    }
+
+    #[test]
+    fn project_ui_recovery_charges_both_parses_and_does_not_rescan_ranges() {
+        let source = "const app = <label>Allowed</label>; // explanation";
+        let mut budget = super::MAX_PROJECT_UI_SCAN_NODES;
+        let (found, angles) =
+            super::scan_ui_syntax(source, "/input.ts", None, &mut budget).unwrap();
+        assert_eq!(found, None);
+        let used = super::MAX_PROJECT_UI_SCAN_NODES - budget;
+        assert!(used > 0);
+        let mut tight = used;
+        let _ = super::scan_ui_syntax(source, "/input.ts", None, &mut tight).unwrap();
+        assert_eq!(tight, 0);
+        assert!(super::scan_ui_syntax(source, "/input.tsx", Some(&angles), &mut tight).is_err());
+        let repeated = "const clone = <T>(x: T) => x; const ok = a</T>/g;\n".repeat(256);
+        assert_eq!(project_ui_dependency("a.ts", &repeated), Ok(None));
+        let nested = format!("{repeated}const app = <label><i>Allowed</i></label>; // note");
+        assert_eq!(
+            project_ui_dependency("a.ts", &nested).unwrap().as_deref(),
+            Some(JSX_UI_MARKER)
+        );
+        let too_large = " ".repeat(super::MAX_PROJECT_UI_SCAN_BYTES + 1);
+        assert!(project_ui_dependency("a.ts", &too_large).is_err());
+    }
+
+    #[test]
+    fn project_ui_distinguishes_ambiguous_jsx_from_generics_and_assertions() {
+        let jsx_cases = [
+            "const app = <label>Allowed</label>; // explanation",
+            "const app = <Ui.Label>Allowed</Ui.Label>; // explanation",
+            "const app = <List<string>>Allowed</List>; // explanation",
+            "const app = <label>{name}</label>; // explanation",
+            "const app = <label>a + b</label>; // explanation",
+            "const app = <label>a; b</label>; // explanation",
+            "const app = <label>\nAllowed\n</label>; // explanation",
+            "const app = <label>Allowed</label >; // explanation",
+            "const app = <string>Allowed</string>; // explanation",
+            "const app = <T>(x) => x</T>; // explanation",
+            "const fn = () => <label>Allowed</label>; // explanation",
+            "const copy = <T>(x: T): T => x; const app = <label>Allowed</label>; // explanation",
+            "const x = <i>a</i> + <i>b</i> + 1;",
+            "const app = <div><span>Allowed</span></div> + 1;",
+            "function f() { return <i>a</i> + <i>b</i> + 1; }",
+        ];
+        for name in ["entry.ts", "entry.mts", "entry.cts"] {
+            for input in jsx_cases {
+                assert_eq!(
+                    project_ui_dependency(name, input).unwrap().as_deref(),
+                    Some(JSX_UI_MARKER),
+                    "{name}: {input}"
+                );
+            }
+        }
+        let non_jsx_cases = [
+            "const value = <T>input; // explanation",
+            "const value = <T>input; const ok = a</T>/g;",
+            "const value = <T>input, ok = a</T>/g;",
+            "function f() { const value = <T>input; return a</T>/g }",
+            "const value = <Ns.Type>input; // explanation",
+            "const value = <number>a / b; // explanation",
+            "const ok = <number>a < b / c; // explanation",
+            "const ok = <string>a < /foo/g.source; // explanation",
+            "const ok = <label>Allowed < /label>; // explanation",
+            "const ok = <label>Allowed</other>; // explanation",
+            "const value = <Config>{ a: 1 }; // explanation",
+            "const ok = f<A>(x) < g<B>(y); // explanation",
+            "const ok = a < b && c > d; // explanation",
+            "const ok = a < b / c > d; // explanation",
+            "const s = '<label>Allowed</label>'; // explanation",
+            "const s = `<label>Allowed</label>`; // explanation",
+            "// const app = <label>Allowed</label>; // explanation",
+            "const re = /<label>Allowed<\\/label>/; // explanation",
+            "const copy = <T>(x: T): T => x;\nconst note = '<Widget />'",
+            "const copy = <T>(x: T): T => x;\n// example: <Widget />",
+            "const copy = <T>(x: T): T => x;\nconst ok = a</T>/g",
+            "const value = <T>input;\nconst note = '</T>'",
+        ];
+        for name in ["entry.ts", "entry.mts", "entry.cts"] {
+            for input in non_jsx_cases {
+                assert_eq!(
+                    project_ui_dependency(name, input).unwrap().as_deref(),
+                    None,
+                    "{name}: {input}"
+                );
+            }
+        }
+        for name in ["entry.ts", "entry.mts", "entry.cts", "entry.tsx"] {
+            for input in [
+                "const copy = <T>(x: T): T => x; const entries: Record<string, unknown> = {}",
+                "const copy = <T>(x: T): T => x; const ids = new Map<string, number>()",
+                "const copy = <T>(x: T): T => x; const ok = a < b",
+                "const copy = <T,>(input: T) => input; const labels: Record<string, string> = {}",
+                "const copy = <T,>(input: T) => input; const rendered = '<Widget />'",
+            ] {
+                assert_eq!(
+                    project_ui_dependency(name, input).unwrap().as_deref(),
+                    None,
+                    "{name}: {input}"
+                );
+            }
+        }
+    }
 }
