@@ -532,7 +532,10 @@ mod tests {
         assert!(row_values(&collector));
         assert!(disclosure_collector(&collector));
         for (old, new) in [
-            ("actor, &catalog, &records", "actor, &catalog, &other"),
+            (
+                "actor, &catalog, ceiling, &records",
+                "actor, &catalog, ceiling, &other",
+            ),
             (
                 "actor, &catalog, ceiling, &records",
                 "other, &catalog, ceiling, &records",
@@ -552,8 +555,8 @@ mod tests {
                 "Ok(RowDisclosures { rows: Vec::new(), catalog })",
             ),
         ] {
+            assert_eq!(source.matches(old).count(), 1, "{old}");
             let mutant = source.replace(old, new);
-            assert_ne!(source, mutant, "{old}");
             assert!(!held_rows(&parsed(&mutant)), "{old}");
         }
         let occurrence =
@@ -575,8 +578,8 @@ mod tests {
             ("held: check.held", "held: false"),
             ("markings: check.markings", "markings: other.markings"),
         ] {
+            assert_eq!(occurrence.matches(old).count(), 1, "{old}");
             let mutant = occurrence.replace(old, new);
-            assert_ne!(occurrence, mutant, "{old}");
             assert!(!super::keyed_occurrences(&parsed(&mutant)), "{old}");
         }
         assert!(!disclosure_collector(&parsed("fn disclose_rows() {}")));
