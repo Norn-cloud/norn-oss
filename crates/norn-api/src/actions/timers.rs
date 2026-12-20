@@ -347,6 +347,7 @@ impl RetainedActions {
         if !crate::privacy::read_binding::retained_authority_matches(
             self.version,
             &self.receipt_sha256,
+            host.authorizer.requires_authority_identity(),
             host.authorizer.authority_version(),
             identity
                 .as_ref()

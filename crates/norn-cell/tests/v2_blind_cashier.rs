@@ -100,7 +100,7 @@ fn record(turn: &str, delta: &ClaimDelta) -> ActionCallRecord {
 }
 
 #[rustfmt::skip]
-fn commit(record: &ActionCallRecord, shift: Option<FactVersion>) -> CellCommit<(), (), ()> {
+fn commit(record: &ActionCallRecord, delta: &ClaimDelta, shift: Option<FactVersion>) -> CellCommit<(), (), ()> {
     let reconciled = json!({"status": "reconciled", "counted": 990, "expected_balance": 1000, "variance": -10});
     let put = |values| FactMutation::Put { values };
     let mut writes = vec![FactWrite {
@@ -108,6 +108,11 @@ fn commit(record: &ActionCallRecord, shift: Option<FactVersion>) -> CellCommit<(
         expected: FactVersion(0),
         mutation: put(record.to_values()),
     }];
+    writes.extend(delta.consume.iter().map(|claim| FactWrite {
+        key: norn_kernel::action_commit::v2_exec::claim_key(claim),
+        expected: FactVersion::ABSENT,
+        mutation: put(record.to_values()),
+    }));
     writes.extend(shift.map(|expected| FactWrite { key: FactKey::new(SHIFT, "s1"), expected, mutation: put(from_value(reconciled).expect("shift")) }));
     CellCommit { writes, ..CellCommit::empty() }
 }
@@ -144,7 +149,7 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
             let links = BTreeMap::new();
             let check = |cell: &Cell, summary: &IfcSummary, recorded: Option<&ActionCallRecord>, record: &ActionCallRecord, delta: &ClaimDelta, reads: &[ClaimRead], version: u64| {
                 check_v2_commit(&V2CommitPlan {
-                    host: cell, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
+                    host: cell, idempotency_key: &record.turn, recorded, record, authorize: &allow, summary, catalog: &catalog, clearance: &public, sinks: &sink_map,
                     rows: &read_at(version), links: &links, delta, claim_reads: reads, laws: &[], now_ms: 10,
                 })
             };
@@ -175,16 +180,18 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
             assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
             let mut swapped = first.clone();
             swapped.actor = "different-cashier".to_owned();
-            let refused = cell.commit_v2(commit(&swapped, Some(FactVersion(1))), &admitted, None, None, None);
+            let refused = cell.commit_v2(commit(&swapped, &consume, Some(FactVersion(1))), &admitted, None, None, None);
             assert!(matches!(refused, Err(CommitError::ObservationAuthorization)));
-            let mut wrong_slot = commit(&first, Some(FactVersion(1)));
+            let mut wrong_slot = commit(&first, &consume, Some(FactVersion(1)));
             wrong_slot.writes.first_mut().ok_or("missing replay slot")?.key.key.push_str("-other");
             assert!(matches!(cell.commit_v2(wrong_slot, &admitted, None, None, None), Err(CommitError::ObservationAuthorization)));
             let no_claim = ClaimDelta::default();
             let audit = record("audit", &no_claim);
             let auditing = check(&cell, &total, None, &audit, &no_claim, &[], 1).map_err(|stop| format!("{stop:?}"))?;
-            cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
-            assert!(conflicted(cell.commit_v2(commit(&audit, None), &auditing, None, None, None), 1, 2));
+            let missing = cell.commit_v2(commit(&first, &no_claim, Some(FactVersion(1))), &admitted, None, None, None);
+            assert!(matches!(missing, Err(CommitError::ObservationAuthorization)));
+            cell.commit_v2(commit(&first, &consume, Some(FactVersion(1))), &admitted, None, None, None)?;
+            assert!(conflicted(cell.commit_v2(commit(&audit, &no_claim, None), &auditing, None, None, None), 1, 2));
 
             let after = seen(&cell)?;
             assert_eq!(before, ["counted", "status"]);
@@ -208,14 +215,14 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
                 };
                 assert!(ok, "{tag}: {got:?}");
             }
-            assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
-            assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin, None, None, None), 1, 2));
+            assert!(conflicted(cell.commit_v2(commit(&second, &consume, Some(FactVersion(1))), &admitted, None, None, None), 1, 2));
+            assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), &pin, None), &stale_pin, None, None, None), 1, 2));
 
             cell.commit(CellCommit { writes: vec![FactWrite { key: s1.clone(), expected: FactVersion(2), mutation: FactMutation::Delete }], ..CellCommit::empty() })?;
             let tombstone = [ClaimRead::tombstone(claim, 3)];
             let reborn = check(&cell, &total, None, &record("turn-4", &produce), &produce, &tombstone, 2);
             assert!(matches!(reborn, Err(V2Stop::Claims(_))), "{reborn:?}");
-            assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), Some(FactVersion(0))), &blind, None, None, None), 0, 3));
+            assert!(conflicted(cell.commit_v2(commit(&record("turn-5", &produce), &produce, Some(FactVersion(0))), &blind, None, None, None), 0, 3));
             Ok(())
         };
         run().unwrap_or_else(|error| panic!("{error}"));

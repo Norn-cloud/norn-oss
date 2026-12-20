@@ -21,6 +21,7 @@ FLOW = "crates/norn-checker/src/ifc/flow_core.rs"
 BITS = "crates/norn-checker/src/ifc/v2/coverage_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
+CAS = "crates/norn-kernel/src/commit_versions.rs"
 REPLAY = "crates/norn-kernel/src/action_commit/v2_replay_core.rs"
 REVISION = "crates/norn-cell/src/search/revision_core.rs"
 SEARCH = "crates/norn-cell/src/search/visibility_core.rs"
@@ -119,6 +120,14 @@ CONTROLS = [
      "&& candidate.covered_paths >= other.covered_paths", "&& true"),
     ("discard-efficient-plan", "feature-completeness", FRONTIER, "is_nondominated",
      "\n    true", "\n    false"),
+    ("accept-stale-commit", "execution-refinement", CAS, "compare_version",
+     "current != expected", "current < expected"),
+    ("reject-current-commit", "feature-completeness", CAS, "compare_version",
+     "current != expected", "current == expected"),
+    ("lose-commit-read-error", "execution-refinement", CAS, "compare_version",
+     "Err(error) => Err(error)", "Err(_) => Ok(None)"),
+    ("swap-commit-versions", "execution-refinement", CAS, "compare_version",
+     "Ok(Some((key, expected, current)))", "Ok(Some((key, current, expected)))"),
     ("publish-other-slot", "execution-refinement", REPLAY, "same_authorized_call",
      "approved.slot == submitted.slot", "true"),
     ("publish-other-turn", "execution-refinement", REPLAY, "same_authorized_call",
@@ -255,6 +264,8 @@ CONTROLS = [
      'action == "norn.read"', "true"),
     ("deny-every-policy-request", "feature-completeness", CALLER, "policy_read_matches",
      "active_subject == subject", "false"),
+    ("accept-missing-policy-identity", "information-flow", CALLER, "retained_authority_matches",
+     "None => !required", "None => true"),
     ("accept-stale-policy-version", "information-flow", CALLER, "retained_authority_matches",
      "revision == installed_version", "true"),
     ("accept-stale-policy-epoch", "information-flow", CALLER, "retained_authority_matches",
@@ -513,6 +524,14 @@ BRIDGES = {
             "withhold-all-projections": ("Some(RowFieldsRelease::Projected(identity, projected))",
                                          "Some(RowFieldsRelease::Withheld(identity))"),
         }),
+         "exact_grid_fields_release_reversed": ("exec", {
+            "drop-reversed-grid-field-rows": ("\n        result", "\n        Vec::new()"),
+         }),
+         "exact_grid_fields_release": ("exec", {
+            "drop-grid-field-batch": ("exact_grid_fields_release_reversed(reversed, has_pseudonym_key)", "Vec::new()"),
+            "fake-batch-pseudonym-key": ("exact_grid_fields_release_reversed(reversed, has_pseudonym_key)",
+                                          "exact_grid_fields_release_reversed(reversed, true)"),
+         }),
          "permission_collapse_noninterference": ("proof", {}),
          "hidden_row_is_inert_at_every_position": ("proof", {}),
          "concealed_changes_preserve_grid_release": ("proof", {})},

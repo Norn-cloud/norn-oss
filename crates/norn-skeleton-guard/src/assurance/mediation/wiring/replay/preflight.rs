@@ -112,7 +112,7 @@ fn check_decide(file: &syn::File) -> Option<()> {
     let plan = local(
         run,
         "plan",
-        |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("recorded", "recorded.as_ref()"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
+        |e| matches!(e, syn::Expr::Struct(p) if p.qself.is_none() && p.path.is_ident("V2CommitPlan") && [("host", "ctx.host"), ("idempotency_key", "&msg.idempotency_key"), ("recorded", "recorded.as_ref()"), ("record", "&record"), ("authorize", "&authorize")].into_iter().all(|(f, v)| p.fields.iter().any(|x| matches!(&x.member, syn::Member::Named(id) if id == f) && same_expr(&x.expr, v)))),
     )?;
     let commit = local(run, "admitted", |e| {
         try_base(e).is_some_and(|x| matches!(x, syn::Expr::Call(c) if is_ident(&c.func, "check_v2_commit_with_declassify") && c.args.first().is_some_and(|a| same_expr(a, "&plan"))))
@@ -230,6 +230,12 @@ fn guards_wasm_replay_preflight_order_fields_and_decoder() {
         assert!(mutated != source && !f(&parsed(&mutated)), "{old}");
     };
     bad(decide, "decode_v2_replay_slot(", "other(", ok_d);
+    bad(
+        decide,
+        "idempotency_key: &msg.idempotency_key,",
+        "idempotency_key: &record.turn,",
+        ok_d,
+    );
     bad(
         decide,
         "recorded: recorded.as_ref(),",

@@ -22,12 +22,12 @@
     "select_strongest": "result => ensures\n    result == select_strongest_spec(entries@),"
   },
   "crates/norn-api/src/privacy/read_binding.rs": {
-    "@specification": "c2c555c72fb3cb14781ef7abec88282f7ad2bf685dae757dc05ce79416e364bb",
+    "@specification": "b15a5c49d889fdfdcd328b1d573ad410985cfd9806bc7ffa6a48cee190a6ff46",
     "mapped_read_matches": "result => ensures\n    result == (\n        input.subject_id@ == input.actor@\n            && match input.row {\n                Some(row) => input.requested_type@ == row.object_type@\n                    && input.resource_type@ == row.object_type@\n                    && input.resource_id@ == row.id@\n                    && row.scope@ == input.physical_scope@,\n                None => input.resource_type@ == input.requested_type@\n                    && input.resource_id@ == input.requested_type@,\n            }\n    ),",
     "policy_read_matches": "result => ensures\n    result == (active_subject@ == subject@ && action@ == \"norn.read\"@\n        && requested@ == capability_name(capability)),",
     "proof:capabilities_do_not_alias": "proof fn capabilities_do_not_alias(a: ReadCapability, b: ReadCapability)\n        ensures (capability_name(a) == capability_name(b)) == (a == b),",
     "read_capability_name": "result => ensures result@ == capability_name(capability),",
-    "retained_authority_matches": "result => ensures\n    result == ((match version {\n        None => true,\n        Some(revision) => revision == installed_version,\n    }) && (match identity {\n        None => true,\n        Some((active, receipt)) => active == installed_version && receipt@ == installed_receipt@,\n    })),",
+    "retained_authority_matches": "result => ensures\n    result == ((match version {\n        None => true,\n        Some(revision) => revision == installed_version,\n    }) && (match identity {\n        None => !required,\n        Some((active, receipt)) => active == installed_version && receipt@ == installed_receipt@,\n    })),",
     "same_optional_text": "result => ensures result == optional_text(left, right),",
     "same_scope_fields": "result => ensures result == scope_equal(left, right),",
     "scoped_read_matches": "result => ensures\n    result == (request.is_some()\n        && scope_equal(request.unwrap(), physical)\n        && scope_equal(resource, physical)\n        && (capability != ReadCapability::Population || action_id@ == \"norn.read\"@)),"
@@ -279,7 +279,7 @@
     "resolve": "r => ensures\n    #![verifier::proof_note(\"resolve\")]\n    row_after(puts@, change, r),"
   },
   "crates/norn-kernel/src/commit_versions.rs": {
-    "@specification": "b666794a7167c48f7da1c4702ec3c9b5584f94d0db2e238766eac3b051cc7bc0",
+    "@specification": "a551623ce20424fb6c47a8866b3a681466a993531831d9ec53e5f9e1e5effe37",
     "compare_version": "r => ensures\n    observation(key, expected, observed, r),",
     "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),"
   },

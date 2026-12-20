@@ -86,6 +86,7 @@ pub struct WriteLaw {
 
 pub struct V2CommitPlan<'a, H: ?Sized> {
     pub host: &'a H,
+    pub idempotency_key: &'a str,
     pub recorded: Option<&'a ActionCallRecord>,
     pub record: &'a ActionCallRecord,
     pub authorize: &'a dyn Fn(&ActionCallRecord) -> Result<(), String>,
@@ -126,7 +127,6 @@ struct Checks<'p, 'a, H: ?Sized> {
     plan: &'p V2CommitPlan<'a, H>,
     declassify: &'p LabelSet,
     outcome: Option<&'p LabelSet>,
-    idempotency_key: &'p str,
     labels: ClearedLabels,
     fences: Vec<ClaimFence>,
 }
@@ -307,7 +307,12 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             .ok()
             .ok_or(V2Stop::DeltaDigestUnbound)?;
         Ok(CertifiedParts {
-            publication: Publication::capture(plan.record, self.idempotency_key, plan.rows),
+            publication: Publication::capture(
+                plan.record,
+                plan.idempotency_key,
+                plan.delta,
+                plan.rows,
+            ),
             labels: std::mem::take(&mut self.labels),
             fences: std::mem::take(&mut self.fences),
             contract_digest,
@@ -333,14 +338,13 @@ pub fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
-    check_v2_commit_with_outcome(plan, declassify, None, &plan.record.turn)
+    check_v2_commit_with_outcome(plan, declassify, None)
 }
 
 pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
     outcome: Option<&LabelSet>,
-    idempotency_key: &str,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
     if !plan.host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
@@ -349,7 +353,6 @@ pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
         plan,
         declassify,
         outcome,
-        idempotency_key,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };
@@ -589,6 +592,7 @@ mod tests {
                 v2: wired,
                 marked: "",
             },
+            idempotency_key: &record.turn,
             recorded,
             record,
             authorize,

@@ -437,7 +437,13 @@ impl PolicyEngine {
     ) -> Result<(), Refusal> {
         let selected = store.read().active_definitions_identity();
         let identity = match selected {
-            Ok(Some(identity)) if identity.1 == pack.receipt_sha256() => identity,
+            Ok(Some(identity))
+                if identity.1 == pack.receipt_sha256()
+                    && pack.model().model_hash() == store.model().model_hash()
+                    && pack.model().ddl_hash() == store.model().ddl_hash() =>
+            {
+                identity
+            }
             other => {
                 self.set_snapshot(ActivePolicy {
                     rules: Arc::new(PolicySnapshot::failed()),
@@ -521,7 +527,15 @@ impl PolicyEngine {
 
 impl Authorizer for PolicyEngine {
     fn authority_identity(&self) -> Option<(u64, String)> {
-        self.slot.read().ok()?.identity.clone()
+        let snapshot = self.slot.read().ok()?;
+        if snapshot.rules.fail_closed {
+            return None;
+        }
+        snapshot.identity.clone()
+    }
+
+    fn requires_authority_identity(&self) -> bool {
+        true
     }
 
     fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {

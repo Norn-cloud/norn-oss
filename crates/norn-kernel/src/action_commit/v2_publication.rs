@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use norn_ir::v2::claims::ClaimDelta;
 use norn_ir::v2::core::ReadPath;
 
 use super::replay_core::{
@@ -8,12 +9,14 @@ use super::replay_core::{
 };
 use super::{ActionCallRecord, call_identity};
 use crate::action_commit::ACTION_CALL_TYPE;
+use crate::action_commit::v2_exec::claim_key;
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite};
 
 #[derive(PartialEq, Eq)]
 pub(in crate::action_commit) struct Publication {
     record: ActionCallRecord,
     slot: String,
+    claims: BTreeSet<String>,
     sources: Vec<(FactKey, u64)>,
 }
 
@@ -39,6 +42,7 @@ impl Publication {
     pub(super) fn capture(
         record: &ActionCallRecord,
         idempotency_key: &str,
+        delta: &ClaimDelta,
         rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
     ) -> Box<Self> {
         let sources = rows
@@ -50,23 +54,39 @@ impl Publication {
         Box::new(Self {
             record: record.clone(),
             slot: format!("{}/{}", record.action_id, idempotency_key),
+            claims: delta
+                .consume
+                .iter()
+                .map(|claim| claim_key(claim).key)
+                .collect(),
             sources,
         })
     }
 
     fn matches_slot(&self, writes: &[FactWrite]) -> bool {
-        let mut calls = writes
+        let calls = writes
             .iter()
             .filter(|write| write.key.object_type.as_str() == ACTION_CALL_TYPE);
-        let Some(write) = calls.next() else {
+        let Some(write) = calls.clone().find(|call| call.key.key == self.slot) else {
             return false;
         };
-        if calls.next().is_some() || write.expected != FactVersion::ABSENT {
-            return false;
-        }
         let FactMutation::Put { values } = &write.mutation else {
             return false;
         };
+        let mut keys = BTreeSet::new();
+        for call in calls {
+            if call.expected != FactVersion::ABSENT
+                || call.mutation != write.mutation
+                || !keys.insert(call.key.key.as_str())
+            {
+                return false;
+            }
+        }
+        if !keys.remove(self.slot.as_str())
+            || !keys.into_iter().eq(self.claims.iter().map(String::as_str))
+        {
+            return false;
+        }
         let Some(submitted) = ActionCallRecord::from_values(values) else {
             return false;
         };

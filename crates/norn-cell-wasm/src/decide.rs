@@ -269,6 +269,7 @@ fn run<H: CellHost + ?Sized>(
     let links = BTreeMap::new();
     let plan = V2CommitPlan {
         host: ctx.host,
+        idempotency_key: &msg.idempotency_key,
         recorded: recorded.as_ref(),
         record: &record,
         authorize: &authorize,

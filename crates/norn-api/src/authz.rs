@@ -136,6 +136,10 @@ pub trait Authorizer: Send + Sync {
         None
     }
 
+    fn requires_authority_identity(&self) -> bool {
+        false
+    }
+
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         Ok(())
     }

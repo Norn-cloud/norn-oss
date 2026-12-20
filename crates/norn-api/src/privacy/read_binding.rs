@@ -178,13 +178,14 @@ pub(crate) fn policy_read_matches(
         None => true,
         Some(revision) => revision == installed_version,
     }) && (match identity {
-        None => true,
+        None => !required,
         Some((active, receipt)) => active == installed_version && receipt@ == installed_receipt@,
     })),
 ))]
 pub(crate) fn retained_authority_matches(
     installed_version: u64,
     installed_receipt: &str,
+    required: bool,
     version: Option<u64>,
     identity: Option<(u64, &str)>,
 ) -> bool {
@@ -195,6 +196,6 @@ pub(crate) fn retained_authority_matches(
     valid
         && match identity {
             Some((active, receipt)) => active == installed_version && receipt == installed_receipt,
-            None => true,
+            None => !required,
         }
 }

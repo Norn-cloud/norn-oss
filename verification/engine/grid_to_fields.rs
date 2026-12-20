@@ -69,6 +69,22 @@ verus! {
         }
     }
 
+    pub(crate) closed spec fn row_release_view<I, K, V>(
+        release: RowFieldsRelease<I, Vec<ProjectedField<K, V>>>,
+    ) -> RowFieldsRelease<I, Seq<ProjectedField<K, V>>> {
+        match release {
+            RowFieldsRelease::Quarantined => RowFieldsRelease::Quarantined,
+            RowFieldsRelease::Withheld(id) => RowFieldsRelease::Withheld(id),
+            RowFieldsRelease::Projected(id, fields) => RowFieldsRelease::Projected(id, fields@),
+        }
+    }
+
+    pub(crate) closed spec fn releases_view<I, K, V>(
+        releases: Seq<RowFieldsRelease<I, Vec<ProjectedField<K, V>>>>,
+    ) -> Seq<RowFieldsRelease<I, Seq<ProjectedField<K, V>>>> {
+        Seq::new(releases.len(), |i: int| row_release_view(releases[i]))
+    }
+
     pub(crate) closed spec fn expected_row_release<'a, K, V>(
         row: FieldRow<'a, K, V>, has_pseudonym_key: bool,
     ) -> Option<RowFieldsRelease<PublicIdentity<'a>, Seq<ProjectedField<K, V>>>> {
@@ -151,6 +167,35 @@ verus! {
     }
 
     #[verifier::verify]
+    proof fn releases_view_push<I, K, V>(
+        releases: Seq<RowFieldsRelease<I, Vec<ProjectedField<K, V>>>>,
+        item: RowFieldsRelease<I, Vec<ProjectedField<K, V>>>,
+    )
+        ensures
+            releases_view(releases.push(item))
+                == releases_view(releases) + seq![row_release_view(item)],
+    {
+        let next = releases.push(item);
+        let lhs = releases_view(next);
+        let rhs = releases_view(releases) + seq![row_release_view(item)];
+        assert(lhs =~= rhs) by {
+            assert(lhs.len() == rhs.len());
+            assert forall |i: int| 0 <= i < lhs.len() implies #[trigger] lhs[i] == rhs[i] by {
+                if i < releases.len() {
+                    assert(next[i] == releases[i]);
+                    assert(lhs[i] == row_release_view(releases[i]));
+                    assert(rhs[i] == releases_view(releases)[i]);
+                } else {
+                    assert(i == releases.len());
+                    assert(next[i] == item);
+                    assert(lhs[i] == row_release_view(item));
+                    assert(rhs[i] == seq![row_release_view(item)][0]);
+                }
+            }
+        }
+    }
+
+    #[verifier::verify]
     pub(crate) fn exact_grid_field_release<'a, K, V>(
         row: FieldRow<'a, K, V>, has_pseudonym_key: bool,
     ) -> (result: Option<RowFieldsRelease<PublicIdentity<'a>, Vec<ProjectedField<K, V>>>>)
@@ -169,6 +214,164 @@ verus! {
                 Some(RowFieldsRelease::Projected(identity, projected))
             }
         }
+    }
+
+    #[verifier::verify]
+    pub(crate) fn exact_grid_fields_release_reversed<'a, K, V>(
+        rows: Vec<FieldRow<'a, K, V>>,
+        has_pseudonym_key: bool,
+    ) -> (result: Vec<RowFieldsRelease<PublicIdentity<'a>, Vec<ProjectedField<K, V>>>>)
+        ensures
+            releases_view(result@) == expected_rows_release(rows@.reverse(), has_pseudonym_key),
+    {
+        let ghost original = rows@;
+        let mut remaining = rows;
+        let mut result: Vec<RowFieldsRelease<PublicIdentity<'a>, Vec<ProjectedField<K, V>>>> =
+            Vec::with_capacity(remaining.len());
+        proof {
+            assert(
+                releases_view(result@)
+                    + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                    =~= expected_rows_release(original.reverse(), has_pseudonym_key)
+            );
+        }
+        while !remaining.is_empty()
+            invariant
+                releases_view(result@)
+                    + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                    == expected_rows_release(original.reverse(), has_pseudonym_key),
+            decreases remaining.len(),
+        {
+            let ghost old_remaining = remaining@;
+            let ghost old_result = result@;
+            let row = match remaining.pop() {
+                Some(row) => row,
+                None => return result,
+            };
+            let ghost popped = row;
+            let release = exact_grid_field_release(row, has_pseudonym_key);
+            let ghost released = release;
+            match release {
+                None => {
+                    proof {
+                        let head = old_remaining.reverse()[0];
+                        assert(head == popped);
+                        assert(old_remaining.reverse().drop_first() =~= remaining@.reverse());
+                        expected_rows_head(old_remaining.reverse(), has_pseudonym_key);
+                        assert(released.is_none());
+                        assert(
+                            release_view(released) == expected_row_release(head, has_pseudonym_key)
+                        );
+                        assert(expected_row_release(head, has_pseudonym_key).is_none());
+                        assert(row_omitted(head));
+                        assert(
+                            expected_rows_release(old_remaining.reverse(), has_pseudonym_key)
+                                == expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                        );
+                        assert(
+                            releases_view(result@)
+                                + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                                =~= releases_view(old_result)
+                                    + expected_rows_release(
+                                        old_remaining.reverse(),
+                                        has_pseudonym_key,
+                                    )
+                        );
+                    }
+                }
+                Some(item) => {
+                    let ghost released_item = item;
+                    result.push(item);
+                    proof {
+                        let head = old_remaining.reverse()[0];
+                        assert(head == popped);
+                        assert(old_remaining.reverse().drop_first() =~= remaining@.reverse());
+                        expected_rows_head(old_remaining.reverse(), has_pseudonym_key);
+                        assert(released == Some(released_item));
+                        assert(
+                            release_view(released) == expected_row_release(head, has_pseudonym_key)
+                        );
+                        assert(
+                            release_view(Some(released_item))
+                                == Some(row_release_view(released_item))
+                        );
+                        assert(!row_omitted(head));
+                        assert(
+                            expected_row_release(head, has_pseudonym_key)
+                                == Some(row_release_view(released_item))
+                        );
+                        assert(
+                            expected_rows_release(old_remaining.reverse(), has_pseudonym_key)
+                                == seq![row_release_view(released_item)]
+                                    + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                        );
+                        releases_view_push(old_result, released_item);
+                        assert(result@ == old_result.push(released_item));
+                        assert(
+                            releases_view(result@)
+                                + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
+                                =~= releases_view(old_result)
+                                    + expected_rows_release(
+                                        old_remaining.reverse(),
+                                        has_pseudonym_key,
+                                    )
+                        );
+                    }
+                }
+            }
+        }
+        proof {
+            assert(remaining@.reverse().len() == 0);
+            assert(expected_rows_release(remaining@.reverse(), has_pseudonym_key).len() == 0);
+            assert(
+                releases_view(result@)
+                    =~= expected_rows_release(original.reverse(), has_pseudonym_key)
+            );
+        }
+        result
+    }
+
+    #[verifier::verify]
+    pub(crate) fn exact_grid_fields_release<'a, K, V>(
+        rows: Vec<FieldRow<'a, K, V>>,
+        has_pseudonym_key: bool,
+    ) -> (result: Vec<RowFieldsRelease<PublicIdentity<'a>, Vec<ProjectedField<K, V>>>>)
+        ensures
+            releases_view(result@) == expected_rows_release(rows@, has_pseudonym_key),
+    {
+        let ghost original = rows@;
+        let mut remaining = rows;
+        let mut reversed: Vec<FieldRow<'a, K, V>> = Vec::with_capacity(remaining.len());
+        proof {
+            assert(remaining@ + reversed@.reverse() =~= original);
+        }
+        while !remaining.is_empty()
+            invariant
+                remaining@ + reversed@.reverse() == original,
+            decreases remaining.len(),
+        {
+            let ghost prev_remaining = remaining@;
+            let ghost prev_reversed = reversed@;
+            let row = match remaining.pop() {
+                Some(row) => row,
+                None => return Vec::new(),
+            };
+            let ghost popped = row;
+            reversed.push(row);
+            proof {
+                assert(prev_remaining =~= remaining@ + seq![popped]);
+                assert(reversed@ =~= prev_reversed + seq![popped]);
+                assert(reversed@.reverse() =~= seq![popped] + prev_reversed.reverse());
+                assert(
+                    remaining@ + reversed@.reverse() =~= prev_remaining + prev_reversed.reverse()
+                );
+            }
+        }
+        proof {
+            assert(remaining@.len() == 0);
+            assert(reversed@.reverse() =~= original);
+        }
+        exact_grid_fields_release_reversed(reversed, has_pseudonym_key)
     }
 
     #[verifier::verify]

@@ -113,7 +113,6 @@ const CHECK_OUTCOME_BODY: &str = r"{
         plan,
         declassify,
         outcome,
-        idempotency_key,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };
@@ -318,13 +317,13 @@ fn valid_v2_commit(file: &syn::File) -> bool {
         .is_some_and(|block| {
             same_block(
                 block,
-                "{ check_v2_commit_with_outcome(plan, declassify, None, &plan.record.turn) }",
+                "{ check_v2_commit_with_outcome(plan, declassify, None) }",
             )
         })
         && top_fn(
             file,
             "check_v2_commit_with_outcome",
-            &["plan", "declassify", "outcome", "idempotency_key"],
+            &["plan", "declassify", "outcome"],
         )
         .is_some_and(|block| same_block(block, CHECK_OUTCOME_BODY))
 }

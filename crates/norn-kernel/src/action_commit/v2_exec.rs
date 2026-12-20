@@ -717,6 +717,7 @@ where
         super::v2_commit::check_v2_commit_with_outcome(
             &V2CommitPlan {
                 host: &*host,
+                idempotency_key: &call.idempotency_key,
                 recorded: None,
                 record: &record,
                 authorize: &authorize,
@@ -733,7 +734,6 @@ where
             },
             declassify_clearance,
             outcome_label,
-            &call.idempotency_key,
         )
         .map_err(stopped)
     };

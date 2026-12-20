@@ -129,26 +129,26 @@
       "verification/kernel-v2/drivers/stream.rs": "2449c72d69ebf4d12ea98b309d4fc7126e37e157ffe1156f54551005658749c7",
       "verification/kernel-v2/drivers/timers.rs": "7c706d8adad21592d60cdee7e0a382c5a524cfe2b85ab9d6cd47ccdfd63455bc",
       "verification/kernel-v2/drivers/visibility.rs": "98f3236ce930c60dbeff396d95a8d8db65d9e63d5cf61e06860aade2ec00fcf9",
-      "verification/kernel-v2/drivers/lookups.rs": "d557132b1bf2b745b4aa25cfc0d24b83bc9721c605dcd47c97a1ac57eff994a7"
+      "verification/kernel-v2/drivers/lookups.rs": "c56df9e4c88fd134629da29e0cdc51e5dce2e652b7c58c89f7f1fa5851282f6f"
     }
   },
   "commitAdmissionCorrespondence": {
     "theorem": "admission",
-    "grade": "Checked proof for production CAS comparisons and replay classification. Spock proves the four admission properties by induction. commit_admission_quint_traces replays the retained admission traces through the production commit path and commit_admission_trace_mutants_fail requires the rollback and lost-acknowledgement mutant traces to fail.",
+    "grade": "Verus checks each version comparison and replay classification. Spock checks the admission model by induction over its finite instance. A native replay is separate evidence and requires an executed driver.",
     "correspondence": {
       "inv_init": "Durable::default is initial. Two rows and four receipts are structural. A zero input marks an empty receipt.",
       "inv_step": "The Spock model checks each submit verdict on every step. Request, before and outcome are edge-local. Two owners, four keys, expected 0..4 inclusive, inputs 1 and 2, seams 0..6 inclusive give 560 actions per state.",
-      "casSafe": "commit/pre.rs check_versions uses first_conflict. compare_version and cas_safe cover one lookup for any u64: only equality continues, mismatch retains key and both versions, host failure retains the original error. The model uses a single write. Lookup ordering, error short-circuit across multiple keys, and snapshot consistency remain outside Verus. Source pins cover the commit stage, object and link lookups, and action replay adapter. They detect changes for review and do not prove every caller reaches the adapter. Native probes put an earlier read error or stale read before a failing write lookup and require the precise first outcome.",
+      "casSafe": "commit/mod.rs check_commit uses compare_version for fact reads, both fact mutations and link writes. Only equality continues. A mismatch retains the key and both versions. Host failure retains the original error. The model uses a single write. Lookup ordering, error precedence, canonical key selection and consistency of the host snapshot remain outside the theorem. The benchmark exercises a sample lookup order separately.",
       "receiptsOnce": "action_commit/mod.rs recorded_call and replay use classify_replay_slot and decide_replay. disposition with replay_result and fresh_iff_vacant binds a matching replay to the exact record and refuses both mismatch and unreadable records. The model encodes owner as object and (expected,input) as input. Production identity comparison, decoding, and caller early return are trusted outside the disposition proof.",
       "refusalTransparent": "Verdict and frame check compares replay, conflict, stale and five rollback seams to the complete pre-state. A rollback that writes must produce a counterexample.",
       "atomicity": "Version sum, event count, effect count and commits agree. Seam 6 persists despite lost acknowledgment. Dropping its effect must produce a counterexample. Counters, persistence, rollback and lost acknowledgments are model transitions. No storage refinement or crash durability claim."
     },
     "trust": "Verus frontend, vstd, SMT solver, Rust compilation, Spock encoding and trace replay. checked_next_version has its own kernel-l1 contract.",
-    "nativeReplay": "cargo test --locked -p norn-cell --lib suites::kernel_quint::commit_admission_quint_traces -- --exact",
+    "nativeReplay": null,
     "sha256": {
-      "crates/norn-kernel/src/commit_versions.rs": "ac7f3b3fad6a9baa15b32455db8164d2d5cd302cc37b8f825801ccd5c57d8940",
+      "crates/norn-kernel/src/commit_versions.rs": "908b88bd7854219361cbc382fed0357e375b5ddd9776414bcd61f8cb4e9e68cb",
       "crates/norn-kernel/src/replay_decision.rs": "8c6a0f9cdfe437c51bcb2438f1eb6af279d21fe5dc0ef7168b13f72314a66b1c",
-      "crates/norn-kernel/src/action_commit/mod.rs": "bb8b00322517125603c9b7ecacaaf2a220512b2601217050213e87af802828fb",
+      "crates/norn-kernel/src/action_commit/mod.rs": "50bacca1f9a85705748f9cc0fa2fb444962fe9e06c5aa7a0c818d66bb62108cf",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
