@@ -189,26 +189,70 @@ fn sibling_manifests_resolve_their_own_base_and_reject_repeat_definitions() -> T
 }
 
 #[test]
-fn upgrading_before_first_action_cannot_publish_new_actions_to_peers() -> TestResult {
+fn upgrades_before_or_after_first_action_keep_actions_and_grants_local() -> TestResult {
     let ws = TempWorkspace::new("batch-upgrade")?;
     ws.write(
         "before.ts",
         include_str!("../../../tests/fixtures/v2/batch/upgrade_v1.ts"),
     )?;
-    ws.write(
-        "after.ts",
-        include_str!("../../../tests/fixtures/v2/batch/upgrade_v2.ts"),
-    )?;
+    let updated = include_str!("../../../tests/fixtures/v2/batch/upgrade_v2.ts");
+    ws.write("after.ts", updated)?;
+    ws.write("restricted.ts", &updated.replace("clerk", "editor"))?;
+    let clerk = json!({"userId":"c1","roles":["clerk"]});
+    let editor = json!({"userId":"e1","roles":["editor"]});
+    let apply = |source: &str| {
+        json!({
+            "op":"apply", "actor":{"userId":"owner","roles":["owner"]},
+            "source":source, "expectedVersion":2, "expect":{"definitionsVersion":3}
+        })
+    };
+    let open = || {
+        json!({
+            "op":"action", "actionId":"batch.open", "idempotencyKey":"create", "actor":clerk,
+            "input":{"ids":{"note":"n1"},"input":{"title":"first"}}, "expect":{"replayed":false}
+        })
+    };
+    let update = |actor: &serde_json::Value, key: &str, expect: &serde_json::Value| {
+        json!({
+            "op":"action", "actionId":"batch.retitle", "idempotencyKey":key, "actor":actor,
+            "input":{"ids":{"note":"n1"},"input":{"title":"next"}}, "expect":expect
+        })
+    };
+    let read = |actor: &serde_json::Value, title: &str| {
+        json!({
+            "op":"get_object", "type":"batch.Note", "id":"n1", "actor":actor,
+            "expect":{"fields":{"title":title}}
+        })
+    };
+    let untouched = || {
+        vec![
+            open(),
+            update(&clerk, "update", &json!({"refusalCode":"action.unknown"})),
+            read(&clerk, "first"),
+        ]
+    };
     let mut files = Vec::new();
-    for upgrade in [true, false, false] {
-        let mut steps = Vec::new();
-        if upgrade {
-            steps.push(json!({"op":"apply", "actor":{"userId":"owner","roles":["owner"]},"source":"after.ts","expectedVersion":2,"expect":{"definitionsVersion":3}}));
-        }
-        let clerk = json!({"userId":"c1","roles":["clerk"]});
-        steps.push(json!({"op":"action","actionId":"batch.open","idempotencyKey":"create","actor":clerk,"input":{"ids":{"note":"n1"},"input":{"title":"first"}},"expect":{"replayed":false}}));
-        steps.push(json!({"op":"action","actionId":"batch.retitle","idempotencyKey":"update","actor":clerk,"input":{"ids":{"note":"n1"},"input":{"title":"next"}},"expect":{"ok":upgrade}}));
-        steps.push(json!({"op":"get_object","type":"batch.Note","id":"n1","actor":clerk,"expect":{"fields":{"title":if upgrade {"next"} else {"first"}}}}));
+    for steps in [
+        vec![
+            apply("after.ts"),
+            open(),
+            update(&clerk, "update", &json!({"ok":true})),
+            read(&clerk, "next"),
+        ],
+        untouched(),
+        vec![
+            open(),
+            apply("restricted.ts"),
+            update(
+                &clerk,
+                "denied",
+                &json!({"refusalCode":"action.permission_denied"}),
+            ),
+            update(&editor, "update", &json!({"ok":true})),
+            read(&editor, "next"),
+        ],
+        untouched(),
+    ] {
         let doc = json!({"name":"upgrade","org":"org_demo","env":"dev","pack":{"source":"before.ts"},"steps":steps});
         files.push(ws.write(&format!("run-{}.json", files.len()), &doc.to_string())?);
     }
