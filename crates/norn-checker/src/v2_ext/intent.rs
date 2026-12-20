@@ -1,4 +1,6 @@
 mod finite;
+#[cfg(test)]
+mod fuel_tests;
 mod graph;
 mod program;
 mod registry;
@@ -10,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_core::TurnFuel;
 use norn_ir::ArtifactEnvelope;
 use norn_ir::v2::intent::Intent;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::entity_instance::EffectiveObjectType;
 
@@ -91,11 +93,8 @@ impl<'a> Graph<'a> {
                 {
                     continue;
                 }
-                let assessment =
-                    finite::analyze(subject, &mut fuel).unwrap_or_else(|reason| Assessment {
-                        status: "unknown",
-                        evidence: json!({"reason":reason}),
-                    });
+                let assessment = finite::analyze(subject, &mut fuel)
+                    .unwrap_or_else(program::Incomplete::assessment);
                 results.insert(subject.name, assessment);
             }
         }

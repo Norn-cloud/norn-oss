@@ -13,11 +13,19 @@ fn foundation(previous: bool) -> TestResult<Vec<Box<RawValue>>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let catalog: Value = serde_json::from_str(include_str!("../../../registry/catalog.json"))?;
     let mut files = Vec::new();
-    for pack in catalog["packs"].as_array().ok_or("missing catalog")? {
-        if pack["kind"] != "foundation" {
+    for pack in catalog
+        .get("packs")
+        .and_then(Value::as_array)
+        .ok_or("missing catalog")?
+    {
+        if pack.get("kind").and_then(Value::as_str) != Some("foundation") {
             continue;
         }
-        let dir = root.join(pack["path"].as_str().ok_or("missing pack path")?);
+        let dir = root.join(
+            pack.get("path")
+                .and_then(Value::as_str)
+                .ok_or("missing pack path")?,
+        );
         let mut entries = Vec::new();
         for folder in ["artifacts", "proposals"] {
             let path = dir.join(folder);
@@ -70,16 +78,25 @@ fn write_and_read(cell: &LocalCell) -> TestResult<(String, Value)> {
         )
         .ok_or("missing action route")?;
     assert!(status.is_success(), "{body}");
-    let handle = body["receiptHash"].as_str().ok_or("missing receipt")?;
-    assert!(!handle.is_empty());
+    let handle = body
+        .get("receiptHash")
+        .and_then(Value::as_str)
+        .ok_or("missing receipt")?;
+    assert_ne!(handle, "");
     let row = cell
         .get_object(&demo_query(), Some(&actor), "pay.Payment", "p1")
         .map_err(refused)?;
     let record: Value = serde_json::from_str(
         &norn_api::privacy::disclosure::serialize_disclosed(&row).map_err(refused)?,
     )?;
-    assert_eq!(record["values"]["pay_id"], "p1");
-    assert_eq!(record["values"]["amount"], 500);
+    assert_eq!(
+        record.pointer("/values/pay_id").and_then(Value::as_str),
+        Some("p1")
+    );
+    assert_eq!(
+        record.pointer("/values/amount").and_then(Value::as_i64),
+        Some(500)
+    );
     Ok((handle.to_owned(), record))
 }
 

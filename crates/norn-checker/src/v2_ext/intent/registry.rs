@@ -121,7 +121,10 @@ impl<'a> Registry<'a> {
             let program = Program::load(&raw, "self", subject, &Shape::new())
                 .map_err(|why| format!("cannot admit installed ontology law {id}: {why}"))?;
             let row = program.persisted(values)?;
-            if !program.test(&row, &Row::new(), &mut fuel)? {
+            if !program
+                .test(&row, &Row::new(), &mut fuel)
+                .map_err(|why| why.reason)?
+            {
                 return Err(format!(
                     "installed ontology law {id} refused this declaration"
                 ));

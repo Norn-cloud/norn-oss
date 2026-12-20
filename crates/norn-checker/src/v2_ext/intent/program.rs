@@ -11,9 +11,55 @@ pub(super) type Row = BTreeMap<String, Cell>;
 pub(super) type Shape = BTreeMap<String, CoreType>;
 pub(super) type Result<T> = std::result::Result<T, String>;
 pub(super) const ROW_LIMIT: usize = 256;
+pub(super) const V2_RULE_FUEL: u64 = 10_000;
+pub(super) type Analysis<T> = std::result::Result<T, Incomplete>;
+
+#[derive(Debug)]
+pub(super) struct Incomplete {
+    pub(super) reason: String,
+    fuel_witness: Option<Value>,
+}
+
+impl From<String> for Incomplete {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            fuel_witness: None,
+        }
+    }
+}
+
+impl From<&str> for Incomplete {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
+
+impl Incomplete {
+    pub(super) fn writer(mut self, action: &str) -> Self {
+        self.reason = format!("{action}: {}", self.reason);
+        if let Some(fields) = self.fuel_witness.as_mut().and_then(Value::as_object_mut) {
+            fields.insert("action".into(), json!(action));
+        }
+        self
+    }
+
+    pub(super) fn assessment(self) -> super::Assessment {
+        let evidence = if let Some(case) = self.fuel_witness {
+            json!({"reason":self.reason,"fuelWitness":case})
+        } else {
+            json!({"reason":self.reason})
+        };
+        super::Assessment {
+            status: "unknown",
+            evidence,
+        }
+    }
+}
+
 const VALUE_LIMIT: usize = 16;
 const FIELD_LIMIT: usize = 8;
-const FUEL_ERROR: &str = "the project exhausted its finite analysis budget";
+pub(super) const FUEL_ERROR: &str = "the project exhausted its finite analysis budget";
 
 fn values(ty: &CoreType) -> Option<Vec<Cell>> {
     if let CoreType::Int(range) = ty {
@@ -92,6 +138,7 @@ pub(super) fn display(row: &Row) -> Value {
 }
 
 pub(super) struct Program {
+    id: String,
     facts: ProgramFacts,
     reads: BTreeSet<ReadPath>,
 }
@@ -137,12 +184,17 @@ impl Program {
                 rule.rule_id
             ));
         }
-        let facts =
-            ProgramFacts::admit_rule(&rule, &env(&rule.slice)).map_err(|why| why.to_string())?;
+        let mut context = env(&rule.slice);
+        context.budget = V2_RULE_FUEL;
+        let facts = ProgramFacts::admit_rule(&rule, &context).map_err(|why| why.to_string())?;
         if facts.escapes_output() {
             return Err(format!("{} may exceed its output type", rule.rule_id));
         }
-        Ok(Self { facts, reads })
+        Ok(Self {
+            id: rule.rule_id,
+            facts,
+            reads,
+        })
     }
 
     pub(super) fn persisted(&self, values: &serde_json::Map<String, Value>) -> Result<Row> {
@@ -167,7 +219,7 @@ impl Program {
         error.map_or(Ok(row), Err)
     }
 
-    pub(super) fn eval(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Result<Cell> {
+    pub(super) fn eval(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Analysis<Cell> {
         let core = self.facts.admitted();
         let params = core
             .program()
@@ -202,21 +254,39 @@ impl Program {
             reads.insert(path.clone(), value.clone());
         }
         let args = ValidatedInputs::new(core, params, reads).map_err(|why| why.to_string())?;
-        let report = eval_with_budget(core, &args, core.budget().min(fuel.remaining()))
-            .map_err(|why| why.to_string())?;
-        fuel.charge(report.fuel_used.max(1))
-            .map_err(|_err| FUEL_ERROR.to_owned())?;
+        let limit = core.budget().min(fuel.remaining());
+        if limit == 0 {
+            return Err(FUEL_ERROR.into());
+        }
+        let report = eval_with_budget(core, &args, limit).map_err(|why| why.to_string())?;
+        let used = if report.exit == EvalExit::OutOfFuel {
+            limit
+        } else {
+            report.fuel_used.max(1)
+        };
+        fuel.charge(used).map_err(|_err| FUEL_ERROR)?;
         match report.exit {
             EvalExit::Value(cell) => Ok(cell),
-            EvalExit::Trap(_) => Err("a Core evaluation traps on a declared case".to_owned()),
-            EvalExit::OutOfFuel => Err(FUEL_ERROR.to_owned()),
+            EvalExit::Trap(_) => Err("a Core evaluation traps on a declared case".into()),
+            EvalExit::OutOfFuel if limit < core.budget() => Err(FUEL_ERROR.into()),
+            EvalExit::OutOfFuel => Err(Incomplete {
+                reason: format!(
+                    "{} exhausted the {limit}-unit rule budget on a declared input",
+                    self.id
+                ),
+                fuel_witness: Some(json!({
+                    "scope":"core_rule_input", "ruleId":self.id, "budget":limit,
+                    "costBound":core.report().cost_bound, "exit":"out_of_fuel",
+                    "row":display(before), "input":display(input)
+                })),
+            }),
         }
     }
 
-    pub(super) fn test(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Result<bool> {
+    pub(super) fn test(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Analysis<bool> {
         if let Cell::Bool(value) = self.eval(before, input, fuel)? {
             return Ok(value);
         }
-        Err("expected a boolean Core predicate".to_owned())
+        Err("expected a boolean Core predicate".into())
     }
 }

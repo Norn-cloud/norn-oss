@@ -5,7 +5,7 @@ use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 
-use super::program::{Program, Result, Row, Shape, rows};
+use super::program::{Analysis, Program, Result, Row, Shape, rows};
 use super::{Assessment, Subject, Writer, repair};
 use crate::v2_ext::{EXT, array, at, trigger};
 
@@ -118,7 +118,7 @@ fn properties(subject: &Subject<'_>) -> Result<Shape> {
     Ok(shape)
 }
 
-pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Result<Assessment> {
+fn checked_shape(subject: &Subject<'_>) -> Result<Shape> {
     if let Some(reason) = subject.boundaries.first() {
         return Err(reason.clone());
     }
@@ -131,10 +131,14 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Result<Asse
     {
         return Err(format!("need 1 to {MAX_RULES} laws and writers per object"));
     }
+    properties(subject)
+}
+
+pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<Assessment> {
     if fuel.remaining() == 0 {
-        return Err("the project exhausted its finite analysis budget".to_owned());
+        return Err("the project exhausted its finite analysis budget".into());
     }
-    let shape = properties(subject)?;
+    let shape = checked_shape(subject)?;
     let states = rows(&shape)?;
     let mut permitted: BTreeSet<_> = (0..states.len()).collect();
     let empty = Row::new();
@@ -142,7 +146,7 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Result<Asse
     for (law, raw) in &subject.laws {
         let alias = trigger(raw);
         if alias.is_empty() || raw.get("onUnknown").is_some() {
-            return Err("expected one closed trigger row".to_owned());
+            return Err("expected one closed trigger row".into());
         }
         let program = Program::load(raw, &alias, subject.name, &Shape::new())?;
         for (index, row) in states.iter().enumerate() {
@@ -153,7 +157,7 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Result<Asse
         }
     }
     if permitted.is_empty() {
-        return Err("no joint state satisfies the row laws".to_owned());
+        return Err("no joint state satisfies the row laws".into());
     }
     let mut model = Model {
         shape,
@@ -167,9 +171,9 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Result<Asse
     for (id, writer) in &subject.writers {
         model
             .add(subject.name, id, writer, fuel)
-            .map_err(|why| format!("{id}: {why}"))?;
+            .map_err(|why| why.writer(id))?;
     }
-    repair::assess(&model)
+    repair::assess(&model).map_err(Into::into)
 }
 
 struct Action {
@@ -243,7 +247,7 @@ impl Action {
         })
     }
 
-    fn result(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Result<Option<Row>> {
+    fn result(&self, before: &Row, input: &Row, fuel: &mut TurnFuel) -> Analysis<Option<Row>> {
         for guard in &self.refusals {
             if guard.test(before, input, fuel)? {
                 return Ok(None);
@@ -264,7 +268,7 @@ impl Model {
         id: &str,
         writer: &Writer<'_>,
         fuel: &mut TurnFuel,
-    ) -> Result<()> {
+    ) -> Analysis<()> {
         let action = Action::load(name, writer.action)?;
         let inputs = rows(&action.inputs)?;
         let origins: Vec<Option<usize>> = if action.binding.mode == BindingMode::Produce {
@@ -273,7 +277,7 @@ impl Model {
                 .keys()
                 .find(|field| !action.writes.contains_key(*field))
             {
-                return Err(format!("constructor needs a write for {name}.{field}"));
+                return Err(format!("constructor needs a write for {name}.{field}").into());
             }
             vec![None]
         } else {
@@ -283,7 +287,7 @@ impl Model {
             .cases
             .saturating_add(inputs.len().saturating_mul(origins.len()));
         if self.cases > MAX_CASES {
-            return Err(format!("more than {MAX_CASES} joint state/input cases"));
+            return Err(format!("more than {MAX_CASES} joint state/input cases").into());
         }
         let empty = Row::new();
         for origin in origins {
