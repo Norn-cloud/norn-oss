@@ -405,20 +405,22 @@ fn next_token_after(source_file: P<SourceFile>, pos: u32) -> (Kind, bool) {
 }
 
 fn is_asi_hazard_token(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::OpenParenToken
-            | Kind::OpenBracketToken
-            | Kind::NoSubstitutionTemplateLiteral
-            | Kind::TemplateHead
-            | Kind::PlusToken
-            | Kind::MinusToken
-            | Kind::PlusPlusToken
-            | Kind::MinusMinusToken
-            | Kind::SlashToken
-            | Kind::SlashEqualsToken
-            | Kind::RegularExpressionLiteral
-    )
+    tsrs_ast::is_assignment_operator(kind)
+        || tsrs_ast::get_binary_operator_precedence(kind) != tsrs_ast::OperatorPrecedence::Invalid
+        || matches!(
+            kind,
+            Kind::OpenParenToken
+                | Kind::OpenBracketToken
+                | Kind::DotToken
+                | Kind::QuestionDotToken
+                | Kind::QuestionToken
+                | Kind::CommaToken
+                | Kind::NoSubstitutionTemplateLiteral
+                | Kind::TemplateHead
+                | Kind::PlusPlusToken
+                | Kind::MinusMinusToken
+                | Kind::RegularExpressionLiteral
+        )
 }
 
 fn should_strip_semicolon(source_file: P<SourceFile>, text: &str, node: P<Node>) -> Option<usize> {

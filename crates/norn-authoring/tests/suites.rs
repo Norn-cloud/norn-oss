@@ -51,6 +51,41 @@ fn first_token_controls_punctuation_and_statement_boundaries() {
 }
 
 #[test]
+fn formatter_preserves_boundaries_before_expression_continuations() {
+    let path = "/app/boundary.ts";
+    for next in [
+        "<Foo>bar",
+        "*bar",
+        ".bar",
+        "=bar",
+        "?.bar",
+        ">bar",
+        "+bar",
+        "-bar",
+        "/x/.test(bar)",
+        "`bar`",
+        "? x : y",
+        ",bar",
+        "&& bar",
+        "??= bar",
+    ] {
+        let source = format!("foo();\n{next};");
+        let formatted = format_source(path, &source).unwrap();
+        assert!(
+            formatted.starts_with("foo();\n"),
+            "{source:?} became {formatted:?}"
+        );
+    }
+    let comment = "foo();\n/* next statement */ <Foo>bar;";
+    assert!(
+        format_source(path, comment)
+            .unwrap()
+            .starts_with("foo();\n")
+    );
+    assert_eq!(format_source(path, "foo();\nbar;").unwrap(), "foo()\nbar\n");
+}
+
+#[test]
 fn arrow_spacing_reaches_a_fixed_point_across_line_breaks() {
     for (source, expected) in [
         ("const f = a=>a", "const f = a => a\n"),
