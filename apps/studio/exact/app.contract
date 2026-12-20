@@ -1196,8 +1196,10 @@ component OrganizationSwitcher
       evict()
     else
       settings()
+  action runEvict
+    evict()
   task evictRevoked when !standalone and current(directory) and !pending(directory) and !failed(directory) and directory.notice != ""
-    after(1, evict)
+    after(1, runEvict)
   view
     OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
 
