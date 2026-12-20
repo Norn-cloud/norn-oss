@@ -1,9 +1,9 @@
 import * as Schema from "effect/Schema"
-import { domainPath } from "./work-sources.ts"
+import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
@@ -16,7 +16,7 @@ import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
-import { admitPage, declaredPage, modules } from "./work-admission.ts"
+import { admitPage, declaredPage } from "./work-admission.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -31,22 +31,27 @@ export type Target = { id:string; environmentId:string }
 
 export function typedSource(dir: string, app: CompanyObject) {
   if (app.kind === "records") return modelSource(app)
-  const source=applyTemplateRules(app,readFileSync(domainPath(dir,modules[app.kind]!.file),"utf8"))
+  const source=applyTemplateRules(app,projectFile(workModule(dir,app.kind).domainPath))
   return bindFinanceAccess(source,app)
 }
 
-export function pageActions(dir: string, app: AppDesign) {
-  const page = app.kind === "records" ?
-    recordPage(app,"0".repeat(64)).bindings : declaredPage(dir,pack(app.kind)).actions
-  return page.map(({action,scope,after}) => interaction(action,scope,
+function pagePlan(dir:string,app:AppDesign) {
+  const page = app.kind === "records" ? recordPage(app,"0".repeat(64)) : declaredPage(dir,pack(app.kind))
+  const bindings = "actions" in page ? page.actions : page.bindings
+  const actions = bindings.map(({action,scope,after}) => interaction(action,scope,
     Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
+  return {actions,...(page.widgets ? {widgets:page.widgets} : {})}
 }
 
-export function checkPackPages(project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
+export function pageActions(dir:string,app:AppDesign) {
+  return pagePlan(dir,app).actions
+}
+
+export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
   const sources = new Map(pages.map(page => [page.id,page.source]))
   if (sources.size !== pages.length) throw Error("Duplicate admitted page in the app packs")
   for (const app of resolveApps(project)) {
-    const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
+    const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
     for (const {id} of [app,...(app.surfaces ?? [])]) {
       if (sources.get(id) !== app.source + "." + name) throw Error("The app pack has no admitted page for " + id)
       sources.delete(id)
@@ -58,14 +63,15 @@ export function checkPackPages(project:Blueprint,pages:readonly Pick<WorkPage,"i
 function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
   const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
-  const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
-  const actions = pageActions(dir,app)
+  const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
+  const plan = pagePlan(dir,app)
+  const {actions} = plan
   if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
     throw Error("Remove an action destination that no longer exists.")
   function project({id,title,accent,size}: AppDesign | SharedPage) {
     const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
-      view:[workQueue(size),...actions] })
-    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, actions },
+      view:[workQueue(size),...(plan.widgets ?? []),...actions] })
+    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, ...plan },
       artifacts,receipt).projection
   }
   return [project(app),...(app.surfaces ?? []).map(project)]
@@ -77,11 +83,23 @@ export type InstalledCatalog = {
   artifacts: ReturnType<typeof load>["artifacts"]
 }
 
-export function installedPages(dir: string, release: LiveVersion, catalog: InstalledCatalog) {
+export function scoped(target:Target,artifacts:InstalledCatalog["artifacts"]) {
+  return artifacts.filter(({scope})=>{
+    if (scope===undefined) return false
+    if (!scope || typeof scope!=="object" || Array.isArray(scope) ||
+      (scope.orgId!==undefined && scope.orgId!==target.id) ||
+      (scope.environmentId!==undefined && scope.environmentId!==target.environmentId))
+      throw Error("The catalog contains definitions outside the workspace.")
+    return scope.orgId===target.id && scope.environmentId===target.environmentId
+  })
+}
+
+export function installedPages(dir:string,target:Target,release:LiveVersion,catalog:InstalledCatalog) {
+  const local=scoped(target,catalog.artifacts)
   return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pagesFor(dir,app,catalog.artifacts,page.definition)
+    return pagesFor(dir,app,local,catalog.receiptSha256)
   })
 }
 
@@ -124,14 +142,15 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
       throw Error("The compiled definitions cannot be submitted without changing values.")
     const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
-    if (Buffer.byteLength(artifacts) + Buffer.byteLength(JSON.stringify({artifacts:null,expectedVersion:Number.MAX_SAFE_INTEGER,impactContext:"a".repeat(64),expectedSnapshot:"a".repeat(64)})) > 1_048_576) throw Error("The application definitions exceed the installation limit.")
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
     const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)
-    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,definitions,receipt))
+    const local=scoped(target,definitions)
+    if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
