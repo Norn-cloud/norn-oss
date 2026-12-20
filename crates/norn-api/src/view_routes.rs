@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-use norn_cell::MAIN_WORLD;
+mod pages;
 use norn_cell::engine::SqlEngine;
 use serde::Serialize;
 use serde_json::Value;
@@ -18,11 +18,6 @@ use norn_ir::v2::view::ViewValue;
 
 use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-use crate::object_routes::{
-    MAX_QUERY_SCAN, ObservedRow, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached,
-    held_marked_disclosed, locked, not_found as object_not_found, rows_with_sources,
-};
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
 
@@ -598,57 +593,77 @@ fn run_datafusion_view<E: SqlEngine>(
     if let Some(request) = lookup {
         check_key_projection(view, object, &request.key)?;
     }
-    let scan = scan_view_rows(host, access, actor, object_type, lookup)?;
-    if !scan.exhausted {
-        return Err(crate::object_routes::scan_bound_exceeded());
-    }
+    let mut reader = pages::Reader::new(host, access, actor, object_type);
+    let first = reader.page(lookup)?;
     let effective = limit.unwrap_or(view.default_limit);
-    let cache_key = scan
-        .revision
-        .filter(|&(_, foreign)| lookup.is_none() && index_foreign == Some(foreign))
-        .map(|revision| {
-            view_result_cache_key(
-                &view.view_id,
-                (def_version, index.receipt()),
-                revision,
-                limit,
-                (&clearance, &declassify_rules),
-                &scan,
-            )
-        });
-    let rows = if let Some(key) = cache_key
-        && let Some(cached) = host.cached_view_rows(&key)?
+    let snapshot_version = first.version;
+    let rows = if lookup.is_none()
+        && !first.exhausted
+        && view
+            .select
+            .iter()
+            .any(|column| matches!(column.value, ViewValue::Aggregate { .. }))
     {
-        cached.to_vec()
+        reader.aggregate(
+            first,
+            view,
+            object,
+            (markings, &clearance, &declassify_rules),
+            limit,
+        )?
     } else {
-        let answer = |rows: &[_]| {
-            execute(
-                view,
-                object,
-                (markings, &clearance, &declassify_rules),
-                rows,
-                limit,
-            )
-        };
-        let computed = match answer(&scan.rows) {
-            Err(error)
-                if lookup.is_some() && !scan.rows.is_empty() && error.code == "view.withheld" =>
-            {
-                answer(&[])?
+        let scan = reader.collect(first, lookup)?;
+        let cache_key = scan
+            .revision
+            .filter(|&(_, foreign)| lookup.is_none() && index_foreign == Some(foreign))
+            .map(|revision| {
+                view_result_cache_key(
+                    &view.view_id,
+                    (def_version, index.receipt()),
+                    revision,
+                    limit,
+                    (&clearance, &declassify_rules),
+                    &scan,
+                )
+            });
+        let rows = if let Some(key) = cache_key
+            && let Some(cached) = host.cached_view_rows(&key)?
+        {
+            cached.to_vec()
+        } else {
+            let answer = |rows: &[_]| {
+                pages::execute(
+                    view,
+                    object,
+                    (markings, &clearance, &declassify_rules),
+                    rows,
+                    limit,
+                )
+            };
+            let computed = match answer(&scan.rows) {
+                Err(error)
+                    if lookup.is_some()
+                        && !scan.rows.is_empty()
+                        && error.code == "view.withheld" =>
+                {
+                    answer(&[])?
+                }
+                result => result?,
+            };
+            if let Some(key) = cache_key {
+                host.cache_view_rows(key, &computed)?;
             }
-            result => result?,
+            computed
         };
-        if let Some(key) = cache_key {
-            host.cache_view_rows(key, &computed)?;
-        }
-        computed
+
+        rows
     };
     let (field_markings, reveal_purposes) = column_metadata(view, object);
     Ok(NornViewRows {
         view_id: view.view_id.clone(),
         limit: effective,
         rows,
-        snapshot_version: scan.version,
+        snapshot_version,
         field_markings,
         reveal_purposes,
     })
@@ -699,87 +714,6 @@ fn check_key_projection(
         ));
     }
     Ok(())
-}
-
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn scan_view_rows<E: SqlEngine>(
-    host: &DevHost<E>,
-    access: &dyn ObjectAccess,
-    actor: &str,
-    object_type: &str,
-    lookup: Option<&NornViewLookup>,
-) -> Result<ViewScan, Refusal> {
-    let mut start = None;
-    let mut revision: Option<Option<(u64, u64)>> = None;
-    let mut rows = Vec::new();
-    let mut row_keys = Vec::new();
-    let mut cursor: Option<String> = None;
-    let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
-    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
-    loop {
-        let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
-            if !reader.model().has_type(object_type) {
-                return Err(object_not_found());
-            }
-            let rev = reader.database_revision().map_err(Refusal::host)?;
-            let page = match lookup {
-                Some(request) => Ok(reader
-                    .governed_objects_by_text_key(
-                        MAIN_WORLD,
-                        &host.scope().key(),
-                        object_type,
-                        &request.key,
-                    )
-                    .map_err(Refusal::host)?
-                    .ok_or_else(|| {
-                        Refusal::invalid("expected a complete declared exact text key")
-                    })?),
-                None => reader.governed_objects_after(
-                    MAIN_WORLD,
-                    object_type,
-                    cursor.as_deref(),
-                    SCAN_BATCH,
-                ),
-            };
-            Ok((rows_with_sources(reader, page)?, rev))
-        })?;
-        match (&mut revision, batch_rev) {
-            (None, rev) => revision = Some(rev),
-            (Some(current), rev) if *current != rev => *current = None,
-            (Some(_), _) => {}
-        }
-        let ended = batch.len() < SCAN_BATCH;
-        if let Some((last, _)) = batch.last() {
-            cursor = Some(last.id.clone());
-        }
-        let seen = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
-        for observed in checked.rows {
-            let ObservedRow::Projected(identity, values, markings) = observed else {
-                continue;
-            };
-            row_keys.push((identity.id, values.version));
-            rows.push((values.values, Some(markings)));
-            if rows.len() > max {
-                return Ok(ViewScan {
-                    rows,
-                    row_keys,
-                    exhausted: false,
-                    version: start.map_or(0, |(version, _)| version),
-                    revision: revision.flatten(),
-                });
-            }
-        }
-        if ended {
-            return Ok(ViewScan {
-                rows,
-                row_keys,
-                exhausted: true,
-                version: start.map_or(0, |(version, _)| version),
-                revision: revision.flatten(),
-            });
-        }
-    }
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -1054,116 +988,10 @@ fn referenced_properties(view: &ViewIrV2) -> BTreeSet<String> {
 }
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-fn execute(
-    view: &ViewIrV2,
-    object: &ViewObjectDescriptor,
-    (markings, clearance, declassify_rules): (
-        &[norn_ir::MarkingIr],
-        &[&norn_ir::MarkingId],
-        &BTreeSet<String>,
-    ),
-    scanned: &[(norn_ir::RuntimeObject, DynamicMarkings)],
-    limit: Option<u32>,
-) -> Result<Vec<serde_json::Map<String, Value>>, Refusal> {
-    use norn_checker::ifc::v2::lattice::LabelCatalog;
-    use norn_ir::v2::label::LabelSet;
-    use norn_olap_datafusion::snapshot_bus::{ArrowSnapshotBus, label_flows_to, label_join};
-    use norn_olap_datafusion::v2_view::{ViewError, view_table_labelled};
-
-    let catalog = LabelCatalog::new(markings);
-    let unrevealable = LabelSet {
-        level: u8::MAX,
-        bits: 0,
-        overflow: BTreeSet::new(),
-        local_only: true,
-        integrity: norn_ir::v2::label::IntegrityLevel::Trusted,
-    };
-    let marked = |ids: Option<&[norn_ir::MarkingId]>| -> LabelSet {
-        ids.and_then(|ids| catalog.label(ids.iter()).ok())
-            .unwrap_or_else(|| unrevealable.clone())
-    };
-    let ids_to_label = |ids: &[String]| -> LabelSet {
-        let parsed: Vec<norn_ir::MarkingId> = ids.iter().cloned().map(norn_ir::MarkingId).collect();
-        catalog
-            .label(&parsed)
-            .unwrap_or_else(|_unknown| unrevealable.clone())
-    };
-    let down_close = |base: &LabelSet| {
-        markings.iter().fold(base.clone(), |acc, marking| {
-            if let Ok(single) = catalog.label(std::iter::once(&marking.id))
-                && catalog.flows_to(&single, base)
-            {
-                label_join(&acc, &single)
-            } else {
-                acc
-            }
-        })
-    };
-    let clearance = down_close(&catalog.label(clearance.iter().copied()).unwrap_or_default());
-    let mut declassify_map: BTreeMap<String, LabelSet> = BTreeMap::new();
-    for rule in declassify_rules {
-        if let Some((marking, _purpose)) =
-            norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule)
-            && let Ok(base) =
-                catalog.label(std::iter::once(&norn_ir::MarkingId(marking.to_owned())))
-        {
-            declassify_map.insert(rule.clone(), down_close(&base));
-        }
-    }
-    let static_row = marked(object.markings.as_deref());
-    let mut row_labels = Vec::with_capacity(scanned.len());
-    let mut dynamic_cols: BTreeMap<String, LabelSet> = BTreeMap::new();
-    let mut raw_rows = Vec::with_capacity(scanned.len());
-    for (values, dyn_markings) in scanned {
-        let mut label = static_row.clone();
-        match dyn_markings {
-            None => label = catalog.join(&label, &unrevealable),
-            Some(map) => {
-                for (prop, ids) in map.iter().filter(|(_, ids)| !ids.is_empty()) {
-                    let prop_label = ids_to_label(ids);
-                    if prop.is_empty() || prop == "*" {
-                        label = catalog.join(&label, &prop_label);
-                    } else {
-                        let entry = dynamic_cols.entry(prop.clone()).or_default();
-                        *entry = catalog.join(entry, &prop_label);
-                    }
-                }
-            }
-        }
-        if label_flows_to(&label, &clearance) {
-            row_labels.push(label);
-            raw_rows.push(values.clone());
-        }
-    }
-    let needed = referenced_properties(view);
-    let columns: Vec<_> = object
-        .properties
-        .iter()
-        .filter(|(name, _)| BTreeSet::contains(&needed, name.as_str()))
-        .filter_map(|(name, property)| {
-            let ty = property.ty.clone()?;
-            let mut label = catalog.join(&static_row, &marked(property.markings.as_deref()));
-            if let Some(dyn_label) = dynamic_cols.get(name) {
-                label = catalog.join(&label, dyn_label);
-            }
-            Some((name.clone(), ty, label))
-        })
-        .collect();
-    let refused = |error: ViewError| view_refusal(&view.view_id, error);
-    let table =
-        view_table_labelled(&view.from.0, row_labels, &columns, &raw_rows).map_err(refused)?;
-    let bus = ArrowSnapshotBus::new(0);
-    bus.publish(1, &[table])
-        .map_err(|error| refused(error.into()))?;
-    bus.query_view_with_declassify(view, &clearance, &declassify_map, limit)
-        .and_then(|answered| answered.json_rows())
-        .map_err(refused)
-}
-
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn view_refusal(view_id: &str, error: norn_olap_datafusion::v2_view::ViewError) -> Refusal {
     use norn_olap_datafusion::v2_view::ViewError;
     match error {
+        ViewError::GroupLimit => crate::object_routes::scan_bound_exceeded(),
         ViewError::Limit { asked, max } => Refusal::new(
             StatusCode::BAD_REQUEST,
             "view.limit",
