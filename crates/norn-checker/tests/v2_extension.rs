@@ -132,10 +132,14 @@ fn vault_law(rule_id: &str, body: &Value) -> Value {
 }
 
 fn balance_non_negative_law(rule_id: &str, hops: &[&str]) -> Value {
-    let mut path = json!({"alias": "vault", "property": "balance"});
-    if !hops.is_empty() {
-        path["hops"] = json!(hops);
-    }
+    let path = norn_ir::v2::core::ReadPath {
+        alias: "vault".to_owned(),
+        hops: hops
+            .iter()
+            .map(|&name| norn_ir::entity_v2::link::LinkId(name.to_owned()))
+            .collect(),
+        property: norn_ir::entity_v2::object::PropertyId("balance".to_owned()),
+    };
     vault_law(
         rule_id,
         &json!({
