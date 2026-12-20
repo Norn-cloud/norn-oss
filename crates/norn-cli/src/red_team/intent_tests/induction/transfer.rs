@@ -39,36 +39,16 @@ const CONSTANT_CAP: BoundSpec = BoundSpec {
     row_bound: "500",
 };
 
-#[derive(Clone, Copy)]
-enum ReleaseKind {
-    Used,
-    Reserve,
-    Shifted,
-}
-
-#[derive(Clone, Copy)]
-struct PoolConfig {
-    open_guard_scheduled: bool,
-    schedule_guard: bool,
-    include_used_law: bool,
-    include_scheduled_law: bool,
-    with_reserve: bool,
-    promote_rhs: &'static str,
-    release: ReleaseKind,
-}
-
-impl PoolConfig {
-    const fn valid() -> Self {
-        Self {
-            open_guard_scheduled: true,
-            schedule_guard: true,
-            include_used_law: true,
-            include_scheduled_law: true,
-            with_reserve: false,
-            promote_rhs: "ctx.pool.scheduled",
-            release: ReleaseKind::Used,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PoolCase {
+    Complete,
+    NoScheduledLaw,
+    NoUsedLaw,
+    NoOpenGuard,
+    NoScheduleGuard,
+    ReleaseReserve,
+    PromoteReserve,
+    ShiftedRelease,
 }
 
 fn refuse_block(conds: &[String]) -> (&'static str, String) {
@@ -83,7 +63,7 @@ fn refuse_block(conds: &[String]) -> (&'static str, String) {
     (" refusal: [overLimit],", format!(" refuse: [{list}],"))
 }
 
-fn pool_source(spec: &BoundSpec, cfg: PoolConfig) -> String {
+fn pool_source(spec: &BoundSpec, cfg: PoolCase) -> String {
     let mut extra_props = String::new();
     let mut open_extra_in = String::new();
     let mut open_extra_wr = String::new();
@@ -92,12 +72,12 @@ fn pool_source(spec: &BoundSpec, cfg: PoolConfig) -> String {
         open_extra_in.push_str(", limit: Pool.properties.limit");
         open_extra_wr.push_str(", limit: ctx.input.limit");
     }
-    if cfg.with_reserve {
+    if matches!(cfg, PoolCase::ReleaseReserve | PoolCase::PromoteReserve) {
         extra_props.push_str("\n    reserve: T.int({ lo: 0, hi: 1000 }),");
         open_extra_in.push_str(", reserve: Pool.properties.reserve");
         open_extra_wr.push_str(", reserve: ctx.input.reserve");
     }
-    let used_law = if cfg.include_used_law {
+    let used_law = if cfg != PoolCase::NoUsedLaw {
         format!(
             "\nexport const usedBounded = Norn.law(quota, {{\n  id: \"used_bounded\", on: Pool,\n  invariant: (r) => r.used <= {},\n}})",
             spec.law_bound
@@ -105,7 +85,7 @@ fn pool_source(spec: &BoundSpec, cfg: PoolConfig) -> String {
     } else {
         String::new()
     };
-    let scheduled_law = if cfg.include_scheduled_law {
+    let scheduled_law = if cfg != PoolCase::NoScheduledLaw {
         format!(
             "\nexport const scheduledBounded = Norn.law(quota, {{\n  id: \"scheduled_bounded\", on: Pool,\n  invariant: (r) => r.scheduled <= {},\n}})",
             spec.law_bound
@@ -117,34 +97,24 @@ fn pool_source(spec: &BoundSpec, cfg: PoolConfig) -> String {
         format!("ctx.input.free > {}", spec.open_bound),
         format!("ctx.input.used > {}", spec.open_bound),
     ];
-    if cfg.open_guard_scheduled {
+    if cfg != PoolCase::NoOpenGuard {
         open_guards.push(format!("ctx.input.scheduled > {}", spec.open_bound));
     }
     open_guards.push(r#"ctx.input.fee > E.dec("50.00")"#.to_owned());
     let (or, of) = refuse_block(&open_guards);
-    let schedule_guards = if cfg.schedule_guard {
+    let schedule_guards = if cfg != PoolCase::NoScheduleGuard {
         vec![format!("ctx.input.scheduled > {}", spec.row_bound)]
     } else {
         Vec::new()
     };
     let (sr, sf) = refuse_block(&schedule_guards);
-    let release_decl = match cfg.release {
-        ReleaseKind::Used => r#"export const release = Norn.action(quota, {
-  id: "release", pins: { pool: Pool },
-  decide: (ctx) => ({ write: { pool: { free: ctx.pool.used } } }),
-})"#
-        .to_owned(),
-        ReleaseKind::Reserve => r#"export const release = Norn.action(quota, {
-  id: "release", pins: { pool: Pool },
-  decide: (ctx) => ({ write: { pool: { free: ctx.pool.reserve } } }),
-})"#
-        .to_owned(),
-        ReleaseKind::Shifted => r#"export const release = Norn.action(quota, {
-  id: "release", pins: { pool: Pool },
-  input: { step: T.int({ lo: 1, hi: 5 }) },
-  decide: (ctx) => ({ write: { pool: { free: E.add(ctx.pool.used, ctx.input.step) } } }),
-})"#
-        .to_owned(),
+    let (release_input, release_value) = match cfg {
+        PoolCase::ReleaseReserve => ("", "ctx.pool.reserve"),
+        PoolCase::ShiftedRelease => (
+            "input: { step: T.int({ lo: 1, hi: 5 }) },",
+            "E.add(ctx.pool.used, ctx.input.step)",
+        ),
+        _ => ("", "ctx.pool.used"),
     };
     format!(
         r#"import {{ E, Norn, T }} from "@norn/authoring/v2"
@@ -181,10 +151,17 @@ export const promote = Norn.action(quota, {{
   id: "promote", pins: {{ pool: Pool }},
   decide: (ctx) => ({{ write: {{ pool: {{ used: {promote_rhs} }} }} }}),
 }})
-{release_decl}
+export const release = Norn.action(quota, {{
+  id: "release", pins: {{ pool: Pool }}, {release_input}
+  decide: (ctx) => ({{ write: {{ pool: {{ free: {release_value} }} }} }}),
+}})
 export const access = Norn.access(quota, {{ id: "access", roles: ["editor"], grants: {{ editor: [open, schedule, promote, release] }} }})"#,
         law_bound = spec.law_bound,
-        promote_rhs = cfg.promote_rhs,
+        promote_rhs = if cfg == PoolCase::PromoteReserve {
+            "ctx.pool.reserve"
+        } else {
+            "ctx.pool.scheduled"
+        },
     )
 }
 
@@ -328,7 +305,7 @@ fn assert_unknown(source: &str, laws: &[&str], preserved: &[&str]) -> Result<()>
 fn transitive_copy_writers_certify_with_prior_row_laws_and_disconnected_decimal_rule() -> Result<()>
 {
     for spec in [&SHARED_LIMIT, &CONSTANT_CAP] {
-        let source = pool_source(spec, PoolConfig::valid());
+        let source = pool_source(spec, PoolCase::Complete);
         assert_proved(&source)?;
     }
     Ok(())
@@ -337,22 +314,10 @@ fn transitive_copy_writers_certify_with_prior_row_laws_and_disconnected_decimal_
 #[test]
 fn dropping_required_prior_row_law_denies_transitive_copy_credit() -> Result<()> {
     for spec in [&SHARED_LIMIT, &CONSTANT_CAP] {
-        let no_scheduled = pool_source(
-            spec,
-            PoolConfig {
-                include_scheduled_law: false,
-                ..PoolConfig::valid()
-            },
-        );
+        let no_scheduled = pool_source(spec, PoolCase::NoScheduledLaw);
         assert_unknown(&no_scheduled, &[FEE_LAW, FREE_LAW, USED_LAW], &[FEE_LAW])?;
 
-        let no_used = pool_source(
-            spec,
-            PoolConfig {
-                include_used_law: false,
-                ..PoolConfig::valid()
-            },
-        );
+        let no_used = pool_source(spec, PoolCase::NoUsedLaw);
         assert_unknown(
             &no_used,
             &[FEE_LAW, FREE_LAW, SCHEDULED_LAW],
@@ -365,22 +330,10 @@ fn dropping_required_prior_row_law_denies_transitive_copy_credit() -> Result<()>
 #[test]
 fn counterexample_on_scheduled_denies_full_credit_across_copy_chain() -> Result<()> {
     for spec in [&SHARED_LIMIT, &CONSTANT_CAP] {
-        let unguarded_open = pool_source(
-            spec,
-            PoolConfig {
-                open_guard_scheduled: false,
-                ..PoolConfig::valid()
-            },
-        );
+        let unguarded_open = pool_source(spec, PoolCase::NoOpenGuard);
         assert_unknown(&unguarded_open, &ALL_LAWS, &[FEE_LAW])?;
 
-        let unguarded_schedule = pool_source(
-            spec,
-            PoolConfig {
-                schedule_guard: false,
-                ..PoolConfig::valid()
-            },
-        );
+        let unguarded_schedule = pool_source(spec, PoolCase::NoScheduleGuard);
         assert_unknown(&unguarded_schedule, &ALL_LAWS, &[FEE_LAW])?;
     }
     Ok(())
@@ -389,33 +342,13 @@ fn counterexample_on_scheduled_denies_full_credit_across_copy_chain() -> Result<
 #[test]
 fn unsafe_copy_variants_deny_full_credit() -> Result<()> {
     for spec in [&SHARED_LIMIT, &CONSTANT_CAP] {
-        let release_reserve = pool_source(
-            spec,
-            PoolConfig {
-                with_reserve: true,
-                release: ReleaseKind::Reserve,
-                ..PoolConfig::valid()
-            },
-        );
+        let release_reserve = pool_source(spec, PoolCase::ReleaseReserve);
         assert_unknown(&release_reserve, &ALL_LAWS, &[FEE_LAW, SCHEDULED_LAW])?;
 
-        let promote_reserve = pool_source(
-            spec,
-            PoolConfig {
-                with_reserve: true,
-                promote_rhs: "ctx.pool.reserve",
-                ..PoolConfig::valid()
-            },
-        );
+        let promote_reserve = pool_source(spec, PoolCase::PromoteReserve);
         assert_unknown(&promote_reserve, &ALL_LAWS, &[FEE_LAW, SCHEDULED_LAW])?;
 
-        let shifted_release = pool_source(
-            spec,
-            PoolConfig {
-                release: ReleaseKind::Shifted,
-                ..PoolConfig::valid()
-            },
-        );
+        let shifted_release = pool_source(spec, PoolCase::ShiftedRelease);
         assert_unknown(&shifted_release, &ALL_LAWS, &[FEE_LAW, SCHEDULED_LAW])?;
     }
     Ok(())

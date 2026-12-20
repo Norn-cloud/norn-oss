@@ -61,17 +61,14 @@ fn account_source(
     spec: &ScaleSpec,
     open_guards: &[&str],
     adjust_guards: &[&str],
-    extra_side: Option<Option<&str>>,
+    extra_side: Option<&[&str]>,
 ) -> String {
     let ScaleSpec { field, cap, ty, .. } = spec;
     let (or, of) = refuse_block(open_guards);
     let (ar, af) = refuse_block(adjust_guards);
     let (side_prop, open_in, open_wr, bump_decl, grants) = match extra_side {
-        Some(side_guard) => {
-            let (br, bf) = match side_guard {
-                Some(guard) => refuse_block(&[guard]),
-                None => refuse_block(&[]),
-            };
+        Some(guards) => {
+            let (br, bf) = refuse_block(guards);
             (
                 "\n    side: T.int({ lo: 0, hi: 20 }),",
                 ", side: Account.properties.side",
@@ -339,10 +336,10 @@ fn extra_unrelated_computed_write_requires_storage_bound_guard() -> Result<()> {
     for spec in [&DAYS, &RATIO] {
         let open_guards = [OPEN_CREDIT, spec.open_guard];
         let adjust_guards = [ADJUST_CREDIT, spec.adjust_guard];
-        let guarded = account_source(spec, &open_guards, &adjust_guards, Some(Some(SIDE_OK)));
+        let guarded = account_source(spec, &open_guards, &adjust_guards, Some(&[SIDE_OK]));
         assert_proved(&guarded, &EXTRA_WRITERS)?;
         for guard in [None, Some(SIDE_WIDE), Some(SIDE_OTHER)] {
-            let source = account_source(spec, &open_guards, &adjust_guards, Some(guard));
+            let source = account_source(spec, &open_guards, &adjust_guards, Some(guard.as_slice()));
             assert_unknown_row(&source, &EXTRA_WRITERS)?;
         }
     }

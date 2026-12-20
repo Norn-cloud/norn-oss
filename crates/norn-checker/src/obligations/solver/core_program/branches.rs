@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use norn_core::TurnFuel;
 use norn_ir::v2::core::{Block, Let, Op};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
@@ -19,6 +20,7 @@ struct Path {
 struct Lowering<'a, 'p> {
     domains: &'a [ParamDomain],
     dag: &'a mut LinearDag<'p>,
+    fuel: &'a mut TurnFuel,
     scale: u8,
     factor: i128,
     forks: usize,
@@ -28,7 +30,7 @@ struct Lowering<'a, 'p> {
 impl Lowering<'_, '_> {
     fn charge(&mut self, amount: usize) -> Result<(), String> {
         self.work = self.work.checked_sub(amount).ok_or(EXHAUSTED)?;
-        Ok(())
+        super::super::debit(self.fuel, amount)
     }
 
     fn extend(&mut self, prefix: Option<usize>, node: usize) -> usize {
@@ -131,10 +133,12 @@ pub(super) fn lower(
     dag: &mut LinearDag<'_>,
     scale: u8,
     factor: i128,
+    fuel: &mut TurnFuel,
 ) -> Result<usize, String> {
     let mut lowering = Lowering {
         domains,
         dag,
+        fuel,
         scale,
         factor,
         forks: MAX_PATHS - 1,

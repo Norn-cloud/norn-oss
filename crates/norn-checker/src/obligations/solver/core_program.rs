@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_core::{AdmittedCore, Dec, EvalExit, Totality, TurnFuel, ValidatedInputs, Value, eval};
+use norn_core::{
+    AdmittedCore, Dec, EvalExit, Totality, TurnFuel, ValidatedInputs, Value, eval_with_budget,
+};
 use norn_ir::v2::core::{BinOp, Literal, Op, UnOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
@@ -8,12 +10,13 @@ use norn_ir::v2::ty::CoreType;
 use crate::residual_slicer::{CertBudget, LinearInequality, VerifiedCertificate};
 
 use super::super::explicit::expr::Compare;
-use super::super::explicit::linear::{Dnf, comparison, product_dnf, union_dnf};
 use super::{
-    Affine, FarkasFailure, GoalContext, certify_infeasible, extract_integer_witness, overflow,
+    Affine, BUDGET, GoalContext, debit, extract_integer_witness, metered_farkas, overflow,
+    verify_infeasible,
 };
 
 mod branches;
+mod dnf;
 mod symbols;
 
 use symbols::Symbols;
@@ -179,62 +182,6 @@ impl LinearDag<'_> {
         self.bools.push(expr);
         id
     }
-
-    fn dnf_memo(
-        &self,
-        id: usize,
-        negate: bool,
-        memo: &mut BTreeMap<(usize, bool), Dnf>,
-    ) -> Result<Dnf, String> {
-        if let Some(cached) = memo.get(&(id, negate)) {
-            return Ok(cached.clone());
-        }
-        let expr = self
-            .bools
-            .get(id)
-            .ok_or_else(|| "invalid boolean DAG reference".to_owned())?;
-        let result = match expr {
-            BoolExpr::Const(flag) => {
-                if *flag == negate {
-                    vec![BTreeSet::from([Affine::constant(1)])]
-                } else {
-                    vec![BTreeSet::new()]
-                }
-            }
-            BoolExpr::BoolParam(slot) => {
-                let diff = Affine {
-                    constant: if negate { 0 } else { -1 },
-                    terms: BTreeMap::from([(*slot, 1_i128)]),
-                };
-                comparison(Compare::Eq, false, &diff, false)?
-            }
-            BoolExpr::Not(inner) => self.dnf_memo(*inner, !negate, memo)?,
-            BoolExpr::Logic { conj, lhs, rhs } => {
-                let left = self.dnf_memo(*lhs, negate, memo)?;
-                let right = self.dnf_memo(*rhs, negate, memo)?;
-                if *conj == negate {
-                    union_dnf(left, right)?
-                } else {
-                    product_dnf(&left, &right, false)?
-                }
-            }
-            BoolExpr::NumCmp { op, diff } => comparison(*op, negate, diff, false)?,
-            BoolExpr::BoolEq { lhs, rhs, equal } => {
-                let is_eq = *equal != negate;
-                let l = self.dnf_memo(*lhs, false, memo)?;
-                let nl = self.dnf_memo(*lhs, true, memo)?;
-                let r = self.dnf_memo(*rhs, false, memo)?;
-                let nr = self.dnf_memo(*rhs, true, memo)?;
-                if is_eq {
-                    union_dnf(product_dnf(&l, &r, false)?, product_dnf(&nl, &nr, false)?)?
-                } else {
-                    union_dnf(product_dnf(&l, &nr, false)?, product_dnf(&nl, &r, false)?)?
-                }
-            }
-        };
-        memo.insert((id, negate), result.clone());
-        Ok(result)
-    }
 }
 
 #[allow(
@@ -388,14 +335,16 @@ fn lower_core_op_dag(
     }
 }
 
-fn lower_core_to_dag(
-    core: &AdmittedCore,
+fn lower_core_to_dag<'a>(
+    core: &'a AdmittedCore,
     arithmetic_scale: u32,
-) -> Result<(Vec<ParamDomain>, LinearDag<'_>, usize), String> {
+    fuel: &mut TurnFuel,
+) -> Result<(Vec<ParamDomain>, LinearDag<'a>, usize), String> {
     if core.totality() != Totality::Total {
         return Err("CoreProgram may trap or exceed fuel budget".to_owned());
     }
     let program = core.program();
+    debit(fuel, program.params.len().saturating_add(1))?;
     let mut domains = Vec::with_capacity(program.params.len());
     let scale = u8::try_from(arithmetic_scale)
         .ok()
@@ -403,7 +352,7 @@ fn lower_core_to_dag(
         .ok_or("unsupported arithmetic scale")?;
     let mut dag = LinearDag {
         bools: Vec::new(),
-        symbols: Symbols::for_program(program),
+        symbols: Symbols::for_program(program, fuel)?,
     };
     for param in program.params.iter() {
         let domain = param_domain(&param.ty, &dag.symbols)
@@ -411,10 +360,11 @@ fn lower_core_to_dag(
         if domain.kind.numeric_scale().is_some_and(|s| s != scale) {
             return Err("parameter differs from certificate scale".to_owned());
         }
+        debit(fuel, domain.ranges.len())?;
         domains.push(domain);
     }
     let scale_factor = 10_i128.checked_pow(u32::from(scale)).ok_or_else(overflow)?;
-    let root_id = branches::lower(&program.body, &domains, &mut dag, scale, scale_factor)?;
+    let root_id = branches::lower(&program.body, &domains, &mut dag, scale, scale_factor, fuel)?;
     Ok((domains, dag, root_id))
 }
 
@@ -470,7 +420,6 @@ struct PendingBranch {
 }
 
 struct BranchBudget<'a> {
-    budget: &'a CertBudget,
     max_branches: u64,
     total_branches: u64,
     fuel: &'a mut TurnFuel,
@@ -482,12 +431,7 @@ impl BranchBudget<'_> {
         let Some(next_total) = self.total_branches.checked_add(extra) else {
             return false;
         };
-        if next_total > self.max_branches
-            || self
-                .fuel
-                .charge(self.budget.steps.saturating_mul(extra))
-                .is_err()
-        {
+        if next_total > self.max_branches || self.fuel.charge(extra).is_err() {
             return false;
         }
         self.total_branches = next_total;
@@ -570,7 +514,19 @@ fn refine_branch(
     let Some(dom) = domains.get(slot) else {
         return BranchStep::Leaf;
     };
-    if !branch_budget.charge(dom.ranges.len()) {
+    let copy_work = branch
+        .constraints
+        .iter()
+        .fold(branch.splits.len(), |cost, row| {
+            cost.saturating_add(1).saturating_add(row.terms.len())
+        });
+    if !branch_budget.charge(dom.ranges.len())
+        || debit(
+            branch_budget.fuel,
+            copy_work.saturating_mul(dom.ranges.len()),
+        )
+        .is_err()
+    {
         return BranchStep::BudgetExhausted;
     }
     let Some(next_split) = branch.next_split.checked_add(1) else {
@@ -596,17 +552,60 @@ fn replay_violation(
     domains: &[ParamDomain],
     bounds: &[(i128, i128)],
     symbols: &Symbols<'_>,
-    work: &mut u64,
+    steps: u64,
+    fuel: &mut TurnFuel,
 ) -> Option<Vec<Value>> {
-    let raw = extract_integer_witness(branch, domains.len(), bounds, work)?;
+    let limit = steps.min(500_000).min(fuel.remaining());
+    let mut remaining = limit;
+    let witness = extract_integer_witness(branch, domains.len(), bounds, &mut remaining);
+    fuel.charge(limit.saturating_sub(remaining)).ok()?;
+    let raw = witness?;
+    debit(fuel, domains.len()).ok()?;
     let model = model_values(&raw, domains, symbols)?;
     let inputs = ValidatedInputs::new(core, model.clone(), BTreeMap::new()).ok()?;
-    let report = eval(core, &inputs).ok()?;
+    let budget = core.budget().min(fuel.remaining());
+    let report = eval_with_budget(core, &inputs, budget).ok()?;
+    let used = if report.exit == EvalExit::OutOfFuel {
+        budget
+    } else {
+        report.fuel_used.max(1)
+    };
+    fuel.charge(used).ok()?;
     matches!(
         report.exit,
         EvalExit::Value(Value::Bool(false)) | EvalExit::Trap(_)
     )
     .then_some(model)
+}
+
+fn certify_branch(
+    context: &GoalContext,
+    variables: u32,
+    branch: &BTreeSet<Affine>,
+    budget: &CertBudget,
+    fuel: &mut TurnFuel,
+) -> Result<Option<VerifiedCertificate>, String> {
+    let n = usize::try_from(variables).map_err(|_err| overflow())?;
+    let cells = branch.len().saturating_mul(n.saturating_add(1));
+    if u64::from(variables) > budget.variables
+        || u64::try_from(branch.len()).unwrap_or(u64::MAX) > budget.hypotheses
+        || u64::try_from(cells).unwrap_or(u64::MAX) > budget.steps
+    {
+        return Err("linear certificate exceeds the verification budget".to_owned());
+    }
+    debit(fuel, cells)?;
+    let rows = branch
+        .iter()
+        .map(|affine| affine_to_inequality(affine, n))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("linear constraint exceeds i64 certificate range")?;
+    let Some(certificate) = metered_farkas(variables, &rows, fuel)? else {
+        return Ok(None);
+    };
+    debit(fuel, cells)?;
+    verify_infeasible(context, variables, &rows, certificate, budget)
+        .map(Some)
+        .map_err(|error| format!("certificate rejected: {error:?}"))
 }
 
 pub(crate) fn prove_core_program_metered(
@@ -615,7 +614,7 @@ pub(crate) fn prove_core_program_metered(
     budget: &CertBudget,
     fuel: &mut TurnFuel,
 ) -> CoreProofOutcome {
-    let (domains, dag, root_id) = match lower_core_to_dag(core, context.arithmetic_scale) {
+    let (domains, dag, root_id) = match lower_core_to_dag(core, context.arithmetic_scale, fuel) {
         Ok(lowered) => lowered,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
@@ -624,15 +623,20 @@ pub(crate) fn prove_core_program_metered(
         return CoreProofOutcome::Unknown("parameter count exceeds u32".to_owned());
     };
     let mut memo = BTreeMap::new();
-    let dnf = match dag.dnf_memo(root_id, true, &mut memo) {
+    let dnf = match dag.dnf_memo(root_id, true, &mut memo, fuel) {
         Ok(dnf) => dnf,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
+    let domain_work = n
+        .saturating_mul(2)
+        .saturating_mul(dnf.len().saturating_add(1));
+    if debit(fuel, domain_work).is_err() {
+        return CoreProofOutcome::Unknown(BUDGET.to_owned());
+    }
     let Some((domain_affines, bounds)) = domain_bounds(&domains) else {
         return CoreProofOutcome::Unknown(overflow());
     };
     let mut branch_budget = BranchBudget {
-        budget,
         max_branches: budget.cases.min(MAX_BRANCHES),
         total_branches: 0,
         fuel,
@@ -654,21 +658,16 @@ pub(crate) fn prove_core_program_metered(
         })
         .collect();
     let mut certificates = Vec::with_capacity(pending.len());
-    let mut work = budget.steps.min(500_000);
     while let Some(branch) = pending.pop() {
-        let Some(rows) = branch
-            .constraints
-            .iter()
-            .map(|affine| affine_to_inequality(affine, n))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return CoreProofOutcome::Unknown(
-                "linear constraint exceeds i64 certificate range".to_owned(),
-            );
-        };
-        match certify_infeasible(context, variables, &rows, budget) {
-            Ok(verified) => certificates.push(verified),
-            Err(FarkasFailure::NoCertificate) => {
+        match certify_branch(
+            context,
+            variables,
+            &branch.constraints,
+            budget,
+            branch_budget.fuel,
+        ) {
+            Ok(Some(verified)) => certificates.push(verified),
+            Ok(None) => {
                 match refine_branch(&branch, &domains, &mut branch_budget, &mut pending) {
                     BranchStep::Split => continue,
                     BranchStep::BudgetExhausted => {
@@ -685,7 +684,8 @@ pub(crate) fn prove_core_program_metered(
                     &domains,
                     &bounds,
                     &dag.symbols,
-                    &mut work,
+                    budget.steps,
+                    branch_budget.fuel,
                 ) {
                     return CoreProofOutcome::Refuted { model };
                 }
@@ -694,9 +694,7 @@ pub(crate) fn prove_core_program_metered(
                         .to_owned(),
                 );
             }
-            Err(FarkasFailure::Rejected(error)) => {
-                return CoreProofOutcome::Unknown(format!("certificate rejected: {error:?}"));
-            }
+            Err(why) => return CoreProofOutcome::Unknown(why),
         }
     }
     CoreProofOutcome::Proved { certificates }

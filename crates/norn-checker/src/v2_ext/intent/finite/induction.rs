@@ -118,7 +118,8 @@ fn prove_writer<'a>(
             .retained
             .extend(projection.refusals.iter().map(|(index, _)| *index));
         if part.laws.is_empty() {
-            fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
+            fuel.charge(u64::from(super::condition::MAX_BINDINGS))
+                .map_err(|_err| FUEL_ERROR)?;
             let bytes =
                 norn_canonical::canonical_json_exact_of(&checks).map_err(|e| e.to_string())?;
             let scope = Sha256::new()
@@ -136,7 +137,8 @@ fn prove_writer<'a>(
             evidence.storage.push(proof);
         }
         for (&law, &target) in &part.laws {
-            fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
+            fuel.charge(u64::from(super::condition::MAX_BINDINGS))
+                .map_err(|_err| FUEL_ERROR)?;
             let core = condition(fields, laws.clone(), target, &projection)?;
             let proof = certify(law, core, identity, projection.scale, CERT_STEPS, fuel)?;
             evidence.laws.insert(law, proof);

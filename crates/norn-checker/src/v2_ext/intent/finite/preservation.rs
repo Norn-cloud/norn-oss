@@ -134,7 +134,8 @@ impl<'a> Context<'a> {
     }
 
     fn prove(&self, law: &str, raw: &Value, fuel: &mut TurnFuel) -> Result<Value> {
-        fuel.charge(STEPS).map_err(|_err| FUEL_ERROR)?;
+        fuel.charge(u64::from(super::condition::MAX_BINDINGS))
+            .map_err(|_err| FUEL_ERROR)?;
         let target = law_program(self.subject, law, raw, self.fields)?;
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
@@ -143,7 +144,8 @@ impl<'a> Context<'a> {
         }
         let mut proofs = BTreeMap::new();
         for (id, writer) in &self.subject.writers {
-            fuel.charge(STEPS).map_err(|_err| FUEL_ERROR)?;
+            fuel.charge(u64::from(super::condition::MAX_BINDINGS))
+                .map_err(|_err| FUEL_ERROR)?;
             let evidence = self
                 .writer(law, &target, &keys, writer, fuel)
                 .map_err(|why| format!("{id}: {why}"))?;
@@ -199,7 +201,8 @@ impl<'a> Context<'a> {
         let mut proofs = Vec::new();
         for members in &targets.groups {
             if !proofs.is_empty() {
-                fuel.charge(STEPS).map_err(|_err| FUEL_ERROR)?;
+                fuel.charge(u64::from(super::condition::MAX_BINDINGS))
+                    .map_err(|_err| FUEL_ERROR)?;
             }
             let group = Group {
                 members,

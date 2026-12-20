@@ -1,3 +1,5 @@
+mod metered;
+
 use std::collections::BTreeMap;
 
 use norn_core::{

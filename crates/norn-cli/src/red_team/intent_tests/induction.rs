@@ -5,6 +5,7 @@ use super::{Result, check, context, fixture_envelopes};
 mod components;
 mod guard_inputs;
 mod inherited;
+mod many;
 mod optional;
 mod transfer;
 

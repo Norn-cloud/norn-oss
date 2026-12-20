@@ -4,6 +4,8 @@ mod simplex;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_core::TurnFuel;
+
 use crate::residual_slicer::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, LawSite, LinearInequality,
     Obligation, VerifiedCertificate,
@@ -17,6 +19,11 @@ pub(crate) const BUDGET: &str = "linear work budget exhausted";
 pub(super) const MAX_ROWS: usize = 4_096;
 const MAX_OCTAGON_VARS: usize = 128;
 pub(super) const MAX_CERT_COMPONENT: i128 = 0x7fff_ffff_ffff_ffff;
+
+fn debit(fuel: &mut TurnFuel, count: usize) -> Result<(), String> {
+    fuel.charge(u64::try_from(count).unwrap_or(u64::MAX))
+        .map_err(|_err| BUDGET.to_owned())
+}
 
 pub(crate) fn spend(work: &mut u64, units: usize) -> Result<(), String> {
     let units = u64::try_from(units).unwrap_or(u64::MAX);
@@ -304,7 +311,11 @@ pub(super) fn format_integer_multipliers(raw: &[i128]) -> Option<Certificate> {
     Some(Certificate::FarkasLra { multipliers })
 }
 
-fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certificate> {
+fn octagon_farkas(
+    variables: usize,
+    rows: &[LinearInequality],
+    fuel: &mut TurnFuel,
+) -> Option<Certificate> {
     let mut edges = Vec::with_capacity(rows.len().saturating_mul(2));
     for (index, row) in rows.iter().enumerate() {
         if matches!(
@@ -322,10 +333,12 @@ fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certifi
         return None;
     }
     let nodes = variables.checked_mul(2)?;
+    debit(fuel, nodes.saturating_mul(2)).ok()?;
     let mut dist = vec![0_i128; nodes];
     let mut pred: Vec<Option<usize>> = vec![None; nodes];
     let mut relaxed_node = None;
     for round in 0..=nodes {
+        debit(fuel, edges.len()).ok()?;
         relaxed_node = None;
         for (edge_idx, edge) in edges.iter().enumerate() {
             let Some(&du) = dist.get(edge.from) else {
@@ -348,6 +361,7 @@ fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certifi
             break;
         }
     }
+    debit(fuel, nodes.saturating_mul(2).saturating_add(rows.len())).ok()?;
     let mut cursor = relaxed_node?;
     for _ in 0..nodes {
         let edge_idx = pred.get(cursor).copied().flatten()?;
@@ -375,18 +389,34 @@ fn octagon_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certifi
 
 #[must_use]
 pub fn farkas_certificate(variables: u32, rows: &[LinearInequality]) -> Option<Certificate> {
-    let columns = usize::try_from(variables).ok()?;
+    let mut fuel = TurnFuel::new(CertBudget::default().steps);
+    metered_farkas(variables, rows, &mut fuel).ok().flatten()
+}
+
+fn metered_farkas(
+    variables: u32,
+    rows: &[LinearInequality],
+    fuel: &mut TurnFuel,
+) -> Result<Option<Certificate>, String> {
+    let columns = usize::try_from(variables).map_err(|_err| overflow())?;
+    debit(fuel, rows.len().saturating_mul(columns.saturating_add(1)))?;
     if rows.iter().any(|row| row.coefficients.len() != columns) {
-        return None;
+        return Ok(None);
     }
-    if let Some(cert) = octagon_farkas(columns, rows) {
-        return Some(cert);
+    let octagon = octagon_farkas(columns, rows, fuel);
+    debit(fuel, 0)?;
+    if octagon.is_some() {
+        return Ok(octagon);
     }
-    match simplex::simplex_farkas(columns, rows) {
+    let verdict = simplex::simplex_farkas(columns, rows, fuel);
+    debit(fuel, 0)?;
+    let result = match verdict {
         simplex::SimplexVerdict::Infeasible(cert) => Some(cert),
         simplex::SimplexVerdict::Feasible => None,
-        simplex::SimplexVerdict::Aborted => simplex::fm_farkas(columns, rows),
-    }
+        simplex::SimplexVerdict::Aborted => simplex::fm_farkas(columns, rows, fuel),
+    };
+    debit(fuel, 0)?;
+    Ok(result)
 }
 
 pub fn certify_infeasible(
@@ -395,16 +425,27 @@ pub fn certify_infeasible(
     rows: &[LinearInequality],
     budget: &CertBudget,
 ) -> Result<VerifiedCertificate, FarkasFailure> {
+    let certificate = farkas_certificate(variables, rows).ok_or(FarkasFailure::NoCertificate)?;
+    verify_infeasible(context, variables, rows, certificate, budget)
+        .map_err(FarkasFailure::Rejected)
+}
+
+fn verify_infeasible(
+    context: &GoalContext,
+    variables: u32,
+    rows: &[LinearInequality],
+    certificate: Certificate,
+    budget: &CertBudget,
+) -> Result<VerifiedCertificate, CertError> {
     let goal = context.goal(Obligation::LinearInfeasible {
         variables,
         inequalities: rows.to_vec(),
     });
-    let certificate = farkas_certificate(variables, rows).ok_or(FarkasFailure::NoCertificate)?;
     let bound = BoundCertificate {
         binding: goal.binding(),
         certificate,
     };
-    norn_cert::verify(&goal, &bound, budget).map_err(FarkasFailure::Rejected)
+    norn_cert::verify(&goal, &bound, budget)
 }
 
 type EliminationHistory = Vec<(usize, Vec<Affine>)>;

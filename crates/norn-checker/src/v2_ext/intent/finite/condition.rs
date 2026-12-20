@@ -14,7 +14,7 @@ use super::super::program::{ReadConversion, classify_read, touches_disallowed_pr
 use super::{Program, Result, Shape, projection::Projection};
 use crate::v2_ext::env;
 
-const MAX_BINDINGS: u32 = 192;
+pub(super) const MAX_BINDINGS: u32 = 192;
 const MAX_DEPTH: usize = 64;
 #[derive(Clone)]
 struct Slot {

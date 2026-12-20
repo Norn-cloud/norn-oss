@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use norn_core::{Abs, Date, Value};
+use super::super::debit;
+use norn_core::{Abs, Date, TurnFuel, Value};
 use norn_ir::calendar::{civil_from_days, days_from_civil};
 use norn_ir::v2::core::{CoreProgram, Literal, Op};
 use norn_ir::v2::ty::CoreType;
@@ -15,15 +16,20 @@ pub(super) struct Symbols<'a> {
 }
 
 impl<'a> Symbols<'a> {
-    pub(super) fn for_program(program: &'a CoreProgram) -> Self {
+    pub(super) fn for_program(
+        program: &'a CoreProgram,
+        fuel: &mut TurnFuel,
+    ) -> Result<Self, String> {
         let mut table = Self::default();
         if program.params.iter().any(|p| p.ty == CoreType::Currency) {
+            debit(fuel, norn_ir::ISO_4217.len())?;
             for code in norn_ir::ISO_4217 {
                 table.intern(code);
             }
         }
         for param in program.params.iter() {
             if let CoreType::Enum { values } = &param.ty {
+                debit(fuel, values.len())?;
                 for value in values {
                     table.intern(value);
                 }
@@ -31,6 +37,7 @@ impl<'a> Symbols<'a> {
         }
         let mut blocks = vec![&program.body];
         while let Some(block) = blocks.pop() {
+            debit(fuel, block.lets.len())?;
             for binding in &block.lets {
                 if let Op::Const {
                     value: Literal::Enum(s) | Literal::Text(s),
@@ -51,13 +58,14 @@ impl<'a> Symbols<'a> {
             .iter()
             .filter(|p| matches!(p.ty, CoreType::Text { .. }))
             .count();
+        debit(fuel, count.saturating_add(table.codes.len()))?;
         table.representatives = std::iter::once(String::new())
             .chain(('a'..='z').map(String::from))
             .chain((0..table.codes.len().saturating_add(count)).map(|i| i.to_string()))
             .filter(|s| !table.codes.contains_key(s.as_str()))
             .take(count)
             .collect();
-        table
+        Ok(table)
     }
 
     fn intern(&mut self, label: &'a str) {

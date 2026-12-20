@@ -1,5 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use norn_core::TurnFuel;
 
 use crate::residual_slicer::{Certificate, LinearInequality};
 
@@ -116,248 +119,372 @@ pub(super) enum SimplexVerdict {
     Aborted,
 }
 
-pub(super) fn simplex_farkas(variables: usize, rows: &[LinearInequality]) -> SimplexVerdict {
-    let m = rows.len();
-    let n = variables;
-    if m == 0 {
-        return SimplexVerdict::Feasible;
-    }
-    let Some(total_vars) = n.checked_add(m) else {
-        return SimplexVerdict::Aborted;
-    };
-    let mut tab: Vec<Vec<BigRat>> = Vec::with_capacity(m);
-    let mut lower: Vec<Option<BigRat>> = vec![None; total_vars];
-    for (row_idx, row) in rows.iter().enumerate() {
-        let mut coeffs = Vec::with_capacity(n);
-        for &c in &row.coefficients {
-            coeffs.push(BigRat::from_int(i128::from(c)));
-        }
-        tab.push(coeffs);
-        let Some(bound) = i128::from(row.constant).checked_neg() else {
-            return SimplexVerdict::Aborted;
-        };
-        if let Some(slot) = lower.get_mut(n.saturating_add(row_idx)) {
-            *slot = Some(BigRat::from_int(bound));
-        }
-    }
-    let mut basic: Vec<usize> = (n..total_vars).collect();
-    let mut non_basic: Vec<usize> = (0..n).collect();
-    let mut beta: Vec<BigRat> = vec![BigRat::ZERO; total_vars];
+fn units(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
 
-    for _ in 0..MAX_SIMPLEX_PIVOTS {
+fn charge(fuel: &mut TurnFuel, cost: u64) -> bool {
+    fuel.charge(cost).is_ok()
+}
+
+struct PivotTarget {
+    row: usize,
+    col: usize,
+    leaving: usize,
+    entering: usize,
+    target_bound: BigRat,
+}
+
+enum LeavingSearch {
+    Feasible,
+    Found(usize, usize, BigRat),
+    Aborted,
+}
+
+enum EnteringSearch {
+    Unbounded,
+    Found(usize, usize),
+    Aborted,
+}
+
+struct SimplexTableau {
+    variables: usize,
+    tab: Vec<Vec<BigRat>>,
+    lower: Vec<Option<BigRat>>,
+    basic: Vec<usize>,
+    non_basic: Vec<usize>,
+    beta: Vec<BigRat>,
+}
+
+impl SimplexTableau {
+    fn build(variables: usize, rows: &[LinearInequality], fuel: &mut TurnFuel) -> Option<Self> {
+        let m = rows.len();
+        let n = variables;
+        let total_vars = n.checked_add(m)?;
+        let init_cost = units(m)
+            .saturating_mul(units(n))
+            .saturating_add(units(total_vars).saturating_mul(3))
+            .saturating_add(1);
+        if !charge(fuel, init_cost) {
+            return None;
+        }
+        let mut tab: Vec<Vec<BigRat>> = Vec::with_capacity(m);
+        let mut lower: Vec<Option<BigRat>> = vec![None; total_vars];
+        for (row_idx, row) in rows.iter().enumerate() {
+            let extra = row.coefficients.len().saturating_sub(n);
+            if extra > 0 && !charge(fuel, units(extra)) {
+                return None;
+            }
+            let mut coeffs = Vec::with_capacity(n);
+            for &c in &row.coefficients {
+                coeffs.push(BigRat::from_int(i128::from(c)));
+            }
+            tab.push(coeffs);
+            let bound = i128::from(row.constant).checked_neg()?;
+            if let Some(slot) = lower.get_mut(n.saturating_add(row_idx)) {
+                *slot = Some(BigRat::from_int(bound));
+            }
+        }
+        let basic: Vec<usize> = (n..total_vars).collect();
+        let non_basic: Vec<usize> = (0..n).collect();
+        let beta: Vec<BigRat> = vec![BigRat::ZERO; total_vars];
+        Some(Self {
+            variables: n,
+            tab,
+            lower,
+            basic,
+            non_basic,
+            beta,
+        })
+    }
+
+    fn select_leaving(&self, fuel: &mut TurnFuel) -> LeavingSearch {
+        if !charge(fuel, units(self.basic.len()).saturating_add(1)) {
+            return LeavingSearch::Aborted;
+        }
         let mut leaving: Option<(usize, usize, BigRat)> = None;
-        for (row_idx, &var) in basic.iter().enumerate() {
-            let Some(bound) = lower.get(var).copied().flatten() else {
+        for (row_idx, &var) in self.basic.iter().enumerate() {
+            let Some(bound) = self.lower.get(var).copied().flatten() else {
                 continue;
             };
-            let Some(&val) = beta.get(var) else {
-                return SimplexVerdict::Aborted;
+            let Some(&val) = self.beta.get(var) else {
+                return LeavingSearch::Aborted;
             };
             let Some(ord) = val.cmp_exact(bound) else {
-                return SimplexVerdict::Aborted;
+                return LeavingSearch::Aborted;
             };
             if ord == Ordering::Less && leaving.is_none_or(|(_, best_var, _)| var < best_var) {
                 leaving = Some((row_idx, var, bound));
             }
         }
-        let Some((pivot_row, leaving_var, target_bound)) = leaving else {
-            return SimplexVerdict::Feasible;
-        };
+        match leaving {
+            Some((row_idx, var, bound)) => LeavingSearch::Found(row_idx, var, bound),
+            None => LeavingSearch::Feasible,
+        }
+    }
 
-        let Some(row_coeffs) = tab.get(pivot_row) else {
-            return SimplexVerdict::Aborted;
+    fn select_entering(&self, pivot_row: usize, fuel: &mut TurnFuel) -> EnteringSearch {
+        if !charge(fuel, units(self.non_basic.len()).saturating_add(1)) {
+            return EnteringSearch::Aborted;
+        }
+        let Some(row_coeffs) = self.tab.get(pivot_row) else {
+            return EnteringSearch::Aborted;
         };
         let mut entering: Option<(usize, usize)> = None;
-        for (col_idx, &nb_var) in non_basic.iter().enumerate() {
+        for (col_idx, &nb_var) in self.non_basic.iter().enumerate() {
             let Some(&coeff) = row_coeffs.get(col_idx) else {
-                return SimplexVerdict::Aborted;
+                return EnteringSearch::Aborted;
             };
             if coeff.num == 0 {
                 continue;
             }
-            let suitable = if nb_var < n || coeff.num > 0 {
+            let suitable = if nb_var < self.variables || coeff.num > 0 {
                 true
             } else {
-                let Some(&val) = beta.get(nb_var) else {
-                    return SimplexVerdict::Aborted;
+                let Some(&val) = self.beta.get(nb_var) else {
+                    return EnteringSearch::Aborted;
                 };
-                let Some(nb_lo) = lower.get(nb_var).copied().flatten() else {
-                    return SimplexVerdict::Aborted;
+                let Some(nb_lo) = self.lower.get(nb_var).copied().flatten() else {
+                    return EnteringSearch::Aborted;
                 };
                 match val.cmp_exact(nb_lo) {
                     Some(Ordering::Greater) => true,
                     Some(Ordering::Less | Ordering::Equal) => false,
-                    None => return SimplexVerdict::Aborted,
+                    None => return EnteringSearch::Aborted,
                 }
             };
             if suitable && entering.is_none_or(|(_, best_var)| nb_var < best_var) {
                 entering = Some((col_idx, nb_var));
             }
         }
+        match entering {
+            Some((col_idx, nb_var)) => EnteringSearch::Found(col_idx, nb_var),
+            None => EnteringSearch::Unbounded,
+        }
+    }
 
-        let Some((pivot_col, entering_var)) = entering else {
-            return extract_simplex_farkas(n, m, leaving_var, row_coeffs, &non_basic);
+    fn extract_farkas(
+        &self,
+        pivot_row: usize,
+        leaving_var: usize,
+        fuel: &mut TurnFuel,
+    ) -> SimplexVerdict {
+        let m = self.tab.len();
+        let n = self.variables;
+        let cost = units(m)
+            .saturating_mul(2)
+            .saturating_add(units(self.non_basic.len()))
+            .saturating_add(1);
+        if !charge(fuel, cost) {
+            return SimplexVerdict::Aborted;
+        }
+        let Some(row_coeffs) = self.tab.get(pivot_row) else {
+            return SimplexVerdict::Aborted;
         };
+        let mut weights = vec![BigRat::ZERO; m];
+        let Some(leaving_row) = leaving_var.checked_sub(n) else {
+            return SimplexVerdict::Aborted;
+        };
+        if let Some(slot) = weights.get_mut(leaving_row) {
+            *slot = BigRat::ONE;
+        }
+        for (col_idx, &nb_var) in self.non_basic.iter().enumerate() {
+            let Some(&coeff) = row_coeffs.get(col_idx) else {
+                return SimplexVerdict::Aborted;
+            };
+            if coeff.num < 0 {
+                let Some(row_idx) = nb_var.checked_sub(n) else {
+                    return SimplexVerdict::Aborted;
+                };
+                let Some(neg) = coeff.neg() else {
+                    return SimplexVerdict::Aborted;
+                };
+                if let Some(slot) = weights.get_mut(row_idx) {
+                    *slot = neg;
+                }
+            }
+        }
+        let Some(multipliers) = weights
+            .iter()
+            .map(|w| w.format_cert())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return SimplexVerdict::Aborted;
+        };
+        SimplexVerdict::Infeasible(Certificate::FarkasLra { multipliers })
+    }
 
-        if !simplex_pivot(
-            &mut tab,
-            &mut basic,
-            &mut non_basic,
-            &mut beta,
-            (pivot_row, pivot_col),
-            (leaving_var, entering_var),
+    fn pivot(&mut self, target: &PivotTarget, fuel: &mut TurnFuel) -> bool {
+        let pivot_len = self.tab.get(target.row).map_or(0, Vec::len);
+        let setup_cost = units(self.basic.len())
+            .saturating_add(units(pivot_len))
+            .saturating_add(1);
+        if !charge(fuel, setup_cost) {
+            return false;
+        }
+        let Some(&pivot_coeff) = self.tab.get(target.row).and_then(|row| row.get(target.col))
+        else {
+            return false;
+        };
+        let Some(&old_leaving) = self.beta.get(target.leaving) else {
+            return false;
+        };
+        let Some(delta_leaving) = target.target_bound.sub(old_leaving) else {
+            return false;
+        };
+        let Some(theta) = delta_leaving.div(pivot_coeff) else {
+            return false;
+        };
+        let Some(entering_beta) = self.beta.get(target.entering).and_then(|v| v.add(theta)) else {
+            return false;
+        };
+        if let Some(slot) = self.beta.get_mut(target.leaving) {
+            *slot = target.target_bound;
+        }
+        if let Some(slot) = self.beta.get_mut(target.entering) {
+            *slot = entering_beta;
+        }
+        for (r, &b_var) in self.basic.iter().enumerate() {
+            if r == target.row {
+                continue;
+            }
+            let Some(&col_coeff) = self.tab.get(r).and_then(|row| row.get(target.col)) else {
+                return false;
+            };
+            if col_coeff.num == 0 {
+                continue;
+            }
+            let Some(shift) = col_coeff.mul(theta) else {
+                return false;
+            };
+            let Some(next) = self.beta.get(b_var).and_then(|v| v.add(shift)) else {
+                return false;
+            };
+            if let Some(slot) = self.beta.get_mut(b_var) {
+                *slot = next;
+            }
+        }
+        let Some(inv) = BigRat::ONE.div(pivot_coeff) else {
+            return false;
+        };
+        let Some(pivot_line) = self.tab.get_mut(target.row) else {
+            return false;
+        };
+        let mut nonzero_pivot: Vec<(usize, BigRat)> = Vec::new();
+        for (c, cell) in pivot_line.iter_mut().enumerate() {
+            if c == target.col {
+                *cell = inv;
+            } else if cell.num != 0 {
+                let Some(scaled) = cell.neg().and_then(|neg| neg.div(pivot_coeff)) else {
+                    return false;
+                };
+                *cell = scaled;
+                nonzero_pivot.push((c, scaled));
+            }
+        }
+        if !self.eliminate_pivot_column(target.row, target.col, inv, &nonzero_pivot, fuel) {
+            return false;
+        }
+        if let Some(slot) = self.basic.get_mut(target.row) {
+            *slot = target.entering;
+        }
+        if let Some(slot) = self.non_basic.get_mut(target.col) {
+            *slot = target.leaving;
+        }
+        true
+    }
+
+    fn eliminate_pivot_column(
+        &mut self,
+        pivot_row: usize,
+        pivot_col: usize,
+        inv: BigRat,
+        nonzero_pivot: &[(usize, BigRat)],
+        fuel: &mut TurnFuel,
+    ) -> bool {
+        if !charge(fuel, units(self.tab.len()).saturating_add(1)) {
+            return false;
+        }
+        let row_cost = units(nonzero_pivot.len()).saturating_add(1);
+        for (r, row) in self.tab.iter_mut().enumerate() {
+            if r == pivot_row {
+                continue;
+            }
+            let Some(&factor) = row.get(pivot_col) else {
+                return false;
+            };
+            if factor.num == 0 {
+                continue;
+            }
+            if !charge(fuel, row_cost) {
+                return false;
+            }
+            let Some(new_piv_cell) = factor.mul(inv) else {
+                return false;
+            };
+            if let Some(cell) = row.get_mut(pivot_col) {
+                *cell = new_piv_cell;
+            }
+            for &(c, piv) in nonzero_pivot {
+                let Some(cell) = row.get_mut(c) else {
+                    return false;
+                };
+                let Some(prod) = factor.mul(piv) else {
+                    return false;
+                };
+                let Some(sum) = cell.add(prod) else {
+                    return false;
+                };
+                *cell = sum;
+            }
+        }
+        true
+    }
+}
+
+pub(super) fn simplex_farkas(
+    variables: usize,
+    rows: &[LinearInequality],
+    fuel: &mut TurnFuel,
+) -> SimplexVerdict {
+    if rows.is_empty() {
+        return if charge(fuel, 1) {
+            SimplexVerdict::Feasible
+        } else {
+            SimplexVerdict::Aborted
+        };
+    }
+    if !charge(fuel, 0) {
+        return SimplexVerdict::Aborted;
+    }
+    let Some(mut tableau) = SimplexTableau::build(variables, rows, fuel) else {
+        return SimplexVerdict::Aborted;
+    };
+    for _ in 0..MAX_SIMPLEX_PIVOTS {
+        let (pivot_row, leaving_var, target_bound) = match tableau.select_leaving(fuel) {
+            LeavingSearch::Feasible => return SimplexVerdict::Feasible,
+            LeavingSearch::Found(row, var, bound) => (row, var, bound),
+            LeavingSearch::Aborted => return SimplexVerdict::Aborted,
+        };
+        let (pivot_col, entering_var) = match tableau.select_entering(pivot_row, fuel) {
+            EnteringSearch::Unbounded => {
+                return tableau.extract_farkas(pivot_row, leaving_var, fuel);
+            }
+            EnteringSearch::Found(col, var) => (col, var),
+            EnteringSearch::Aborted => return SimplexVerdict::Aborted,
+        };
+        let target = PivotTarget {
+            row: pivot_row,
+            col: pivot_col,
+            leaving: leaving_var,
+            entering: entering_var,
             target_bound,
-        ) {
+        };
+        if !tableau.pivot(&target, fuel) {
             return SimplexVerdict::Aborted;
         }
     }
     SimplexVerdict::Aborted
-}
-
-fn extract_simplex_farkas(
-    n: usize,
-    m: usize,
-    leaving_var: usize,
-    row_coeffs: &[BigRat],
-    non_basic: &[usize],
-) -> SimplexVerdict {
-    let mut weights = vec![BigRat::ZERO; m];
-    let Some(leaving_row) = leaving_var.checked_sub(n) else {
-        return SimplexVerdict::Aborted;
-    };
-    if let Some(slot) = weights.get_mut(leaving_row) {
-        *slot = BigRat::ONE;
-    }
-    for (col_idx, &nb_var) in non_basic.iter().enumerate() {
-        let Some(&coeff) = row_coeffs.get(col_idx) else {
-            return SimplexVerdict::Aborted;
-        };
-        if coeff.num < 0 {
-            let Some(row_idx) = nb_var.checked_sub(n) else {
-                return SimplexVerdict::Aborted;
-            };
-            let Some(neg) = coeff.neg() else {
-                return SimplexVerdict::Aborted;
-            };
-            if let Some(slot) = weights.get_mut(row_idx) {
-                *slot = neg;
-            }
-        }
-    }
-    let Some(multipliers) = weights
-        .iter()
-        .map(|w| w.format_cert())
-        .collect::<Option<Vec<_>>>()
-    else {
-        return SimplexVerdict::Aborted;
-    };
-    SimplexVerdict::Infeasible(Certificate::FarkasLra { multipliers })
-}
-
-fn simplex_pivot(
-    tab: &mut [Vec<BigRat>],
-    basic: &mut [usize],
-    non_basic: &mut [usize],
-    beta: &mut [BigRat],
-    (pivot_row, pivot_col): (usize, usize),
-    (leaving_var, entering_var): (usize, usize),
-    target_bound: BigRat,
-) -> bool {
-    let Some(&pivot_coeff) = tab.get(pivot_row).and_then(|row| row.get(pivot_col)) else {
-        return false;
-    };
-    let Some(&old_leaving) = beta.get(leaving_var) else {
-        return false;
-    };
-    let Some(delta_leaving) = target_bound.sub(old_leaving) else {
-        return false;
-    };
-    let Some(theta) = delta_leaving.div(pivot_coeff) else {
-        return false;
-    };
-    let Some(entering_beta) = beta.get(entering_var).and_then(|v| v.add(theta)) else {
-        return false;
-    };
-    if let Some(slot) = beta.get_mut(leaving_var) {
-        *slot = target_bound;
-    }
-    if let Some(slot) = beta.get_mut(entering_var) {
-        *slot = entering_beta;
-    }
-    for (r, &b_var) in basic.iter().enumerate() {
-        if r == pivot_row {
-            continue;
-        }
-        let Some(&col_coeff) = tab.get(r).and_then(|row| row.get(pivot_col)) else {
-            return false;
-        };
-        if col_coeff.num == 0 {
-            continue;
-        }
-        let Some(shift) = col_coeff.mul(theta) else {
-            return false;
-        };
-        let Some(next) = beta.get(b_var).and_then(|v| v.add(shift)) else {
-            return false;
-        };
-        if let Some(slot) = beta.get_mut(b_var) {
-            *slot = next;
-        }
-    }
-    let Some(inv) = BigRat::ONE.div(pivot_coeff) else {
-        return false;
-    };
-    let Some(pivot_line) = tab.get_mut(pivot_row) else {
-        return false;
-    };
-    let mut nonzero_pivot: Vec<(usize, BigRat)> = Vec::new();
-    for (c, cell) in pivot_line.iter_mut().enumerate() {
-        if c == pivot_col {
-            *cell = inv;
-        } else if cell.num != 0 {
-            let Some(scaled) = cell.neg().and_then(|neg| neg.div(pivot_coeff)) else {
-                return false;
-            };
-            *cell = scaled;
-            nonzero_pivot.push((c, scaled));
-        }
-    }
-    for (r, row) in tab.iter_mut().enumerate() {
-        if r == pivot_row {
-            continue;
-        }
-        let Some(&factor) = row.get(pivot_col) else {
-            return false;
-        };
-        if factor.num == 0 {
-            continue;
-        }
-        let Some(new_piv_cell) = factor.mul(inv) else {
-            return false;
-        };
-        if let Some(cell) = row.get_mut(pivot_col) {
-            *cell = new_piv_cell;
-        }
-        for &(c, piv) in &nonzero_pivot {
-            let Some(cell) = row.get_mut(c) else {
-                return false;
-            };
-            let Some(prod) = factor.mul(piv) else {
-                return false;
-            };
-            let Some(sum) = cell.add(prod) else {
-                return false;
-            };
-            *cell = sum;
-        }
-    }
-    if let Some(slot) = basic.get_mut(pivot_row) {
-        *slot = entering_var;
-    }
-    if let Some(slot) = non_basic.get_mut(pivot_col) {
-        *slot = leaving_var;
-    }
-    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,11 +494,43 @@ struct ProvenanceRow {
     provenance: Vec<(usize, i128)>,
 }
 
-fn is_zero_contradiction(row: &ProvenanceRow) -> bool {
-    row.constant < 0 && row.coefficients.iter().all(|v| *v == 0)
+enum ZeroCheck {
+    None,
+    Done(Option<Certificate>),
 }
 
-fn expand_sparse_provenance(sparse: &[(usize, i128)], num_rows: usize) -> Option<Certificate> {
+fn check_zero_contradiction(
+    rows: &[ProvenanceRow],
+    num_rows: usize,
+    fuel: &mut TurnFuel,
+) -> ZeroCheck {
+    if !charge(fuel, units(rows.len()).saturating_add(1)) {
+        return ZeroCheck::Done(None);
+    }
+    for row in rows {
+        if row.constant < 0 {
+            if !charge(fuel, units(row.coefficients.len())) {
+                return ZeroCheck::Done(None);
+            }
+            if row.coefficients.iter().all(|v| *v == 0) {
+                return ZeroCheck::Done(expand_sparse_provenance(&row.provenance, num_rows, fuel));
+            }
+        }
+    }
+    ZeroCheck::None
+}
+
+fn expand_sparse_provenance(
+    sparse: &[(usize, i128)],
+    num_rows: usize,
+    fuel: &mut TurnFuel,
+) -> Option<Certificate> {
+    let cost = units(num_rows)
+        .saturating_add(units(sparse.len()))
+        .saturating_add(1);
+    if !charge(fuel, cost) {
+        return None;
+    }
     let mut dense = vec![0_i128; num_rows];
     for &(idx, val) in sparse {
         if let Some(slot) = dense.get_mut(idx) {
@@ -381,8 +540,25 @@ fn expand_sparse_provenance(sparse: &[(usize, i128)], num_rows: usize) -> Option
     format_integer_multipliers(&dense)
 }
 
-pub(super) fn fm_farkas(variables: usize, rows: &[LinearInequality]) -> Option<Certificate> {
+pub(super) fn fm_farkas(
+    variables: usize,
+    rows: &[LinearInequality],
+    fuel: &mut TurnFuel,
+) -> Option<Certificate> {
     let num_rows = rows.len();
+    let header_cost = units(num_rows)
+        .saturating_add(units(variables))
+        .saturating_add(1);
+    if !charge(fuel, header_cost) {
+        return None;
+    }
+    let mut cell_cost = 0_u64;
+    for row in rows {
+        cell_cost = cell_cost.saturating_add(units(row.coefficients.len()).saturating_add(1));
+    }
+    if !charge(fuel, cell_cost) {
+        return None;
+    }
     let mut current: Vec<ProvenanceRow> = rows
         .iter()
         .enumerate()
@@ -394,14 +570,15 @@ pub(super) fn fm_farkas(variables: usize, rows: &[LinearInequality]) -> Option<C
         .collect();
     let mut remaining: Vec<usize> = (0..variables).collect();
     while !remaining.is_empty() {
-        for row in &current {
-            if is_zero_contradiction(row) {
-                return expand_sparse_provenance(&row.provenance, num_rows);
-            }
+        if let ZeroCheck::Done(result) = check_zero_contradiction(&current, num_rows, fuel) {
+            return result;
         }
         let mut best_pos = 0_usize;
         let mut best_cost = usize::MAX;
         for (idx, &col) in remaining.iter().enumerate() {
+            if !charge(fuel, units(current.len()).saturating_add(1)) {
+                return None;
+            }
             let (mut pos, mut neg) = (0_usize, 0_usize);
             for row in &current {
                 match row.coefficients.get(col).copied().unwrap_or(0).cmp(&0) {
@@ -417,19 +594,24 @@ pub(super) fn fm_farkas(variables: usize, rows: &[LinearInequality]) -> Option<C
             }
         }
         let column = remaining.swap_remove(best_pos);
-        current = fm_eliminate(&current, column)?;
+        current = fm_eliminate(&current, column, fuel)?;
     }
-    for row in &current {
-        if is_zero_contradiction(row) {
-            return expand_sparse_provenance(&row.provenance, num_rows);
-        }
+    match check_zero_contradiction(&current, num_rows, fuel) {
+        ZeroCheck::Done(result) => result,
+        ZeroCheck::None => None,
     }
-    None
 }
 
 type DerivedMap = BTreeMap<(Vec<i128>, i128), Vec<(usize, i128)>>;
 
-fn fm_eliminate(rows: &[ProvenanceRow], column: usize) -> Option<Vec<ProvenanceRow>> {
+fn fm_eliminate(
+    rows: &[ProvenanceRow],
+    column: usize,
+    fuel: &mut TurnFuel,
+) -> Option<Vec<ProvenanceRow>> {
+    if !charge(fuel, units(rows.len()).saturating_add(1)) {
+        return None;
+    }
     let mut derived: DerivedMap = BTreeMap::new();
     let mut positive = Vec::new();
     let mut negative = Vec::new();
@@ -439,16 +621,29 @@ fn fm_eliminate(rows: &[ProvenanceRow], column: usize) -> Option<Vec<ProvenanceR
             Ordering::Greater => positive.push((c, row)),
             Ordering::Less => negative.push((c, row)),
             Ordering::Equal => {
-                derived
-                    .entry((row.coefficients.clone(), row.constant))
-                    .or_insert_with(|| row.provenance.clone());
+                if !charge(fuel, units(row.coefficients.len()).saturating_add(1)) {
+                    return None;
+                }
+                if let Entry::Vacant(slot) = derived.entry((row.coefficients.clone(), row.constant))
+                {
+                    if !charge(fuel, units(row.provenance.len()).saturating_add(1)) {
+                        return None;
+                    }
+                    slot.insert(row.provenance.clone());
+                }
             }
         }
     }
     for (p, upper) in &positive {
         for (n, lower) in &negative {
+            if !charge(fuel, 1) {
+                return None;
+            }
             let neg_n = n.checked_neg()?;
-            let row = fm_combine(upper, neg_n, lower, *p)?;
+            let row = fm_combine(upper, neg_n, lower, *p, fuel)?;
+            if !charge(fuel, units(row.coefficients.len()).saturating_add(1)) {
+                return None;
+            }
             derived
                 .entry((row.coefficients, row.constant))
                 .or_insert(row.provenance);
@@ -456,6 +651,9 @@ fn fm_eliminate(rows: &[ProvenanceRow], column: usize) -> Option<Vec<ProvenanceR
                 return None;
             }
         }
+    }
+    if !charge(fuel, units(derived.len()).saturating_add(1)) {
+        return None;
     }
     Some(
         derived
@@ -474,7 +672,14 @@ fn mix_sparse_provenance(
     left_scale: i128,
     right: &[(usize, i128)],
     right_scale: i128,
+    fuel: &mut TurnFuel,
 ) -> Option<Vec<(usize, i128)>> {
+    let merge_cost = units(left.len())
+        .saturating_add(units(right.len()))
+        .saturating_add(1);
+    if !charge(fuel, merge_cost) {
+        return None;
+    }
     let mut out = Vec::with_capacity(left.len().saturating_add(right.len()));
     let (mut i, mut j) = (0usize, 0usize);
     while let (Some(&(li, lv)), Some(&(ri, rv))) = (left.get(i), right.get(j)) {
@@ -525,7 +730,12 @@ fn fm_combine(
     left_scale: i128,
     right: &ProvenanceRow,
     right_scale: i128,
+    fuel: &mut TurnFuel,
 ) -> Option<ProvenanceRow> {
+    let coeff_len = left.coefficients.len().min(right.coefficients.len());
+    if !charge(fuel, units(coeff_len).saturating_add(1)) {
+        return None;
+    }
     let coefficients: Vec<i128> = left
         .coefficients
         .iter()
@@ -547,8 +757,15 @@ fn fm_combine(
             left_scale,
             &right.provenance,
             right_scale,
+            fuel,
         )?,
     };
+    let reduce_cost = units(row.coefficients.len())
+        .saturating_add(units(row.provenance.len()))
+        .saturating_add(1);
+    if !charge(fuel, reduce_cost) {
+        return None;
+    }
     let divisor = row
         .coefficients
         .iter()
@@ -570,3 +787,6 @@ fn fm_combine(
     }
     Some(row)
 }
+
+#[cfg(test)]
+mod meter_tests;
