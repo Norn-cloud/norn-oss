@@ -101,6 +101,7 @@ impl Modify for RouteEffects {
         crate::object_routes::get_queried_object,
         crate::privacy::reveal,
         crate::view_routes::query_view,
+        crate::view_routes::lookup_view,
         crate::view_routes::query_decision
     ),
     components(schemas(
@@ -138,6 +139,7 @@ impl Modify for RouteEffects {
         crate::label_routes::NornResolvedLabel,
         crate::label_routes::NornLabelReview,
         crate::label_routes::NornGlossaryLock,
+        crate::view_routes::NornViewLookup,
         crate::view_routes::NornViewRows
     ))
 )]
