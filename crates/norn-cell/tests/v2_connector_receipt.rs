@@ -218,6 +218,40 @@ fn seed_order(cell: &mut Sqlite, id: &str, status: &str) -> TestResult {
     Ok(())
 }
 
+#[test]
+fn order_creation_requires_the_values_written_in_the_same_commit() -> TestResult {
+    let (pack, dir) = (build_pack()?, tempfile::tempdir()?);
+    let path = dir.path().join("created.sqlite");
+    let mut cell = open_cell(&path, &pack.model, true)?;
+    let key = FactKey::new(ORDER, "ord-1");
+    let values = decode(json!({"order_id":"ord-1","status":"draft"}))?;
+    let forged = decode(json!({"order_id":"ord-1","status":"confirmed"}))?;
+    let result = cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: key.clone(),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put { values },
+        }],
+        events: vec![FactEvent::Created {
+            key: key.clone(),
+            values: forged,
+        }],
+        ..CellCommit::empty()
+    });
+    assert!(matches!(
+        result,
+        Err(norn_kernel::CommitError::Host(
+            CellError::HistoricalValueUnproven(_)
+        ))
+    ));
+    assert_eq!(cell.load(&key)?.version, FactVersion::ABSENT);
+    seed_order(&mut cell, "ord-1", "draft")?;
+    drop(cell);
+    let reopened = open_cell(&path, &pack.model, true)?;
+    assert_eq!(reopened.load(&key)?.version, FactVersion(1));
+    Ok(())
+}
+
 #[rustfmt::skip]
 fn invoke_v2(cell: &mut Sqlite, pack: &Pack, action: &ActionRoot, aid: &str, key: &str, body: Value) -> Result<ActionOutcome, String> {
     let (types, authz, input) = (TypeCatalog::new(pack.model.object_types()), AllowV2(&pack.policy), serde_json::from_value::<JsonObject>(body).map_err(|e| e.to_string())?);

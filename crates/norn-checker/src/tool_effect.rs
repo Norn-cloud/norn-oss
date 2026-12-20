@@ -240,7 +240,7 @@ fn parse_bindings(value: &Value) -> Result<BTreeMap<String, Effect>, EffectRefus
                 admit(id, entry, format!("{prefix}/{escaped}"))?;
             }
         }
-        _ => {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
             return Err(refusal(
                 EFFECT_INVALID,
                 prefix,
