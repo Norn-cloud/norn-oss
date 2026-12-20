@@ -4,7 +4,9 @@ use norn_ir::ArtifactEnvelope;
 use norn_ir::v2::intent::Intent;
 use serde_json::{Value, json};
 
+use crate::grades::Evidence;
 use crate::law_honesty::LawProofStatus;
+use crate::obligations::evidence::EvidenceIdentity;
 use crate::obligations::prove::ProofReport;
 use crate::obligations::{ChallengeError, GENERATOR_PROFILE, exact_commitment};
 use crate::receipt::ArtifactSetRef;
@@ -26,45 +28,64 @@ pub(crate) fn record_proofs(
         .collect();
     let graph = Graph::build(&pool, base.len());
     let assessments = graph.assess(&graph.required(), true);
-    if !assessments
-        .values()
-        .any(|result| result.status == super::EXHAUSTIVE)
-    {
+    let completed = graph.subjects.values().filter(|s| {
+        s.candidate
+            && assessments
+                .get(s.name)
+                .is_some_and(|a| a.status == super::EXHAUSTIVE)
+    });
+    let relevant: BTreeSet<_> = completed.clone().map(|s| s.artifact.to_owned()).collect();
+    if relevant.is_empty() || ArtifactSetRef::of(artifacts, base).is_err() {
         return;
     }
-    let Ok(pins) = ArtifactSetRef::of(artifacts, base) else {
-        return;
-    };
-    for subject in graph.subjects.values() {
-        let Some(result) = assessments.get(subject.name) else {
-            continue;
-        };
-        if result.status != super::EXHAUSTIVE || !subject.candidate {
-            continue;
-        }
-        let Ok(bytes) = norn_canonical::canonical_json_exact_of(&result.evidence) else {
+    let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
+    for subject in completed {
+        let Some(Some(digest)) = digests.get(subject.artifact) else {
             continue;
         };
         for law in subject.laws.keys() {
-            if let Ok(digest) = exact_commitment(
-                b"norn.row-induction/1",
-                &[
-                    GENERATOR_PROFILE.as_bytes(),
-                    pins.sha256.as_bytes(),
-                    subject.artifact.as_bytes(),
-                    law.as_bytes(),
-                    &bytes,
-                ],
-            ) {
-                report.record_law_proof(
-                    subject.artifact,
-                    law,
-                    LawProofStatus::ExhaustiveFinite,
-                    Some(digest),
-                );
-            }
+            report.record_law_proof(
+                subject.artifact,
+                law,
+                LawProofStatus::Structural,
+                Some(digest.clone()),
+            );
+            report.upsert_evidence(Evidence {
+                artifact_id: subject.artifact.to_owned(),
+                member: law.to_owned(),
+                proof: LawProofStatus::ExhaustiveFinite,
+                identity: EvidenceIdentity::Current,
+                digest: digest.clone(),
+            });
         }
     }
+}
+
+fn model_digests<'a>(
+    subject: &'a Subject<'_>,
+    assessment: Option<&Assessment>,
+    pins: &ArtifactSetRef,
+) -> Result<BTreeMap<&'a str, String>, ChallengeError> {
+    let Some(result) = assessment.filter(|a| a.status == super::EXHAUSTIVE) else {
+        return Ok(BTreeMap::new());
+    };
+    let bytes = norn_canonical::canonical_json_exact_of(&result.evidence)
+        .map_err(|_err| ChallengeError::LossyInput)?;
+    let mut digests = BTreeMap::new();
+    for law in subject.laws.keys() {
+        let digest = exact_commitment(
+            b"norn.row-induction/1",
+            &[
+                GENERATOR_PROFILE.as_bytes(),
+                pins.sha256.as_bytes(),
+                subject.artifact.as_bytes(),
+                law.as_bytes(),
+                &bytes,
+            ],
+        )?;
+        digests.insert(law.as_str(), digest);
+    }
+    Ok(digests)
 }
 
 impl Graph<'_> {
@@ -185,6 +206,7 @@ impl Statements {
         subject: &Subject<'_>,
         assessment: Option<&Assessment>,
         linked: &BTreeSet<&str>,
+        pins: &ArtifactSetRef,
     ) -> Result<(), ChallengeError> {
         let start = self.writers.len();
         for (action, writer) in &subject.writers {
@@ -254,6 +276,7 @@ impl Statements {
             "laws":subject.laws.keys().collect::<Vec<_>>(), "unlinkedLaws":unlinked,
             "writers":subject.writers.keys().collect::<Vec<_>>(), "readPins":subject.reads,
             "boundaries":subject.boundaries, "analysis":assessment.map(|a|&a.evidence),
+            "modelDigests":model_digests(subject, assessment, pins)?,
         }));
         Ok(())
     }
@@ -305,10 +328,11 @@ pub(crate) fn challenge(
             *status = json!("linked");
         }
     }
+    let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     let mut statements = Statements::default();
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {
-            statements.add(subject, assessments.get(subject.name), &linked)?;
+            statements.add(subject, assessments.get(subject.name), &linked, &pins)?;
         }
     }
     let issues: Vec<_> = graph
@@ -320,7 +344,6 @@ pub(crate) fn challenge(
             })
         })
         .collect();
-    let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     Ok(json!({
         "generatorProfile":GENERATOR_PROFILE,
         "lawStatements":statements.laws, "writerStatements":statements.writers,

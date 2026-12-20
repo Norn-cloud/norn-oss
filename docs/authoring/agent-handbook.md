@@ -58,7 +58,7 @@ Run the example with a CLI that supports these declarations.
 norn check --source tools/norn-ts/examples/journal-intent.ts --foundation --org org_demo --env dev --format json
 ```
 
-The domain policy carries the bindings. The read-only `obligations.intent.records` projection uses the installed [goals ontology](../../registry/packs/goals/goals.ts). It checks the stored field contracts and goal links. Checking a project creates no live records. `obligations.intent.objects` gives the reverse index of laws, actual writers, read pins and uncovered paths for each subject. The evidence includes a digest of the candidate and its base. Changing a writer or an assumption requires a fresh check.
+The domain policy carries the bindings. The read-only `obligations.intent.records` projection uses the installed [goals ontology](../../registry/packs/goals/goals.ts). It checks the stored field contracts and goal links. Checking a project creates no live records. `obligations.intent.objects` gives the reverse index of laws, actual writers, read pins and uncovered paths for each subject. When finite analysis succeeds, `obligations.intent.objects[].modelDigests` binds each law to its row model, the checker profile and the entire artifact set, including the base. Changing a writer or an assumption requires a fresh check. The law receipt stays `structural` and its `evidenceDigest` identifies the declaring artifact. Rule grading reports `exhaustive-finite` as local evidence. It leaves `meetsProofPolicy` false because the row model alone cannot establish implementation correctness.
 
 ### Read a gap in the journal
 

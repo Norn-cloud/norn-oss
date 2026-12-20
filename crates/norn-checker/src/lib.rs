@@ -21,6 +21,7 @@ pub mod envelope;
 pub mod exact_rational;
 pub mod execution_profile;
 mod expression_diagnostics;
+pub mod feature_reachability;
 pub mod formal;
 pub mod grades;
 pub mod graph;
@@ -98,6 +99,10 @@ pub use entity_model::{
 };
 pub use envelope::{ArtifactValidation, validate_artifact};
 pub use expression_diagnostics::json_source_span_entry;
+pub use feature_reachability::{
+    FORMAT as FEATURE_REACHABILITY_FORMAT, analyze_feature_reachability,
+    validate_feature_reachability_certificate,
+};
 pub use formal::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, LawLockReport,
     LawLockVerdict, LawSetEntryStatus, LawSetLockEntry, LawSetLockReport, LockEvidence,

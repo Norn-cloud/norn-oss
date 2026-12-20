@@ -357,7 +357,16 @@ fn refusal<X>(error: ActionRefusal<X>) -> Finding {
             "law.needs_approval" => Finding::ApprovalRequired,
             _ => Finding::Contradiction { code: refusal.code },
         },
-        _ => Finding::Unavailable,
+        ActionRefusal::MissingScope { .. }
+        | ActionRefusal::UnsupportedEffect { .. }
+        | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::TargetNotFound
+        | ActionRefusal::PermissionDenied { .. }
+        | ActionRefusal::IdempotencyConflict { .. }
+        | ActionRefusal::ReceiptRefused { .. }
+        | ActionRefusal::V2Refused { .. }
+        | ActionRefusal::V2Domain { .. }
+        | ActionRefusal::Decision(_) => Finding::Unavailable,
     }
 }
 
@@ -566,10 +575,13 @@ where
             (Some(Finding::Replay), None, None)
         }
         Ok(super::ActionOutcome::Committed { .. }) => return Err(Finding::Unavailable),
-        Err(error) => match refusal(error) {
-            Finding::Unavailable => return Err(Finding::Unavailable),
-            other => (Some(other), None, None),
-        },
+        Err(error) => {
+            let finding = refusal(error);
+            if matches!(finding, Finding::Unavailable) {
+                return Err(finding);
+            }
+            (Some(finding), None, None)
+        }
     };
     for fact in facts.values() {
         let key = FactKey::new(fact.object_type.as_str(), &fact.key);

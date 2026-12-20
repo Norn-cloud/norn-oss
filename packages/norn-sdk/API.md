@@ -146,7 +146,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`canonicalJson`](src/norn1.ts#L23) | Function | `` string `` |
 | [`capacitySchedules`](../../tools/norn-ts/src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
 | [`clientRefusal`](../../tools/norn-ts/src/client/wire.ts#L79) | Variable | — |
-| [`components`](src/generated/norn-api.ts#L267) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L290) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L50) | Function | — |
 | [`createCollaborativeBinding`](src/session.ts#L487) | Function | `` CollaborativeBinding `` |
@@ -186,7 +186,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`parseDate`](../../tools/norn-ts/src/client/index.ts#L60) | Variable | — |
 | [`parseDecimal`](../../tools/norn-ts/src/client/index.ts#L58) | Variable | — |
 | [`parseExactJson`](src/exact-json.ts#L11) | Function | `` ExactJson \| undefined `` |
-| [`paths`](src/generated/norn-api.ts#L132) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L144) | Interface | — |
 | [`readJson`](src/exact-json.ts#L15) | Function | `` Json<N> \| undefined `` |
 | [`recordCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L19) | Function | `` Promise<ForecastHistoryReport> `` |
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
@@ -303,8 +303,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | Export | Declaration | Contract |
 | --- | --- | --- |
 | [`Schemas`](src/schema.ts#L3) | TypeAlias | `` components["schemas"] `` |
-| [`components`](src/generated/norn-api.ts#L267) | Interface | — |
-| [`paths`](src/generated/norn-api.ts#L132) | Interface | — |
+| [`components`](src/generated/norn-api.ts#L290) | Interface | — |
+| [`paths`](src/generated/norn-api.ts#L144) | Interface | — |
 
 ## `@norn/sdk/legacy`
 
@@ -373,7 +373,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LiveServerMessage`](src/live.ts#L9) | TypeAlias | `` components["schemas"]["LiveServerMessage"] `` |
 | [`LiveSnapshot`](src/live.ts#L12) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`. |
 | [`LiveState`](src/live.ts#L32) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
-| [`LiveStreamItem`](src/live.ts#L294) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
+| [`LiveStreamItem`](src/live.ts#L333) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
 | [`LiveSubscribeOptions`](src/live.ts#L37) | Interface | Optional fields: `onStale`, `onRefused`. |
 | [`LoroDocLike`](src/session.ts#L50) | Interface | — |
 | [`MAX_OFFLINE_QUEUE`](src/session.ts#L14) | Variable | — |
@@ -480,7 +480,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`formatPostHogBatch`](src/telemetry.ts#L124) | Function | `` string `` |
 | [`hashTelemetryId`](src/telemetry.ts#L43) | Function | `` string `` |
 | [`isWellFormedDigest`](src/perform.ts#L197) | Function | `` value is Digest `` |
-| [`liveSubscriptionIterable`](src/live.ts#L298) | Function | `` AsyncIterable<LiveStreamItem> `` |
+| [`liveSubscriptionIterable`](src/live.ts#L337) | Function | `` AsyncIterable<LiveStreamItem> `` |
 | [`parseExactJson`](src/exact-json.ts#L11) | Function | `` ExactJson \| undefined `` |
 | [`paths`](src/legacy/generated/norn-api.ts#L794) | Interface | — |
 | [`readRefusal`](src/client.ts#L134) | Function | `` Refusal \| null `` |
@@ -515,10 +515,10 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`LiveServerMessage`](src/live.ts#L9) | TypeAlias | `` components["schemas"]["LiveServerMessage"] `` |
 | [`LiveSnapshot`](src/live.ts#L12) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`. |
 | [`LiveState`](src/live.ts#L32) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
-| [`LiveStreamItem`](src/live.ts#L294) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
+| [`LiveStreamItem`](src/live.ts#L333) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
 | [`LiveSubscribeOptions`](src/live.ts#L37) | Interface | Optional fields: `onStale`, `onRefused`. |
 | [`SocketLike`](src/live.ts#L43) | Interface | Required fields: `readyState`. |
-| [`liveSubscriptionIterable`](src/live.ts#L298) | Function | `` AsyncIterable<LiveStreamItem> `` |
+| [`liveSubscriptionIterable`](src/live.ts#L337) | Function | `` AsyncIterable<LiveStreamItem> `` |
 
 ## `@norn/sdk/legacy/schema`
 

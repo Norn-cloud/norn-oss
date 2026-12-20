@@ -69,6 +69,9 @@ where
     fn authority_identity(&self) -> Option<(u64, String)> {
         self.inner.authority_identity()
     }
+    fn requires_authority_identity(&self) -> bool {
+        self.inner.requires_authority_identity()
+    }
     fn admits_model(&self, object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         self.inner.admits_model(object_types)
     }

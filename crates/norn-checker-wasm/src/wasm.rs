@@ -24,6 +24,13 @@ pub fn lifecycle_diagrams(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
+#[wasm_bindgen(js_name = featureReachability)]
+pub fn feature_reachability(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
+    crate::feature_reachability_with_context_json(artifacts_json, context_json)
+        .map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 #[doc = " `lawHonesty(artifactsJson, contextJson?)`: see [`crate::law_honesty_with_context_json`]."]
 #[doc = ""]
 #[doc = " # Errors"]

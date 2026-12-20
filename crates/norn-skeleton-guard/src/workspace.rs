@@ -73,6 +73,7 @@ guards! {
     VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
     ProofPins, crate::proofs::GUARD;
     ReleaseEvidence, "release-evidence";
+    Assurance, crate::assurance::GUARD, FullScan;
 }
 
 #[derive(Default)]
@@ -187,19 +188,24 @@ impl Workspace<'_> {
         }
     }
 
+    fn retain_path_findings(&self, spec: GuardSpec, violations: &mut Vec<Violation>) {
+        if self.options.paths.is_empty() || spec.id == Guard::Assurance {
+            return;
+        }
+        violations.retain(|e| {
+            (e.rule == "route-dispatch-uncovered"
+                && self.selected(Path::new(crate::route_authz::TABLE)))
+                || e.message
+                    .split_once(':')
+                    .map(|(p, _)| p)
+                    .is_none_or(|p| self.selected(Path::new(p)))
+        });
+    }
+
     fn check_one(&self, spec: GuardSpec, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
         let started = Instant::now();
         let (mut violations, skipped) = self.dispatch_guard(spec, inputs)?;
-        if !self.options.paths.is_empty() {
-            violations.retain(|e| {
-                (e.rule == "route-dispatch-uncovered"
-                    && self.selected(Path::new(crate::route_authz::TABLE)))
-                    || e.message
-                        .split_once(':')
-                        .map(|(p, _)| p)
-                        .is_none_or(|p| self.selected(Path::new(p)))
-            });
-        }
+        self.retain_path_findings(spec, &mut violations);
         violations.sort();
         violations.dedup();
         Ok(CheckResult {
@@ -386,6 +392,16 @@ impl Workspace<'_> {
                 None,
             ),
             Guard::ProofPins => (crate::proofs::check(root)?, None),
+            Guard::Assurance => {
+                let findings = if root.join("crates/norn-api/Cargo.toml").is_file()
+                    || root.join(crate::assurance::CONTRACTS).is_file()
+                {
+                    crate::assurance::check(root, inputs.graph(), self.options.base)?
+                } else {
+                    Vec::new()
+                };
+                (findings, None)
+            }
             Guard::ReleaseEvidence => {
                 if guard.join("src/release.rs").is_file() {
                     crate::release::check(root)?;
@@ -458,4 +474,44 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<GuardReport, String> {
         cargo_fallback,
         checks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GUARDS, Guard, Options, Workspace};
+    use crate::Violation;
+    use std::path::PathBuf;
+
+    #[test]
+    fn assurance_findings_are_not_filtered_to_selected_paths() {
+        let selected = PathBuf::from("crates/norn-api");
+        let options = Options {
+            paths: std::slice::from_ref(&selected),
+            ..Options::default()
+        };
+        let root = PathBuf::from(".");
+        let workspace = Workspace {
+            root: &root,
+            options: &options,
+            chosen: Vec::new(),
+        };
+        let assurance = *GUARDS
+            .iter()
+            .find(|spec| spec.id == Guard::Assurance)
+            .unwrap();
+        let local = *GUARDS
+            .iter()
+            .find(|spec| spec.id == Guard::WorkspacePolicy)
+            .unwrap();
+        let cross_file = Violation {
+            rule: "assurance-domain",
+            message: "crates/norn-checker/src/lib.rs: missing link".to_owned(),
+        };
+        let mut assurance_findings = vec![cross_file.clone()];
+        workspace.retain_path_findings(assurance, &mut assurance_findings);
+        assert_eq!(assurance_findings, vec![cross_file.clone()]);
+        let mut local_findings = vec![cross_file];
+        workspace.retain_path_findings(local, &mut local_findings);
+        assert_eq!(local_findings, Vec::<Violation>::new());
+    }
 }

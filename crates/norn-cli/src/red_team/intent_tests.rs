@@ -79,12 +79,50 @@ export const inspect = Norn.action(book, {{ id: "inspect", pins: {{ voucher: Vou
     let proofs: Vec<Value> = serde_json::from_str(
         &norn_checker_wasm::law_honesty_with_context_json(&artifacts, &context())?,
     )?;
-    assert_eq!(proofs.len(), 2);
-    assert!(
-        proofs
-            .iter()
-            .all(|law| law["proof"] == "exhaustive-finite" && law["evidenceDigest"].is_string())
+    let digests = object["modelDigests"]
+        .as_object()
+        .ok_or("missing model evidence")?;
+    assert_eq!(digests.len(), 2);
+    assert_ne!(
+        digests.get("book.balanced"),
+        digests.get("book.matching_draft")
     );
+    let other = check(SOURCE, true)?;
+    let other_object = &other["obligations"]["intent"]["objects"][0];
+    assert_eq!(other_object["status"], "exhaustive-finite");
+    for id in ["book.balanced", "book.matching_draft"] {
+        let digest = digests
+            .get(id)
+            .and_then(Value::as_str)
+            .ok_or("missing law model digest")?;
+        assert!(digest.starts_with("sha256:"));
+        let other_digest = other_object["modelDigests"][id]
+            .as_str()
+            .ok_or("missing other model digest")?;
+        assert_ne!(other_digest, digest);
+    }
+    assert_eq!(proofs.len(), 2);
+    for law in &proofs {
+        assert_eq!(law["proof"], "structural");
+        assert!(law["evidenceDigest"].is_string());
+        assert!(digests.values().all(|d| d != &law["evidenceDigest"]));
+    }
+    let report: Value = serde_json::from_str(&norn_checker_wasm::rule_grades_with_context_json(
+        &artifacts,
+        &context(),
+    )?)?;
+    let grades = report["grades"].as_array().ok_or("missing local grades")?;
+    assert_eq!(grades.len(), 2);
+    for entry in grades {
+        assert_eq!(entry["grade"], "local");
+        assert_eq!(entry["evidenceKind"], "exhaustive-finite");
+        assert_eq!(entry["meetsProofPolicy"], false);
+        assert!(
+            proofs
+                .iter()
+                .all(|law| law["evidenceDigest"] == entry["evidenceDigest"])
+        );
+    }
     Ok(())
 }
 
@@ -339,6 +377,7 @@ fn legacy_effects_cannot_hide_behind_an_omitted_write_set() -> Result<()> {
             continue;
         }
         assert_eq!(row["status"], "unknown", "{case}");
+        assert_eq!(row["modelDigests"], json!({}), "{case}");
         assert!(
             row["boundaries"].as_array().is_some_and(|reasons| reasons
                 .iter()
@@ -443,6 +482,7 @@ fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
             let row = &value["obligations"]["intent"]["objects"][0];
             assert_eq!(row["writers"], json!(["book.create", "book.post"]));
             assert_eq!(row["readPins"], json!([]));
+            assert_eq!(row["modelDigests"], json!({}));
         }
     }
     Ok(())

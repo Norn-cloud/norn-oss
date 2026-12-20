@@ -1,3 +1,4 @@
+mod flow_core;
 pub mod v2;
 
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ pub enum ClassificationLevel {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ClassificationLabel {
     level: ClassificationLevel,
-    compartments: BTreeSet<String>,
+    compartments: Vec<String>,
     local_only: bool,
 }
 
@@ -31,7 +32,7 @@ impl ClassificationLabel {
         local_only: bool,
     ) -> Self {
         let compartments: BTreeSet<_> = compartments.into_iter().collect();
-        let maximal = compartments
+        let maximal: Vec<_> = compartments
             .iter()
             .filter(|path| !has_ancestor(path, &compartments))
             .cloned()
@@ -54,7 +55,8 @@ impl ClassificationLabel {
         Self::new(
             level,
             [marking.id.0.clone()],
-            covers("local_only", marking.id.as_str()) || covers("local_only", &marking.category),
+            flow_core::covers("local_only", marking.id.as_str())
+                || flow_core::covers("local_only", &marking.category),
         )
     }
 
@@ -62,21 +64,21 @@ impl ClassificationLabel {
     pub fn join(&self, other: &Self) -> Self {
         Self::new(
             self.level.max(other.level),
-            self.compartments.union(&other.compartments).cloned(),
+            self.compartments.iter().chain(&other.compartments).cloned(),
             self.local_only || other.local_only,
         )
     }
 
     #[must_use]
     pub fn flows_to(&self, destination: &Self) -> bool {
-        self.level <= destination.level
-            && (!self.local_only || destination.local_only)
-            && self.compartments.iter().all(|required| {
-                destination
-                    .compartments
-                    .iter()
-                    .any(|grant| covers(grant, required))
-            })
+        flow_core::flows(
+            self.level.rank(),
+            self.local_only,
+            &self.compartments,
+            destination.level.rank(),
+            destination.local_only,
+            &destination.compartments,
+        )
     }
 
     #[must_use]
@@ -85,18 +87,23 @@ impl ClassificationLabel {
     }
 }
 
+impl ClassificationLevel {
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Public => 0,
+            Self::Low => 1,
+            Self::Moderate => 2,
+            Self::High => 3,
+            Self::Critical => 4,
+        }
+    }
+}
+
 fn has_ancestor(path: &str, compartments: &BTreeSet<String>) -> bool {
     path.match_indices('.').any(|(index, _)| {
         path.get(..index)
             .is_some_and(|parent| compartments.contains(parent))
     })
-}
-
-fn covers(parent: &str, child: &str) -> bool {
-    parent == child
-        || child
-            .strip_prefix(parent)
-            .is_some_and(|suffix| suffix.starts_with('.'))
 }
 
 pub mod totality {

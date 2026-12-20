@@ -13,6 +13,7 @@ use crate::violation;
 use crate::workspace_policy::{Findings, read};
 
 mod features;
+pub(crate) use features::{item_starts_after, theorem_statement};
 pub(crate) mod registry;
 pub(crate) const MANIFEST: &str = "crates/norn-skeleton-guard/src/laws/registry.rs";
 

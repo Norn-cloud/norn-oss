@@ -1124,7 +1124,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     const sdkMoon = yield* readFileText(join(root, "packages/norn-sdk/moon.yml"))
     const reconcileMoon = yield* readFileText(join(root, "packages/norn-reconcile/moon.yml"))
 
-    for (const jobId of ["plan", "gate", "core", "test", "verus", "spock", "ci"]) {
+    for (const jobId of ["plan", "gate", "core", "test", "verus", "spock", "assurance", "ci"]) {
       if (!new RegExp(`^  ${jobId}:$`, "m").test(ciYml)) {
         errors.push(`ci.yml missing required merge-gate job ${jobId}`)
       }

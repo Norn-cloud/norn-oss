@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 mod amount_core;
 #[cfg(test)]
 mod amount_tests;
+mod resolution_core;
 mod status;
 use amount_core::{BalanceStep, Movement, Refusal};
-pub use status::{OriginalPostingState, ReservationStatus};
+pub use resolution_core::ReservationStatus;
+pub use status::OriginalPostingState;
 
 pub const MAX_QUANTITY_LEGS: usize = 64;
 pub const MAX_QUANTITY_PACK_MEMBERS: usize = 16;
@@ -236,6 +238,15 @@ fn key(leg: &EvaluatedLedgerLeg) -> QuantityKey {
         account: leg.account_id.clone(),
         unit: leg.unit_id.clone(),
         layer: leg.layer.clone(),
+    }
+}
+
+fn resolution_refusal(refusal: resolution_core::Refusal) -> QuantityError {
+    match refusal {
+        resolution_core::Refusal::Terminal => QuantityError::Terminal,
+        resolution_core::Refusal::Expired => QuantityError::Expired,
+        resolution_core::Refusal::NotExpired => QuantityError::NotExpired,
+        resolution_core::Refusal::InvalidPostingId => QuantityError::InvalidContract,
     }
 }
 
@@ -675,48 +686,39 @@ pub fn prepare_quantity(
         QuantityOperation::PostReservation { reservation_id, .. }
         | QuantityOperation::Void { reservation_id, .. }
         | QuantityOperation::Expire { reservation_id } => {
-            let mut reservation = open_reservation(state)?.clone();
-            let expired = now >= reservation.expires_at;
-            let posting = match &request.operation {
-                QuantityOperation::Expire { .. } => {
-                    if !expired {
-                        return Err(QuantityError::NotExpired);
-                    }
-                    reservation.status = ReservationStatus::Expired;
-                    false
-                }
-                QuantityOperation::Void { .. } => {
-                    if expired {
-                        return Err(QuantityError::Expired);
-                    }
-                    reservation.status = ReservationStatus::Void;
-                    false
-                }
+            let mut reservation = state.reservation.clone().ok_or(QuantityError::Terminal)?;
+            let (action, posting_id_valid) = match &request.operation {
+                QuantityOperation::Expire { .. } => (resolution_core::Action::Expire, true),
+                QuantityOperation::Void { .. } => (resolution_core::Action::Void, true),
                 QuantityOperation::PostReservation { posting_id, .. } => {
-                    if expired {
-                        return Err(QuantityError::Expired);
-                    }
-                    if !identity(posting_id) {
-                        return Err(QuantityError::InvalidContract);
-                    }
-                    reservation.status = ReservationStatus::Posted;
-                    plan.posting = Some((
-                        posting_id.clone(),
-                        QuantityPosting {
-                            legs: legs.clone(),
-                            reverses: None,
-                        },
-                    ));
-                    true
+                    (resolution_core::Action::Post, identity(posting_id))
                 }
                 QuantityOperation::Define { .. }
                 | QuantityOperation::Post { .. }
                 | QuantityOperation::Reserve { .. }
                 | QuantityOperation::Reverse { .. } => return Err(QuantityError::InvalidContract),
             };
+            let target = resolution_core::decide(
+                reservation.status,
+                action,
+                now,
+                reservation.expires_at,
+                posting_id_valid,
+            )
+            .map_err(resolution_refusal)?;
+            let posting = target == ReservationStatus::Posted;
             subtract_legs(&mut reservation, &legs)?;
-            if !reservation.remaining.is_empty() {
-                reservation.status = ReservationStatus::Open;
+            reservation.status = resolution_core::finish(target, reservation.remaining.is_empty());
+            if posting
+                && let QuantityOperation::PostReservation { posting_id, .. } = &request.operation
+            {
+                plan.posting = Some((
+                    posting_id.clone(),
+                    QuantityPosting {
+                        legs: legs.clone(),
+                        reverses: None,
+                    },
+                ));
             }
             plan.reservation = Some((reservation_id.clone(), reservation));
             if posting {

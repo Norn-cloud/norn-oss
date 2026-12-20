@@ -324,8 +324,7 @@ fn contains_tokens(source: &str, pattern: &str) -> bool {
 }
 
 fn admission_attached(source: &str, post: &str, symbol: &str, spec: &str) -> bool {
-    let imp =
-        format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures {post}, ))] fn {symbol}");
+    let imp = format!("#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures {post}, ))] {symbol}");
     contains_tokens(source, &imp)
         && syn::parse_file(source).is_ok_and(|file| {
             file.items.iter().any(|item| {
@@ -459,14 +458,14 @@ fn check_admission_and_anchors(
             admission_attached(
                 &source,
                 "observation(key, expected, observed, r)",
-                "compare_version",
+                "pub(crate) fn compare_version",
                 "spec fn observation<K, E>(key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,) -> bool { match observed { Err(error) => result == Err(error), Ok(current) => if current == expected { result == Ok(None) } else { result == Ok(Some((key, expected, current))) }, } }",
             )
         } else if path == REPLAY {
             admission_attached(
                 &source,
                 "replay_result(recorded, same, r)",
-                "disposition",
+                "fn disposition",
                 "spec fn replay_result<R>(slot: Recorded<R>, same: bool, result: ReplayDecision<R>) -> bool { match slot { Recorded::Empty => result == ReplayDecision::Fresh, Recorded::Unreadable => result == ReplayDecision::Conflict, Recorded::Record(record) => if same { result == ReplayDecision::Replay(record) } else { result == ReplayDecision::Conflict }, } }",
             )
         } else {
