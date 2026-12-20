@@ -135,7 +135,11 @@ fn field_samples(name: &str, ty: &CoreType, hints: &[Cell]) -> Analysis<Vec<Cell
     let domain = Abs::of(ty)?;
     let mut out = Vec::new();
     let mut push = |val: Cell| {
-        if out.len() < MAX_SAMPLES && domain.contains(&val) && !out.contains(&val) {
+        if out.len() < MAX_SAMPLES
+            && domain.contains(&val)
+            && super::context::sample_allowed(name, &val)
+            && !out.contains(&val)
+        {
             out.push(val);
         }
     };
@@ -341,6 +345,19 @@ fn sample_shape(shape: &Shape, hints: &[Cell]) -> Analysis<Vec<Row>> {
     Ok(rows)
 }
 
+fn sample_inputs(action: &Action, hints: &[Cell]) -> Analysis<Vec<Row>> {
+    let Some(today) = action.sampled_day else {
+        return sample_shape(&action.inputs, hints);
+    };
+    let mut plain = action.inputs.clone();
+    plain.remove(norn_ir::v2::ingress::TODAY);
+    let mut rows = sample_shape(&plain, hints)?;
+    for input in &mut rows {
+        input.insert(norn_ir::v2::ingress::TODAY.to_owned(), Cell::Date(today));
+    }
+    Ok(rows)
+}
+
 pub(super) fn establish(
     laws: &BTreeMap<String, Program>,
     actions: &BTreeMap<String, Action>,
@@ -354,7 +371,7 @@ pub(super) fn establish(
     let hints = literals(laws, actions)?;
     let (mut producers, mut pins) = (Vec::new(), Vec::new());
     for (id, action) in actions {
-        let inputs = sample_shape(&action.inputs, &hints).map_err(|why| why.writer(id))?;
+        let inputs = sample_inputs(action, &hints).map_err(|why| why.writer(id))?;
         match action.binding.mode {
             BindingMode::Produce => producers.push((id.as_str(), action, inputs)),
             BindingMode::Pin => pins.push((id.as_str(), action, inputs)),

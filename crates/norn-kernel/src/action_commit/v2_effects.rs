@@ -41,10 +41,7 @@ use super::{Bound, Refused, invalid, stopped, typed, unwired};
 
 use clauses::Transfer;
 
-use norn_ir::v2::ingress::SYSTEM_PREFIX;
-const ACTOR_ID: &str = "__norn_actor_id";
-const NOW: &str = "__norn_now";
-const TODAY: &str = "__norn_today";
+use norn_ir::v2::ingress::{ACTOR_ID, NOW, SYSTEM_PREFIX, TODAY};
 const MILLIS_PER_DAY: u64 = 86_400_000;
 const NANOS_PER_MILLI: i128 = 1_000_000;
 const NANOS_PER_DAY: i128 = 86_400_000_000_000;

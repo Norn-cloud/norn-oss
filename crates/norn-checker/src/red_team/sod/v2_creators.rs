@@ -14,8 +14,10 @@ use super::super::{
     v2_json_get, v2_json_str,
 };
 
-pub(super) const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
-const HOST_SYSTEM_AUDIT_PARAMS: [&str; 3] = ["__norn_actor_id", "__norn_now", "__norn_today"];
+use norn_ir::v2::ingress::{ACTOR_ID, NOW, TODAY};
+
+pub(super) const HOST_ACTOR_PARAM: &str = ACTOR_ID;
+const HOST_SYSTEM_AUDIT_PARAMS: [&str; 3] = [ACTOR_ID, NOW, TODAY];
 pub(super) const MAX_GUARD_BINDINGS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

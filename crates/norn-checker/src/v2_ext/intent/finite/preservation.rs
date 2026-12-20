@@ -267,6 +267,7 @@ impl<'a> Context<'a> {
             writes,
             refusals,
             lifecycle: None,
+            sampled_day: None,
         };
         let projected = projection::Projection::new(&row, &proposal, [target])?;
         projection::check_size(&projected.inputs)?;

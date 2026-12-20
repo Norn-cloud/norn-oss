@@ -5,6 +5,10 @@ use crate::{ActionEffectProgram, JsonValue};
 
 pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
 pub const SYSTEM_PREFIX: &str = "__norn_";
+pub const ACTOR_ID: &str = "__norn_actor_id";
+pub const NOW: &str = "__norn_now";
+pub const TODAY: &str = "__norn_today";
+pub const ACTOR_ID_TYPE: super::ty::CoreType = super::ty::CoreType::Text { max_bytes: 256 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReceiptRole {

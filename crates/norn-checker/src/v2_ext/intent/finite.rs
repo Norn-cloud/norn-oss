@@ -14,6 +14,7 @@ use super::{Assessment, Subject, repair};
 mod ancestry_tests;
 mod annotations;
 mod condition;
+mod context;
 mod dependency;
 mod induction;
 mod lifecycle;
@@ -612,6 +613,7 @@ pub(super) fn analyze(
 struct Action {
     binding: ResourceBinding,
     lifecycle: Option<Rc<lifecycle::Lifecycle>>,
+    sampled_day: Option<norn_core::Date>,
     inputs: Shape,
     refusals: Vec<Program>,
     writes: BTreeMap<String, Program>,
@@ -649,6 +651,7 @@ impl Action {
             &[
                 "contract",
                 "inputSchema",
+                "systemParams",
                 "slice",
                 "writes",
                 "linkWrites",
@@ -664,7 +667,8 @@ impl Action {
                 .map_err(|why| why.to_string())?;
         let site = dependency::Site::select(name, action, &bindings, peer)?;
         let binding = site.primary;
-        let inputs = input_shape(action)?;
+        let mut inputs = input_shape(action)?;
+        let sampled_day = context::bind(action, &mut inputs)?;
         let refusals = array(at(action, "/preconditions"))
             .iter()
             .map(|guard| {
@@ -693,6 +697,7 @@ impl Action {
         Ok(Self {
             binding: binding.clone(),
             lifecycle,
+            sampled_day,
             inputs,
             refusals,
             writes,

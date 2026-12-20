@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::connector_function::duration_millis;
 use norn_ir::v2::core::{Block, Literal, Op};
+use norn_ir::v2::ingress::{ACTOR_ID, ACTOR_ID_TYPE, NOW, TODAY};
 use norn_ir::v2::timer::ActionTimerDeadline;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId};
@@ -25,10 +26,10 @@ pub(super) const ID_TYPE: CoreType = CoreType::Text { max_bytes: 256 };
 
 pub(super) fn system_param(segments: &[&str]) -> Option<&'static str> {
     match segments {
-        ["actor", "id"] => Some("__norn_actor_id"),
+        ["actor", "id"] => Some(ACTOR_ID),
         ["actor", "roles"] => Some("__norn_actor_roles"),
-        ["now"] => Some("__norn_now"),
-        ["today"] => Some("__norn_today"),
+        ["now"] => Some(NOW),
+        ["today"] => Some(TODAY),
         _ => None,
     }
 }
@@ -39,9 +40,9 @@ fn system_type(name: &str) -> CoreType {
             elem: Box::new(CoreType::Text { max_bytes: 128 }),
             max_len: 64,
         },
-        "__norn_now" => CoreType::Instant,
-        "__norn_today" => CoreType::Date,
-        _ => ID_TYPE,
+        NOW => CoreType::Instant,
+        TODAY => CoreType::Date,
+        _ => ACTOR_ID_TYPE,
     }
 }
 
