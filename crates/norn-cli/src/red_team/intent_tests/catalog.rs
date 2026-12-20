@@ -118,7 +118,9 @@ fn editable_catalog_inline_invariants_prove_with_checked_proof() -> Result<()> {
 
 #[test]
 fn a_different_key_contract_cannot_reuse_the_row_proof() -> Result<()> {
-    let source = fixture_envelopes("mix.ts", &blend_source(true, None))?;
+    let compiled = fixture_envelopes("mix.ts", &blend_source(true, None))?;
+    let source =
+        crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&compiled, &context())?;
     for case in [
         "missing",
         "unknown",

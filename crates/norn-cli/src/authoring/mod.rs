@@ -836,8 +836,15 @@ pub(crate) fn execute_check_source_run(
     let start_dir = project::start_dir(&target);
     let (manifest_base_packs, manifest_strict_anchoring, reachability) = match app_root.as_ref() {
         Some(matched) => {
-            match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {
-                Ok(options) => options,
+            let root = matched.as_dir(start_dir);
+            match base_packs::read_check_manifest(root, &mut budget) {
+                Ok((mut packs, strict, reach)) => {
+                    if let Err(err) = compile_scope::limit_declared_bases(&target, root, &mut packs)
+                    {
+                        return CommandOutput::usage_or_io_error(&err).into();
+                    }
+                    (packs, strict, reach)
+                }
                 Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
             }
         }

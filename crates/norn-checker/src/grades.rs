@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::agreement::{RuleKind, Solver};
 use crate::obligations::evidence::EvidenceIdentity;
-use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
+use crate::receipt::{ArtifactRef, ArtifactSetRef, RECEIPT_HASH_PROFILE};
 
 pub const GRADES_FORMAT: &str = "norn-checker/grades@2";
 pub const MODEL_DISAGREEMENT: &str = "core.laws.model_disagreement";
@@ -35,6 +35,74 @@ pub struct Evidence {
     pub proof: LawProofStatus,
     pub identity: EvidenceIdentity,
     pub digest: String,
+    pub model: Option<RowModelRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowModelRef {
+    set: String,
+    artifact: String,
+    member: String,
+    proof: LawProofStatus,
+    digest: Option<String>,
+}
+
+impl RowModelRef {
+    pub(crate) fn new(
+        pins: &ArtifactSetRef,
+        artifact: &str,
+        member: &str,
+        proof: LawProofStatus,
+        digest: String,
+    ) -> Self {
+        Self {
+            set: pins.sha256.clone(),
+            artifact: artifact.to_owned(),
+            member: member.to_owned(),
+            proof,
+            digest: Some(digest),
+        }
+    }
+}
+
+impl Evidence {
+    #[must_use]
+    pub fn bind_observation(mut self, set: &ArtifactSetRef) -> Self {
+        if self.model.is_none()
+            && matches!(
+                self.proof,
+                LawProofStatus::FrameProved | LawProofStatus::BoundedChecked
+            )
+        {
+            self.model = Some(RowModelRef {
+                set: set.sha256.clone(),
+                artifact: self.artifact_id.clone(),
+                member: self.member.clone(),
+                proof: self.proof,
+                digest: None,
+            });
+        }
+        self
+    }
+
+    fn matches_model(&self, set: Option<&str>) -> bool {
+        let Some(model) = &self.model else {
+            return false;
+        };
+        set == Some(model.set.as_str())
+            && model.artifact == self.artifact_id
+            && model.member == self.member
+            && model.proof == self.proof
+            && match self.proof {
+                LawProofStatus::ExhaustiveFinite | LawProofStatus::CheckedProof => {
+                    model.digest.as_deref().is_some_and(valid_digest)
+                }
+                LawProofStatus::FrameProved | LawProofStatus::BoundedChecked => {
+                    model.digest.is_none()
+                }
+                LawProofStatus::Structural | LawProofStatus::Unknown => false,
+            }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +116,13 @@ pub struct Graded {
     pub agreement: &'static str,
     pub reason: String,
     pub evidence_digest: Option<String>,
+    pub model_digest: Option<String>,
 }
 
 impl Graded {
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut grade = json!({
             "kind": self.kind.as_str(),
             "artifactId": self.artifact_id,
             "member": self.member,
@@ -64,7 +133,11 @@ impl Graded {
             "agreement": self.agreement,
             "reason": self.reason,
             "evidenceDigest": self.evidence_digest,
-        })
+        });
+        if let (Some(model), Some(fields)) = (&self.model_digest, grade.as_object_mut()) {
+            fields.insert("modelDigest".to_owned(), Value::String(model.clone()));
+        }
+        grade
     }
 }
 
@@ -178,7 +251,7 @@ fn local_grade(ev: Option<&Evidence>) -> (Grade, &'static str) {
 #[must_use]
 pub fn grade_rules_with_solver(
     artifacts: &[ArtifactEnvelope],
-    _base: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
     _registry: &BTreeSet<PropertyTypeName>,
     evidence: &[Evidence],
     derive: bool,
@@ -200,6 +273,13 @@ pub fn grade_rules_with_solver(
     } else {
         BTreeMap::new()
     };
+    let set = if derive && evidence.iter().any(|e| e.model.is_some()) {
+        ArtifactSetRef::of(artifacts, base)
+            .ok()
+            .map(|pins| pins.sha256)
+    } else {
+        None
+    };
     let grades = declared_laws(artifacts)
         .into_iter()
         .map(|((artifact_id, member), admitted)| {
@@ -210,6 +290,7 @@ pub fn grade_rules_with_solver(
                 .filter(|ev| {
                     admitted
                         && ev.identity == EvidenceIdentity::Current
+                        && ev.matches_model(set.as_deref())
                         && digests.get(artifact_id.as_str()).and_then(Option::as_ref)
                             == Some(&ev.digest)
                 });
@@ -224,6 +305,9 @@ pub fn grade_rules_with_solver(
                 agreement: "not-modelled",
                 reason: reason.to_owned(),
                 evidence_digest: ev.map(|e| e.digest.clone()),
+                model_digest: ev
+                    .and_then(|e| e.model.as_ref())
+                    .and_then(|m| m.digest.clone()),
             }
         })
         .collect();
@@ -279,6 +363,48 @@ mod tests {
     use norn_ir::ArtifactEnvelope;
     use std::collections::BTreeSet;
 
+    fn assert_bound_grade(artifacts: &[ArtifactEnvelope], item: &Evidence) {
+        let options = BTreeSet::new();
+        let grade_with = |app: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| {
+            grade_rules_with_solver(app, base, &options, std::slice::from_ref(item), true, None)
+        };
+        let grading = grade_with(artifacts, &[]);
+        let serialized = grading
+            .grades
+            .iter()
+            .find(|g| g.artifact_id == item.artifact_id && g.member == item.member)
+            .unwrap()
+            .to_json();
+        assert_eq!(serialized["grade"], "local");
+        assert_eq!(serialized["meetsProofPolicy"], false);
+        assert_eq!(serialized["evidenceKind"], "checked-proof");
+        assert_eq!(
+            serialized["modelDigest"],
+            format!("sha256:{}", "b".repeat(64))
+        );
+        let (base, app): (Vec<_>, Vec<_>) = artifacts
+            .iter()
+            .cloned()
+            .partition(|a| a.kind() == norn_ir::ArtifactKind::Action);
+        assert!(!base.is_empty());
+        for installed in [base.as_slice(), &[]] {
+            let stale = grade_with(&app, installed);
+            assert!(
+                stale
+                    .grades
+                    .iter()
+                    .any(|entry| entry.artifact_id == item.artifact_id
+                        && entry.member == item.member)
+            );
+            assert!(
+                stale
+                    .grades
+                    .iter()
+                    .all(|entry| entry.grade == Grade::Unknown && entry.model_digest.is_none())
+            );
+        }
+    }
+
     #[test]
     fn local_law_evidence_cannot_certify_the_implementation() {
         let artifacts: Vec<ArtifactEnvelope> =
@@ -297,6 +423,7 @@ mod tests {
             proof: LawProofStatus::Unknown,
             identity: EvidenceIdentity::Current,
             digest: crate::obligations::exact_artifact_digest(artifact).unwrap(),
+            model: None,
         };
         let grade = |items: &[Evidence], admitted| {
             let grading =
@@ -308,6 +435,7 @@ mod tests {
                 .unwrap()
                 .grade
         };
+        let pins = super::ArtifactSetRef::of(&artifacts, &[]).unwrap();
         for proof in [
             LawProofStatus::BoundedChecked,
             LawProofStatus::ExhaustiveFinite,
@@ -315,30 +443,41 @@ mod tests {
             LawProofStatus::CheckedProof,
         ] {
             item.proof = proof;
+            item.model = None;
+            assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Unknown);
+            item = item.bind_observation(&pins);
+            if matches!(
+                proof,
+                LawProofStatus::CheckedProof | LawProofStatus::ExhaustiveFinite
+            ) {
+                assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Unknown);
+                item.model = Some(super::RowModelRef::new(
+                    &pins,
+                    &item.artifact_id,
+                    &item.member,
+                    proof,
+                    format!("sha256:{}", "b".repeat(64)),
+                ));
+            }
             assert_eq!(grade(std::slice::from_ref(&item), true), Grade::Local);
+            let other = super::ArtifactSetRef::of(&[], &artifacts).unwrap();
+            let original = item.clone().bind_observation(&other);
+            assert!(!original.matches_model(Some(&other.sha256)));
+            assert_eq!(grade(&[original], true), Grade::Local);
         }
-        item.proof = LawProofStatus::CheckedProof;
-        let grading = grade_rules_with_solver(
-            &artifacts,
-            &[],
-            &BTreeSet::new(),
-            std::slice::from_ref(&item),
-            true,
-            None,
-        );
-        let serialized = grading
-            .grades
-            .iter()
-            .find(|g| g.artifact_id == law.artifact_id && g.member == law.law_id)
-            .unwrap()
-            .to_json();
-        assert_eq!(serialized["grade"], "local");
-        assert_eq!(serialized["meetsProofPolicy"], false);
-        assert_eq!(serialized["evidenceKind"], "checked-proof");
+        assert_bound_grade(&artifacts, &item);
         assert_eq!(grade(&[], true), Grade::Unknown);
         assert_eq!(grade(&[item.clone(), item.clone()], true), Grade::Unknown);
         assert_eq!(grade(std::slice::from_ref(&item), false), Grade::Unknown);
         for invalid in [
+            Evidence {
+                proof: LawProofStatus::ExhaustiveFinite,
+                ..item.clone()
+            },
+            Evidence {
+                proof: LawProofStatus::FrameProved,
+                ..item.clone()
+            },
             Evidence {
                 digest: format!("sha256:{}", "a".repeat(64)),
                 ..item.clone()

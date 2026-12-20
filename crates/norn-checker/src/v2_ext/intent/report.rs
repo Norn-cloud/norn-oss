@@ -5,7 +5,7 @@ use norn_ir::v2::intent::Intent;
 use serde_json::{Value, json};
 
 use crate::entity_scopes::ScopedViews;
-use crate::grades::Evidence;
+use crate::grades::{Evidence, RowModelRef};
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::obligations::prove::ProofReport;
@@ -29,10 +29,14 @@ pub(crate) fn record_proofs(
         .collect();
     let graph = Graph::build(&pool, base.len());
     let assessments = graph.assess(&graph.required(), true);
+    let installed = base
+        .iter()
+        .map(|a| a.artifact_id.as_str())
+        .collect::<BTreeSet<_>>();
     let completed = graph
         .subjects
         .values()
-        .filter(|s| s.candidate)
+        .filter(|s| s.candidate && !installed.contains(s.artifact))
         .filter_map(|s| {
             assessments
                 .get(s.name)?
@@ -43,15 +47,21 @@ pub(crate) fn record_proofs(
         .clone()
         .map(|(s, _)| s.artifact.to_owned())
         .collect();
-    if relevant.is_empty() || ArtifactSetRef::of(artifacts, base).is_err() {
+    if relevant.is_empty() {
         return;
     }
+    let Ok(pins) = ArtifactSetRef::of(artifacts, base) else {
+        return;
+    };
     let digests = crate::grades::exact_unique_artifact_digests(artifacts, &relevant);
     for (subject, proof) in completed {
         let Some(Some(digest)) = digests.get(subject.artifact) else {
             continue;
         };
-        for law in subject.laws.keys() {
+        let Ok(models) = model_digests(subject, assessments.get(subject.name), &pins) else {
+            continue;
+        };
+        for (law, model) in models {
             report.record_law_proof(
                 subject.artifact,
                 law,
@@ -64,6 +74,7 @@ pub(crate) fn record_proofs(
                 proof,
                 identity: EvidenceIdentity::Current,
                 digest: digest.clone(),
+                model: Some(RowModelRef::new(&pins, subject.artifact, law, proof, model)),
             });
         }
     }

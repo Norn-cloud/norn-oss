@@ -234,11 +234,16 @@ fn assert_grading(source: &str, digest: Option<&str>) -> Result<()> {
         assert_eq!(grade["grade"], "local");
         assert_eq!(grade["evidenceKind"], "checked-proof");
         assert_eq!(grade["evidenceDigest"], proof["evidenceDigest"]);
+        assert_eq!(
+            grade.get("modelDigest").and_then(Value::as_str),
+            Some(model)
+        );
     } else {
         assert!(proof.get("evidenceDigest").is_none());
         assert_eq!(grade["grade"], "unknown");
         assert_eq!(grade["evidenceKind"], "unknown");
         assert!(grade["evidenceDigest"].is_null());
+        assert!(grade.get("modelDigest").is_none());
     }
     Ok(())
 }

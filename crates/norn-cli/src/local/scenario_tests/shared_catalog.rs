@@ -95,8 +95,8 @@ fn seed_steps(clerk: &Value) -> Vec<Value> {
     let svc = entry("item-service", "SVC-01", "service", "85.25");
     let parts = json!({ "id": "cat-parts", "scheme": "catalog", "code": "PARTS", "label": "Group PARTS", "active": true, "sort_order": 1 });
     let archived = json!({ "active": false, "sort_order": null });
-    let stock_f = json!({ "id": "item-stock", "code": "STK-01", "label": "stock-STK-01", "entry_kind": "stock", "unit_code": "EA", "currency": "USD", "unit_price": "14.25", "track_inventory": true, "status": "draft" });
-    let svc_f = json!({ "id": "item-service", "code": "SVC-01", "label": "service-SVC-01", "entry_kind": "service", "unit_code": "HR", "currency": "EUR", "unit_price": "85.25", "track_inventory": false, "status": "draft" });
+    let stock_f = json!({ "id": "item-stock", "code": "STK-01", "label": "stock-STK-01", "entry_kind": "stock", "unit_code": "EA", "currency": "USD", "unit_price": 14.25, "track_inventory": true, "status": "draft" });
+    let svc_f = json!({ "id": "item-service", "code": "SVC-01", "label": "service-SVC-01", "entry_kind": "service", "unit_code": "HR", "currency": "EUR", "unit_price": 85.25, "track_inventory": false, "status": "draft" });
     vec![
         cat("cat-parts", "PARTS", true, json!(1)),
         cat("cat-services", "SERV", true, json!(2)),
@@ -122,9 +122,9 @@ fn workflow_steps(clerk: &Value, viewer: &Value) -> Vec<Value> {
     let b1 = entry("item-denied", "DEN-01", "stock", "5.00");
     let b2 = entry("item-bad-1", "BAD-01", "stock", "5.00");
     let b3 = entry("item-bad-2", "BAD-02", "service", "9.00");
-    let draft = json!({ "version": 1, "fields": { "status": "draft", "code": "STK-01", "unit_price": "14.25" } });
-    let active_s = json!({ "version": 2, "fields": { "status": "active", "entry_kind": "stock", "unit_price": "14.25" } });
-    let active_v = json!({ "version": 2, "fields": { "status": "active", "entry_kind": "service", "unit_price": "85.25" } });
+    let draft = json!({ "version": 1, "fields": { "status": "draft", "code": "STK-01", "unit_price": 14.25 } });
+    let active_s = json!({ "version": 2, "fields": { "status": "active", "entry_kind": "stock", "unit_price": 14.25 } });
+    let active_v = json!({ "version": 2, "fields": { "status": "active", "entry_kind": "service", "unit_price": 85.25 } });
     vec![
         add(viewer, "deny-add", "cat-parts", "item-denied", &b1, &denied),
         act(viewer, "deny-act", "item-stock", "cat-parts", &denied),

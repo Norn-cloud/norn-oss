@@ -12,7 +12,10 @@ fn context() -> String {
 
 fn check(source: &str, expected: bool) -> Result<Value> {
     let artifacts = fixture_envelopes("book.ts", source)?;
-    let (report, admitted) = check_with_red_team(&artifacts, &context())?;
+    let ctx = context();
+    let candidates =
+        crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &ctx)?;
+    let (report, admitted) = check_with_red_team(&candidates, &ctx)?;
     let value: Value = serde_json::from_str(&report)?;
     assert_eq!(admitted, expected, "{}", value["diagnostics"]);
     Ok(value)
@@ -116,6 +119,14 @@ export const inspect = Norn.action(book, {{ id: "inspect", pins: {{ voucher: Vou
     for entry in grades {
         assert_eq!(entry["grade"], "local");
         assert_eq!(entry["evidenceKind"], "exhaustive-finite");
+        let member = entry
+            .get("member")
+            .and_then(Value::as_str)
+            .ok_or("grade member")?;
+        assert_eq!(
+            entry.get("modelDigest"),
+            Some(digests.get(member).ok_or("grade law")?)
+        );
         assert_eq!(entry["meetsProofPolicy"], false);
         assert!(
             proofs

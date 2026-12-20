@@ -46,10 +46,14 @@ pub(crate) fn is_foundation_alias(path: &Path) -> bool {
 
 pub(crate) fn expand_foundation_base(foundation: bool, base: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(base.len().saturating_add(usize::from(foundation)));
-    if foundation && !base.iter().any(|path| is_foundation_alias(path)) {
+    if foundation {
         out.push(PathBuf::from("std"));
     }
-    out.extend(base.iter().cloned());
+    out.extend(
+        base.iter()
+            .filter(|path| !foundation || !is_foundation_alias(path))
+            .cloned(),
+    );
     out
 }
 
@@ -364,40 +368,55 @@ pub(crate) fn merge_base_packs_into_context(
     if manifest_base_packs.is_empty() && cli_base_paths.is_empty() {
         return Ok(context_json.to_owned());
     }
-    let mut loaded: Vec<Box<RawValue>> = Vec::new();
+    let (fields, mut base) = parse_context_base(context_json).map_err(AuthoringFailure::Io)?;
     let mut loaded_foundation = false;
-    let mut push_foundation = |out: &mut Vec<Box<RawValue>>| -> Result<(), AuthoringFailure> {
+    let mut push_foundation = |base: &mut MergedBase| -> Result<(), AuthoringFailure> {
         if loaded_foundation {
             return Ok(());
         }
         loaded_foundation = true;
-        push_json_artifacts(Path::new("<foundation>"), foundation_artifacts_json(), out)
-            .map_err(AuthoringFailure::Io)
+        push_and_merge_json_artifacts(Path::new("<foundation>"), foundation_artifacts_json(), base)
     };
+    if cli_base_paths
+        .first()
+        .is_some_and(|p| is_foundation_alias(p))
+    {
+        push_foundation(&mut base)?;
+    }
     for rel in manifest_base_packs {
         if is_foundation_alias(rel) {
-            push_foundation(&mut loaded)?;
+            push_foundation(&mut base)?;
         } else if let Some(root) = app_root {
             let pinned = open_rel_source_target(root, rel).map_err(AuthoringFailure::Io)?;
-            load_pinned_base_pack(pinned, scope, budget, &mut loaded)?;
+            load_pinned_base_pack(pinned, scope, budget, &mut base)?;
         }
     }
     for path in cli_base_paths {
         if is_foundation_alias(path) {
-            push_foundation(&mut loaded)?;
+            push_foundation(&mut base)?;
         } else {
             let pinned = open_source_target_pinned(path).map_err(AuthoringFailure::Io)?;
-            load_pinned_base_pack(pinned, scope, budget, &mut loaded)?;
+            load_pinned_base_pack(pinned, scope, budget, &mut base)?;
         }
     }
-    merge_raw_base_artifacts(context_json, loaded).map_err(AuthoringFailure::Io)
+    merge_raw_base_artifacts(fields, base).map_err(AuthoringFailure::Io)
+}
+
+fn push_and_merge_json_artifacts(
+    display_path: &Path,
+    text: &str,
+    base: &mut MergedBase,
+) -> Result<(), AuthoringFailure> {
+    let mut items = Vec::new();
+    push_json_artifacts(display_path, text, &mut items).map_err(AuthoringFailure::Io)?;
+    base.extend(items).map_err(AuthoringFailure::Io)
 }
 
 fn load_pinned_base_pack(
     target: PinnedSourceTarget,
     scope: &BasePackScope<'_>,
     budget: &mut InvocationBudget,
-    out: &mut Vec<Box<RawValue>>,
+    base: &mut MergedBase,
 ) -> Result<(), AuthoringFailure> {
     match target {
         PinnedSourceTarget::File {
@@ -412,7 +431,7 @@ fn load_pinned_base_pack(
                     .map_err(AuthoringFailure::Io)?;
                 let content = read_opened_file_budgeted(opened, &display_path, budget)
                     .map_err(AuthoringFailure::Io)?;
-                push_json_artifacts(&display_path, &content, out).map_err(AuthoringFailure::Io)
+                push_and_merge_json_artifacts(&display_path, &content, base)
             } else if classify_source_file(&display_path).is_some() {
                 let (org, env) = require_base_compile_scope(&display_path, None, scope)?;
                 let _ = (scope.forbid_unsafe_zen, scope.tool_root);
@@ -425,15 +444,16 @@ fn load_pinned_base_pack(
                         provenance_root: parent_dir.display_path(),
                     },
                 };
-                let compiled = compile_single_file_pinned(
-                    &parent_dir,
-                    &file_name,
-                    &display_path,
-                    opened,
-                    &opts,
-                    budget,
-                )?;
-                push_json_artifacts(&display_path, &compiled, out).map_err(AuthoringFailure::Io)
+                base.compile(&display_path, || {
+                    compile_single_file_pinned(
+                        &parent_dir,
+                        &file_name,
+                        &display_path,
+                        opened,
+                        &opts,
+                        budget,
+                    )
+                })
             } else {
                 Err(AuthoringFailure::Io(format!(
                     "{}: unsupported base pack file (expected .json, .ts, or .tsx)",
@@ -442,7 +462,7 @@ fn load_pinned_base_pack(
             }
         }
         PinnedSourceTarget::Directory(root_dir) => {
-            load_base_directory(&root_dir, scope, budget, out)
+            load_base_directory(&root_dir, scope, budget, base)
         }
     }
 }
@@ -451,7 +471,7 @@ fn load_base_directory(
     root_dir: &TrustedDir,
     scope: &BasePackScope<'_>,
     budget: &mut InvocationBudget,
-    out: &mut Vec<Box<RawValue>>,
+    base: &mut MergedBase,
 ) -> Result<(), AuthoringFailure> {
     let manifest = read_norn_manifest_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?;
     if let Some(app_manifest) = manifest {
@@ -466,9 +486,9 @@ fn load_base_directory(
                 provenance_root: root_dir.display_path(),
             },
         };
-        let compiled = compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)?;
-        return push_json_artifacts(root_dir.display_path(), &compiled, out)
-            .map_err(AuthoringFailure::Io);
+        return base.compile(root_dir.display_path(), || {
+            compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)
+        });
     }
 
     let top_scan = root_dir
@@ -485,22 +505,23 @@ fn load_base_directory(
                 provenance_root: root_dir.display_path(),
             },
         };
-        let compiled = compile_directory_pinned(root_dir, None, &opts, budget)?;
-        return push_json_artifacts(root_dir.display_path(), &compiled, out)
-            .map_err(AuthoringFailure::Io);
+        return base.compile(root_dir.display_path(), || {
+            compile_directory_pinned(root_dir, None, &opts, budget)
+        });
     }
 
-    let before = out.len();
+    let mut items = Vec::new();
     let top_json = top_scan
         .files
         .iter()
         .filter(|file| is_json_file(&file.display_path));
-    append_base_files(top_json, out).map_err(AuthoringFailure::Io)?;
+    append_base_files(top_json, &mut items).map_err(AuthoringFailure::Io)?;
     let nested_json =
         read_files_in_pinned_subdirs(&top_scan.subdirs, |_name, path| is_json_file(path), budget)
             .map_err(AuthoringFailure::Io)?;
-    append_base_files(&nested_json, out).map_err(AuthoringFailure::Io)?;
-    require_base_files(root_dir.display_path(), before, out.len()).map_err(AuthoringFailure::Io)
+    append_base_files(&nested_json, &mut items).map_err(AuthoringFailure::Io)?;
+    require_base_files(root_dir.display_path(), 0, items.len()).map_err(AuthoringFailure::Io)?;
+    base.extend(items).map_err(AuthoringFailure::Io)
 }
 
 fn has_authoring_files(scan: &TopLevelScan) -> bool {
@@ -629,7 +650,7 @@ pub(super) fn merge_json_base_packs(
             require_base_files(&pack.path, before, loaded.len()).map_err(AuthoringFailure::Io)?;
         }
     }
-    merge_raw_base_artifacts(context, loaded).map_err(AuthoringFailure::Io)
+    merge_json_artifacts(context, loaded).map_err(AuthoringFailure::Io)
 }
 
 fn require_base_compile_scope<'a>(
@@ -731,24 +752,22 @@ pub(crate) fn remove_shadowed_base_stubs(base: &mut Vec<Box<RawValue>>) {
     });
 }
 
-fn merge_raw_base_artifacts(
-    context_json: &str,
-    extra_base: Vec<Box<RawValue>>,
-) -> Result<String, String> {
-    let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(context_json)
-        .map_err(|err| format!("invalid context JSON object: {err}"))?;
+struct MergedBase {
+    seen: BTreeMap<String, String>,
+    unique: Vec<Box<RawValue>>,
+}
 
-    let merged: Vec<Box<RawValue>> = match fields.remove("base") {
-        Some(existing) => serde_json::from_str(existing.get())
-            .map_err(|err| format!("invalid context.base array: {err}"))?,
-        None => Vec::new(),
-    };
+impl MergedBase {
+    const fn new() -> Self {
+        Self {
+            seen: BTreeMap::new(),
+            unique: Vec::new(),
+        }
+    }
 
-    let mut seen = BTreeMap::new();
-    let mut unique = Vec::new();
-    for item in merged.into_iter().chain(extra_base) {
+    fn push(&mut self, item: Box<RawValue>) -> Result<(), String> {
         if let Some((id, canonical)) = exact_artifact_key(item.get()) {
-            match seen.entry(id) {
+            match self.seen.entry(id) {
                 std::collections::btree_map::Entry::Occupied(previous) => {
                     if previous.get() != &canonical {
                         return Err(format!(
@@ -756,19 +775,59 @@ fn merge_raw_base_artifacts(
                             previous.key()
                         ));
                     }
-                    continue;
+                    return Ok(());
                 }
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(canonical);
                 }
             }
         }
-        unique.push(item);
+        self.unique.push(item);
+        Ok(())
     }
 
-    remove_shadowed_base_stubs(&mut unique);
-    let base_array_json =
-        serde_json::to_string(&unique).map_err(|err| format!("serialize context.base: {err}"))?;
+    fn extend(&mut self, items: Vec<Box<RawValue>>) -> Result<(), String> {
+        for item in items {
+            self.push(item)?;
+        }
+        Ok(())
+    }
+
+    fn compile(
+        &mut self,
+        path: &Path,
+        load: impl FnOnce() -> Result<String, AuthoringFailure>,
+    ) -> Result<(), AuthoringFailure> {
+        let compiled = super::ts::v2::with_base_raw_artifacts(&self.unique, load)?;
+        let mut items = Vec::new();
+        push_json_artifacts(path, &compiled, &mut items).map_err(AuthoringFailure::Io)?;
+        self.extend(strip_shadowed_v2_stubs_raw(items, &self.unique))
+            .map_err(AuthoringFailure::Io)
+    }
+}
+
+type ContextFields = BTreeMap<String, Box<RawValue>>;
+
+fn parse_context_base(context_json: &str) -> Result<(ContextFields, MergedBase), String> {
+    let mut fields: ContextFields = serde_json::from_str(context_json)
+        .map_err(|err| format!("invalid context JSON object: {err}"))?;
+    let merged: Vec<Box<RawValue>> = match fields.remove("base") {
+        Some(existing) => serde_json::from_str(existing.get())
+            .map_err(|err| format!("invalid context.base array: {err}"))?,
+        None => Vec::new(),
+    };
+    let mut base = MergedBase::new();
+    base.extend(merged)?;
+    Ok((fields, base))
+}
+
+fn merge_raw_base_artifacts(
+    mut fields: ContextFields,
+    mut base: MergedBase,
+) -> Result<String, String> {
+    remove_shadowed_base_stubs(&mut base.unique);
+    let base_array_json = serde_json::to_string(&base.unique)
+        .map_err(|err| format!("serialize context.base: {err}"))?;
     let base_raw = RawValue::from_string(base_array_json)
         .map_err(|err| format!("wrap context.base: {err}"))?;
     fields.insert("base".to_owned(), base_raw);
@@ -780,6 +839,15 @@ fn merge_raw_base_artifacts(
         return Err("merged context with base packs exceeds 16 MiB check input limit".to_owned());
     }
     Ok(out)
+}
+
+fn merge_json_artifacts(
+    context_json: &str,
+    extra_base: Vec<Box<RawValue>>,
+) -> Result<String, String> {
+    let (fields, mut base) = parse_context_base(context_json)?;
+    base.extend(extra_base)?;
+    merge_raw_base_artifacts(fields, base)
 }
 
 fn exact_artifact_key(raw: &str) -> Option<(String, String)> {
@@ -890,7 +958,7 @@ mod tests {
         let one = json!({"artifactId":"core.Party.interface","version":"1.0.0"});
         let context = json!({"base":[one]}).to_string();
         let same = serde_json::value::to_raw_value(&one)?;
-        let merged = super::merge_raw_base_artifacts(&context, vec![same])?;
+        let merged = super::merge_json_artifacts(&context, vec![same])?;
         assert_eq!(
             serde_json::from_str::<Value>(&merged)?["base"],
             json!([one])
@@ -898,11 +966,8 @@ mod tests {
         let mut other = one;
         other["version"] = json!("2.0.0");
         assert!(
-            super::merge_raw_base_artifacts(
-                &context,
-                vec![serde_json::value::to_raw_value(&other)?]
-            )
-            .is_err()
+            super::merge_json_artifacts(&context, vec![serde_json::value::to_raw_value(&other)?])
+                .is_err()
         );
         Ok(())
     }
@@ -1295,7 +1360,7 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
             (json!([stub]), &stub),
         ] {
             let raw = serde_json::from_str(&entries.to_string())?;
-            let merged = super::merge_raw_base_artifacts("{}", raw)?;
+            let merged = super::merge_json_artifacts("{}", raw)?;
             assert_eq!(
                 serde_json::from_str::<Value>(&merged)?["base"],
                 json!([expected])
@@ -1342,7 +1407,7 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
         );
 
         assert!(super::same_generated_interface_stub(&first, &second));
-        let merged = super::merge_raw_base_artifacts(
+        let merged = super::merge_json_artifacts(
             "{}",
             vec![
                 serde_json::value::RawValue::from_string(first.clone())?,
@@ -1388,5 +1453,172 @@ export const totals=Norn.view(rows,{{id:"totals",from:{from},{clause}select:{{{s
             );
             Ok(())
         });
+    }
+
+    const SHARED_CATALOG_TS: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const catalog = Norn.domain({ namespace: "catalog", version: "1.0.0", scope: ["org", "environment"], access: "catalog.desk" })
+export const desk = Norn.access(catalog, { id: "desk", roles: ["member"] })
+export const Product = Norn.object(catalog, { name: "Product", extends: "canon.Item", properties: { sku: T.text({ maxBytes: 32 }) } })
+export const register = Norn.action(catalog, { id: "register", produces: { item: Product }, decide: (ctx) => ({ write: { item: { id: "p1", code: "SKU-1", label: "Widget", sku: "W-1" } } }) })
+"#;
+    const STORE_ITEM_TS: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const store = Norn.domain({ namespace: "store", version: "1.0.0", scope: ["org", "environment"], access: "store.desk" })
+export const desk = Norn.access(store, { id: "desk", roles: ["member"] })
+export const StockItem = Norn.object(store, { name: "StockItem", extends: "catalog.Product", properties: { aisle: T.text({ maxBytes: 16 }) } })
+export const stock = Norn.action(store, { id: "stock", produces: { item: StockItem }, decide: (ctx) => ({ write: { item: { id: "s1", code: "SKU-1", label: "Widget", sku: "W-1", aisle: "A1" } } }) })
+"#;
+
+    fn assert_layered_product_context(merged_json: &str) -> TestResult {
+        let merged: Value = serde_json::from_str(merged_json)?;
+        let base = merged
+            .get("base")
+            .and_then(Value::as_array)
+            .ok_or("missing merged base array")?;
+        let product = base
+            .iter()
+            .find(|artifact| {
+                artifact.get("artifactId").and_then(Value::as_str) == Some("catalog.Product.entity")
+            })
+            .ok_or("missing catalog.Product.entity")?;
+        assert_eq!(
+            product
+                .pointer("/payload/objectType/extends")
+                .and_then(Value::as_str),
+            Some("canon.Item")
+        );
+        let own_props: Vec<&str> = product
+            .pointer("/payload/objectType/properties")
+            .and_then(Value::as_array)
+            .ok_or("missing objectType properties")?
+            .iter()
+            .filter_map(|prop| prop.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(own_props, ["sku"]);
+        let v2_props = product
+            .get("payload")
+            .and_then(|payload| payload.get("extensions"))
+            .and_then(|ext| ext.get(norn_authoring::v2::EXTENSION_KEY))
+            .and_then(|v2| v2.pointer("/object/properties"))
+            .and_then(Value::as_object)
+            .ok_or("missing v2 object properties")?;
+        for field in ["id", "code", "label", "sku"] {
+            assert!(v2_props.contains_key(field), "missing field {field}");
+        }
+        assert!(base.iter().any(|artifact| {
+            artifact.get("artifactId").and_then(Value::as_str) == Some("canon.Item.entity")
+                && !super::is_synthesized_entity(artifact)
+        }));
+        assert!(base.iter().any(|artifact| {
+            artifact.get("artifactId").and_then(Value::as_str) == Some("canon.Catalog.interface")
+                && !super::is_synthesized_entity(artifact)
+        }));
+        assert!(!base.iter().any(|artifact| {
+            super::is_synthesized_entity(artifact)
+                && artifact
+                    .pointer("/payload/interface/name")
+                    .and_then(Value::as_str)
+                    == Some("canon.Catalog")
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn editable_base_subclass_inherits_preceding_foundation_and_refuses_absent_parent() -> TestResult
+    {
+        let scratch = TempWorkspace::new("layered-base-foundation")?;
+        scratch.write("base/catalog.ts", SHARED_CATALOG_TS)?;
+        scratch.write("src/store.ts", STORE_ITEM_TS)?;
+        let manifest = json!({
+            "sources": ["src"],
+            "foundation": true,
+            "basePacks": ["base/catalog.ts"],
+            "scope": { "orgId": "org_demo", "environmentId": "dev" }
+        });
+        scratch.write("norn.json", &manifest.to_string())?;
+
+        let app_root = super::TrustedDir::open(scratch.path())?;
+        let base_scope = super::BasePackScope {
+            scope: crate::authoring::ExplicitScope {
+                org: Some("org_demo"),
+                env: Some("dev"),
+            },
+            forbid_unsafe_zen: false,
+            tool_root: None,
+            boundary_root: None,
+        };
+
+        let mut budget = super::InvocationBudget::new();
+        let (packs, _) = super::read_manifest_check_options_from_dir(&app_root, &mut budget)?;
+        for candidate_packs in [packs, vec![PathBuf::from("std"), PathBuf::from("base")]] {
+            let mut layer_budget = super::InvocationBudget::new();
+            let merged_json = super::merge_base_packs_into_context(
+                "{}",
+                Some(&app_root),
+                &candidate_packs,
+                &[],
+                &base_scope,
+                &mut layer_budget,
+            )
+            .map_err(|failure| match failure {
+                super::AuthoringFailure::Diagnostics(message)
+                | super::AuthoringFailure::Io(message) => message,
+            })?;
+            assert_layered_product_context(&merged_json)?;
+        }
+
+        admitted(|args| {
+            args.source_input.source = Some(scratch.path().to_path_buf());
+        })?;
+
+        for denied_packs in [
+            vec![PathBuf::from("base/catalog.ts")],
+            vec![PathBuf::from("base/catalog.ts"), PathBuf::from("std")],
+        ] {
+            let mut denied_budget = super::InvocationBudget::new();
+            let err = super::merge_base_packs_into_context(
+                "{}",
+                Some(&app_root),
+                &denied_packs,
+                &[],
+                &base_scope,
+                &mut denied_budget,
+            )
+            .err()
+            .ok_or("expected missing or out-of-order parent refusal")?;
+            match err {
+                super::AuthoringFailure::Diagnostics(message) => {
+                    assert!(message.contains("NORN-V2-EXTENDS"), "{message}");
+                }
+                super::AuthoringFailure::Io(message) => {
+                    return Err(format!("expected diagnostics refusal, got io: {message}").into());
+                }
+            }
+        }
+
+        let missing_foundation = json!({
+            "sources": ["src"],
+            "basePacks": ["base/catalog.ts"],
+            "scope": { "orgId": "org_demo", "environmentId": "dev" }
+        });
+        scratch.write("norn.json", &missing_foundation.to_string())?;
+        admitted(|args| {
+            args.source_input.source = Some(scratch.path().to_path_buf());
+            args.artifact_input.foundation.foundation = true;
+        })?;
+        let mut denied_args = CheckArgs::default();
+        denied_args.output.format = crate::check_render::CheckFormat::Json;
+        denied_args.source_input.source = Some(scratch.path().to_path_buf());
+        let refused = run_check_args(&denied_args);
+        assert_eq!(
+            refused.exit_code, 1,
+            "{} {}",
+            refused.stdout, refused.stderr
+        );
+        assert!(
+            refused.stdout.contains("NORN-V2-EXTENDS"),
+            "{}",
+            refused.stdout
+        );
+        Ok(())
     }
 }

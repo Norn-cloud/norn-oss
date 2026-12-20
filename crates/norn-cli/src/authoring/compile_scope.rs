@@ -53,16 +53,47 @@ fn compile_scoped(
         },
     };
     if resolve_manifest_base && let Some(root) = matched_root {
-        let (packs, _) =
+        let (mut packs, _) =
             read_manifest_check_options_from_dir(root, budget).map_err(AuthoringFailure::Io)?;
+        limit_declared_bases(&target, root, &mut packs).map_err(AuthoringFailure::Io)?;
         if !packs.is_empty() {
             let context = merge_manifest_base_context(root, &packs, args, &opts, budget)?;
-            return super::ts::v2::with_base_context_json(&context, || {
+            let compiled = super::ts::v2::with_base_context_json(&context, || {
                 compile_pinned_target(target, &opts, budget)
-            });
+            })?;
+            return super::base_packs::strip_shadowed_v2_interface_stubs(&compiled, &context)
+                .map_err(AuthoringFailure::Io);
         }
     }
     compile_pinned_target(target, &opts, budget)
+}
+
+pub(super) fn limit_declared_bases(
+    target: &PinnedSourceTarget,
+    root: &TrustedDir,
+    packs: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if packs.is_empty() {
+        return Ok(());
+    }
+    let path = match target {
+        PinnedSourceTarget::Directory(dir) => dir.display_path(),
+        PinnedSourceTarget::File { display_path, .. } => display_path.as_path(),
+    };
+    let path = super::fs_io::lexical_absolute(path)?;
+    let parent = super::fs_io::lexical_absolute(root.display_path())?;
+    if let Ok(relative) = path.strip_prefix(parent)
+        && !relative.as_os_str().is_empty()
+        && let Some(index) = packs.iter().position(|pack| {
+            !super::base_packs::is_foundation_alias(pack)
+                && (relative.starts_with(pack)
+                    || matches!(target, PinnedSourceTarget::Directory(_))
+                        && pack.starts_with(relative))
+        })
+    {
+        packs.truncate(index);
+    }
+    Ok(())
 }
 
 fn merge_manifest_base_context(
@@ -264,6 +295,38 @@ mod tests {
             );
             Ok(())
         });
+    }
+
+    #[test]
+    fn compiling_a_declared_base_uses_only_its_predecessors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let base = root.join("catalog");
+        std::fs::create_dir(&base)?;
+        let file = base.join("product.ts");
+        std::fs::write(&file, PRODUCT_V2_TS)?;
+        std::fs::create_dir(root.join("catalog-app"))?;
+        std::fs::write(root.join("catalog-app/usage.ts"), TASK_V2_TS)?;
+        for declared in ["catalog", "catalog/product.ts"] {
+            let manifest = serde_json::json!({
+                "sources": ["catalog-app"],
+                "foundation": true,
+                "basePacks": [declared, "std", "missing-later-base"],
+                "scope": { "orgId": "org_demo", "environmentId": "dev" }
+            });
+            std::fs::write(root.join("norn.json"), manifest.to_string())?;
+            for path in [&base, &file] {
+                let result = execute_compile(&compile_args(path.clone(), None));
+                assert_eq!(result.exit_code, 0, "{}", result.stderr);
+                assert!(result.stdout.contains("catalog.Product.entity"));
+                assert!(!result.stdout.contains("synthesizedStub"));
+            }
+        }
+        let app = execute_compile(&compile_args(root.join("catalog-app"), None));
+        assert_ne!(app.exit_code, 0);
+        assert!(app.stderr.contains("missing-later-base"), "{}", app.stderr);
+        Ok(())
     }
 
     #[test]

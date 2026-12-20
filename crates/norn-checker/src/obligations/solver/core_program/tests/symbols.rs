@@ -4,7 +4,9 @@ use norn_ir::v2::core::{BinOp, Literal, Op};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::ty::CoreType;
 
-use super::{Builder, CoreProofOutcome, RunOut, TestResult, dec_ty, int_ty, run};
+use super::{
+    Builder, CertBudget, CoreProofOutcome, RunOut, TestResult, dec_ty, int_ty, run, run_with_budget,
+};
 
 const TXT: CoreType = CoreType::Text { max_bytes: 64 };
 type Witness = fn(&[Value]) -> bool;
@@ -143,5 +145,168 @@ fn rejects_text_ordering_and_date_arithmetic() -> TestResult {
         assert_eq!(tot, Totality::Total, "{name}");
         assert!(matches!(&out, CoreProofOutcome::Unknown(_)), "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn preserves_exact_mixed_enum_sets_in_both_orders() -> TestResult {
+    type PairLaw = fn(&mut Builder, ValueId, ValueId) -> TestResult<ValueId>;
+    let pair = |wide_first: bool, law: PairLaw| -> TestResult<RunOut> {
+        run(|b, _| {
+            let (wide, narrow) = if wide_first {
+                let w = b.param("wide", enum_ty(&["a", "b", "c"]))?;
+                let n = b.param("narrow", enum_ty(&["a", "c"]))?;
+                (w, n)
+            } else {
+                let n = b.param("narrow", enum_ty(&["a", "c"]))?;
+                let w = b.param("wide", enum_ty(&["a", "b", "c"]))?;
+                (w, n)
+            };
+            law(b, wide, narrow)
+        })
+    };
+    let member: PairLaw = |b, _, narrow| {
+        let (a, c) = (enum_lit(b, "a")?, enum_lit(b, "c")?);
+        let (is_a, is_c) = (b.bin(BinOp::Eq, narrow, a)?, b.bin(BinOp::Eq, narrow, c)?);
+        b.bin(BinOp::Or, is_a, is_c)
+    };
+    let not_gap: PairLaw = |b, _, narrow| {
+        let mid = enum_lit(b, "b")?;
+        b.bin(BinOp::Ne, narrow, mid)
+    };
+    let shared_not_gap: PairLaw = |b, wide, narrow| {
+        let mid = enum_lit(b, "b")?;
+        let (ne_pair, ne_mid) = (
+            b.bin(BinOp::Ne, wide, narrow)?,
+            b.bin(BinOp::Ne, wide, mid)?,
+        );
+        b.bin(BinOp::Or, ne_pair, ne_mid)
+    };
+    let false_only_a: PairLaw = |b, wide, narrow| {
+        let a = enum_lit(b, "a")?;
+        let (ne_pair, is_a) = (
+            b.bin(BinOp::Ne, wide, narrow)?,
+            b.bin(BinOp::Eq, narrow, a)?,
+        );
+        b.bin(BinOp::Or, ne_pair, is_a)
+    };
+    let both_c: Witness =
+        |m| matches!(m, [Value::Bool(_), Value::Text(x), Value::Text(y)] if x == "c" && y == "c");
+    check([
+        ("wide_first_member", pair(true, member)?, None),
+        ("narrow_first_member", pair(false, member)?, None),
+        ("wide_first_not_gap", pair(true, not_gap)?, None),
+        ("narrow_first_not_gap", pair(false, not_gap)?, None),
+        ("wide_first_shared", pair(true, shared_not_gap)?, None),
+        ("narrow_first_shared", pair(false, shared_not_gap)?, None),
+        (
+            "wide_first_refuted",
+            pair(true, false_only_a)?,
+            Some(both_c),
+        ),
+        (
+            "narrow_first_refuted",
+            pair(false, false_only_a)?,
+            Some(both_c),
+        ),
+    ])
+}
+
+#[test]
+fn proves_and_refutes_overlapping_enum_cycle_and_mixed_text() -> TestResult {
+    let cycle = |reverse: bool, only_pair_ne: bool| -> TestResult<RunOut> {
+        run(|b, _| {
+            let (ab, bc, ac) = (
+                enum_ty(&["a", "b"]),
+                enum_ty(&["b", "c"]),
+                enum_ty(&["a", "c"]),
+            );
+            let (p0, p1, p2) = if reverse {
+                (b.param("p0", ac)?, b.param("p1", bc)?, b.param("p2", ab)?)
+            } else {
+                (b.param("p0", ab)?, b.param("p1", bc)?, b.param("p2", ac)?)
+            };
+            let ne01 = b.bin(BinOp::Ne, p0, p1)?;
+            if only_pair_ne {
+                return Ok(ne01);
+            }
+            let ne12 = b.bin(BinOp::Ne, p1, p2)?;
+            b.bin(BinOp::Or, ne01, ne12)
+        })
+    };
+    let mixed_text = |allow_c: bool| -> TestResult<RunOut> {
+        run(|b, _| {
+            b.param("wide", enum_ty(&["a", "b", "c"]))?;
+            let narrow = b.param("narrow", enum_ty(&["a", "c"]))?;
+            let tag = b.param("tag", TXT)?;
+            let (a, c) = (
+                b.lit(TXT, Literal::Text("a".to_owned()))?,
+                b.lit(TXT, Literal::Text("c".to_owned()))?,
+            );
+            let ne_tag = b.bin(BinOp::Ne, tag, narrow)?;
+            let is_a = b.bin(BinOp::Eq, tag, a)?;
+            let rhs = if allow_c {
+                let is_c = b.bin(BinOp::Eq, tag, c)?;
+                b.bin(BinOp::Or, is_a, is_c)?
+            } else {
+                is_a
+            };
+            b.bin(BinOp::Or, ne_tag, rhs)
+        })
+    };
+    let fwd_w: Witness = |m| {
+        matches!(
+            m,
+            [Value::Bool(_), Value::Text(x), Value::Text(y), Value::Text(z)]
+                if x == "b" && y == "b" && (z == "a" || z == "c")
+        )
+    };
+    let rev_w: Witness = |m| {
+        matches!(
+            m,
+            [Value::Bool(_), Value::Text(x), Value::Text(y), Value::Text(z)]
+                if x == "c" && y == "c" && (z == "a" || z == "b")
+        )
+    };
+    let text_w: Witness = |m| {
+        matches!(
+            m,
+            [Value::Bool(_), Value::Text(w), Value::Text(n), Value::Text(t)]
+                if matches!(w.as_str(), "a" | "b" | "c") && n == "c" && t == "c"
+        )
+    };
+    check([
+        ("cycle_fwd_proved", cycle(false, false)?, None),
+        ("cycle_rev_proved", cycle(true, false)?, None),
+        ("cycle_fwd_refuted", cycle(false, true)?, Some(fwd_w)),
+        ("cycle_rev_refuted", cycle(true, true)?, Some(rev_w)),
+        ("mixed_text_proved", mixed_text(true)?, None),
+        ("mixed_text_refuted", mixed_text(false)?, Some(text_w)),
+    ])
+}
+
+#[test]
+fn respects_branch_budget_on_noncontiguous_enum_splits() -> TestResult {
+    let check_budget = |cases: u64| {
+        let budget = CertBudget {
+            cases,
+            ..CertBudget::default()
+        };
+        run_with_budget(&budget, |b, _| {
+            b.param("wide", enum_ty(&["a", "b", "c"]))?;
+            let narrow = b.param("narrow", enum_ty(&["a", "c"]))?;
+            let mid = enum_lit(b, "b")?;
+            b.bin(BinOp::Ne, narrow, mid)
+        })
+    };
+    let (tot_exhausted, exhausted) = check_budget(2)?;
+    assert_eq!(tot_exhausted, Totality::Total);
+    assert!(matches!(exhausted, CoreProofOutcome::Unknown(_)));
+    let (tot_proved, proved) = check_budget(3)?;
+    assert_eq!(tot_proved, Totality::Total);
+    assert!(matches!(
+        proved,
+        CoreProofOutcome::Proved { certificates } if certificates.len() == 2
+    ));
     Ok(())
 }

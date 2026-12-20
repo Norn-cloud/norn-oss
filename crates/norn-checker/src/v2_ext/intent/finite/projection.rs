@@ -86,10 +86,10 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(row: &Shape, writer: &'a Action) -> Result<Self> {
+    pub(super) fn new(row: &Shape, action: &'a Action) -> Result<Self> {
         let mut writes = BTreeMap::new();
         let mut inputs = Shape::new();
-        for (field, rule) in &writer.writes {
+        for (field, rule) in &action.writes {
             if row.contains_key(field) {
                 writes.insert(field.as_str(), rule);
                 rule.include_inputs(&mut inputs)?;
@@ -97,7 +97,7 @@ impl<'a> Projection<'a> {
         }
         let mut scale = extend_scale(extend_scale(None, row)?, &inputs)?;
         let mut refusals = Vec::new();
-        for guard in &writer.refusals {
+        for guard in &action.refusals {
             if !guard.read_fields().all(|key| row.contains_key(key)) {
                 continue;
             }
@@ -110,7 +110,7 @@ impl<'a> Projection<'a> {
             }
         }
         Ok(Self {
-            creates: writer.binding.mode == BindingMode::Produce,
+            creates: action.binding.mode == BindingMode::Produce,
             inputs,
             refusals,
             writes,

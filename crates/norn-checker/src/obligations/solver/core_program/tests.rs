@@ -73,7 +73,10 @@ impl Builder {
     }
 }
 
-fn run(build: impl FnOnce(&mut Builder, ValueId) -> TestResult<ValueId>) -> TestResult<RunOut> {
+fn run_with_budget(
+    budget: &CertBudget,
+    build: impl FnOnce(&mut Builder, ValueId) -> TestResult<ValueId>,
+) -> TestResult<RunOut> {
     let mut b = Builder::default();
     let flag = b.param("flag", CoreType::Bool)?;
     let result = build(&mut b, flag)?;
@@ -102,8 +105,12 @@ fn run(build: impl FnOnce(&mut Builder, ValueId) -> TestResult<ValueId>) -> Test
             .find_map(|ty| ty.decimal_parts().map(|(d, _)| u32::from(d.scale)))
             .unwrap_or(0),
     };
-    let outcome = prove_core_program(&core, &context, &CertBudget::default());
+    let outcome = prove_core_program(&core, &context, budget);
     Ok((core.totality(), outcome))
+}
+
+fn run(build: impl FnOnce(&mut Builder, ValueId) -> TestResult<ValueId>) -> TestResult<RunOut> {
+    run_with_budget(&CertBudget::default(), build)
 }
 
 fn dec_guard(threshold: &str) -> TestResult<RunOut> {
@@ -161,6 +168,7 @@ fn proves_and_refutes_linear_bool_programs() -> TestResult {
         let lhs = b.bin(BinOp::Or, flag, not_false)?;
         b.bin(BinOp::And, lhs, truth)
     })?;
+    let bool_text = taut(vec![("note", CoreType::Text { max_bytes: 16 })], None)?;
     let bool_eq = run(|b, lhs| {
         let rhs = b.param("b", CoreType::Bool)?;
         b.bin(BinOp::Eq, lhs, rhs)
@@ -173,6 +181,7 @@ fn proves_and_refutes_linear_bool_programs() -> TestResult {
         ("bool_dec", dec_guard("0.00")?, None),
         ("bool_qty", bool_qty, None),
         ("bool_const", bool_const, None),
+        ("bool_text", bool_text, None),
         ("dec_refuted", dec_guard("5.00")?, Some(dec_w)),
         ("bool_refuted", bool_eq, Some(bool_w)),
     ] {
@@ -228,11 +237,14 @@ fn rejects_out_of_fragment_programs() -> TestResult {
     let d2 = dec_ty(2, "0.00", "10.00", None);
     let d3 = dec_ty(3, "0.000", "10.000", None);
     let d2r = dec_ty(2, "0.00", "10.00", Some(Rounding::HalfEven));
-    let txt = CoreType::Text { max_bytes: 16 };
     for (name, total, (totality, outcome)) in [
         ("mixed_scale", true, taut(vec![("a", d2), ("b", d3)], None)?),
         ("rounding", true, taut(vec![("a", d2r)], None)?),
-        ("non_numeric", true, taut(vec![("note", txt)], None)?),
+        (
+            "non_numeric",
+            true,
+            taut(vec![("instant", CoreType::Instant)], None)?,
+        ),
         ("declassify", true, taut(Vec::new(), Some(false))?),
         ("endorse", true, taut(Vec::new(), Some(true))?),
         ("rounded_param", true, rounded),

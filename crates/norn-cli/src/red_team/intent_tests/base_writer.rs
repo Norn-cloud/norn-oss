@@ -60,6 +60,13 @@ fn verify_closure(separate: bool) -> Result<()> {
             let has = |l: &Value| l.get("evidenceDigest").is_some() == ok;
             let hit = |e: &Value| s(e, "/grade") == Some(g) && s(e, "/evidenceKind") == Some(k);
             assert!(proofs.iter().all(has) && items.iter().all(hit));
+            for (law, model) in LAWS.iter().zip(&got) {
+                let item = items
+                    .iter()
+                    .find(|e| s(e, "/member") == Some(*law))
+                    .ok_or("missing grade")?;
+                assert_eq!(s(item, "/modelDigest"), ok.then_some(model.as_str()));
+            }
         }
     }
     Ok(())

@@ -52,23 +52,7 @@ impl ProofReport {
             .get(&key)
             .is_none_or(|(existing, _)| proof_rank(status) > proof_rank(*existing));
         if should_update {
-            self.laws.insert(key, (status, digest.clone()));
-        }
-        if matches!(
-            status,
-            LawProofStatus::FrameProved
-                | LawProofStatus::ExhaustiveFinite
-                | LawProofStatus::BoundedChecked
-                | LawProofStatus::CheckedProof
-        ) && let Some(digest) = digest
-        {
-            self.upsert_evidence(Evidence {
-                artifact_id: artifact_id.to_owned(),
-                member: law_id.to_owned(),
-                proof: status,
-                identity: EvidenceIdentity::Current,
-                digest,
-            });
+            self.laws.insert(key, (status, digest));
         }
     }
 
@@ -120,6 +104,7 @@ pub fn bounded_evidence(artifact_id: String, member: String, digest: String) -> 
         proof: LawProofStatus::BoundedChecked,
         identity: EvidenceIdentity::Current,
         digest,
+        model: None,
     }
 }
 

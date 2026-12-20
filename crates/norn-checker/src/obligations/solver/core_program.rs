@@ -17,6 +17,8 @@ mod symbols;
 
 use symbols::Symbols;
 
+const MAX_BRANCHES: u64 = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreProofOutcome {
     Proved {
@@ -47,11 +49,25 @@ impl ParamKind {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+type Intervals = Vec<(i128, i128)>;
+
+#[derive(Debug, Clone)]
 struct ParamDomain {
     kind: ParamKind,
     lo: i128,
     hi: i128,
+    ranges: Intervals,
+}
+
+impl ParamDomain {
+    const fn contiguous(kind: ParamKind, lo: i128, hi: i128) -> Self {
+        Self {
+            kind,
+            lo,
+            hi,
+            ranges: Vec::new(),
+        }
+    }
 }
 
 fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
@@ -71,33 +87,29 @@ fn param_domain(ty: &CoreType, symbols: &Symbols<'_>) -> Option<ParamDomain> {
         CoreType::Date => symbols::date_domain(),
         CoreType::Enum { values } => symbols.enum_domain(values),
         CoreType::Text { .. } => symbols.text_domain(),
-        CoreType::Bool => Some(ParamDomain {
-            kind: ParamKind::Bool,
-            lo: 0,
-            hi: 1,
-        }),
-        CoreType::Int(range) => (range.lo <= range.hi).then_some(ParamDomain {
-            kind: ParamKind::Int,
-            lo: i128::from(range.lo),
-            hi: i128::from(range.hi),
-        }),
+        CoreType::Bool => Some(ParamDomain::contiguous(ParamKind::Bool, 0, 1)),
+        CoreType::Int(range) => (range.lo <= range.hi).then_some(ParamDomain::contiguous(
+            ParamKind::Int,
+            i128::from(range.lo),
+            i128::from(range.hi),
+        )),
         CoreType::Decimal(dec) if dec.scale <= 18 && dec.rounding.is_none() => {
             let lo = decimal_mantissa(&dec.lo.0, dec.scale)?;
             let hi = decimal_mantissa(&dec.hi.0, dec.scale)?;
-            (lo <= hi).then_some(ParamDomain {
-                kind: ParamKind::Decimal(dec.scale),
+            (lo <= hi).then_some(ParamDomain::contiguous(
+                ParamKind::Decimal(dec.scale),
                 lo,
                 hi,
-            })
+            ))
         }
         CoreType::Quantity(q) if q.amount.scale <= 18 && q.amount.rounding.is_none() => {
             let lo = decimal_mantissa(&q.amount.lo.0, q.amount.scale)?;
             let hi = decimal_mantissa(&q.amount.hi.0, q.amount.scale)?;
-            (lo <= hi).then_some(ParamDomain {
-                kind: ParamKind::Decimal(q.amount.scale),
+            (lo <= hi).then_some(ParamDomain::contiguous(
+                ParamKind::Decimal(q.amount.scale),
                 lo,
                 hi,
-            })
+            ))
         }
         CoreType::Decimal(_)
         | CoreType::Quantity(_)
@@ -473,6 +485,152 @@ pub fn prove_core_program(
     prove_core_program_metered(core, context, budget, &mut fuel)
 }
 
+struct PendingBranch {
+    constraints: BTreeSet<Affine>,
+    splits: Vec<usize>,
+    next_split: usize,
+}
+
+struct BranchBudget<'a> {
+    budget: &'a CertBudget,
+    max_branches: u64,
+    total_branches: u64,
+    fuel: &'a mut TurnFuel,
+}
+
+impl BranchBudget<'_> {
+    fn charge(&mut self, count: usize) -> bool {
+        let extra = u64::try_from(count).unwrap_or(u64::MAX);
+        let Some(next_total) = self.total_branches.checked_add(extra) else {
+            return false;
+        };
+        if next_total > self.max_branches
+            || self
+                .fuel
+                .charge(self.budget.steps.saturating_mul(extra))
+                .is_err()
+        {
+            return false;
+        }
+        self.total_branches = next_total;
+        true
+    }
+}
+
+enum BranchStep {
+    Split,
+    Leaf,
+    BudgetExhausted,
+    Overflow,
+}
+
+fn domain_bounds(domains: &[ParamDomain]) -> Option<(Vec<Affine>, Intervals)> {
+    let mut affines = Vec::with_capacity(domains.len().saturating_mul(2));
+    let mut bounds = Vec::with_capacity(domains.len());
+    for (slot, dom) in domains.iter().enumerate() {
+        bounds.push((dom.lo, dom.hi));
+        affines.push(Affine {
+            constant: dom.lo,
+            terms: BTreeMap::from([(slot, -1)]),
+        });
+        affines.push(Affine {
+            constant: dom.hi.checked_neg()?,
+            terms: BTreeMap::from([(slot, 1)]),
+        });
+    }
+    Some((affines, bounds))
+}
+
+fn add_range_bounds(
+    branch: &mut BTreeSet<Affine>,
+    slot: usize,
+    dom: &ParamDomain,
+    lo: i128,
+    hi: i128,
+) -> bool {
+    if lo > dom.lo {
+        branch.insert(Affine {
+            constant: lo,
+            terms: BTreeMap::from([(slot, -1)]),
+        });
+    }
+    if hi < dom.hi {
+        let Some(neg_hi) = hi.checked_neg() else {
+            return false;
+        };
+        branch.insert(Affine {
+            constant: neg_hi,
+            terms: BTreeMap::from([(slot, 1)]),
+        });
+    }
+    true
+}
+
+fn branch_splits(branch: &BTreeSet<Affine>, domains: &[ParamDomain]) -> Vec<usize> {
+    let mut slots = BTreeSet::new();
+    for affine in branch {
+        for &slot in affine.terms.keys() {
+            if domains.get(slot).is_some_and(|dom| !dom.ranges.is_empty()) {
+                slots.insert(slot);
+            }
+        }
+    }
+    let mut splits: Vec<usize> = slots.into_iter().collect();
+    splits.sort_by_key(|&slot| (domains.get(slot).map_or(0, |dom| dom.ranges.len()), slot));
+    splits
+}
+
+fn refine_branch(
+    branch: &PendingBranch,
+    domains: &[ParamDomain],
+    branch_budget: &mut BranchBudget<'_>,
+    pending: &mut Vec<PendingBranch>,
+) -> BranchStep {
+    let Some(&slot) = branch.splits.get(branch.next_split) else {
+        return BranchStep::Leaf;
+    };
+    let Some(dom) = domains.get(slot) else {
+        return BranchStep::Leaf;
+    };
+    if !branch_budget.charge(dom.ranges.len()) {
+        return BranchStep::BudgetExhausted;
+    }
+    let Some(next_split) = branch.next_split.checked_add(1) else {
+        return BranchStep::Overflow;
+    };
+    for &(lo, hi) in dom.ranges.iter().rev() {
+        let mut constraints = branch.constraints.clone();
+        if !add_range_bounds(&mut constraints, slot, dom, lo, hi) {
+            return BranchStep::Overflow;
+        }
+        pending.push(PendingBranch {
+            constraints,
+            splits: branch.splits.clone(),
+            next_split,
+        });
+    }
+    BranchStep::Split
+}
+
+fn replay_violation(
+    core: &AdmittedCore,
+    branch: &BTreeSet<Affine>,
+    domains: &[ParamDomain],
+    bounds: &[(i128, i128)],
+    symbols: &Symbols<'_>,
+    work: &mut u64,
+) -> Option<Vec<Value>> {
+    let raw = extract_integer_witness(branch, domains.len(), bounds, work)?;
+    let model = model_values(&raw, domains, symbols)?;
+    let inputs = ValidatedInputs::new(core, model.clone(), BTreeMap::new()).ok()?;
+    let report = eval(core, &inputs).ok()?;
+    matches!(
+        report.exit,
+        EvalExit::Value(Value::Bool(false)) | EvalExit::Trap(_)
+    )
+    .then_some(model)
+}
+
 pub(crate) fn prove_core_program_metered(
     core: &AdmittedCore,
     context: &GoalContext,
@@ -492,34 +650,36 @@ pub(crate) fn prove_core_program_metered(
         Ok(dnf) => dnf,
         Err(reason) => return CoreProofOutcome::Unknown(reason),
     };
-    let mut domain_affines = Vec::with_capacity(n.saturating_mul(2));
-    let mut bounds = Vec::with_capacity(n);
-    for (slot, dom) in domains.iter().enumerate() {
-        bounds.push((dom.lo, dom.hi));
-        domain_affines.push(Affine {
-            constant: dom.lo,
-            terms: BTreeMap::from([(slot, -1)]),
-        });
-        let Some(neg_hi) = dom.hi.checked_neg() else {
-            return CoreProofOutcome::Unknown(overflow());
-        };
-        domain_affines.push(Affine {
-            constant: neg_hi,
-            terms: BTreeMap::from([(slot, 1)]),
-        });
-    }
-    let branches = u64::try_from(dnf.len()).unwrap_or(u64::MAX);
-    if branches == 0
-        || branches > budget.cases
-        || fuel.charge(budget.steps.saturating_mul(branches)).is_err()
-    {
+    let Some((domain_affines, bounds)) = domain_bounds(&domains) else {
+        return CoreProofOutcome::Unknown(overflow());
+    };
+    let mut branch_budget = BranchBudget {
+        budget,
+        max_branches: budget.cases.min(MAX_BRANCHES),
+        total_branches: 0,
+        fuel,
+    };
+    if dnf.is_empty() || !branch_budget.charge(dnf.len()) {
         return CoreProofOutcome::Unknown("linear proof branch budget exhausted".to_owned());
     }
-    let mut certificates = Vec::with_capacity(dnf.len());
+    let mut pending: Vec<PendingBranch> = dnf
+        .into_iter()
+        .rev()
+        .map(|mut constraints| {
+            let splits = branch_splits(&constraints, &domains);
+            constraints.extend(domain_affines.iter().cloned());
+            PendingBranch {
+                constraints,
+                splits,
+                next_split: 0,
+            }
+        })
+        .collect();
+    let mut certificates = Vec::with_capacity(pending.len());
     let mut work = budget.steps.min(500_000);
-    for mut branch in dnf {
-        branch.extend(domain_affines.iter().cloned());
+    while let Some(branch) = pending.pop() {
         let Some(rows) = branch
+            .constraints
             .iter()
             .map(|affine| affine_to_inequality(affine, n))
             .collect::<Option<Vec<_>>>()
@@ -531,17 +691,24 @@ pub(crate) fn prove_core_program_metered(
         match certify_infeasible(context, variables, &rows, budget) {
             Ok(verified) => certificates.push(verified),
             Err(FarkasFailure::NoCertificate) => {
-                if let Some(raw) = extract_integer_witness(&branch, n, &bounds, &mut work)
-                    && let Some(model) = model_values(&raw, &domains, &dag.symbols)
-                    && ValidatedInputs::new(core, model.clone(), BTreeMap::new())
-                        .and_then(|inputs| eval(core, &inputs))
-                        .is_ok_and(|report| {
-                            matches!(
-                                report.exit,
-                                EvalExit::Value(Value::Bool(false)) | EvalExit::Trap(_)
-                            )
-                        })
-                {
+                match refine_branch(&branch, &domains, &mut branch_budget, &mut pending) {
+                    BranchStep::Split => continue,
+                    BranchStep::BudgetExhausted => {
+                        return CoreProofOutcome::Unknown(
+                            "linear proof branch budget exhausted".to_owned(),
+                        );
+                    }
+                    BranchStep::Overflow => return CoreProofOutcome::Unknown(overflow()),
+                    BranchStep::Leaf => {}
+                }
+                if let Some(model) = replay_violation(
+                    core,
+                    &branch.constraints,
+                    &domains,
+                    &bounds,
+                    &dag.symbols,
+                    &mut work,
+                ) {
                     return CoreProofOutcome::Refuted { model };
                 }
                 return CoreProofOutcome::Unknown(

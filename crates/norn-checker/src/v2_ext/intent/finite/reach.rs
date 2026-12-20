@@ -88,7 +88,12 @@ fn literals(
             let sample = match value {
                 Literal::Text(s) | Literal::Enum(s) if s.len() <= 128 => Cell::Text(s.clone()),
                 Literal::Date(s) => Cell::Date(Date::parse(s).ok_or("invalid date")?),
-                _ => continue,
+                Literal::Text(_)
+                | Literal::Enum(_)
+                | Literal::Bool(_)
+                | Literal::Decimal(_)
+                | Literal::Int(_)
+                | Literal::None => continue,
             };
             if !hints.contains(&sample) {
                 hints.push(sample);

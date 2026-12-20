@@ -72,26 +72,41 @@ impl<'a> Symbols<'a> {
 
     pub(super) fn text_domain(&self) -> Option<ParamDomain> {
         let n = self.labels.len().checked_add(self.representatives.len())?;
-        Some(ParamDomain {
-            kind: ParamKind::Symbol,
-            lo: 0,
-            hi: i128::try_from(n.checked_sub(1)?).ok()?,
-        })
+        let hi = i128::try_from(n.checked_sub(1)?).ok()?;
+        Some(ParamDomain::contiguous(ParamKind::Symbol, 0, hi))
     }
 
     pub(super) fn enum_domain(&self, values: &BTreeSet<String>) -> Option<ParamDomain> {
-        let first = self.code(values.first()?)?;
-        let mut domain = ParamDomain {
+        let mut codes = Vec::with_capacity(values.len());
+        for label in values {
+            codes.push(self.code(label)?);
+        }
+        codes.sort_unstable();
+        let mut iter = codes.into_iter();
+        let first = iter.next()?;
+        let mut ranges = Vec::new();
+        let (mut run_lo, mut run_hi) = (first, first);
+        for code in iter {
+            if code == run_hi {
+                continue;
+            }
+            if run_hi.checked_add(1) == Some(code) {
+                run_hi = code;
+            } else {
+                ranges.push((run_lo, run_hi));
+                run_lo = code;
+                run_hi = code;
+            }
+        }
+        if !ranges.is_empty() {
+            ranges.push((run_lo, run_hi));
+        }
+        Some(ParamDomain {
             kind: ParamKind::Symbol,
             lo: first,
-            hi: first,
-        };
-        for label in values {
-            let value = self.code(label)?;
-            domain.lo = domain.lo.min(value);
-            domain.hi = domain.hi.max(value);
-        }
-        Some(domain)
+            hi: run_hi,
+            ranges,
+        })
     }
 }
 
@@ -108,11 +123,11 @@ pub(super) fn date_domain() -> Option<ParamDomain> {
     let Abs::Date { lo, hi } = Abs::of(&CoreType::Date).ok()? else {
         return None;
     };
-    Some(ParamDomain {
-        kind: ParamKind::Date,
-        lo: date_number(lo)?,
-        hi: date_number(hi)?,
-    })
+    Some(ParamDomain::contiguous(
+        ParamKind::Date,
+        date_number(lo)?,
+        date_number(hi)?,
+    ))
 }
 
 pub(super) fn decode_date(code: i128) -> Option<Value> {
