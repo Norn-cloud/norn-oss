@@ -1,4 +1,4 @@
-import { domainPath } from "./work-sources.ts"
+import { workModule } from "./work-sources.ts"
 import { copyDemo } from "./operations-copy.ts"
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
@@ -12,7 +12,7 @@ import { checkPackPages, compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
 import { adapters } from "../exact/operations.ts"
-import { admitWorkPage, modules } from "./work-admission.ts"
+import { admitWorkPage } from "./work-admission.ts"
 import { checkFiles } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
 
@@ -61,7 +61,7 @@ function sampleDirectory() {
   return {users,workspaces:workspaces.map(workspace=>({
     ...workspace,sourcePaths:Object.fromEntries(workspace.apps.map(id=>{
       const adapter=adapters.find(app=>app.id===id)!
-      return [adapter.namespace,domainPath(dir,modules[id]!.file)]
+      return [adapter.namespace,workModule(dir,id,adapter).domainPath]
     })),
   }))}
 }
@@ -107,7 +107,7 @@ async function main([command, data, ...args]: string[]) {
     const target = {id:"local",environmentId:"dev"}
     if (installed.objects.length) {
       const {pages} = compileProject(dir,target,installed,[])
-      checkPackPages(installed,pages)
+      checkPackPages(dir,installed,pages)
     }
     const app = makeDesign("records","Requests","People","requests")
     const people = [{id:"sam",name:"Sam",roles:["editor"]},{id:"kim",name:"Kim",roles:["reviewer"]}]

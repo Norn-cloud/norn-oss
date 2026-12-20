@@ -68,15 +68,15 @@ function entry(program: Artifact[], actionId: string, objectType: string) {
 }
 
 export function load(dir: string, name: string, selector?: { actionId: string; objectType: string }) {
-  const finance = name === "cash-desk" || name === "receivables"
-  const domain = name === "purchasing" || name === "drawer" || finance
-  const file = domain ? domainPath(dir,name) : "exact"
-  const owner = finance ? resolve(dirname(file),"..") : uiPack(dir)
+  const preview = name === "purchasing" || name === "drawer"
+  const pack = !selector && name !== "pack" && !preview
+  const file = preview || pack ? domainPath(dir,name) : "exact"
+  const owner = pack ? resolve(dirname(file),"..") : uiPack(dir)
   const program: Artifact[] = run(["compile",file],owner)
   const artifacts = selector ? entry(program,selector.actionId,selector.objectType) : program
   if (!Array.isArray(artifacts) || !artifacts.length) throw Error("No compiled definitions")
   const checked = compiled(artifacts, file => run(["check", "--artifacts", file,
-    ...(finance || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
+    ...(pack || name === "pack" ? ["--foundation","--strict-anchoring","--forbid-structural-duplicates"] : []), "--format", "compact"],owner))
   if (checked.admitted !== true || !/^[a-f0-9]{64}$/.test(checked.receiptSha256))
     throw Error("Unadmitted catalog")
   const laws = checked.lawHonestySummary

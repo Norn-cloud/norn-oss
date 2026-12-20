@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { join } from "node:path"
 import { duplicateProjection } from "./studio-reuse.ts"
 import { makeDesign } from "./studio-project.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
@@ -57,6 +58,7 @@ assert.equal(imported.destinations[modelNamespace(imported)+".approve"],"queue",
 assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
 assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"],existingSources:[]}),/already in use/)
 
+const dir=join(import.meta.dir,"../exact")
 const finance=makeDesign("receivables","Receivables","Finance","")
 finance.source="receivables"
 finance.name=finance.title
@@ -66,17 +68,18 @@ finance.model.rules.push({key:"order_ceiling",label:"Order cap",on:"open_receiva
 finance.destinations["receivables.propose_allocation"]="queue"
 const financialExport=exportStudioApp(finance)
 const template=JSON.parse(financialExport)
-const fixed=(candidate:unknown) => importStudioApp(JSON.stringify(candidate),{id:"receivables",title:"New desk",space:"Finance",existingIds:[],existingSources:[]})
+const fixed=(candidate:unknown) => importStudioApp(JSON.stringify(candidate),{id:"receivables",title:"New desk",space:"Finance",existingIds:[],existingSources:[]},[],dir)
+assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:[],existingSources:[]}),/definitions directory/)
 assert.throws(()=>fixed({...template,app:{...template.app,model:{...template.app.model,fields:source.model.fields}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,destinations:{"receivables.open_receivable":"record"}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,pipeline:null}}))
-assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"],existingSources:[]}),/already in use/)
-const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]})
+assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"],existingSources:[]},[],dir),/already in use/)
+const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]},[],dir)
 assert.equal(financeImport.model.rules[0]?.value,"50000.00")
 assert.equal(financeImport.destinations["receivables.propose_allocation"],"queue")
-assert.throws(()=>importStudioApp(financialExport,{id:"cash-count",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]}),/different installed template/)
+assert.throws(()=>importStudioApp(financialExport,{id:"cash-count",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]},[],dir),/different installed template/)
 const cash=makeDesign("cash-count","Cash count","Finance","")
-assert.equal(importStudioApp(exportStudioApp(cash),{id:"cash-count",title:"Till",space:"Finance",existingIds:[],existingSources:[]}).kind,"cash-count")
+assert.equal(importStudioApp(exportStudioApp(cash),{id:"cash-count",title:"Till",space:"Finance",existingIds:[],existingSources:[]},[],dir).kind,"cash-count")
 
 const reject=(input:unknown) => assert.throws(()=>importStudioApp(typeof input==="string"?input:JSON.stringify(input),{id:"copy",title:"Copy",space:"People",existingIds:[],existingSources:[]}))
 const parsed=JSON.parse(exported) as Record<string,any>

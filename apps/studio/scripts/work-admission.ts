@@ -1,29 +1,13 @@
 import ts from "typescript"
 import { Norn } from "@norn/authoring/v2"
-import { readFileSync } from "node:fs"
-import { screenPath } from "./work-sources.ts"
+import { projectFile, workModule, type WorkModule } from "./work-sources.ts"
 import { isDeepStrictEqual } from "node:util"
 import { memberCall, pageInput } from "./page-source.ts"
 import { admitDefinition, hash, load } from "./screen-admission.ts"
 import { interaction, validatePage, workQueue, type WorkBinding } from "../exact/work-pages.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 
-type Module = {
-  source: Capitalize<string>
-  file: string
-  imports: string[]
-  setup: string[]
-}
-
-export const modules: Record<string, Module> = {
-  receivables: {
-    source: "Receivable", file: "receivables",
-    imports: ["open_receivable","record_report","record_credit","correct_credit"], setup: [],
-  },
-  "cash-count": { source: "CashAccount", file: "cash-desk", imports: [], setup: ["register_account"] },
-}
-
-function parsePage(code: string, module: Module, adapter: WorkAdapter) {
+function parsePage(code: string, module: WorkModule, adapter: WorkAdapter) {
   if (Buffer.byteLength(code) > 16384 || ts.transpileModule(code, { reportDiagnostics: true }).diagnostics?.length)
     throw Error("Invalid page source")
   const source = ts.createSourceFile("work.screen.ts", code, ts.ScriptTarget.Latest)
@@ -82,18 +66,16 @@ function signature(artifacts: ReturnType<typeof load>["artifacts"], adapter: Wor
 }
 
 export function admitWorkPage(dir: string, adapter: WorkAdapter, code?: string) {
-  const module = modules[adapter.id]
-  if (!module) throw Error("Unregistered application")
-  const contents = code ?? readFileSync(screenPath(dir,adapter.id),"utf8")
+  const module = workModule(dir, adapter.id, adapter)
+  const contents = code ?? projectFile(module.screenPath)
   const { actions, ...page } = parsePage(contents, module, adapter)
   const { artifacts, receipt } = load(dir, module.file)
   return admitPage(dir, adapter, { ...page, actions }, artifacts, receipt)
 }
 
 export function declaredPage(dir: string, adapter: WorkAdapter) {
-  const module = modules[adapter.id]
-  if (!module) throw Error("Unregistered application")
-  return parsePage(readFileSync(screenPath(dir,adapter.id),"utf8"),module,adapter)
+  const module = workModule(dir, adapter.id, adapter)
+  return parsePage(projectFile(module.screenPath), module, adapter)
 }
 
 export function admitPage(dir: string, adapter: WorkAdapter, plan: ReturnType<typeof parsePage>,

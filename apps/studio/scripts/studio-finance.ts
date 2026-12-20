@@ -3,11 +3,9 @@ import * as Schema from "effect/Schema"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
 import { dutyOf } from "./studio-ontology.ts"
-import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { domainPath } from "./work-sources.ts"
+import { projectFile, workModule } from "./work-sources.ts"
 import { load } from "./screen-admission.ts"
-import { modules } from "./work-admission.ts"
 
 const grantMap=Schema.Record(Schema.String,Schema.Array(Schema.String))
 const accessSchema=Schema.Struct({
@@ -75,9 +73,9 @@ export function installedFinance(project:Blueprint,artifacts:Artifact[]):Finance
 export function createFinancePolicyReader(dir:string):FinancePolicyReader {
   const admitted=new Map<string,{hash:string;artifacts:Artifact[]}>()
   return object=>{
-    const module=modules[object.kind]
-    if (!module) throw Error("Choose a finance definition.")
-    const source=readFileSync(domainPath(dir,module.file),"utf8")
+    if (object.kind==="records") throw Error("Choose a finance definition.")
+    const module=workModule(dir,object.kind)
+    const source=projectFile(module.domainPath)
     const digest=createHash("sha256").update(source).digest("hex")
     const cached=admitted.get(object.kind)
     if (cached?.hash!==digest) {

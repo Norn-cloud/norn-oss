@@ -1,9 +1,9 @@
 import * as Schema from "effect/Schema"
-import { domainPath } from "./work-sources.ts"
+import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
@@ -16,7 +16,7 @@ import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
-import { admitPage, declaredPage, modules } from "./work-admission.ts"
+import { admitPage, declaredPage } from "./work-admission.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -31,7 +31,7 @@ export type Target = { id:string; environmentId:string }
 
 export function typedSource(dir: string, app: CompanyObject) {
   if (app.kind === "records") return modelSource(app)
-  const source=applyTemplateRules(app,readFileSync(domainPath(dir,modules[app.kind]!.file),"utf8"))
+  const source=applyTemplateRules(app,projectFile(workModule(dir,app.kind).domainPath))
   return bindFinanceAccess(source,app)
 }
 
@@ -42,11 +42,11 @@ export function pageActions(dir: string, app: AppDesign) {
     Object.hasOwn(app.destinations,action) ? app.destinations[action]! : after))
 }
 
-export function checkPackPages(project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
+export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<WorkPage,"id"|"source">[]) {
   const sources = new Map(pages.map(page => [page.id,page.source]))
   if (sources.size !== pages.length) throw Error("Duplicate admitted page in the app packs")
   for (const app of resolveApps(project)) {
-    const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
+    const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
     for (const {id} of [app,...(app.surfaces ?? [])]) {
       if (sources.get(id) !== app.source + "." + name) throw Error("The app pack has no admitted page for " + id)
       sources.delete(id)
@@ -58,7 +58,7 @@ export function checkPackPages(project:Blueprint,pages:readonly Pick<WorkPage,"i
 function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
   const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
-  const name = app.kind === "records" ? "Record" : modules[app.kind]!.source
+  const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
   const actions = pageActions(dir,app)
   if (Object.keys(app.destinations).some(key => !actions.some(a => a.action === key)))
     throw Error("Remove an action destination that no longer exists.")
