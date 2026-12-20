@@ -24,5 +24,12 @@ test("presentation keys refer to object properties or selected output columns", 
   const detail = Norn.refusal(desk,{code:"closed",message:"This request is already closed.",payload:{days:T.int({lo:0,hi:30})}})
   assert.equal(detail.message,"This request is already closed.")
   assert.equal(detail.code,"desk.closed")
+  const labels = Norn.lexicon(desk, {id:"reasons",entries:[
+    {target:{kind:"refusal",code:"desk.closed"},label:{en:"Closed", ar:"مغلق"}},
+  ]})
+  assert.deepEqual(labels.entries[0]?.target,{kind:"refusal",code:"desk.closed"})
+  assert.throws(() => Norn.lexicon({id:"desk.bad",entries:[
+    {target:{kind:"refusal",code:"desk.BAD"},label:{en:"Invalid"}},
+  ]}), /qualified code/)
   assert.equal(Object.hasOwn(Norn.refusal(desk,{code:"original"}), "message"), false)
 })

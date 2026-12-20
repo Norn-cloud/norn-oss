@@ -37,19 +37,19 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`E`](src/v2/builders.ts#L95) | Variable | — |
 | [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
 | [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
-| [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
-| [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
+| [`GlossaryLock`](src/v2/lexicon.ts#L38) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
+| [`GlossaryMode`](src/v2/lexicon.ts#L33) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
 | [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
 | [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
 | [`LawDefinition`](src/v2/builders.ts#L179) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
 | [`LedgerDef`](src/v2/define.ts#L426) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
-| [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
-| [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconDef`](src/v2/lexicon.ts#L82) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconEntry`](src/v2/lexicon.ts#L45) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
-| [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
-| [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconSpec`](src/v2/lexicon.ts#L68) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconUiString`](src/v2/lexicon.ts#L56) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`Lifecycle`](src/v2/define.ts#L101) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
 | [`LifecycleEndings`](src/v2/define.ts#L96) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
 | [`LifecycleOutcome`](src/v2/define.ts#L94) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
@@ -75,7 +75,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`OwnedRows`](src/v2/define.ts#L82) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
 | [`P`](src/v2/define.ts#L514) | Variable | — |
 | [`Pattern`](src/v2/define.ts#L502) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
-| [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`PluralForms`](src/v2/lexicon.ts#L24) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
 | [`Presentation`](src/v2/presentation.ts#L12) | Interface | Optional fields: `title`, `description`, `titleProperty`, `summaryColumns`, `fields`. |
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
@@ -154,19 +154,19 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`E`](src/v2/builders.ts#L95) | Variable | — |
 | [`Expr`](src/v2/builders.ts#L23) | TypeAlias | `` { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V } `` |
 | [`FieldPresentation`](src/v2/presentation.ts#L4) | Interface | Optional fields: `label`, `hidden`, `technical`, `values`. |
-| [`GlossaryLock`](src/v2/lexicon.ts#L37) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
-| [`GlossaryMode`](src/v2/lexicon.ts#L32) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
+| [`GlossaryLock`](src/v2/lexicon.ts#L38) | Interface | Required fields: `term`, `mode`. Optional fields: `caseSensitive`. |
+| [`GlossaryMode`](src/v2/lexicon.ts#L33) | TypeAlias | `` \| { readonly kind: "do_not_translate" \| "DoNotTranslate" } \| { readonly kind: "fixed" \| "Fixed"; readonly byLocale: LocaleText } `` |
 | [`InterfaceName`](src/v2/define.ts#L7) | TypeAlias | `` ObjectTypeName `` |
 | [`IsoDate`](src/v2/brand.ts#L30) | TypeAlias | `` `${number}-${number}-${number}` `` |
 | [`LabelReviewStatus`](src/v2/lexicon.ts#L10) | TypeAlias | `` "needs_review" \| "reviewed" `` |
 | [`LabelTarget`](src/v2/lexicon.ts#L12) | TypeAlias | — |
 | [`LawDefinition`](src/v2/builders.ts#L179) | Interface | Required fields: `kind`, `id`, `params`, `holds`. Optional fields: `slice`, `onUnknown`. |
 | [`LedgerDef`](src/v2/define.ts#L426) | Interface | Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. |
-| [`LexiconDef`](src/v2/lexicon.ts#L81) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
-| [`LexiconEntry`](src/v2/lexicon.ts#L44) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconDef`](src/v2/lexicon.ts#L82) | Interface | Required fields: `kind`, `id`, `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconEntry`](src/v2/lexicon.ts#L45) | Interface | Required fields: `target`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`LexiconLayer`](src/v2/lexicon.ts#L8) | TypeAlias | `` "base" \| "industry" \| "tenant" `` |
-| [`LexiconSpec`](src/v2/lexicon.ts#L67) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
-| [`LexiconUiString`](src/v2/lexicon.ts#L55) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
+| [`LexiconSpec`](src/v2/lexicon.ts#L68) | Interface | Required fields: `id`. Optional fields: `title`, `version`, `layer`, `requiredLocales`, `reviewStatus`, `needsReview`, `entries`, `uiStrings`, `glossary`. |
+| [`LexiconUiString`](src/v2/lexicon.ts#L56) | Interface | Required fields: `namespace`, `contentHash`, `label`. Optional fields: `description`, `review`, `reviewStatus`, `aliases`, `plural`. |
 | [`Lifecycle`](src/v2/define.ts#L101) | Interface | Required fields: `states`, `initial`. Optional fields: `endings`. |
 | [`LifecycleEndings`](src/v2/define.ts#L96) | TypeAlias | `` { readonly [S in State]?: LifecycleOutcome } `` |
 | [`LifecycleOutcome`](src/v2/define.ts#L94) | TypeAlias | `` "completed" \| "compensated" \| "cancelled" \| "breached_visible" \| "resting" `` |
@@ -192,7 +192,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`OwnedRows`](src/v2/define.ts#L82) | Interface | Required fields: `of`. Optional fields: `max`, `rowId`, `order`, `cascade`. |
 | [`P`](src/v2/define.ts#L514) | Variable | — |
 | [`Pattern`](src/v2/define.ts#L502) | TypeAlias | `` { readonly pat: string; readonly args: ReadonlyArray<unknown> } \| boolean \| number \| string `` |
-| [`PluralForms`](src/v2/lexicon.ts#L23) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
+| [`PluralForms`](src/v2/lexicon.ts#L24) | Interface | Optional fields: `zero`, `one`, `two`, `few`, `many`, `other`. |
 | [`Presentation`](src/v2/presentation.ts#L12) | Interface | Optional fields: `title`, `description`, `titleProperty`, `summaryColumns`, `fields`. |
 | [`PreviewChange`](src/v2/hooks.ts#L82) | Interface | Required fields: `objectType`, `objectId`, `property`, `before`, `after`. |
 | [`Proof`](src/v2/brand.ts#L19) | TypeAlias | `` { readonly [proofBrand]: Tag } `` |
