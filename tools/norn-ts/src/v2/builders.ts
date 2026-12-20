@@ -47,6 +47,16 @@ type Literal<V> = V extends boolean ? Plain<boolean>
 export type Operand<V> = Expr<V> | Literal<V> | (null extends V ? null : never)
 
 type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
+type KeyAtom = string | number | boolean
+type KeyField<Row> = { [K in keyof Row]-?: Row[K] extends KeyAtom ? K : never }[keyof Row] & string
+type KeyFields<Row> = readonly [KeyField<Row>, ...KeyField<Row>[]]
+type KeyRecord<Row, Key> = Expr<Key> &
+  ([keyof Key] extends [never] ? never
+    : Exclude<keyof Key, KeyField<Row>> extends never
+      ? Key extends Pick<Row, keyof Key & keyof Row> ? unknown : never
+      : never)
+type QueryKey<Row, Key> = [Row] extends [KeyAtom] ? Operand<Row> : KeyRecord<Row, Key>
+type AgreementLabel = KeyAtom | Readonly<Record<string, KeyAtom>>
 type Numeric = number | Decimal
 type OrderedPeer<V> = [V] extends [never] ? Numeric | CalendarDate : V extends Numeric ? Numeric : CalendarDate
 
@@ -123,6 +133,19 @@ export const E = {
     expr("dateAddMonths", date, months, mode),
   intervalsOverlap: (aStart: Operand<string>, aEnd: Operand<string>, bStart: Operand<string>, bEnd: Operand<string>): Native<boolean> =>
     expr("intervalsOverlap", aStart, aEnd, bStart, bEnd),
+  at: <El>(list: Expr<ReadonlyArray<El>> & (null extends El ? never : unknown), index: Operand<number>): Expr<El | null> =>
+    expr("at", list, index),
+  hasKey: <El, Key>(list: Expr<ReadonlyArray<El>>, key: QueryKey<NoInfer<El>, Key>): Native<boolean> =>
+    expr("hasKey", list, key),
+  lookup: <Row extends object, Key, const Fields extends KeyFields<Row>>(
+    list: Expr<ReadonlyArray<Row>>, key: KeyRecord<NoInfer<Row>, Key>, select: Fields,
+  ): Expr<Pick<Row, Fields[number]> | null> => expr("lookup", list, key, select),
+  distinctCount: <Row extends object>(list: Expr<ReadonlyArray<Row>>, fields: KeyFields<NoInfer<Row>>): Native<number> =>
+    expr("distinctCount", list, fields),
+  agreeBy: <Row extends object>(
+    list: Expr<ReadonlyArray<Row>>, fields: KeyFields<NoInfer<Row>>,
+    step: (row: Native<Row>) => { readonly when: Operand<boolean>; readonly value: Expr<AgreementLabel> | KeyAtom },
+  ): Native<boolean> => expr("agreeBy", list, fields, step),
   fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Native<A> =>
     expr("fold", list, init, step),
 } as const

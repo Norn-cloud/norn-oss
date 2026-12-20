@@ -375,6 +375,10 @@ pub(super) fn op_uses_slot(
         } => [*local, *zone, *policy].contains(&target),
         CompiledOp::Record { field_slots, .. } => field_slots.contains(&target),
         CompiledOp::List { items } => items.contains(&target),
+        CompiledOp::ListQuery { list, operand, .. } => *list == target || *operand == Some(target),
+        CompiledOp::AgreeBy { list, step, .. } => {
+            *list == target || block_uses_slot(step, target, tables)
+        }
         CompiledOp::Tally {
             list,
             filter,

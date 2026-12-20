@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::Rounding;
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Op, ReadPath, ScaledOp, TallyMeasure, UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, ListQuery, Op, ReadPath, ScaledOp,
+    TallyMeasure, UnOp,
 };
 use norn_ir::v2::idx::{Idx, TableId, ValueId};
 use norn_ir::v2::matching::{HitPolicyV3, MatchTable};
@@ -209,6 +210,19 @@ pub(crate) enum CompiledOp {
         item_cap: usize,
         byte_cap: u64,
     },
+    ListQuery {
+        list: usize,
+        operand: Option<usize>,
+        query: ListQuery,
+        per_item: u64,
+    },
+    AgreeBy {
+        list: usize,
+        fields: Vec<String>,
+        elem: usize,
+        step: Box<CompiledBlock>,
+        per_item: u64,
+    },
     Tally {
         list: usize,
         filter: Option<CompiledTallyFilter>,
@@ -299,7 +313,7 @@ fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
                 collect_block_reads(then, out);
                 collect_block_reads(otherwise, out);
             }
-            Op::Fold { step, .. } => collect_block_reads(step, out),
+            Op::Fold { step, .. } | Op::AgreeBy { step, .. } => collect_block_reads(step, out),
             Op::Const { .. }
             | Op::Param { .. }
             | Op::Un { .. }
@@ -320,6 +334,7 @@ fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
             | Op::ListConcat { .. }
             | Op::Tokens { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. }
             | Op::Match { .. }
             | Op::Unwrap { .. }
@@ -333,6 +348,7 @@ fn collect_block_reads(block: &Block, out: &mut BTreeSet<ReadPath>) {
 pub(crate) fn compile_program(
     program: &CoreProgram,
     costs: &BTreeMap<ValueId, u64>,
+    list_costs: &BTreeMap<ValueId, u64>,
     elidable: &BTreeSet<ValueId>,
 ) -> Result<CompiledProgram, CheckError> {
     let mut read_set = BTreeSet::new();
@@ -351,6 +367,7 @@ pub(crate) fn compile_program(
     let mut compiler = Compiler {
         program,
         costs,
+        list_costs,
         elidable,
         slots: BTreeMap::new(),
         value_types: BTreeMap::new(),
@@ -402,6 +419,7 @@ fn schema_err(at: Option<ValueId>, detail: impl Into<String>) -> CheckError {
 struct Compiler<'a> {
     program: &'a CoreProgram,
     costs: &'a BTreeMap<ValueId, u64>,
+    list_costs: &'a BTreeMap<ValueId, u64>,
     elidable: &'a BTreeSet<ValueId>,
     slots: BTreeMap<ValueId, usize>,
     value_types: BTreeMap<ValueId, CompiledType>,
@@ -611,6 +629,28 @@ impl Compiler<'_> {
                 ))
             }
             Op::Match { table, scrutinees } => self.compile_match(at, *table, scrutinees),
+            Op::ListQuery { list, query } => Ok((
+                CompiledOp::ListQuery {
+                    list: get(self, *list)?,
+                    operand: query
+                        .operand()
+                        .map(|operand| get(self, operand))
+                        .transpose()?,
+                    query: query.clone(),
+                    per_item: if matches!(query, ListQuery::At { .. }) {
+                        0
+                    } else {
+                        self.list_cost(binding.id)?
+                    },
+                },
+                false,
+            )),
+            Op::AgreeBy {
+                list,
+                fields,
+                elem,
+                step,
+            } => self.compile_agreement(binding.id, *list, fields, *elem, step),
             Op::Fold {
                 list,
                 init,
@@ -705,10 +745,12 @@ impl Compiler<'_> {
             | Op::ListConcat { .. }
             | Op::Tokens { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -777,10 +819,12 @@ impl Compiler<'_> {
             | Op::ListConcat { .. }
             | Op::Tokens { .. }
             | Op::Tally { .. }
+            | Op::ListQuery { .. }
             | Op::Field { .. }
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
             | Op::Unwrap { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -886,6 +930,8 @@ impl Compiler<'_> {
             | Op::If { .. }
             | Op::Match { .. }
             | Op::Fold { .. }
+            | Op::AgreeBy { .. }
+            | Op::ListQuery { .. }
             | Op::Unwrap { .. }
             | Op::Declassify { .. }
             | Op::Endorse { .. }
@@ -1033,6 +1079,41 @@ impl Compiler<'_> {
             fast_dispatch,
             dag,
         })
+    }
+
+    fn list_cost(&self, id: ValueId) -> Result<u64, CheckError> {
+        self.list_costs
+            .get(&id)
+            .copied()
+            .ok_or_else(|| schema_err(Some(id), "missing list cost"))
+    }
+
+    fn compile_agreement(
+        &mut self,
+        id: ValueId,
+        list: ValueId,
+        fields: &[String],
+        elem: ValueId,
+        step: &Block,
+    ) -> Result<(CompiledOp, bool), CheckError> {
+        let saved_slot = self.next_slot;
+        let elem_slot = self.alloc_slot(elem);
+        let Some(CompiledType::List { elem: item, .. }) = self.value_types.get(&list) else {
+            return Err(schema_err(Some(id), "agreement input is not a list"));
+        };
+        self.value_types.insert(elem, (**item).clone());
+        let compiled_step = self.block(step, None)?;
+        self.next_slot = saved_slot;
+        Ok((
+            CompiledOp::AgreeBy {
+                list: self.slot_of(Some(id), list)?,
+                fields: fields.to_vec(),
+                elem: elem_slot,
+                step: Box::new(compiled_step),
+                per_item: self.list_cost(id)?,
+            },
+            false,
+        ))
     }
 
     fn compile_fold(

@@ -34,7 +34,7 @@ fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
                     visit(then, alias);
                     visit(otherwise, alias);
                 }
-                Op::Fold { step, .. } => visit(step, alias),
+                Op::Fold { step, .. } | Op::AgreeBy { step, .. } => visit(step, alias),
                 Op::Const { .. }
                 | Op::Param { .. }
                 | Op::Un { .. }
@@ -49,6 +49,7 @@ fn rewrite_snapshot_reads(program: &mut CoreProgram, alias: &str) {
                 | Op::DaysBetween { .. }
                 | Op::SecondsBetween { .. }
                 | Op::Tally { .. }
+                | Op::ListQuery { .. }
                 | Op::AddDays { .. }
                 | Op::AddSeconds { .. }
                 | Op::ResolveLocalTimestamp { .. }

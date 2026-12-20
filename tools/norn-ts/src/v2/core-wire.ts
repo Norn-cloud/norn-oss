@@ -21,6 +21,12 @@ export type CoreBinOp = "add" | "sub" | "mul" | "try-mul" | "nearest-quotients" 
 export type CoreScaledOp = "add" | "subtract" | "multiply" | "divide"
 export type CoreComparison = "equal" | "not-equal" | "less" | "less-or-equal" | "greater" | "greater-or-equal"
 export interface CoreTallyFilter { readonly field: string; readonly cmp: CoreComparison; readonly rhs: number }
+export type CoreListQuery =
+  | { readonly kind: "at"; readonly index: number }
+  | { readonly kind: "has-key"; readonly key: number }
+  | { readonly kind: "lookup"; readonly key: number; readonly select: ReadonlyArray<string> }
+  | { readonly kind: "distinct-count"; readonly fields: ReadonlyArray<string> }
+
 export type CoreTallyMeasure =
   | { readonly kind: "count" }
   | { readonly kind: "sum-compare"; readonly field?: string; readonly cmp: CoreComparison; readonly rhs: number }
@@ -56,6 +62,8 @@ export type CoreOp =
   | { readonly kind: "add-seconds"; readonly instant: number; readonly seconds: number }
   | { readonly kind: "resolve-local-timestamp"; readonly local: number; readonly zone: number; readonly policy: number }
   | { readonly kind: "if"; readonly cond: number; readonly then: CoreBlock; readonly otherwise: CoreBlock }
+  | { readonly kind: "list-query"; readonly list: number; readonly query: CoreListQuery }
+  | { readonly kind: "agree-by"; readonly list: number; readonly fields: ReadonlyArray<string>; readonly elem: number; readonly step: CoreBlock }
   | { readonly kind: "fold"; readonly list: number; readonly init: number; readonly acc: number; readonly elem: number; readonly step: CoreBlock }
   | { readonly kind: "unwrap"; readonly value: number }
   | { readonly kind: "record"; readonly fields: Readonly<Record<string, number>> }

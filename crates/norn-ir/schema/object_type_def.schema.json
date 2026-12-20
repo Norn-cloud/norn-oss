@@ -1135,6 +1135,88 @@
       "pattern": "^[a-z][a-z0-9_]*$",
       "type": "string"
     },
+    "ListQuery": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "at",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "has-key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "kind": {
+              "const": "lookup",
+              "type": "string"
+            },
+            "select": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "select"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "distinct-count",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Literal": {
       "description": "An exact constant.",
       "oneOf": [
@@ -1867,6 +1949,59 @@
             "rhs",
             "scale",
             "rounding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "list-query",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "query": {
+              "$ref": "#/$defs/ListQuery"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "elem": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "fields": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "agree-by",
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/$defs/ValueId"
+            },
+            "step": {
+              "$ref": "#/$defs/Block"
+            }
+          },
+          "required": [
+            "kind",
+            "list",
+            "fields",
+            "elem",
+            "step"
           ],
           "type": "object"
         },
@@ -3070,22 +3205,18 @@
     },
     "SliceDeclaration": {
       "additionalProperties": false,
-      "description": "One entry of a `decide` rule's declared read slice: one object, or (a\n[`SliceKey::Link`] key) the bounded list of objects a link reaches.",
+      "description": "One entry of a declared read slice.",
       "properties": {
         "key": {
-          "$ref": "#/$defs/SliceKey",
-          "description": "How its key (or keys) are found."
+          "$ref": "#/$defs/SliceKey"
         },
         "name": {
-          "description": "The member of the `slice` input record this entry fills.",
           "type": "string"
         },
         "objectType": {
-          "$ref": "#/$defs/ObjectTypeName",
-          "description": "The type of the object (or of every listed object)."
+          "$ref": "#/$defs/ObjectTypeName"
         },
         "optional": {
-          "description": "A [`SliceKey::Property`] entry whose key property is absent or null\nis omitted instead of refusing the turn. A list entry is never\nrefused for being empty, so it needs no flag. Defaults to `false`; the\ncanonical form omits `false`.",
           "type": "boolean"
         }
       },
@@ -3100,26 +3231,30 @@
       "description": "Where a [`SliceDeclaration`]'s key comes from.",
       "oneOf": [
         {
+          "enum": [
+            "triggerObject",
+            "triggerBefore",
+            "triggerAfter",
+            "triggerChanges"
+          ],
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
-          "description": "A unique effective parameter selected from an earlier authorized link list.",
           "properties": {
             "parameter": {
               "additionalProperties": false,
               "properties": {
                 "defaultFrom": {
-                  "description": "Earlier single-object slice holding an explicit default setting.",
                   "type": "string"
                 },
                 "effectiveAt": {
-                  "$ref": "#/$defs/PropertyId",
-                  "description": "Action input field carrying the declared effective timestamp."
+                  "$ref": "#/$defs/PropertyId"
                 },
                 "from": {
-                  "description": "Earlier list slice containing the candidate setting facts.",
                   "type": "string"
                 },
                 "precedence": {
-                  "description": "Explicit scope precedence, highest first.",
                   "items": {
                     "additionalProperties": false,
                     "properties": {
@@ -3159,7 +3294,6 @@
                   "type": "array"
                 },
                 "settingKey": {
-                  "description": "Stable parameter key.",
                   "type": "string"
                 }
               },
@@ -3178,39 +3312,16 @@
           "type": "object"
         },
         {
-          "const": "triggerObject",
-          "description": "The object the triggering event names (a `transitioned` or `created`\ntrigger).",
-          "type": "string"
-        },
-        {
-          "const": "triggerBefore",
-          "description": "The immutable before snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
-          "type": "string"
-        },
-        {
-          "const": "triggerAfter",
-          "description": "The immutable after snapshot of a `modified` trigger, as\n`{version, values}`. This is decision input and never authorizes writes.",
-          "type": "string"
-        },
-        {
-          "const": "triggerChanges",
-          "description": "The sorted property ids changed by a `modified` trigger.",
-          "type": "string"
-        },
-        {
           "additionalProperties": false,
-          "description": "A text property of an earlier slice entry (a link by key).",
           "properties": {
             "property": {
               "additionalProperties": false,
               "properties": {
                 "from": {
-                  "description": "The earlier entry's name.",
                   "type": "string"
                 },
                 "property": {
-                  "$ref": "#/$defs/PropertyId",
-                  "description": "The property holding the key."
+                  "$ref": "#/$defs/PropertyId"
                 }
               },
               "required": [
@@ -3227,17 +3338,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "Every target of link `link`, declared on the type of earlier\nsingle-object entry `from`, loaded as a list ordered by target key\nand bounded by the limit profile's slice records.",
           "properties": {
             "link": {
               "additionalProperties": false,
               "properties": {
                 "from": {
-                  "description": "The earlier (single-object) entry's name.",
                   "type": "string"
                 },
                 "link": {
-                  "description": "The link id, declared on that entry's type or a supertype.",
                   "type": "string"
                 }
               },
@@ -3255,14 +3363,12 @@
         },
         {
           "additionalProperties": false,
-          "description": "Bounded predicate read over stored objects of the entry's type, fenced\ninto the commit's `predicate_reads` (`TXN-PHANTOM`).",
           "properties": {
             "predicate": {
               "additionalProperties": false,
               "properties": {
                 "filter": {
                   "additionalProperties": false,
-                  "description": "Equality filter: each stored indexed-scalar property must equal the\nnamed action input field. An empty filter matches every object of\nthe type within the bound.",
                   "patternProperties": {
                     "^[a-z][a-z0-9_]*$": {
                       "type": "string"
@@ -3271,14 +3377,12 @@
                   "type": "object"
                 },
                 "maxItems": {
-                  "description": "Optional cap on matching objects (further bounded by the limit\nprofile's `slice.max_records`). Exceeding refuses; never truncates.",
                   "format": "uint32",
                   "minimum": 1,
                   "type": "integer"
                 },
                 "window": {
-                  "$ref": "#/$defs/AggregateWindow",
-                  "description": "Optional window over one date or timestamp property."
+                  "$ref": "#/$defs/AggregateWindow"
                 }
               },
               "type": "object"

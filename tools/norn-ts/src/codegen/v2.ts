@@ -88,7 +88,7 @@ function checkBlockBounds(block: unknown, depth: number, counter: { lets: number
     if (counter.lets > MAX_CORE_LETS || !record(entry) || !record(entry["op"])) return false
     const op = entry["op"]
     if (op["kind"] === "if" && (!checkBlockBounds(op["then"], depth + 1, counter) || !checkBlockBounds(op["otherwise"], depth + 1, counter))) return false
-    if (op["kind"] === "fold" && !checkBlockBounds(op["step"], depth + 1, counter)) return false
+    if ((op["kind"] === "fold" || op["kind"] === "agree-by") && !checkBlockBounds(op["step"], depth + 1, counter)) return false
   }
   return true
 }
@@ -108,7 +108,7 @@ function blockMayReadActor(block: unknown, depth: number): boolean {
     const op = entry["op"]
     if ((op["kind"] === "read" || op["kind"] === "exists") && pathReadsActor(op["path"])) return true
     if (op["kind"] === "if" && (blockMayReadActor(op["then"], depth + 1) || blockMayReadActor(op["otherwise"], depth + 1))) return true
-    if (op["kind"] === "fold" && blockMayReadActor(op["step"], depth + 1)) return true
+    if ((op["kind"] === "fold" || op["kind"] === "agree-by") && blockMayReadActor(op["step"], depth + 1)) return true
   }
   return false
 }

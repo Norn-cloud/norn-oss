@@ -123,6 +123,61 @@ fn list_rule_refuses_only_executions_that_exhaust_the_meter() -> Result<(), Box<
 }
 
 #[test]
+fn keyed_list_corrections_keep_surviving_groups_in_one_bounded_pass() -> Result<(), Box<dyn Error>>
+{
+    let workspace = TempWorkspace::new("keyed-correction")?;
+    let source = workspace.write(
+        "model.ts",
+        include_str!("../../tests/fixtures/v2/list_queries.ts"),
+    )?;
+    let prior = (1..=100)
+        .map(|i| json!({"page":i,"token":i,"group":1}))
+        .collect::<Vec<_>>();
+    let pages = (1..=100).map(|i| format!("{i:071}")).collect::<Vec<_>>();
+    let mut revision = pages.clone();
+    *revision.first_mut().ok_or("pages")? = "z".repeat(71);
+    let links = (3..=100)
+        .map(|i| json!({"token":i,"owner":2}))
+        .collect::<Vec<_>>();
+    let revise = |key: &str, role: &str, after: &[String], groups: &[Value], expect: Value| {
+        json!({
+            "op": "action", "actionId": "archive.revise",
+            "actor": { "userId":"reader", "roles":[role] }, "idempotencyKey":key,
+            "input":{"ids":{"batch":key},"input":{"prior":prior,"before":pages,"after":after,"links":groups}},
+            "expect": expect,
+        })
+    };
+    let refused = json!({"refusalCode":"archive.inconsistent"});
+    let accepted = revise(
+        "good",
+        "clerk",
+        &revision,
+        &links,
+        json!({"assertReceipt":true}),
+    );
+    let mut moved = pages.clone();
+    moved.reverse();
+    let mut duplicate = links.clone();
+    duplicate.push(json!({"token":3,"owner":2}));
+    let path = workspace.write("correction.scenario.json", &json!({
+        "name":"retained groups","org":"org_demo","env":"dev",
+        "steps":[
+            revise("split","clerk",&revision,&[],refused.clone()),
+            revise("moved","clerk",&moved,&links,refused.clone()),
+            revise("duplicate","clerk",&revision,&duplicate,refused),
+            revise("good","viewer",&revision,&links,json!({"refusalCode":"action.permission_denied"})),
+            accepted, accepted
+        ]
+    }).to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.source = Some(source);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn live_count_pins_scopes_and_records_once() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v2/count_recording.scenario.json");

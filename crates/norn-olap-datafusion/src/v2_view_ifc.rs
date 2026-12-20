@@ -208,13 +208,30 @@ impl ProgramIfc<'_> {
                 zone,
                 policy,
             } => Ok(self.join2(*local, *zone)?.join(&self.label_of(*policy)?)),
-            Op::Tally { list, filter, .. } => {
-                let label = self.label_of(*list)?;
+            Op::ListQuery { list, query } => match query.operand() {
+                Some(operand) => self.join2(*list, operand),
+                None => self.label_of(*list),
+            },
+            Op::AgreeBy {
+                list, elem, step, ..
+            } => {
+                let step_pc = pc.join(&self.label_of(*list)?);
+                self.values.insert(*elem, step_pc.clone());
+                Ok(step_pc.join(&self.eval_block(step, &step_pc)?))
+            }
+            Op::Tally {
+                list,
+                filter,
+                measure,
+            } => {
+                let mut label = self.label_of(*list)?;
                 if let Some(filter) = filter {
-                    Ok(label.join(&self.label_of(filter.rhs)?))
-                } else {
-                    Ok(label)
+                    label = label.join(&self.label_of(filter.rhs)?);
                 }
+                if let norn_ir::v2::core::TallyMeasure::SumCompare { rhs, .. } = measure {
+                    label = label.join(&self.label_of(*rhs)?);
+                }
+                Ok(label)
             }
             Op::If {
                 cond,
