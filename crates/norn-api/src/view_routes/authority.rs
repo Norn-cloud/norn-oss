@@ -11,7 +11,12 @@ use crate::authz::{Authorizer, read_denied};
 use crate::refusal::Refusal;
 use crate::scope::CellScope;
 
-pub(super) struct Policies(BTreeMap<String, Option<(CellScope, Vec<AccessRule>)>>);
+struct Policy {
+    scope: CellScope,
+    rules: Vec<AccessRule>,
+}
+
+pub(super) struct Policies(BTreeMap<String, Option<Policy>>);
 
 #[derive(Default)]
 pub(super) struct Selected {
@@ -56,21 +61,33 @@ impl Selected {
         for rule in rules.iter().filter(|r| {
             r.resource_type.as_str() == MARKING_RESOURCE_TYPE && matches_roles(r, roles, true)
         }) {
-            for condition in &rule.all_of {
-                let AccessCondition::Marking(markings) = condition else {
-                    continue;
-                };
-                for id in &markings.any_of {
-                    if !rule.all_of.iter().all(|c|!matches!(c,AccessCondition::Marking(filter) if !filter.any_of.contains(id))){
-                        continue;
-                    }
-                    if contains(rule, REVEAL_ACTION) {
-                        selected.reveal.insert(id.as_str().to_owned());
-                    }
-                    if contains(rule, DECLASSIFY_ACTION) {
-                        selected.declassify.insert(id.as_str().to_owned());
-                    }
-                }
+            let mut filters = rule.all_of.iter().filter_map(|condition| match condition {
+                AccessCondition::Marking(grant) => Some(&grant.any_of),
+                _ => None,
+            });
+            let Some(first) = filters.next() else {
+                continue;
+            };
+            let mut ids = first
+                .iter()
+                .map(norn_ir::MarkingId::as_str)
+                .collect::<BTreeSet<_>>();
+            for rest in filters {
+                let allowed = rest
+                    .iter()
+                    .map(norn_ir::MarkingId::as_str)
+                    .collect::<BTreeSet<_>>();
+                ids.retain(|id| allowed.contains(id));
+            }
+            if contains(rule, REVEAL_ACTION) {
+                selected
+                    .reveal
+                    .extend(ids.iter().copied().map(str::to_owned));
+            }
+            if contains(rule, DECLASSIFY_ACTION) {
+                selected
+                    .declassify
+                    .extend(ids.into_iter().map(str::to_owned));
             }
         }
         Ok(selected)
@@ -103,7 +120,7 @@ impl Policies {
         Self(selected)
     }
 
-    fn decode(envelope: &Value, id: &str) -> Option<(CellScope, Vec<AccessRule>)> {
+    fn decode(envelope: &Value, id: &str) -> Option<Policy> {
         if envelope.get("kind")?.as_str()? != "policy"
             || envelope.get("artifactId")?.as_str()? != format!("{id}.policy")
         {
@@ -111,7 +128,10 @@ impl Policies {
         }
         let scope = serde_json::from_value(envelope.get("scope")?.clone()).ok()?;
         let policy = serde_json::from_value::<AccessIr>(envelope.get("payload")?.clone()).ok()?;
-        Some((scope, policy.rules))
+        Some(Policy {
+            scope,
+            rules: policy.rules,
+        })
     }
 
     pub(super) fn select(
@@ -124,7 +144,7 @@ impl Policies {
         let Some(id) = &view.access else {
             return Ok(None);
         };
-        let (bound, rules) = self
+        let bound = self
             .0
             .get(id)
             .and_then(Option::as_ref)
@@ -132,9 +152,63 @@ impl Policies {
         let caller = authorizer
             .verified_principal(actor)
             .ok_or_else(read_denied)?;
-        if scope != bound || actor != caller.subject {
+        if scope != &bound.scope || actor != caller.subject {
             return Err(read_denied());
         }
-        Selected::from_rules(rules, &caller.roles, &view.from.0).map(Some)
+        Selected::from_rules(&bound.rules, &caller.roles, &view.from.0).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccessRule, Selected};
+    use serde_json::json;
+
+    #[test]
+    fn only_a_scoped_read_of_the_views_own_source_matches() -> Result<(), serde_json::Error> {
+        let read = json!({
+            "ruleId":"read_Entry","resourceType":"ledger.Entry","actions":["norn.read"],
+            "scope":{"dimensions":["org","environment"]},
+            "allOf":[{"role":{"anyOf":["clerk","manager"]}},{"role":{"anyOf":["reviewer"]}}]
+        });
+        let rules: Vec<AccessRule> = serde_json::from_value(json!([read]))?;
+        let roles = ["clerk".to_owned(), "reviewer".to_owned()];
+        assert!(Selected::from_rules(&rules, &roles, "ledger.Entry").is_ok());
+        assert!(Selected::from_rules(&rules, &roles, "ledger.Account").is_err());
+        assert!(Selected::from_rules(&rules, &["clerk".to_owned()], "ledger.Entry").is_err());
+        for (field, value) in [
+            ("actions", json!(["ledger.post", "norn.read.slice"])),
+            ("scope", json!({"dimensions":["org","workspace"]})),
+            ("allOf", json!([])),
+            (
+                "allOf",
+                json!([{"role":{"anyOf":["clerk"]}},{"marking":{"anyOf":["ledger.private"]}}]),
+            ),
+        ] {
+            let mut other = read.clone();
+            other[field] = value;
+            let rule = serde_json::from_value(other)?;
+            assert!(Selected::from_rules(&[rule], &roles, "ledger.Entry").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiple_marking_conditions_are_intersected_by_purpose() -> Result<(), serde_json::Error> {
+        let rules: Vec<AccessRule> = serde_json::from_value(json!([
+            {"ruleId":"read","resourceType":"ledger.Entry","actions":["norn.read"],
+            "scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["clerk"]}}]},
+            {"ruleId":"clear","resourceType":"norn.Marking","actions":["norn.reveal"],
+            "scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["clerk"]}},
+            {"marking":{"anyOf":["ledger.totals","ledger.items"]}},{"marking":{"anyOf":["ledger.items","ledger.names"]}}]},
+            {"ruleId":"publish","resourceType":"norn.Marking","actions":["norn.declassify"],
+            "scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["clerk"]}},{"marking":{"anyOf":["ledger.totals"]}}]},
+        ]))?;
+        let selected = Selected::from_rules(&rules, &["clerk".to_owned()], "ledger.Entry");
+        assert!(
+            selected.is_ok_and(|s| s.reveal == ["ledger.items".to_owned()].into()
+                && s.declassify == ["ledger.totals".to_owned()].into())
+        );
+        Ok(())
     }
 }

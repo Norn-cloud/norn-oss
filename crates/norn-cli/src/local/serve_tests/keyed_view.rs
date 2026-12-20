@@ -136,6 +136,52 @@ fn view_lookup_refuses_non_keys_hidden_fields_and_aggregate_views() -> Test {
 }
 
 #[test]
+fn signed_view_reads_intersect_the_selected_policy_with_row_and_marking_access() -> Test {
+    run(|call| {
+        let list = "/v1/views/archive.reviewed";
+        let lookup = "/v1/views/archive.reviewed/lookup";
+        let total = "/v1/views/archive.audited";
+        let desk = "/v1/views/archive.located";
+        let decision=json!({
+            "population":"archive.Record","count":"count","period":"period","through":2,
+            "historyBlocks":3,"horizon":1,"maxMae":0,"minCoverageBps":10_000,"capacityPerUnit":1,
+            "unitCost":1,"changeCost":0,"maxCost":1,"current":[0],"committed":[null],"alternatives":[[0],[1]]
+        }).to_string();
+        for (role, allowed, blocked) in [
+            ("clerk", desk, list),
+            ("auditor", list, desk),
+            ("clerk", desk, list),
+        ] {
+            let visible = call(role, allowed, "", 200)?;
+            assert!(visible.pointer("/rows/0/reference").is_some());
+            let denied = call(role, blocked, "", 403)?;
+            assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
+            assert!(denied.get("rows").is_none());
+        }
+        let entry = call("auditor", lookup, KEY, 200)?;
+        assert_eq!(entry.pointer("/rows/0/reference"), Some(&json!("R2")));
+        let grouped = call("auditor", total, "", 200)?;
+        assert_eq!(grouped.get("snapshotVersion"), entry.get("snapshotVersion"));
+        for (path, body) in [
+            (lookup, KEY),
+            (total, ""),
+            ("/v1/views/archive.audited/decision", decision.as_str()),
+        ] {
+            let denied = call("clerk", path, body, 403)?;
+            assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
+            assert!(denied.get("snapshotVersion").is_none());
+        }
+        call("observer", desk, "", 200)?;
+        for (path, body) in [(list, ""), (lookup, KEY), (total, "")] {
+            let withheld = call("observer", path, body, 403)?;
+            assert_eq!(withheld.get("code"), Some(&json!("view.withheld")));
+            assert!(withheld.get("rows").is_none());
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn signed_aggregate_uses_every_authorized_page_at_the_view_snapshot() -> Test {
     run(|call| {
         let path = "/v1/views/archive.regional";

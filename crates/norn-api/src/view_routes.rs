@@ -610,7 +610,8 @@ fn run_datafusion_view<E: SqlEngine>(
         aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
         Ok(true)
     };
-    let scan = scan_view_rows(host, access, actor, &view.from.0, lookup, &mut reduce)?;
+    let object_type = view.from.0.as_str();
+    let scan = scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
