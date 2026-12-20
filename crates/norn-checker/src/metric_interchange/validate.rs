@@ -4,9 +4,13 @@ use norn_ir::metric::{
     DimensionPath, FilterOperator, FreshnessPolicy, MeasureAggregate, MetricAdditivity,
     MetricCurrency, MetricDefinition, MetricFilter, MetricType, Reaggregate,
 };
-use norn_ir::{Multiplicity, PropertyType, RuntimeValue, TextFormat, TimezonePolicy, UnitRef};
+use norn_ir::{Multiplicity, PropertyType, RuntimeValue, TimezonePolicy, UnitRef};
 
 use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty};
+use crate::obligations::text_format_tag;
+use crate::obligations::translation_text_core::{
+    TextDomain, modeled_text_domain, text_format_subset,
+};
 use crate::property_types::error;
 use crate::{Diagnostic, Span};
 
@@ -305,9 +309,17 @@ fn check_predicate_literal(
         return false;
     };
     match base {
-        PropertyType::Text { format } => value
-            .as_str()
-            .is_some_and(|text| *format != Some(TextFormat::Uuid) || is_uuid(text)),
+        PropertyType::Text { format } => value.as_str().is_some_and(|text| {
+            let Some(target) = modeled_text_domain(format.map(text_format_tag)) else {
+                return true;
+            };
+            let actual = if matches!(target, TextDomain::Uuid) && is_uuid(text) {
+                TextDomain::Uuid
+            } else {
+                TextDomain::Plain
+            };
+            text_format_subset(actual, target)
+        }),
         PropertyType::Enum { values } => value
             .as_str()
             .is_some_and(|text| values.iter().any(|entry| entry.value == text)),

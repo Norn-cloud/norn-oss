@@ -9,22 +9,25 @@ pub mod conservation;
 pub mod evidence;
 pub mod explicit;
 pub mod finite;
-#[allow(
-    dead_code,
-    reason = "Verus-verified frame_core retained for nightly proofs"
-)]
-mod frame_core;
+pub(crate) mod frame_core;
 pub mod layers;
 pub mod prove;
 pub mod quint;
 pub mod solver;
 pub mod transition;
 pub mod translation;
-#[allow(
-    dead_code,
-    reason = "Verus-verified translation_text_core retained for nightly proofs"
-)]
-mod translation_text_core;
+pub(crate) mod translation_text_core;
+
+#[must_use]
+pub(crate) const fn text_format_tag(
+    format: norn_ir::TextFormat,
+) -> translation_text_core::TextFormatTag {
+    match format {
+        norn_ir::TextFormat::Uuid => translation_text_core::TextFormatTag::Uuid,
+        norn_ir::TextFormat::Email => translation_text_core::TextFormatTag::Email,
+        norn_ir::TextFormat::Uri => translation_text_core::TextFormatTag::Uri,
+    }
+}
 
 pub const GENERATOR_PROFILE: &str = "norn.application-obligations/9";
 
