@@ -193,14 +193,14 @@ where
     A: ResultAuthorizer + ?Sized,
     R: ReceiptValidator + ?Sized,
 {
-    let Some(pending) = reader.pending_result(&completion.command.0, completion.generation.0)?
-    else {
+    let command_id = &dispatched.invocation.command_id;
+    let Some(pending) = reader.pending_result(command_id, dispatched.generation().0)? else {
         return Ok(ReconcilePending::NotPending);
     };
     let Some(receiving_action) = delivers(&pending, completion.receipt, dispatched) else {
         return Ok(ReconcilePending::DispatchMismatch);
     };
-    let Some((state, state_version)) = command_state(reader, &completion.command.0)? else {
+    let Some((state, state_version)) = command_state(reader, command_id)? else {
         return Ok(ReconcilePending::NoCommandState);
     };
     let ctx = ReconcileContext {
