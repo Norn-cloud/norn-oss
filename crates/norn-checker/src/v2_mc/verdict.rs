@@ -105,13 +105,13 @@ impl Domain {
             if instance.claim == ClaimStatus::Consumed || !self.frozen(grounded, &object, state) {
                 continue;
             }
-            let resting = resting(kind, instance);
+            let current = current_state(kind, instance);
             if kind.consumption == ConsumptionMode::Linear {
                 linear.get_or_insert((object, kind));
-            } else if let Some(at) = resting.filter(|at| {
+            } else if let Some(at) = current.filter(|at| {
                 kind.lifecycle
                     .as_ref()
-                    .is_some_and(|lifecycle| !has(&lifecycle.terminal, at))
+                    .is_some_and(|lifecycle| !lifecycle.allows_rest(at))
             }) {
                 unsettled.get_or_insert((object, kind, at));
             }
@@ -215,7 +215,7 @@ impl Domain {
         }
         consumes(&|state: &str| reach.contains(state))
             || (kind.consumption != ConsumptionMode::Linear
-                && !reach.is_disjoint(&lifecycle.terminal))
+                && reach.iter().any(|at| lifecycle.allows_rest(at)))
     }
 }
 
@@ -237,7 +237,7 @@ fn counterexample(
     (!timed && prepared.replay_trace(&trace).is_ok()).then_some(*trace)
 }
 
-fn resting(kind: &Kind, instance: &Instance) -> Option<String> {
+fn current_state(kind: &Kind, instance: &Instance) -> Option<String> {
     let lifecycle = kind.lifecycle.as_ref()?;
     match instance.fields.get(&lifecycle.property) {
         Some(FieldValue::Enum(at)) => Some(at.clone()),

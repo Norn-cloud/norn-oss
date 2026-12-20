@@ -5,7 +5,8 @@ use norn_core::{AdmittedCore, CheckError, CoreEnv, admit_core};
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::v2::core::{CoreProgram, ReadPath, ReadSource};
 use norn_ir::{
-    ConsumptionMode, Lifecycle, ObjectTypeName, PropertyId, TransitionId, TransitionTrigger,
+    ConsumptionMode, Lifecycle, LifecycleOutcome, ObjectTypeName, PropertyId, TransitionId,
+    TransitionTrigger,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,7 @@ pub struct LifecycleModel {
     pub property: PropertyId,
     pub initial: BTreeSet<String>,
     pub terminal: BTreeSet<String>,
+    pub resting: BTreeSet<String>,
     pub transitions: Vec<TransitionModel>,
 }
 
@@ -88,8 +90,19 @@ impl LifecycleModel {
             property: lifecycle.property.clone(),
             initial: lifecycle.initial.iter().cloned().collect(),
             terminal: lifecycle.terminal.iter().cloned().collect(),
+            resting: lifecycle
+                .endings
+                .iter()
+                .filter(|ending| ending.outcome == LifecycleOutcome::Resting)
+                .map(|ending| ending.state.clone())
+                .collect(),
             transitions,
         })
+    }
+
+    #[must_use]
+    pub fn allows_rest(&self, state: &str) -> bool {
+        holds(&self.terminal, state) || holds(&self.resting, state)
     }
 
     #[must_use]
