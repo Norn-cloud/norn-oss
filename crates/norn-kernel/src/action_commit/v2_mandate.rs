@@ -9,7 +9,7 @@ use super::super::types::ActionPrincipalInputs;
 use super::{ActionCall, Bound, JsonObject, rules::ActionDecl};
 use crate::cell_host::{LinkMutation, LinkWrite};
 
-fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(values: &'a JsonObject, key: &str) -> Option<&'a str> {
     let RuntimeValue::String(value) = values.get(key)? else {
         return None;
     };
@@ -21,6 +21,7 @@ pub(super) fn count(
     decl: &ActionDecl,
     call: &ActionCall<'_>,
     bound: &[Bound],
+    eligibility: Option<&super::eligibility::VerifiedGrant>,
 ) -> Option<ActionPrincipalInputs> {
     if !basis.is_count() {
         return None;
@@ -28,24 +29,29 @@ pub(super) fn count(
     let binding = decl.count_binding.as_ref()?;
     norn_checker::v2_ext::validate_count_contract(binding, basis, &decl.contract).ok()?;
     let subject = bound.iter().find(|row| row.name == binding.subject)?;
-    let authority = bound.iter().find(|row| row.name == binding.authority)?;
     if basis == DecisionBasis::BeginCount
         && bound.first().is_none_or(|row| row.name != binding.subject)
     {
         return None;
     }
     let subject_values = subject.state.values.as_ref()?;
-    let authority_values = authority.state.values.as_ref()?;
-    if text(authority_values, &binding.active_field)? != "active"
-        || text(authority_values, &binding.principal_field)? != call.actor
-        || text(authority_values, &binding.issuer_field)? == call.actor
-    {
-        return None;
-    }
-    let subject_scope = text(subject_values, &binding.scope_field)?;
-    if text(authority_values, &binding.authority_scope_field)? != subject_scope {
-        return None;
-    }
+    let version = match (&binding.eligibility, eligibility) {
+        (Some(_), Some(grant)) => grant.source.expected,
+        (None, None) => {
+            let authority = bound.iter().find(|row| row.name == binding.authority)?;
+            let authority_values = authority.state.values.as_ref()?;
+            if text(authority_values, &binding.active_field)? != "active"
+                || text(authority_values, &binding.principal_field)? != call.actor
+                || text(authority_values, &binding.issuer_field)? == call.actor
+                || text(authority_values, &binding.authority_scope_field)?
+                    != text(subject_values, &binding.scope_field)?
+            {
+                return None;
+            }
+            authority.state.version
+        }
+        _ => return None,
+    };
     let mut values = BTreeMap::from([
         ("decisionBasis".to_owned(), RuntimeValue::from(basis.name())),
         (
@@ -58,7 +64,7 @@ pub(super) fn count(
         ),
         (
             "authorityVersion".to_owned(),
-            RuntimeValue::from(authority.state.version.0.to_string()),
+            RuntimeValue::from(version.0.to_string()),
         ),
     ]);
     if basis == DecisionBasis::RecordCount {

@@ -1,0 +1,162 @@
+use norn_core::Date;
+use norn_ir::RuntimeValue;
+use norn_ir::canonical::domain_hash_hex;
+use norn_ir::v2::decision::{CountEligibility, DecisionBasis};
+
+use super::super::host_failure;
+use super::mandate::text;
+use super::{
+    ActionCall, ActionRefusal, Bound, CellHost, FactExpectation, FactKey, JsonObject, Refused,
+    V2AttemptContext, V2Policy,
+};
+
+pub(super) const LIVENESS: &str = "$count-eligibility";
+
+pub(super) struct VerifiedGrant {
+    pub(super) source: FactExpectation,
+    pub(super) rule: String,
+}
+
+impl VerifiedGrant {
+    pub(super) fn confirm<H: CellHost + ?Sized>(&self, host: &H) -> Result<(), Refused<H::Error>> {
+        let row = host.load(&self.source.key).map_err(host_failure)?;
+        if row.version != self.source.expected || !row.exists() {
+            return Err(ActionRefusal::TargetNotFound);
+        }
+        Ok(())
+    }
+}
+
+fn unmarked<H: CellHost + ?Sized>(
+    host: &H,
+    policy: &V2Policy,
+    row: &FactExpectation,
+    fields: &[&str],
+) -> Result<(), Refused<H::Error>> {
+    let ty = &row.key.object_type;
+    if policy.objects.get(ty).is_none_or(|marks| !marks.is_empty())
+        || fields.iter().any(|&field| {
+            policy
+                .properties
+                .get(&(ty.clone(), field.to_owned()))
+                .is_none_or(|marks| !marks.is_empty())
+        })
+        || host
+            .fact_property_markings(&row.key, row.expected, Some(fields))
+            .map_err(host_failure)?
+            .is_none_or(|marks| !marks.is_empty())
+    {
+        return Err(ActionRefusal::TargetNotFound);
+    }
+    Ok(())
+}
+
+fn date_bound(row: &JsonObject, property: &str, check: impl FnOnce(Date) -> bool) -> bool {
+    match row.get(property) {
+        Some(RuntimeValue::Null) => true,
+        Some(RuntimeValue::String(raw)) => Date::parse(raw).is_some_and(check),
+        _ => false,
+    }
+}
+
+fn eligible<'a>(
+    spec: &CountEligibility,
+    grant: &JsonObject,
+    subject: &'a JsonObject,
+    actor: &str,
+    today: Date,
+) -> Option<(&'a str, &'a str)> {
+    let company = text(subject, &spec.subject_company_field)?;
+    let branch = text(subject, &spec.subject_branch_field)?;
+    let site = text(grant, &spec.branch_field)?;
+    let scope = text(grant, &spec.grant_scope_field)?;
+    let role = text(grant, &spec.role_field)?;
+    (text(grant, &spec.active_field)? == "active"
+        && text(grant, &spec.principal_field)? == actor
+        && text(grant, &spec.issuer_field)? != actor
+        && text(grant, &spec.company_field)? == company
+        && (scope == "company"
+            || (scope == "branch" || spec.branch_roles.iter().any(|name| name == role))
+                && branch == site)
+        && date_bound(grant, &spec.valid_from_field, |from| from <= today)
+        && date_bound(grant, &spec.valid_to_field, |to| today <= to))
+    .then_some((company, branch))
+}
+
+pub(super) fn check<H: CellHost + ?Sized>(
+    host: &H,
+    ctx: &V2AttemptContext<'_>,
+    call: &ActionCall<'_>,
+    bound: &[Bound],
+) -> Result<Option<VerifiedGrant>, Refused<H::Error>> {
+    let decl = &ctx.ext.action;
+    let Some(binding) = &decl.count_binding else {
+        return Ok(None);
+    };
+    let Some(ty) = &binding.eligibility else {
+        return Ok(None);
+    };
+    let denied = || ActionRefusal::TargetNotFound;
+    let basis = decl.decision_basis.ok_or_else(denied)?;
+    let owner = ctx.policy.count_owners.get(ty).ok_or_else(denied)?;
+    if decl.contract.action_id != call.action.action_id
+        || !owner.permits(&decl.contract, basis, binding)
+        || norn_checker::v2_ext::validate_count_contract(binding, basis, &decl.contract).is_err()
+        || !ctx.clauses.count_effects_are_bounded(basis, decl)
+    {
+        return Err(denied());
+    }
+    let subject = bound.first().ok_or_else(denied)?;
+    let mut fields = vec![
+        owner.subject_company_field.as_str(),
+        &owner.subject_branch_field,
+    ];
+    if basis == DecisionBasis::RecordCount {
+        fields.push(&owner.actor_field);
+    }
+    unmarked(
+        host,
+        ctx.policy,
+        &FactExpectation {
+            key: subject.key.clone(),
+            expected: subject.state.version,
+        },
+        &fields,
+    )?;
+    let id = ctx.ids.get(&binding.authority).ok_or_else(denied)?;
+    let key = FactKey::new(ty.as_str(), id.as_str());
+    if crate::check_fact_key_identity::<H::Error>(&key).is_err() {
+        return Err(denied());
+    }
+    let row = host.load(&key).map_err(host_failure)?;
+    let grant = row.values.as_ref().ok_or_else(denied)?;
+    let source = FactExpectation {
+        key,
+        expected: row.version,
+    };
+    unmarked(host, ctx.policy, &source, &owner.fields())?;
+    let scope = eligible(
+        owner,
+        grant,
+        subject.state.values.as_ref().ok_or_else(denied)?,
+        &call.actor,
+        ctx.today,
+    )
+    .ok_or_else(denied)?;
+    let rule = domain_hash_hex(
+        b"norn.count.eligibility.v1\0",
+        &(
+            &call.scope,
+            &call.actor,
+            &decl.access,
+            basis,
+            binding,
+            owner,
+            &subject.key,
+            scope,
+            &source,
+        ),
+    )
+    .map_err(|_| denied())?;
+    Ok(Some(VerifiedGrant { source, rule }))
+}

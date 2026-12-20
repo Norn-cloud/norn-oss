@@ -14,7 +14,7 @@ use norn_ir::{
 use serde::Deserialize;
 
 use crate::cell_host::{
-    CellHost, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
+    CellHost, FactExpectation, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
 use crate::commit::CommitModel;
 use crate::decision_commit::TypeCatalog;
@@ -124,10 +124,14 @@ fn bind<H: CellHost + ?Sized>(
     (decl, ids): (&ActionDecl, &BTreeMap<String, String>),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<Bindings<H::Error>, Refused<H::Error>> {
-    if let Some(extra) = ids
-        .keys()
-        .find(|name| !decl.contract.bindings.iter().any(|b| &b.name == *name))
-    {
+    let separate = decl
+        .count_binding
+        .as_ref()
+        .filter(|binding| binding.eligibility.is_some())
+        .map(|binding| &binding.authority);
+    if let Some(extra) = ids.keys().find(|name| {
+        Some(*name) != separate && !decl.contract.bindings.iter().any(|b| &b.name == *name)
+    }) {
         return Err(invalid(&format!("ids.{extra}")));
     }
     let (mut bound, mut deferred) = (Vec::<Bound>::new(), None);
@@ -865,25 +869,30 @@ pub(super) fn claims<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
     bound: &[Bound],
+    eligibility: Option<&FactExpectation>,
 ) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
     let model = CommitModel::new(catalog);
-    let refs: Vec<(BindingMode, ClaimRef)> = bound
+    let facts = bound
         .iter()
-        .map(|row| {
-            let canonical = model.canonical(&row.key);
+        .map(|row| (row.mode, &row.key, row.state.version, row.state.exists()))
+        .chain(eligibility.map(|grant| (BindingMode::Pin, &grant.key, grant.expected, true)));
+    let refs: Vec<(BindingMode, ClaimRef)> = facts
+        .clone()
+        .map(|(mode, key, _, _)| {
+            let canonical = model.canonical(key);
             let claim = ClaimRef {
                 object_type: canonical.object_type,
                 object_id: canonical.key,
             };
-            (row.mode, claim)
+            (mode, claim)
         })
         .collect();
     let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
         .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
-    for (row, (_, claim)) in bound.iter().zip(refs) {
+    for ((_, key, version, live), (_, claim)) in facts.zip(refs) {
         let mut spent = false;
-        for member in catalog.storage_family(&row.key.object_type) {
+        for member in catalog.storage_family(&key.object_type) {
             let candidate = ClaimRef {
                 object_type: member,
                 object_id: claim.object_id.clone(),
@@ -897,7 +906,10 @@ pub(super) fn claims<H: CellHost + ?Sized>(
                 break;
             }
         }
-        let state = match (spent, row.state.exists()) {
+        if spent && eligibility.is_some_and(|grant| &grant.key == key) {
+            return Err(ActionRefusal::TargetNotFound);
+        }
+        let state = match (spent, live) {
             (true, _) => ClaimSnapshotState::Consumed,
             (false, true) => ClaimSnapshotState::Live,
             (false, false) => ClaimSnapshotState::Absent,
@@ -905,7 +917,7 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         reads.push(ClaimRead {
             claim,
             state,
-            version: row.state.version.0,
+            version: version.0,
         });
     }
     Ok((delta, reads))

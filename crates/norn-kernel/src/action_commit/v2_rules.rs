@@ -15,6 +15,7 @@ use norn_ir::access::{
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::{ActionContractV2, ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
+use norn_ir::v2::decision::CountEligibility;
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
@@ -50,6 +51,7 @@ pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub evidence_fields: super::review::EvidenceFields,
+    pub(super) count_owners: BTreeMap<ObjectTypeName, CountEligibility>,
     pub markings: Vec<MarkingIr>,
     pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
@@ -225,6 +227,8 @@ struct ObjectExt {
         deserialize_with = "reject_extension_invariants"
     )]
     _unclassified: (),
+    #[serde(default, rename = "countEligibility")]
+    count_eligibility: Option<CountEligibility>,
     #[serde(default)]
     markings: Vec<MarkingId>,
     #[serde(default)]
@@ -343,6 +347,9 @@ impl V2Policy {
     }
 
     fn object_policy(&mut self, name: &ObjectTypeName, declared: ObjectExt) {
+        if let Some(owner) = declared.count_eligibility {
+            self.count_owners.insert(name.clone(), owner);
+        }
         if let Some(tz) = declared.timezone {
             self.timezones.insert(name.clone(), tz);
         }
@@ -1037,6 +1044,12 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 (canonical.object_type == claim.object_type && canonical.key == claim.object_id)
                     .then(|| liveness_path(&row.name))
                     .filter(|path| rows.contains_key(path))
+            })
+            .or_else(|| {
+                let path = liveness_path(super::eligibility::LIVENESS);
+                let canonical = model.canonical(&rows.get(&path)?.0);
+                (canonical.object_type == claim.object_type && canonical.key == claim.object_id)
+                    .then_some(path)
             })
             .map_or_else(public, |path| LabelExpr::RowMarkings { path })
     });

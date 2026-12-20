@@ -27,6 +27,8 @@ use super::v2_labels::HostSnapshot;
 mod confidential;
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
+#[path = "v2_eligibility.rs"]
+mod eligibility;
 #[path = "v2_mandate.rs"]
 mod mandate;
 #[path = "review.rs"]
@@ -335,16 +337,23 @@ where
     };
     let max_attempts = if has_series {
         super::series::MAX_NAMING_SERIES_RETRIES
+    } else if decl
+        .count_binding
+        .as_ref()
+        .is_some_and(|binding| binding.eligibility.is_some())
+    {
+        2
     } else {
         1
     };
-    for _attempt in 0..max_attempts {
+    for attempt in 0..max_attempts {
         if let Some(outcome) = commit_v2_attempt(
             host,
             catalog,
             call,
             authorizer,
             &ctx,
+            attempt != 0 && !has_series,
             capture.as_deref_mut(),
         )? {
             return Ok(outcome);
@@ -361,6 +370,7 @@ fn commit_v2_attempt<H>(
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
     ctx: &V2AttemptContext<'_>,
+    replay_only: bool,
     capture: Option<&mut Option<PreparedIntent>>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
 where
@@ -456,8 +466,11 @@ where
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
-    let (delta, claim_reads) = claims(&*host, catalog, &bound)?;
+    let eligibility = eligibility::check(&*host, ctx, call, &bound)?;
+    let grant = eligibility.as_ref().map(|owner| &owner.source);
+    let (delta, claim_reads) = claims(&*host, catalog, &bound, grant)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
+    record.attribution.rule_binding = eligibility.as_ref().map(|owner| owner.rule.clone());
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
     }
@@ -477,7 +490,8 @@ where
                 return Err(denied(String::new()));
             }
             record.principal_inputs = Some(
-                mandate::count(basis, decl, call, &bound).ok_or_else(|| denied(String::new()))?,
+                mandate::count(basis, decl, call, &bound, eligibility.as_ref())
+                    .ok_or_else(|| denied(String::new()))?,
             );
         } else {
             if decl.count_binding.is_some() {
@@ -521,6 +535,9 @@ where
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
             authorize(&record).map_err(denied)?;
+            if let Some(owner) = &eligibility {
+                owner.confirm(&*host)?;
+            }
             return Ok(Some(confidential::project_replay(
                 &*host,
                 record_key,
@@ -533,6 +550,9 @@ where
         }
         recorded
     };
+    if replay_only {
+        return Err(ActionRefusal::TargetNotFound);
+    }
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
@@ -632,6 +652,12 @@ where
         snapshot.0.insert(
             liveness_path(&row.name),
             (row.key.clone(), row.state.version),
+        );
+    }
+    if let Some(source) = grant {
+        snapshot.0.insert(
+            liveness_path(eligibility::LIVENESS),
+            (source.key.clone(), source.expected),
         );
     }
     let (mut owned, deferred) = owned::Owned::load(
@@ -1074,6 +1100,10 @@ where
                 target_version,
             }))
         }
+        Err(
+            crate::cell_host::CommitError::Conflict { .. }
+            | crate::cell_host::CommitError::NotPending { .. },
+        ) if grant.is_some() => Ok(None),
         Err(error) => match super::series::classify_v2_commit_error(
             &*host,
             call,
