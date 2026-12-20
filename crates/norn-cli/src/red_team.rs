@@ -847,6 +847,15 @@ mod tests {
 
         for (mutated, label, codes, topics) in [
             (
+                source.replace(
+                    r#"id: "open_visit","#,
+                    r#"id: "open_visit", timers: [{ id: "count", after: "PT1H", action: "survey.begin_count" }],"#,
+                ),
+                "timer cannot act in place of a counter",
+                &["v2.core.admit"][..],
+                &["cannot target action-only count action survey.begin_count"][..],
+            ),
+            (
                 source.replace(r#"actorField: "counted_by","#, r#"actorField: "branch","#),
                 "actor field overlaps subject branch",
                 &["v2.core.admit"][..],

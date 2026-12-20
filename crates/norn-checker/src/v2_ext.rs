@@ -1,4 +1,5 @@
 mod action_timers;
+pub use action_timers::TimerTargetRestriction;
 mod confidential_outcome;
 mod connector_binding;
 pub(crate) mod count;
