@@ -16,6 +16,7 @@ use rsa::signature::SignatureEncoding as _;
 use serde::Deserialize;
 
 use crate::{
+    guest::{Authority, Credential, GuestBinding},
     refusal::{Refusal, codes},
     scope::CellScope,
 };
@@ -314,6 +315,21 @@ struct NornClaims {
     domain_roles: Vec<String>,
     #[serde(default)]
     attributes: BTreeMap<String, ClaimAttribute>,
+    #[serde(default, deserialize_with = "present_guest")]
+    guest: Option<GuestBinding>,
+}
+
+fn present_guest<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<GuestBinding>, D::Error> {
+    GuestBinding::deserialize(input).map(Some)
+}
+
+struct SignedIdentity {
+    custom: CustomClaims,
+    issued_at: u64,
+    expires_at: u64,
+    not_before: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -459,10 +475,55 @@ impl TokenVerifier {
     }
 
     pub fn principal(&self, token: &str, cell: &CellScope, now: u64) -> Result<Principal, Refusal> {
-        self.verify(token, cell, now).ok_or_else(denied)
+        let signed = self.verify(token, cell, now).ok_or_else(denied)?;
+        self.principal_from_claims(&signed.custom)
+            .ok_or_else(denied)
     }
 
-    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<Principal> {
+    pub(crate) fn guest_credential(
+        &self,
+        token: &str,
+        cell: &CellScope,
+        now: u64,
+    ) -> Option<Credential> {
+        let signed = self.verify(token, cell, now)?;
+        let custom = signed.custom;
+        let norn = &custom.norn;
+        if signed.issued_at > now
+            || signed.expires_at <= now
+            || signed.not_before.is_some_and(|at| at > now)
+            || norn.env.is_none()
+            || norn.kind != "user"
+            || !matches!(norn.amr.as_str(), "password" | "magic_link" | "oauth")
+            || !crate::guest::valid_subject(&custom.sub)
+        {
+            return None;
+        }
+        let authority = match &norn.guest {
+            Some(binding)
+                if norn.role == "guest"
+                    && norn.domain_roles.is_empty()
+                    && norn.attributes.is_empty()
+                    && norn.accountable_person.is_none()
+                    && binding.generation > 0
+                    && binding.revision > 0
+                    && crate::guest::valid_id(&binding.grant_id) =>
+            {
+                Authority::Guest(binding.clone())
+            }
+            Some(_) => return None,
+            None => Authority::Customer(Box::new(self.principal_from_claims(&custom)?)),
+        };
+        Some(Credential {
+            issuer: custom.iss,
+            subject: custom.sub,
+            issued_at: signed.issued_at,
+            expires_at: signed.expires_at,
+            authority,
+        })
+    }
+
+    fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<SignedIdentity> {
         let untrusted = UntrustedToken::new(token).ok()?;
         let header_alg = untrusted.algorithm();
         if header_alg.eq_ignore_ascii_case("none") {
@@ -498,10 +559,8 @@ impl TokenVerifier {
         if !claims_fresh(exp, iat, nbf, now) {
             return None;
         }
-        self.principal_from_claims(&claims.custom, cell)
-    }
-
-    fn principal_from_claims(&self, custom: &CustomClaims, cell: &CellScope) -> Option<Principal> {
+        let (_, claims) = verified.into_parts();
+        let custom = claims.custom;
         let audience_ok = match &custom.aud {
             Audience::One(aud) => aud.as_str() == self.audience.as_ref(),
             Audience::Many(auds) => auds
@@ -522,6 +581,19 @@ impl TokenVerifier {
             Some(env) if env != cell.environment_id => return None,
             None if self.require_env => return None,
             Some(_) | None => {}
+        }
+        Some(SignedIdentity {
+            custom,
+            issued_at: iat,
+            expires_at: exp,
+            not_before: nbf,
+        })
+    }
+
+    fn principal_from_claims(&self, custom: &CustomClaims) -> Option<Principal> {
+        let norn = &custom.norn;
+        if norn.guest.is_some() {
+            return None;
         }
         let (actor_kind, prefix) = match norn.kind.as_str() {
             "user" => (ActorKind::User, "user"),

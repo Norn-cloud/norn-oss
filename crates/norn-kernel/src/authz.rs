@@ -1,6 +1,7 @@
 pub use norn_authz::{
     AccessRequest, ActorKind, AttrValue, Binding, CapabilityGrant, CommitBinding, Delegation,
-    EntityRef, PrincipalInput, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
+    EntitlementInput, EntityRef, PrincipalInput, ResourceInput, ScopeKey, UnboundProfile,
+    VerifiedPrincipal,
 };
 #[cfg(feature = "pdp")]
 pub use norn_authz::{

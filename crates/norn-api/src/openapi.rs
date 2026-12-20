@@ -91,6 +91,10 @@ impl Modify for RouteEffects {
     info(title = "Norn core contracts"),
     modifiers(&ContractSchemas, &HostTokenSecurity, &RouteEffects),
     paths(
+        crate::guest::routes::access,
+        crate::guest::routes::read,
+        crate::guest::routes::change,
+        crate::guest::routes::audit,
         crate::mcp::post_message,
         crate::provision::provision_cell,
         crate::cell_definitions::plan_definitions,
@@ -106,6 +110,15 @@ impl Modify for RouteEffects {
         crate::view_routes::query_decision
     ),
     components(schemas(
+        crate::guest::GuestAccess,
+        crate::guest::GuestScope,
+        crate::guest::GuestBinding,
+        crate::guest::GuestActivity,
+        crate::guest::GuestAudit,
+        crate::guest::GuestChange,
+        crate::guest::GuestApproval,
+        crate::guest::GuestEvidence,
+        crate::guest::GuestConfirmation,
         crate::privacy::NornRevealRequest,
         crate::privacy::NornRevealed,
         crate::privacy::NornRevealReceipt,
