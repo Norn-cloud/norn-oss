@@ -195,10 +195,14 @@ jobs:
             if (JSON.stringify(Object.keys(manifest.products ?? {}).sort()) !== JSON.stringify(products)) {
               throw new Error("manifest products mismatch");
             }
+            if (!Array.isArray(manifest.metadata?.inputs) || manifest.metadata.inputs.length === 0) {
+              throw new Error("manifest metadata inputs empty");
+            }
             const meta = setMetadata({ manifest }, process.cwd());
             if (!meta?.packages?.length) {
               throw new Error("setMetadata validation failed");
             }
+            const expectedBinaryen = process.env.BINARYEN_VERSION.replace("_", " ");
 
             for (const name of products) {
               const match = fromSet(name, "built", process.env, { requireVerifiedBuild: true, rehash: true });
@@ -207,7 +211,13 @@ jobs:
               }
               const product = manifest.products[name];
               const filePath = resolve(toolsDir, name);
-              if (product.file !== name || product.target !== process.env.EXACT_TRIPLE || !statSync(filePath).isFile()) {
+              if (
+                product.file !== name ||
+                product.target !== process.env.EXACT_TRIPLE ||
+                !Array.isArray(product.inputs) ||
+                product.inputs.length === 0 ||
+                !statSync(filePath).isFile()
+              ) {
                 throw new Error(`${name}: product metadata or file invalid`);
               }
               const bytes = readFileSync(filePath);
@@ -215,8 +225,20 @@ jobs:
               if (bytes.length === 0 || bytes.length !== product.size || digest !== product.sha256) {
                 throw new Error(`${name}: size or digest mismatch`);
               }
-              if (executables.includes(name)) accessSync(filePath, constants.X_OK);
-              else new WebAssembly.Module(bytes);
+              if (executables.includes(name)) {
+                accessSync(filePath, constants.X_OK);
+                if (product.toolchain !== process.env.RUST_CHANNEL) {
+                  throw new Error(`${name}: toolchain mismatch (${product.toolchain})`);
+                }
+              } else {
+                new WebAssembly.Module(bytes);
+                if (product.toolchain !== process.env.WEB_TOOLCHAIN) {
+                  throw new Error(`${name}: toolchain mismatch (${product.toolchain})`);
+                }
+                if (typeof product.wasmOpt !== "string" || !product.wasmOpt.includes(expectedBinaryen)) {
+                  throw new Error(`${name}: wasmOpt mismatch (${product.wasmOpt})`);
+                }
+              }
             }
           '
 
