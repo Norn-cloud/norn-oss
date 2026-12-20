@@ -92,7 +92,7 @@ test("a single exception after the first native page is visible and totals cover
   expect(queue.rows.map(item => item.id)).toEqual(["ORD-201"])
   expect(queue.rows[0]?.next).toBe("Request evidence")
   expect([queue.all,queue.waiting,queue.count]).toEqual([201,1,1])
-  expect(queue.metrics.map(m => m.value)).toEqual(["$20,100","$0","$20,100"])
+  expect(queue.metrics.map(m => m.value)).toEqual(["$20,100.00","$0.00","$20,100.00"])
   expect(calls.filter(s => s.includes("after="))).toHaveLength(1)
   expect((await loadQueue(send,programs,page.id,pin,"","",12,"all")).rows).toHaveLength(12)
   expect((await loadQueue(send,programs,page.id,pin,"","",0,"received")).rows).toEqual([])

@@ -1,4 +1,5 @@
-import type { Command, Offer, WorkAdapter, WorkContext, WorkItem, WorkList } from "./work-items.ts"
+import { minorUnits, money } from "./work-items.ts"
+import type { Command, Fact, Offer, RefusalStatus, WorkAdapter, WorkContext, WorkHighlight, WorkItem, WorkList } from "./work-items.ts"
 
 type Row = Awaited<ReturnType<WorkContext["read"]>>[number]
 
@@ -21,15 +22,34 @@ function amount(input: unknown): string | undefined {
   return (BigInt(whole)).toString() + "." + (BigInt((fraction + "00").slice(0, 2))).toString().padStart(2, "0")
 }
 
-function money(input: unknown): string | undefined {
-  if (typeof input !== "number" && typeof input !== "string") return undefined
-  const raw = String(input)
-  if (!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/.test(raw)) return undefined
-  const [whole = "0", fraction = ""] = raw.split(".")
-  return whole + "." + fraction.padEnd(2, "0")
+const limit = 100000000n
+
+function balance(input: unknown, currency: string): bigint | undefined {
+  const minor = minorUnits(input, currency)
+  return minor === undefined || minor < 0n || minor > limit ? undefined : minor
 }
 
-const person = (id: string) => id.replace(/^user:/,"")
+function recordedVariance(input: unknown, currency: string): bigint | undefined {
+  const minor = minorUnits(input, currency)
+  return minor === undefined || minor < -limit || minor > limit ? undefined : minor
+}
+
+function person(id: string, context: WorkContext) {
+  const handle = id.replace(/^user:/,"")
+  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? handle
+}
+
+const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {
+  missing_reference: ["invalid", "A required reference is missing. Check the till and its assigned cashier, then try again."],
+  shift_not_closed: ["stale", "This shift is still in progress. Refresh to see its current step."],
+  shift_not_open: ["stale", "This shift is no longer open for a count. Refresh to see its current step."],
+  shift_not_counted: ["stale", "No count is waiting for review on this shift. Refresh to see its current step."],
+  shift_not_reconciled: ["stale", "The count has not been reviewed yet. Refresh to see its current step."],
+  stale_count: ["stale", "The shift changed. Refresh and review the current count."],
+  not_assigned_cashier: ["denied", "Only the assigned cashier can submit this count."],
+  cashier_cannot_reconcile: ["denied", "The assigned cashier cannot review or close their own count. A supervisor must do it."],
+}
+const refusal = (code: string) => code.startsWith("treasury.") ? refusals[code.slice(9)] : undefined
 
 function state(row: Row): string {
   const selected = row.state || value(row, "status")
@@ -109,9 +129,8 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
     }]
   }
   if (state(account) === "counted" && isSupervisor && count) {
-    const observed = money(value(count, "counted_amount"))
-    const expected = money(value(account, "expected_balance"))
-    if (!observed || !expected) return []
+    if (balance(value(count, "counted_amount"), currency) === undefined ||
+        balance(value(account, "expected_balance"), currency) === undefined) return []
     return [{
       action: "treasury.reconcile_count",
       id: "reconcile-count",
@@ -137,42 +156,60 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
   return []
 }
 
-function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext): WorkItem {
+function item(account: Row, counts: Row[], reviews: Row[], variances: Row[], context: WorkContext): WorkItem {
   const accountCode = value(account, "resource_code")
   const currency = value(account, "currency")
   if (currency !== "USD" && currency !== "EGP") throw Error("Missing till currency")
-  const unit = currency === "USD" ? "$" : currency + " "
   const cashier = text(value(account, "assigned_cashier_id"))
   const shift = Number(value(account, "shift_number")) || 0
-  const count = counts.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
-  const review = reviews.find(row => value(row, "account_code") === accountCode && value(row, "shift_number") === shift)
+  const sameShift = (row: Row) => value(row, "account_code") === accountCode && value(row, "shift_number") === shift
+  const count = counts.find(sameShift)
+  const review = reviews.find(sameShift)
+  const record = variances.find(sameShift)
   const canReveal = context.roles.includes("supervisor") && context.actor !== cashier && shift > 0
-  const expected = canReveal ? money(value(account, "expected_balance")) : undefined
-  const observed = canReveal ? money(value(count ?? account, "counted_amount")) : undefined
   const currentState = state(account)
-  const title = currentState === "closed" ? "Ready for a shift"
+  const reviewed = currentState === "reconciled" ? review : undefined
+  const expected = canReveal ? balance(value(account, "expected_balance"), currency) : undefined
+  const observed = canReveal ? balance(value(count ?? account, "counted_amount"), currency) : undefined
+  const recorded = canReveal && reviewed && record ? recordedVariance(value(record, "variance_amount"), currency) : undefined
+  const difference = recorded ?? (expected !== undefined && observed !== undefined ? observed - expected : undefined)
+  const failed = reviewed?.values.outcome === "failed"
+  const passed = reviewed?.values.outcome === "passed"
+  const title = text(accountCode) || account.id
+  const status = currentState === "closed" ? shift > 0 ? "Closed" : "Ready for a first shift"
     : currentState === "open" ? "Waiting for count"
       : currentState === "counted" ? "Count ready for review"
-        : currentState === "reconciled" ? "Review recorded"
-          : currentState || "Status unavailable"
-  const status = currentState === "closed" ? "Closed"
-    : currentState === "open" ? "Open"
-      : currentState === "counted" ? "Awaiting review"
-        : currentState === "reconciled" ? "Reconciled"
-          : "Unavailable"
-  const difference = expected && observed ? Number(observed.replace(".", "")) - Number(expected.replace(".", "")) : undefined
-  const variance = difference !== undefined ? (difference < 0 ? "-" : "") + unit + (Math.abs(difference) / 100).toFixed(2) : undefined
+        : failed ? "Variance"
+          : passed ? "Balanced"
+            : currentState === "reconciled" ? "Reviewed"
+              : "Status unavailable"
+  const tone = currentState === "counted" ? "amber" as const : failed ? "rose" as const : passed ? "emerald" as const : "indigo" as const
   const outcome = review?.values.outcome === "failed" ? "Count differs from opening float"
     : review?.values.outcome === "passed" ? "Count matches opening float" : "Recorded"
-  const facts = [
-    { label: "Currency", value: currency },
-    { label: "Shift", value: String(shift) },
-    { label: "Assigned cashier", value: person(cashier) || "Unassigned" },
-    ...(expected ? [{ label: "Opening float", value: unit + expected, reading: "Till · shift " + shift }] : []),
-    ...(observed ? [{ label: "Count submitted", value: unit + observed, reading: "Cash count · shift " + shift }] : []),
-    ...(variance ? [{ label: "Variance", value: variance }] : []),
-    ...(review ? [{ label: "Reconciler", value: person(text(value(review, "reconciler_principal"))) || "Recorded" }] : []),
-    ...(review ? [{ label: "Outcome", value: outcome }] : []),
+  const varianceTone = difference === undefined ? undefined : difference === 0n ? "emerald" as const : "rose" as const
+  const differenceLabel = recorded !== undefined ? "Recorded variance" : "Calculated difference"
+  const shiftFact = shift > 0 ? [{ id: "shift", label: "Shift", value: String(shift) }] : []
+  const facts: Fact[] = [
+    { id: "currency", label: "Currency", value: currency },
+    ...shiftFact,
+    { id: "cashier", label: "Assigned cashier", value: person(cashier, context) || "Unassigned" },
+    ...(expected !== undefined ? [{ id: "expected", label: "Opening float", value: money(expected, currency), reading: "Till · shift " + shift }] : []),
+    ...(observed !== undefined ? [{ id: "counted", label: "Count submitted", value: money(observed, currency), reading: "Cash count · shift " + shift }] : []),
+    ...(difference !== undefined ? [{ id: "variance", label: differenceLabel, value: money(difference, currency, true),
+      ...(recorded !== undefined ? { reading: "Variance record · shift " + shift } : {}) }] : []),
+    ...(review ? [{ id: "reconciler", label: "Reconciler", value: person(text(value(review, "reconciler_principal")), context) || "Recorded" }] : []),
+    ...(review ? [{ id: "outcome", label: "Outcome", value: outcome }] : []),
+  ]
+  const amounts: WorkHighlight[] = [
+    ...(expected !== undefined ? [{ id: "expected", label: "Expected", value: money(expected, currency), money: true }] : []),
+    ...(observed !== undefined ? [{ id: "counted", label: "Counted", value: money(observed, currency), money: true }] : []),
+    ...(difference !== undefined ? [{ id: "variance", label: differenceLabel, value: money(difference, currency, true), tone: varianceTone!, money: true }] : []),
+  ]
+  const highlights: WorkHighlight[] = amounts.length ? amounts : [
+    { id: "currency", label: "Currency", value: currency },
+    ...shiftFact,
+    ...(review ? [{ id: "outcome", label: "Outcome", value: outcome, tone: review.values.outcome === "failed" ? "rose" as const
+      : review.values.outcome === "passed" ? "emerald" as const : "neutral" as const }] : []),
   ]
   const progress = currentState === "open" ? [
     { id:"opening", label:"Opening", state:"done" as const },
@@ -210,20 +247,28 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
       version: count.version,
       property: "counted_amount",
     }] : []),
+    ...(reviewed && record?.revealable?.includes("variance_amount") ? [{
+      label: "Reveal recorded variance",
+      objectType: "treasury.CountVariance",
+      id: record.id,
+      version: record.version,
+      property: "variance_amount",
+    }] : []),
   ] : []
   return {
     id: account.id,
     version: account.version,
     title,
-    amount: expected ? unit + expected : observed ? unit + observed : "",
+    amount: expected !== undefined ? money(expected, currency) : observed !== undefined ? money(observed, currency) : "",
     amountDetailOnly:true,
     status,
-    tone: currentState === "counted" ? "amber" : currentState === "reconciled" ? "emerald" : "indigo",
-    owner: currentState === "open" ? person(cashier) : "Supervisor",
+    tone,
+    owner: currentState === "open" ? person(cashier, context) : "Supervisor",
     reason: currentState === "counted" ? "A different supervisor must compare the submitted count with the protected opening float."
       : currentState === "open" ? "The assigned cashier can submit one observed count."
         : currentState === "closed" ? "A supervisor can open the next shift."
-          : currentState === "reconciled" ? "A supervisor can close the reviewed shift."
+          : failed ? "The count differs from the opening float. A supervisor can close the shift; the variance stays in history."
+            : currentState === "reconciled" ? "A supervisor can close the reviewed shift."
             : "The shift state is unavailable.",
     contributions: {
       ...(["open","counted","reconciled"].includes(currentState) ? { shifts: "" } : {}),
@@ -233,17 +278,17 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
       currentState === "counted" || currentState === "reconciled" ||
       (currentState === "open" && cashier === context.actor),
     facts,
-    highlights:[
-      { id:"0", label:"Currency", value:currency },
-      { id:"1", label:"Shift", value:String(shift) },
-    ],
+    highlights,
     progress,
     ...(reveals.length ? { reveals } : {}),
     history: [
+      ...(currentState === "closed" && shift > 0 ? [{ label: "Shift closed", value: "Shift " + shift,
+        by: person(text(value(account,"closed_by")), context) }] : []),
+      ...(review ? [{ label: "Count reviewed", value: outcome,
+        by: person(text(value(review, "reconciler_principal")), context) }] : []),
+      ...(count ? [{ label: "Count submitted", value: observed !== undefined ? "" : "Count recorded",
+        ...(observed !== undefined ? { amount: money(observed, currency) } : {}), by: person(cashier, context) }] : []),
       ...(shift > 0 ? [{ label: "Shift opened", value: "Opening float recorded" }] : []),
-      ...(count ? [{ label: "Count submitted", value: observed ? unit + observed : "Count recorded" }] : []),
-      ...(review ? [{ label: "Count reviewed", value: outcome }] : []),
-      ...(currentState === "closed" && shift > 0 ? [{ label: "Shift closed", value: person(text(value(account,"closed_by"))) || "Closed" }] : []),
     ],
     offers: activeOffers(account, count, review, currency, context),
   }
@@ -263,14 +308,17 @@ export const cashCount: WorkAdapter = {
     "treasury.reconcile_count",
     "treasury.close_shift",
   ],
+  refusalMessage: code => refusal(code)?.[1],
+  refusalStatus: code => refusal(code)?.[0],
   async load(context: WorkContext): Promise<WorkList> {
-    const [accounts, counts, reviews] = await Promise.all([
+    const [accounts, counts, reviews, variances] = await Promise.all([
       context.read("treasury.CashAccount"),
       context.read("treasury.CashCount"),
       context.read("treasury.CountReview"),
+      context.read("treasury.CountVariance"),
     ])
     const visible = accounts.filter(account => account.state !== "retired")
-    const rows = visible.map(account => item(account, counts, reviews, context))
+    const rows = visible.map(account => item(account, counts, reviews, variances, context))
     const supervisor = context.roles.includes("supervisor")
     const setup = supervisor && !!context.assignees?.length
     const offers = !visible.length && setup ? [registerOffer(context)] : []

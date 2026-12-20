@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto"
+import { createHash, createHmac, randomBytes } from "node:crypto"
 import { sessionBinding } from "../exact/studio-schema.ts"
 
 export type StudioSession = {
@@ -8,6 +8,7 @@ export type StudioSession = {
   amr: "password" | "magic_link" | "oauth"
   pin: string
   accountRevision?: string
+  selection?: string
 }
 
 export class MembershipChanged extends Error {}
@@ -28,6 +29,32 @@ function text(value: unknown) {
 function authentication(value:unknown) {
   if (value !== "password" && value !== "magic_link" && value !== "oauth") throw Error("Unsupported Studio session")
   return value
+}
+
+const contextHeader = "x-norn-workspace-context"
+
+export function workspaceProjection(request: Request) {
+  const context = request.headers.get(contextHeader)
+  const params = new URL(request.url).searchParams
+  if (params.has("workspaceContext") || params.has(contextHeader) ||
+      (context !== null && (!/^[A-Za-z0-9._~-]{1,256}$/.test(context) ||
+        request.headers.has("authorization") || request.headers.has("x-api-key"))))
+    throw new MembershipChanged("Invalid workspace selection")
+  const selection = context === null ? undefined : createHash("sha256").update(context).digest("base64url")
+  const headers: Record<string, string> = { "x-norn-session-projection": "1" }
+  if (context !== null) headers[contextHeader] = context
+  const matches = (me: unknown): me is Record<string, unknown> => {
+    if (!record(me)) return false
+    if (context === null) return !Object.hasOwn(me, "workspaceContext")
+    if (me.workspaceContext !== context || !record(me.organization) || !Object.hasOwn(me, "sessionBinding")) return false
+    const agrees = (key: string, value: unknown) => {
+      const expected = params.getAll(key)
+      return typeof value === "string" && !!value.trim() &&
+        (!expected.length || (expected.length === 1 && expected[0] === value))
+    }
+    return agrees("orgId", me.organization.id) && agrees("environmentId", me.environmentId)
+  }
+  return { headers, selection, matches }
 }
 
 export function studioSession({ origin, dispatch = fetch }: StudioService) {
@@ -51,18 +78,21 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
   return async (request: Request, readPin?: string | null): Promise<StudioSession | null> => {
     const cookie = request.headers.get("cookie")
     if (!cookie) return null
+    const projection = workspaceProjection(request)
+    const { selection } = projection
     const read = async (path: string): Promise<unknown> => {
       const response = await dispatch(new Request(origin + path, {
-        headers: { cookie, accept: "application/json", ...(path === "/api/me" ? {"x-norn-session-projection":"1"} : {}) },
+        headers: { cookie, accept: "application/json", ...(path === "/api/me" ? projection.headers : {}) },
         redirect: "error", cache: "no-store",
         signal: AbortSignal.timeout(5000),
       }))
       if (response.status === 401) return null
-      if (response.status === 403) throw new MembershipChanged("Workspace access changed")
+      if (response.status === 403 || (selection && response.status === 409))
+        throw new MembershipChanged("Workspace access changed")
       if (response.status !== 200 || response.redirected) throw Error("Studio unavailable")
       return response.json()
     }
-    const key = mac(cookie)
+    const key = mac([cookie, selection])
     const me = await (request.method === "GET" && readPin
       ? queuedProfile(mac([key,readPin]),() => read("/api/me"))
       : read("/api/me"))
@@ -70,7 +100,8 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
       readPins.delete(key)
       return null
     }
-    if (!record(me) || !record(me.user) || (me.organization !== null && !record(me.organization)))
+    if (!projection.matches(me)) throw new MembershipChanged("Workspace selection changed")
+    if (!record(me.user) || (me.organization !== null && !record(me.organization)))
       throw Error("Invalid Studio membership")
     const user = { id: text(me.user.id), name: text(me.user.name || me.user.email), email: text(me.user.email) }
     const organization = me.organization && {
@@ -78,12 +109,13 @@ export function studioSession({ origin, dispatch = fetch }: StudioService) {
     }
     const environmentId = me.environmentId === null ? null : text(me.environmentId)
     if (!organization && environmentId) throw Error("Studio workspace changed")
-    const scope = mac([user.id, organization?.id, organization?.role, environmentId])
+    const scope = mac([user.id, organization?.id, organization?.role, environmentId, selection])
     if (Object.hasOwn(me,"sessionBinding")) readPins.delete(key)
     const binding = sessionBinding(me)
     if (binding) {
       const amr = binding.authMethod
-      return { user, organization, environmentId, amr, accountRevision:binding.revision, pin: mac(["membership",binding.revision,amr,scope]) }
+      return { user, organization, environmentId, amr, accountRevision:binding.revision,
+        ...(selection ? {selection} : {}), pin: mac(["membership",binding.revision,amr,scope]) }
     }
     const known = readPins.get(key)
     if (request.method === "GET" && known && known.until > Date.now() && known.scope === scope && readPin === known.pin)

@@ -1,8 +1,8 @@
 import { sign } from "node:crypto"
 import * as Schema from "effect/Schema"
-import type { StudioService, StudioSession } from "./studio-session.ts"
+import { workspaceProjection, type StudioService, type StudioSession } from "./studio-session.ts"
 import { businessDay } from "../exact/work-items.ts"
-import type { WorkClock } from "../exact/studio-schema.ts"
+import { sessionBinding, type WorkClock } from "../exact/studio-schema.ts"
 
 export function userSubject(id: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) || id.includes("..")) throw Error("Invalid Work member")
@@ -44,6 +44,8 @@ export async function confirmedMembers(
   const {organization,environmentId,accountRevision} = session
   const cookie = request.headers.get("cookie")
   if (!cookie || !accountRevision || !organization || !environmentId || people.length > 99) return
+  const projection = workspaceProjection(request)
+  if (session.selection !== projection.selection) return
   const subjects = people.map(person => userSubject(person.id).sub)
   if (new Set(subjects).size !== people.length) return
   const now = Math.floor(Date.now()/1000)
@@ -52,11 +54,14 @@ export async function confirmedMembers(
     organizationId:organization.id, environmentId, revision:accountRevision, subjects,
   })
   const response = await dispatch(new Request(origin + "/api/me",{
-    headers:{cookie,accept:"application/json","x-norn-session-projection":"1","x-norn-session-candidates":ticket},
+    headers:{cookie,accept:"application/json",...projection.headers,"x-norn-session-candidates":ticket},
     redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000),
   }))
   if (response.status !== 200 || response.redirected) return
-  const selected = Schema.decodeUnknownSync(SelectedMembers)(await response.json())
+  const profile:unknown = await response.json()
+  if (!projection.matches(profile)) return
+  const selected = Schema.decodeUnknownSync(SelectedMembers)(profile)
+  if (session.selection && sessionBinding(profile)?.authMethod !== session.amr) return
   if (selected.user.id !== session.user.id || selected.organization.id !== organization.id ||
       selected.organization.role !== organization.role || selected.environmentId !== environmentId ||
       selected.sessionBinding.revision !== accountRevision || selected.activeCandidates.length !== subjects.length) return

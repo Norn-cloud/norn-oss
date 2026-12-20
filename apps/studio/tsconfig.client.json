@@ -10,6 +10,9 @@
   "include": [
     "node_modules/@norn/authoring/src/client/**/*.ts",
     "node_modules/@norn/authoring/src/v2/brand.ts",
-    "node_modules/@norn/authoring/src/v2/hooks.ts"
+    "node_modules/@norn/authoring/src/v2/define.ts",
+    "node_modules/@norn/authoring/src/v2/hooks.ts",
+    "node_modules/@norn/authoring/src/v2/presentation.ts",
+    "node_modules/@norn/authoring/src/v2/view.ts"
   ]
 }

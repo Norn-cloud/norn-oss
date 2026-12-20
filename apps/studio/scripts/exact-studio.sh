@@ -198,10 +198,17 @@ cp -R "$source_dir/../node_modules/@norn/authoring/src" "$client/"
 bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
 bun -e '
   const sdk = await Bun.file(process.argv[1]).json()
-  const entry = sdk.exports["./client"]
-  if (entry.types !== "./src/client/index.ts" || !await Bun.file("node_modules/@norn/authoring/src/client/index.d.ts").exists())
-    throw Error("Unexpected client declaration entry")
-  entry.types = "./src/client/index.d.ts"
+  await Bun.write("node_modules/@norn/authoring/src/v2/index.d.ts",
+    "export type * from \"./brand.js\"\nexport type * from \"./define.js\"\nexport type * from \"./hooks.js\"\nexport type * from \"./presentation.js\"\nexport type * from \"./view.js\"\n")
+  for (const [subpath, src, dts] of [
+    ["./client", "./src/client/index.ts", "./src/client/index.d.ts"],
+    ["./v2", "./src/v2/index.ts", "./src/v2/index.d.ts"],
+  ]) {
+    const entry = sdk.exports[subpath]
+    if (entry?.types !== src || !await Bun.file("node_modules/@norn/authoring/" + dts.slice(2)).exists())
+      throw Error("Unexpected authoring declaration entry " + subpath)
+    entry.types = dts
+  }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
@@ -290,7 +297,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -311,7 +318,7 @@ if [[ "$mode" == pack ]]; then
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
   cp controls.contract review.contract directory.contract views.contract "$generation/source/"
-  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract app.forma app.json "$generation/source/"
+  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
