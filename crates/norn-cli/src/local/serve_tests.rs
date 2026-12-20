@@ -933,19 +933,44 @@ fn check_native_replay(
         serde_json::from_str::<Value>(&get().body).unwrap()["version"],
         2
     );
-    let lineage = dispatch_serve(
-        cell,
-        state,
-        &make_request(
-            "GET",
-            "/v1/objects/serve.Note/live1/lineage",
-            Q_DEV,
-            &[("authorization", token)],
-            "",
-        ),
-    );
+    let read_history = |query: &str| {
+        dispatch_serve(
+            cell,
+            state,
+            &make_request(
+                "GET",
+                "/v1/objects/serve.Note/live1/lineage",
+                query,
+                &[("authorization", token)],
+                "",
+            ),
+        )
+    };
+    for selector in [
+        "version=1",
+        "version=2",
+        "%76ersion=1",
+        "version",
+        "version=%",
+        "limit=1",
+        "version=1&version=2",
+        "orgId=org_demo",
+    ] {
+        let response = read_history(&format!("{Q_DEV}&{selector}"));
+        assert_eq!(
+            response.status, 400,
+            "{selector} returned {}",
+            response.body
+        );
+        let refusal: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(refusal["code"], "request.invalid");
+        assert!(refusal.get("versions").is_none());
+        assert!(!response.body.contains("reading/r1"));
+    }
+    let lineage = read_history(Q_DEV);
     assert_eq!(lineage.status, 200, "{}", lineage.body);
     let history: Value = serde_json::from_str(&lineage.body).unwrap();
+    assert_eq!(history["versions"][0]["version"], 2);
     assert_eq!(
         history["versions"][0]["changedProperties"],
         json!(["weight"])

@@ -976,6 +976,20 @@ impl<E: SqlEngine> CellRuntime<E> {
                     Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
                 };
                 if lineage {
+                    if params
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "orgId" | "environmentId"))
+                        || req
+                            .query
+                            .split('&')
+                            .filter(|field| !field.is_empty())
+                            .count()
+                            != params.len()
+                    {
+                        return HttpResponse::refusal(&Refusal::invalid(
+                            "lineage accepts only orgId and environmentId once each and does not support a version selector",
+                        ));
+                    }
                     let result = self
                         .definitions_epoch
                         .read()
