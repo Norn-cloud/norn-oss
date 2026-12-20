@@ -29,6 +29,9 @@ mod pattern;
 mod syntax;
 mod types;
 
+#[cfg(test)]
+mod boundary_tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ObjectTypeName;
@@ -125,6 +128,8 @@ pub struct Output {
     pub core_programs: BTreeMap<String, CoreProgram>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub modules: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub(super) components: BTreeMap<String, usize>,
 }
 
 impl Output {
@@ -263,8 +268,21 @@ pub fn compile_program_graph(
     files: &[&str],
     options: &Options,
 ) -> Result<Outcome, AuthoringError> {
-    let group = files.iter().map(|file| (*file).to_owned()).collect();
-    compile_groups(program, &[group], options)
+    let groups = module_groups(program, files)?;
+    if groups.len() > 1 {
+        let mut exports = Exports::new();
+        for file in files {
+            exports.insert(
+                crate::vfs::normalize_virtual_path(file)?,
+                graph::top_consts(program.source_file(file)?),
+            );
+        }
+        let diagnostics = graph::duplicates(&exports);
+        if !diagnostics.is_empty() {
+            return Ok(Outcome::Err { diagnostics });
+        }
+    }
+    compile_groups(program, &groups, options)
 }
 
 pub fn compile_project(
@@ -326,6 +344,25 @@ fn compile_groups(
 
 type Declaration = (String, P<Node>, Builder);
 
+struct PendingInvariants {
+    def_idx: usize,
+    call: P<Node>,
+    deferred: dx::DeferredInvariants,
+}
+
+struct PendingFile {
+    scope: Scope,
+    body: Vec<Declaration>,
+    invariants: Vec<PendingInvariants>,
+}
+
+struct PendingComponent {
+    locals: dx::LocalNames,
+    lifecycles: Vec<(String, P<Node>)>,
+    files: Vec<PendingFile>,
+    had_error: bool,
+}
+
 fn compile_sources(components: &[Component], options: &Options) -> Outcome {
     let limits = options.limits.clamped();
     let mut diagnostics: Vec<ProfileDiagnostic> = components
@@ -336,17 +373,23 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
     if !diagnostics.is_empty() {
         return Outcome::Err { diagnostics };
     }
-    let mut session = Session::default();
+    let mut session = Session {
+        record_modules: components
+            .iter()
+            .any(|component| component.exports.is_some()),
+        ..Session::default()
+    };
     session.registry.base_objects = options
         .base_objects
         .iter()
         .map(|(name, schema)| (name.0.clone(), schema.to_object_decl()))
         .collect();
-    let collect_schemas = components.len() > 1 || components.iter().any(|c| c.sources.len() > 1);
+    let single = matches!(components, [component] if component.sources.len() == 1);
+    let mut declaration_order = BTreeMap::new();
     let mut pending = Vec::new();
-    let mut project_objects = BTreeMap::new();
-    for component in components {
-        let mut bodies = Vec::new();
+    for (component_idx, component) in components.iter().enumerate() {
+        let before_component = diagnostics.len();
+        let mut files = Vec::new();
         for &source in &component.sources {
             let scope = match Scope::new(source, &options.tool_root, component.exports.as_ref()) {
                 Ok(scope) => scope,
@@ -356,14 +399,13 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
                 }
             };
             let declarations = definitions(&scope, source, &mut diagnostics);
-            if !collect_schemas {
-                session.lower(
-                    &scope,
-                    declarations,
-                    component.exports.is_some(),
-                    &mut diagnostics,
+            if single {
+                declaration_order.extend(
+                    declarations
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, _, _))| (name.clone(), i)),
                 );
-                continue;
             }
             let (schema, body) = declarations.into_iter().partition(|(_, _, builder)| {
                 matches!(
@@ -371,28 +413,34 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
                     Builder::Domain | Builder::Object | Builder::Setting | Builder::Refusal
                 )
             });
-            session.lower(&scope, schema, true, &mut diagnostics);
-            bodies.push((scope, body));
+            let mut invariants = Vec::new();
+            session.lower(
+                &scope,
+                schema,
+                component_idx,
+                &mut invariants,
+                &mut diagnostics,
+            );
+            files.push(PendingFile {
+                scope,
+                body,
+                invariants,
+            });
         }
-        if collect_schemas {
-            project_objects.extend(std::mem::take(&mut session.registry.objects));
-            pending.push((std::mem::take(&mut session.registry.locals), bodies));
-        }
+        pending.push(PendingComponent {
+            locals: std::mem::take(&mut session.registry.locals),
+            lifecycles: std::mem::take(&mut session.lifecycles),
+            files,
+            had_error: diagnostics.len() > before_component,
+        });
     }
-    if !pending.is_empty() {
-        session.registry.objects = project_objects;
-        for (locals, bodies) in pending {
-            session.registry.locals = locals;
-            for (scope, body) in bodies {
-                session.lower(&scope, body, true, &mut diagnostics);
-            }
-            session.close_access(&mut diagnostics);
-        }
-    } else if diagnostics.is_empty() {
-        session.close_access(&mut diagnostics);
-    }
-    if diagnostics.is_empty() {
-        session.close(&mut diagnostics);
+    session.lower_pending(pending, &mut diagnostics);
+    if single {
+        session
+            .output
+            .definitions
+            .sort_by_key(|def| declaration_order.get(&def.binding).copied());
+        diagnostics.sort_by_key(|diagnostic| diagnostic.start);
     }
     if diagnostics.is_empty() {
         Outcome::Ok(Box::new(session.output))
@@ -404,43 +452,218 @@ fn compile_sources(components: &[Component], options: &Options) -> Outcome {
 #[derive(Default)]
 struct Session {
     output: Output,
+    record_modules: bool,
     ids: BTreeSet<String>,
     registry: dx::Registry,
     access: Vec<(String, P<Node>)>,
     policies: BTreeSet<String>,
+    project_policies: BTreeMap<String, usize>,
+    domain_access: Vec<(String, usize, P<Node>)>,
+    project_domains: BTreeSet<String>,
+    namespaced: Vec<(String, usize, P<Node>)>,
     grants: Vec<(String, P<Node>)>,
+    approval_actions: Vec<(String, P<Node>)>,
+    timers: Vec<(String, P<Node>)>,
     laws: Vec<(String, String, P<Node>)>,
     lifecycles: Vec<(String, P<Node>)>,
 }
 
 impl Session {
+    fn lower_pending(
+        &mut self,
+        pending: Vec<PendingComponent>,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        let mut failed_components = BTreeSet::new();
+        for (component_idx, mut component) in pending.into_iter().enumerate() {
+            self.registry.locals = component.locals;
+            self.lifecycles = component.lifecycles;
+            let before = diagnostics.len();
+            for file in &mut component.files {
+                self.lower_invariants(
+                    &file.scope,
+                    std::mem::take(&mut file.invariants),
+                    diagnostics,
+                );
+            }
+            for mut file in component.files {
+                self.lower(
+                    &file.scope,
+                    file.body,
+                    component_idx,
+                    &mut file.invariants,
+                    diagnostics,
+                );
+            }
+            component.had_error |= diagnostics.len() > before;
+            if component.had_error {
+                failed_components.insert(component_idx);
+                self.clear_component_checks();
+            } else {
+                let before_close = diagnostics.len();
+                self.close_component(component_idx, diagnostics);
+                if diagnostics.len() > before_close {
+                    failed_components.insert(component_idx);
+                }
+            }
+        }
+        self.close_namespaces(diagnostics);
+        self.close_domain_access(&failed_components, diagnostics);
+    }
+
+    fn lower_invariants(
+        &mut self,
+        scope: &Scope,
+        tasks: Vec<PendingInvariants>,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        for task in tasks {
+            let lowered = match dx::lower_deferred_invariants(scope, &self.registry, &task.deferred)
+            {
+                Ok(lowered) => lowered,
+                Err(err) => {
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+            };
+            if let Some(id) = lowered
+                .cores
+                .iter()
+                .map(|(rule_id, _)| rule_id)
+                .find(|rule_id| self.output.core_programs.contains_key(*rule_id))
+            {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("duplicate definition id {id:?}"),
+                        task.call,
+                    )
+                    .into_diagnostic(),
+                );
+                continue;
+            }
+            let type_name = &task.deferred.object_type.0;
+            if let Some(project) = self.registry.objects.get_mut(type_name) {
+                project.invariants.clone_from(&lowered.invariants);
+                project.inherited.invariants.clone_from(&lowered.inherited);
+            }
+            if let Some(Definition {
+                payload: Payload::Object(decl),
+                ..
+            }) = self.output.definitions.get_mut(task.def_idx)
+            {
+                decl.invariants = lowered.invariants;
+                decl.inherited.invariants = lowered.inherited;
+            }
+            self.output.core_programs.extend(lowered.cores);
+        }
+    }
+
     fn lower(
         &mut self,
         scope: &Scope,
         declarations: Vec<Declaration>,
-        graph: bool,
+        component: usize,
+        invariants: &mut Vec<PendingInvariants>,
         diagnostics: &mut Vec<ProfileDiagnostic>,
     ) {
         for (binding, call, builder) in declarations {
-            let lowered = if is_domain_form(builder, call) {
-                dx::lower(
-                    scope,
-                    &mut self.registry,
-                    builder,
-                    &binding,
+            let (declared, deferred_inv) = match self.lower_decl(scope, builder, &binding, call) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    if builder == Builder::Action {
+                        self.registry.locals.failed_actions.insert(binding);
+                    } else if builder == Builder::Access
+                        && err.code == "NORN-V2-ACCESS"
+                        && dx_policy::is_failed_action(scope, &self.registry, err.node)
+                    {
+                        continue;
+                    }
+                    diagnostics.push(err.into_diagnostic());
+                    continue;
+                }
+            };
+            let clash = declared
+                .cores
+                .iter()
+                .map(|(rule_id, _)| rule_id)
+                .find(|rule_id| self.output.core_programs.contains_key(*rule_id));
+            if let Some(id) =
+                clash.or_else(|| (!self.ids.insert(declared.id.clone())).then_some(&declared.id))
+            {
+                if builder == Builder::Action {
+                    self.registry.locals.failed_actions.insert(binding);
+                }
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("duplicate definition id {id:?}"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+                continue;
+            }
+            if matches!(
+                declared.kind,
+                DefinitionKind::Rule | DefinitionKind::Law | DefinitionKind::Affine
+            ) {
+                self.namespaced.push((declared.id.clone(), component, call));
+            }
+            self.record_definition(&declared, component, call);
+            if self.record_modules {
+                self.output
+                    .modules
+                    .insert(declared.id.clone(), scope.file().to_owned());
+            }
+            self.output
+                .components
+                .insert(declared.id.clone(), component);
+            let def_idx = self.output.definitions.len();
+            if let Some(deferred) = deferred_inv {
+                invariants.push(PendingInvariants {
+                    def_idx,
                     call,
-                    &mut self.output.origins,
-                )
-            } else {
-                defs::lower(
-                    scope,
-                    &self.registry,
-                    builder,
-                    &binding,
-                    call,
-                    &mut self.output.origins,
-                )
-                .map(|(kind, id, payload)| dx::Declared {
+                    deferred,
+                });
+            }
+            self.output.core_programs.extend(declared.cores);
+            self.output.definitions.push(Definition {
+                binding,
+                kind: declared.kind,
+                payload: declared.payload,
+            });
+        }
+    }
+
+    fn lower_decl(
+        &mut self,
+        scope: &Scope,
+        builder: Builder,
+        binding: &str,
+        call: P<Node>,
+    ) -> Result<(dx::Declared, Option<dx::DeferredInvariants>), CompileError> {
+        if is_domain_form(builder, call) {
+            return dx::lower(
+                scope,
+                &mut self.registry,
+                builder,
+                binding,
+                call,
+                &mut self.output.origins,
+            );
+        }
+        defs::lower(
+            scope,
+            &self.registry,
+            builder,
+            binding,
+            call,
+            &mut self.output.origins,
+        )
+        .map(|(kind, id, payload)| {
+            (
+                dx::Declared {
                     kind,
                     id,
                     cores: match &payload {
@@ -458,37 +681,34 @@ impl Session {
                         | Payload::Lexicon(_) => Vec::new(),
                     },
                     payload,
-                })
-            };
-            let declared = match lowered {
-                Ok(declared) => declared,
-                Err(err) => {
-                    diagnostics.push(err.into_diagnostic());
-                    continue;
-                }
-            };
-            let clash = declared
-                .cores
-                .iter()
-                .map(|(rule_id, _)| rule_id)
-                .find(|rule_id| self.output.core_programs.contains_key(*rule_id));
-            if let Some(id) =
-                clash.or_else(|| (!self.ids.insert(declared.id.clone())).then_some(&declared.id))
-            {
-                diagnostics.push(
-                    CompileError::new(
-                        "NORN-V2-NAME",
-                        format!("duplicate definition id {id:?}"),
-                        call,
-                    )
-                    .into_diagnostic(),
-                );
-                continue;
+                },
+                None,
+            )
+        })
+    }
+
+    fn record_definition(&mut self, declared: &dx::Declared, component: usize, call: P<Node>) {
+        match &declared.payload {
+            Payload::Domain(domain) => {
+                self.project_domains.insert(domain.namespace.clone());
+                self.domain_access
+                    .push((domain.access.clone(), component, call));
             }
-            if let Payload::ActionDecl(action) = &declared.payload {
+            Payload::ActionDecl(action) => {
                 self.access.push((action.access.clone(), call));
-            } else if let Payload::Access(policy) = &declared.payload {
+                for timer in &action.timers {
+                    self.timers.push((timer.action.clone(), call));
+                }
+            }
+            Payload::View(view) => {
+                if let Some(policy) = &view.access {
+                    self.access.push((policy.clone(), call));
+                }
+            }
+            Payload::Access(policy) => {
                 self.policies.insert(policy.policy_id.clone());
+                self.project_policies
+                    .insert(policy.policy_id.clone(), component);
                 self.grants.extend(
                     policy
                         .grants
@@ -496,32 +716,50 @@ impl Session {
                         .flatten()
                         .map(|id| (id.clone(), call)),
                 );
-            } else if let Payload::Object(object) = &declared.payload
-                && object.lifecycle.is_some()
-            {
-                self.lifecycles.push((object.name.0.clone(), call));
-            } else if let Payload::Rule(rule) = &declared.payload
-                && declared.kind == DefinitionKind::Law
-                && let Some(row) = rule.slice.first()
-            {
-                self.laws
-                    .push((rule.rule_id.clone(), row.object_type.0.clone(), call));
+                for sod in &policy.separation_of_duties {
+                    if let norn_ir::access::SeparationOfDutiesDecl::PriorApproval {
+                        approval_actions,
+                        ..
+                    } = sod
+                    {
+                        self.approval_actions
+                            .extend(approval_actions.iter().map(|id| (id.clone(), call)));
+                    }
+                }
             }
-            if graph {
-                self.output
-                    .modules
-                    .insert(declared.id.clone(), scope.file().to_owned());
+            Payload::Object(object) => {
+                if object.lifecycle.is_some() {
+                    self.lifecycles.push((object.name.0.clone(), call));
+                }
             }
-            self.output.core_programs.extend(declared.cores);
-            self.output.definitions.push(Definition {
-                binding,
-                kind: declared.kind,
-                payload: declared.payload,
-            });
+            Payload::Rule(rule) => {
+                if declared.kind == DefinitionKind::Law
+                    && let Some(row) = rule.slice.first()
+                {
+                    self.laws
+                        .push((rule.rule_id.clone(), row.object_type.0.clone(), call));
+                }
+            }
+            Payload::Action(_)
+            | Payload::Refusal(_)
+            | Payload::Setting(_)
+            | Payload::Ledger(_)
+            | Payload::NoOverlap(_)
+            | Payload::Lexicon(_) => {}
         }
     }
 
-    fn close_access(&mut self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+    fn clear_component_checks(&mut self) {
+        self.access.clear();
+        self.policies.clear();
+        self.grants.clear();
+        self.approval_actions.clear();
+        self.timers.clear();
+        self.laws.clear();
+        self.lifecycles.clear();
+    }
+
+    fn close_component(&mut self, component: usize, diagnostics: &mut Vec<ProfileDiagnostic>) {
         for (policy, call) in self.access.drain(..) {
             if !self.policies.contains(&policy) {
                 diagnostics.push(
@@ -547,53 +785,133 @@ impl Session {
                 );
             }
         }
-    }
-
-    fn close(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
-        let mut declared: BTreeMap<&str, DefinitionKind> = BTreeMap::new();
-        for definition in &self.output.definitions {
-            if let Payload::Object(object) = &definition.payload {
-                declared.insert(object.name.0.as_str(), definition.kind);
-            } else if let Payload::Domain(domain) = &definition.payload {
-                declared.insert(domain.namespace.as_str(), definition.kind);
+        for (action, call) in self.approval_actions.drain(..) {
+            if !self.registry.locals.action_bindings.contains_key(&action) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-ACCESS",
+                        format!("this policy requires approval action {action}, which no Norn.action of this module declares"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
             }
         }
-        let is = |id: &str, kind: DefinitionKind| declared.get(id) == Some(&kind);
-        for (rule_id, object_type, call) in &self.laws {
+        for (action, call) in self.timers.drain(..) {
+            if !self.registry.locals.action_bindings.contains_key(&action) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-EFFECT",
+                        format!("this timer invokes {action}, which no Norn.action of this module declares"),
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+        self.close_laws_and_lifecycles(component, diagnostics);
+    }
+
+    fn close_laws_and_lifecycles(
+        &mut self,
+        component: usize,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        for (rule_id, object_type, call) in self.laws.drain(..) {
             let owned = object_type
                 .rsplit_once('.')
-                .is_some_and(|(namespace, _)| is(namespace, DefinitionKind::Domain));
-            if owned && !is(object_type, DefinitionKind::Object) {
+                .is_some_and(|(namespace, _)| self.project_domains.contains(namespace));
+            let local = self.registry.local_object(&object_type).is_some();
+            if owned && !self.registry.objects.contains_key(&object_type) {
                 diagnostics.push(
                     CompileError::new(
                         "NORN-V2-LAW",
                         format!("law {rule_id} constrains {object_type}, which no Norn.object of this module declares; the law would bind no rows"),
-                        *call,
+                        call,
+                    )
+                    .into_diagnostic(),
+                );
+            } else if !local && self.registry.objects.contains_key(&object_type) {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-LAW",
+                        format!("law {rule_id} constrains {object_type}, which belongs to another module; import its module to attach a law"),
+                        call,
                     )
                     .into_diagnostic(),
                 );
             }
         }
         if !self.lifecycles.is_empty() {
-            let mut object_map: BTreeMap<&str, &ObjectDecl> = BTreeMap::new();
-            let mut action_list: Vec<&ActionDecl> = Vec::new();
-            for definition in &self.output.definitions {
-                if let Payload::Object(object) = &definition.payload {
-                    object_map.insert(object.name.0.as_str(), object);
-                } else if let Payload::ActionDecl(action) = &definition.payload {
-                    action_list.push(action);
-                }
-            }
-            for (object_name, call) in &self.lifecycles {
-                let Some(object) = object_map.get(object_name.as_str()).copied() else {
+            let action_list: Vec<&ActionDecl> = self
+                .output
+                .definitions
+                .iter()
+                .filter_map(|definition| {
+                    if let Payload::ActionDecl(action) = &definition.payload
+                        && self.output.components.get(&action.contract.action_id)
+                            == Some(&component)
+                    {
+                        Some(action.as_ref())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (object_name, call) in self.lifecycles.drain(..) {
+                let Some(object) = self.registry.local_object(&object_name) else {
                     continue;
                 };
                 if let Err(message) = lifecycle::validate_object(object, &action_list) {
                     diagnostics.push(
-                        CompileError::new("NORN-V2-LIFECYCLE", message, *call).into_diagnostic(),
+                        CompileError::new("NORN-V2-LIFECYCLE", message, call).into_diagnostic(),
                     );
                 }
             }
+        }
+    }
+
+    fn close_namespaces(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+        for (id, component, call) in &self.namespaced {
+            if let Some((namespace, _)) = id.rsplit_once('.')
+                && self
+                    .output
+                    .components
+                    .get(namespace)
+                    .is_some_and(|owner| owner != component)
+            {
+                diagnostics.push(
+                    CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("definition {id} belongs to a different module's namespace"),
+                        *call,
+                    )
+                    .into_diagnostic(),
+                );
+            }
+        }
+    }
+
+    fn close_domain_access(
+        &self,
+        failed_components: &BTreeSet<usize>,
+        diagnostics: &mut Vec<ProfileDiagnostic>,
+    ) {
+        let mut undeclared = BTreeSet::new();
+        for (policy, component, call) in &self.domain_access {
+            if failed_components.contains(component) {
+                continue;
+            }
+            let message = match self.project_policies.get(policy) {
+                Some(owner) if owner != component => format!(
+                    "this domain references access policy {policy}, which belongs to another module"
+                ),
+                None if !undeclared.insert(policy) => {
+                    format!("multiple domains cannot share undeclared access policy {policy}")
+                }
+                Some(_) | None => continue,
+            };
+            diagnostics.push(CompileError::new("NORN-V2-ACCESS", message, *call).into_diagnostic());
         }
     }
 }

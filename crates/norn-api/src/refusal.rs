@@ -7,6 +7,7 @@ pub mod codes {
     pub const SCOPE_DENIED: &str = "scope.denied";
     pub const AUTHZ_DENIED: &str = "authz.denied";
     pub const OBJECT_NOT_FOUND: &str = "object.not_found";
+    pub const OBJECT_VERSION_MISMATCH: &str = "object.version_mismatch";
     pub const UNKNOWN_TYPE: &str = "object.unknown_type";
     pub const INVALID_REQUEST: &str = "request.invalid";
     pub const HOST_ERROR: &str = "host.error";
@@ -70,6 +71,7 @@ impl RefusalCategory {
             401 | 403 => Self::Permission,
             404 => Self::Visibility,
             409 => Self::Conflict,
+            412 => Self::Precondition,
             413 | 429 => Self::Limit,
             400..=499 => Self::Invalid,
             _ => Self::Internal,
