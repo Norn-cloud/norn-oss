@@ -37,7 +37,7 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
     source.replacen(from, to, 1)
 }
 
-fn with_revalue(spec: Revalue<'_>) -> String {
+fn with_revalue(spec: &Revalue<'_>) -> String {
     let mut source = foundation_source(true, true);
     if spec.loosen_quantity {
         source = replace_once(&source, r#"lo: "0.000000""#, r#"lo: "-100.000000""#);
@@ -200,7 +200,7 @@ fn core_resource_inherited_invariants_prove_preservation_with_unknown_grade() ->
     assert_ne!(base.non_negative, base.single_measure);
     assert_ne!(base.non_negative, base.label);
     assert_ne!(base.single_measure, base.label);
-    let custom = with_revalue(Revalue {
+    let custom = with_revalue(&Revalue {
         loosen_quantity: false,
         with_input: true,
         quantity: "ctx.input.quantity",
@@ -254,7 +254,7 @@ fn weakened_custom_asset_writer_invalidates_only_targeted_inherited_proof() -> R
             true,
         ),
     ] {
-        let source = with_revalue(spec);
+        let source = with_revalue(&spec);
         let digests = verify_asset(
             &source,
             &ASSET_WRITERS_WITH_REVALUE,

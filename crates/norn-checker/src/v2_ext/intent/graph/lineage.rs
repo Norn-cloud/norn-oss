@@ -117,7 +117,7 @@ impl<'a> Definitions<'a> {
             }
             if let Some(raw) = stored.get("invariants") {
                 let invariants: Vec<Invariant> = serde_json::from_value(raw.clone())
-                    .map_err(|_| format!("invalid invariants on {current}"))?;
+                    .map_err(|error| format!("invalid invariants on {current}: {error}"))?;
                 if current == subject.name {
                     for invariant in invariants {
                         invariant.integrity_on(current, &target)?;
@@ -143,7 +143,7 @@ impl<'a> Definitions<'a> {
             }
             if let Some(implements) = stored.get("implements") {
                 let names: Vec<InterfaceName> = serde_json::from_value(implements.clone())
-                    .map_err(|_| format!("invalid interface list on {current}"))?;
+                    .map_err(|error| format!("invalid interface list on {current}: {error}"))?;
                 for name in names {
                     self.visible_interface(&source.scope, &name)?;
                     roots.push(name);
@@ -156,7 +156,16 @@ impl<'a> Definitions<'a> {
                 .as_str()
                 .ok_or_else(|| format!("unresolved parent of {current}"))?;
         }
-        let owners = InterfaceDef::required_owners(&roots, |name| {
+        self.attach_interfaces(subject, &target, &roots)
+    }
+
+    fn attach_interfaces(
+        &self,
+        subject: &mut Subject<'a>,
+        target: &ObjectTypeName,
+        roots: &[InterfaceName],
+    ) -> Result<(), String> {
+        let owners = InterfaceDef::required_owners(roots, |name| {
             self.interfaces
                 .get(name)?
                 .as_ref()
@@ -177,7 +186,7 @@ impl<'a> Definitions<'a> {
                 owner.name.as_str(),
                 "interface",
                 &owner.invariants,
-                &target,
+                target,
             )?;
         }
         Ok(())
@@ -227,7 +236,7 @@ impl<'a> Subject<'a> {
         for invariant in invariants {
             if let Some(rebound) = invariant.integrity_on(owner, target)? {
                 let rule = serde_json::to_value(rebound)
-                    .map_err(|_| format!("invalid invariant on {owner}"))?;
+                    .map_err(|error| format!("invalid invariant on {owner}: {error}"))?;
                 self.inherit_rule(artifact, owner, origin, rule)?;
             }
         }

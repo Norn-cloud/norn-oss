@@ -619,14 +619,12 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn proposal_condition_accepts_single_measure_and_rejects_full_or_param_widening() -> Result<()>
-    {
+    fn single_measure_fixture() -> Result<(Shape, Program)> {
         let unit_ty = opt(CoreType::Text { max_bytes: 16 });
         let cur_ty = opt(CoreType::Currency);
         let measure_shape = Shape::from([
-            ("unit".to_owned(), unit_ty.clone()),
-            ("currency".to_owned(), cur_ty.clone()),
+            ("unit".to_owned(), unit_ty),
+            ("currency".to_owned(), cur_ty),
         ]);
         let single_raw = json!({
             "ruleId": "single_measure",
@@ -653,31 +651,50 @@ mod tests {
             }
         });
         let single = Program::for_inherited(&single_raw, "self", "core.Resource", &measure_shape)?;
+        Ok((measure_shape, single))
+    }
+
+    fn asset_write_const(
+        id: &str,
+        shape: &Shape,
+        target: &CoreType,
+        ty: &CoreType,
+        literal: &Literal,
+    ) -> Result<Program> {
         let empty = Shape::new();
-        let w_unit_g = Program::for_write(
-            &write_const(
-                "w.unit_g",
-                &unit_ty,
-                &CoreType::Text { max_bytes: 16 },
-                &Literal::Text("g".to_owned()),
-            ),
+        Program::for_write(
+            &write_const(id, target, ty, literal),
             "asset",
             "synth.Asset",
             &empty,
+            shape,
+            target,
+        )
+    }
+
+    #[test]
+    fn proposal_condition_accepts_single_measure_and_rejects_full_condition() -> Result<()> {
+        let (measure_shape, single) = single_measure_fixture()?;
+        let unit_ty = opt(CoreType::Text { max_bytes: 16 });
+        let cur_ty = opt(CoreType::Currency);
+
+        let w_unit_g = asset_write_const(
+            "w.unit_g",
             &measure_shape,
             &unit_ty,
+            &CoreType::Text { max_bytes: 16 },
+            &Literal::Text("g".to_owned()),
         )?;
-        let w_cur_none = Program::for_write(
-            &write_const("w.cur_none", &cur_ty, &cur_ty, &Literal::None),
-            "asset",
-            "synth.Asset",
-            &empty,
+        let w_cur_none = asset_write_const(
+            "w.cur_none",
             &measure_shape,
             &cur_ty,
+            &cur_ty,
+            &Literal::None,
         )?;
         let create_proj = Projection {
             creates: true,
-            inputs: empty.clone(),
+            inputs: Shape::new(),
             refusals: Vec::new(),
             writes: BTreeMap::from([("unit", &w_unit_g), ("currency", &w_cur_none)]),
             scale: 0,
@@ -685,30 +702,23 @@ mod tests {
         let create_core = proposal_condition(&measure_shape, &single, &create_proj)?;
         assert_eq!(create_core.totality(), Totality::Total);
 
-        let w_unit_none = Program::for_write(
-            &write_const("w.unit_none", &unit_ty, &unit_ty, &Literal::None),
-            "asset",
-            "synth.Asset",
-            &empty,
+        let w_unit_none = asset_write_const(
+            "w.unit_none",
             &measure_shape,
             &unit_ty,
+            &unit_ty,
+            &Literal::None,
         )?;
-        let w_cur_usd = Program::for_write(
-            &write_const(
-                "w.cur_usd",
-                &cur_ty,
-                &CoreType::Currency,
-                &Literal::Text("USD".to_owned()),
-            ),
-            "asset",
-            "synth.Asset",
-            &empty,
+        let w_cur_usd = asset_write_const(
+            "w.cur_usd",
             &measure_shape,
             &cur_ty,
+            &CoreType::Currency,
+            &Literal::Text("USD".to_owned()),
         )?;
         let update_proj = Projection {
             creates: false,
-            inputs: empty,
+            inputs: Shape::new(),
             refusals: Vec::new(),
             writes: BTreeMap::from([("unit", &w_unit_none), ("currency", &w_cur_usd)]),
             scale: 0,
@@ -724,7 +734,13 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
 
+    #[test]
+    fn proposal_condition_rejects_widened_param_refusal() -> Result<()> {
+        let (measure_shape, single) = single_measure_fixture()?;
+        let cur_ty = opt(CoreType::Currency);
         let wide_opt_text = opt(CoreType::Text { max_bytes: 560 });
         let guard_raw = json!({
             "ruleId": "g.cur",
@@ -763,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn slot_substitution_enforces_narrowing_and_presence_boundaries() -> Result<()> {
+    fn slot_substitution_enforces_presence_boundaries() -> Result<()> {
         let opt_val = Operand::Optional {
             present: ValueId::from_raw(0),
             payload: ValueId::from_raw(1),
@@ -800,6 +816,36 @@ mod tests {
                 .is_ok()
         );
 
+        let scalar_cur = Slot {
+            value: Operand::Scalar(ValueId::from_raw(0)),
+            range: Abs::Currency,
+            ty: CoreType::Currency,
+        };
+        assert!(
+            scalar_cur
+                .substitute_row(
+                    &CoreType::Text { max_bytes: 560 },
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+        assert!(
+            scalar_cur
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 560 }),
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn slot_substitution_enforces_narrowing_boundaries() -> Result<()> {
+        let opt_val = Operand::Optional {
+            present: ValueId::from_raw(0),
+            payload: ValueId::from_raw(1),
+        };
         let txt_slot = Slot {
             value: opt_val,
             range: Abs::of(&opt(CoreType::Text { max_bytes: 16 }))?,
@@ -830,28 +876,6 @@ mod tests {
             txt_slot
                 .substitute_row(
                     &opt(CoreType::Text { max_bytes: 256 }),
-                    Some(ReadConversion::PresenceOnly),
-                )
-                .is_err()
-        );
-
-        let scalar_cur = Slot {
-            value: Operand::Scalar(ValueId::from_raw(0)),
-            range: Abs::Currency,
-            ty: CoreType::Currency,
-        };
-        assert!(
-            scalar_cur
-                .substitute_row(
-                    &CoreType::Text { max_bytes: 560 },
-                    Some(ReadConversion::PresenceOnly),
-                )
-                .is_err()
-        );
-        assert!(
-            scalar_cur
-                .substitute_row(
-                    &opt(CoreType::Text { max_bytes: 560 }),
                     Some(ReadConversion::PresenceOnly),
                 )
                 .is_err()

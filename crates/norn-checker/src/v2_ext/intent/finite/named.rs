@@ -14,19 +14,42 @@ use super::{
 use crate::entity_artifacts::named::compatible;
 use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty, PropertyKind};
 
+#[cfg(test)]
+mod inherited_tests;
+
+#[derive(Default)]
+enum StoredSlot<'a> {
+    #[default]
+    Missing,
+    Unique {
+        owner: usize,
+        field: &'a Value,
+    },
+    Duplicate,
+}
+
+struct AncestorTyped<'a> {
+    ancestor: usize,
+    object: &'a Value,
+    prop: &'a Value,
+}
+
+#[derive(Default)]
+struct AncestorProperty<'a> {
+    stored: StoredSlot<'a>,
+    typed: Vec<AncestorTyped<'a>>,
+}
+
 pub(super) fn enrich(subject: &Subject<'_>, effective: &EffectiveObjectType, fields: &mut Shape) {
     if !subject.boundaries.is_empty() || effective.name.as_str() != subject.name {
         return;
     }
     let object = at(at(subject.payload, EXT), "/object");
     let object_type = at(subject.payload, "/objectType");
-    if object.get("name").and_then(Value::as_str) != Some(subject.name)
-        || object_type.get("name").and_then(Value::as_str) != Some(subject.name)
-        || !lineage_matches(subject, effective, object, object_type)
-    {
+    if !lineage_matches(subject, effective, object, object_type) {
         return;
     }
-    let Some(inherited) = ancestor_fields(subject) else {
+    let Some(ancestors) = collect_ancestors(subject) else {
         return;
     };
     let Some(v2_props) = object.get("properties").and_then(Value::as_object) else {
@@ -36,16 +59,24 @@ pub(super) fn enrich(subject: &Subject<'_>, effective: &EffectiveObjectType, fie
         return;
     };
     for (name, prop) in v2_props {
-        if fields.contains_key(name) || inherited.contains(name.as_str()) {
+        if fields.contains_key(name) {
             continue;
         }
-        let Some(stored_field) = stored_by_id.get(name.as_str()).copied().flatten() else {
-            continue;
-        };
         let Some(property) = unique_effective_property(effective, name) else {
             continue;
         };
-        if let Some(ty) = named_core_type(object, name, prop, stored_field, property) {
+        let resolved = if let Some(local_slot) = stored_by_id.get(name.as_str()).copied() {
+            if ancestors.contains_key(name.as_str()) {
+                None
+            } else {
+                local_slot.and_then(|stored_field| {
+                    named_core_type(object, name, prop, stored_field, property)
+                })
+            }
+        } else {
+            resolve_inherited(object, name, prop, ancestors.get(name.as_str()), property)
+        };
+        if let Some(ty) = resolved {
             fields.insert(name.clone(), ty);
         }
     }
@@ -57,39 +88,177 @@ fn lineage_matches(
     object: &Value,
     object_type: &Value,
 ) -> bool {
-    object.get("extends") == object_type.get("extends")
-        && object_type.get("extends").is_some() != subject.ancestors.is_empty()
-        && effective.lineage.len() == subject.ancestors.len().saturating_add(1)
-        && effective.lineage.first().map(ObjectTypeName::as_str) == Some(subject.name)
-        && effective
-            .lineage
-            .iter()
-            .skip(1)
-            .zip(&subject.ancestors)
-            .all(|(name, parent)| at(parent, "/objectType/name").as_str() == Some(name.as_str()))
+    if effective.lineage.len() != subject.ancestors.len().saturating_add(1)
+        || effective.lineage.first().map(ObjectTypeName::as_str) != Some(subject.name)
+        || !node_matches_lineage(
+            object,
+            object_type,
+            subject.name,
+            effective.lineage.get(1).map(ObjectTypeName::as_str),
+            true,
+        )
+    {
+        return false;
+    }
+    subject
+        .ancestors
+        .iter()
+        .copied()
+        .enumerate()
+        .all(|(index, parent)| {
+            let expected_name = effective
+                .lineage
+                .get(index.saturating_add(1))
+                .map(ObjectTypeName::as_str);
+            let expected_parent = effective
+                .lineage
+                .get(index.saturating_add(2))
+                .map(ObjectTypeName::as_str);
+            expected_name.is_some_and(|name| {
+                node_matches_lineage(
+                    at(at(parent, EXT), "/object"),
+                    at(parent, "/objectType"),
+                    name,
+                    expected_parent,
+                    false,
+                )
+            })
+        })
 }
 
-fn ancestor_fields<'a>(subject: &Subject<'a>) -> Option<BTreeSet<&'a str>> {
-    let mut names = BTreeSet::new();
-    for parent in &subject.ancestors {
+fn node_matches_lineage(
+    object: &Value,
+    object_type: &Value,
+    expected_name: &str,
+    expected_parent: Option<&str>,
+    require_v2: bool,
+) -> bool {
+    let extends_ok = match expected_parent {
+        Some(parent) => object_type.get("extends").and_then(Value::as_str) == Some(parent),
+        None => object_type.get("extends").is_none(),
+    };
+    if object_type.get("name").and_then(Value::as_str) != Some(expected_name)
+        || !extends_ok
+        || !valid_markings(object_type)
+    {
+        return false;
+    }
+    if object.is_null() {
+        return !require_v2;
+    }
+    object.get("name").and_then(Value::as_str) == Some(expected_name)
+        && object.get("extends") == object_type.get("extends")
+        && valid_markings(object)
+}
+
+fn collect_ancestors<'a>(subject: &Subject<'a>) -> Option<BTreeMap<&'a str, AncestorProperty<'a>>> {
+    let mut by_id: BTreeMap<&'a str, AncestorProperty<'a>> = BTreeMap::new();
+    for (ancestor, parent) in subject.ancestors.iter().copied().enumerate() {
         if let Some(stored) = parent.pointer("/objectType/properties") {
             for field in stored.as_array()? {
                 let id = field.get("id").and_then(Value::as_str)?;
-                names.insert(id);
+                let entry = by_id.entry(id).or_default();
+                entry.stored = match entry.stored {
+                    StoredSlot::Missing => StoredSlot::Unique {
+                        owner: ancestor,
+                        field,
+                    },
+                    StoredSlot::Unique { .. } | StoredSlot::Duplicate => StoredSlot::Duplicate,
+                };
             }
         }
         let object = at(at(parent, EXT), "/object");
         if !object.is_null()
             && let Some(props) = object.get("properties")
         {
-            names.extend(props.as_object()?.keys().map(String::as_str));
+            for (id, prop) in props.as_object()? {
+                by_id
+                    .entry(id.as_str())
+                    .or_default()
+                    .typed
+                    .push(AncestorTyped {
+                        ancestor,
+                        object,
+                        prop,
+                    });
+            }
         }
     }
-    Some(names)
+    Some(by_id)
+}
+
+fn resolve_inherited(
+    object: &Value,
+    name: &str,
+    prop: &Value,
+    ancestor: Option<&AncestorProperty<'_>>,
+    property: &EffectiveProperty,
+) -> Option<CoreType> {
+    let ancestor = ancestor?;
+    let StoredSlot::Unique {
+        owner,
+        field: stored_field,
+    } = ancestor.stored
+    else {
+        return None;
+    };
+    if !ancestor.typed.iter().any(|decl| decl.ancestor == owner)
+        || ancestor.typed.iter().any(|decl| decl.ancestor > owner)
+    {
+        return None;
+    }
+    let ty = named_core_type(object, name, prop, stored_field, property)?;
+    let named_ref = prop.get("named").and_then(Value::as_str)?;
+    let child_markings = marking_set(object, prop)?;
+    ancestor
+        .typed
+        .iter()
+        .all(|decl| matches_ancestor_typed(decl, named_ref, &ty, &child_markings))
+        .then_some(ty)
+}
+
+fn matches_ancestor_typed(
+    decl: &AncestorTyped<'_>,
+    named_ref: &str,
+    expected: &CoreType,
+    child_markings: &BTreeSet<&str>,
+) -> bool {
+    if limited(decl.prop, &["named", "type", "markings"]).is_err()
+        || decl.prop.get("named").and_then(Value::as_str) != Some(named_ref)
+    {
+        return false;
+    }
+    let Some(raw_type) = decl.prop.get("type") else {
+        return false;
+    };
+    let Ok(ty) = serde_json::from_value::<CoreType>(raw_type.clone()) else {
+        return false;
+    };
+    if ty != *expected {
+        return false;
+    }
+    marking_set(decl.object, decl.prop).as_ref() == Some(child_markings)
+}
+
+fn marking_set<'a>(object: &'a Value, prop: &'a Value) -> Option<BTreeSet<&'a str>> {
+    let mut set = BTreeSet::new();
+    extend_markings(object, &mut set)?;
+    extend_markings(prop, &mut set)?;
+    Some(set)
+}
+
+fn extend_markings<'a>(value: &'a Value, out: &mut BTreeSet<&'a str>) -> Option<()> {
+    let Some(ids) = value.get("markings") else {
+        return Some(());
+    };
+    for entry in ids.as_array()? {
+        out.insert(entry.as_str()?);
+    }
+    Some(())
 }
 
 fn local_stored_properties(object_type: &Value) -> Option<BTreeMap<&str, Option<&Value>>> {
-    let stored = object_type.get("properties")?.as_array()?;
+    let stored = super::stored_fields(object_type).ok()?;
     let mut by_id: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
     for field in stored {
         let id = field.get("id").and_then(Value::as_str)?;
@@ -408,7 +577,7 @@ mod tests {
     use crate::entity_instance::{EffectiveObjectType, PropertyKind};
     use crate::entity_model::{EntityContext, EntityModel, effective_object_types};
 
-    type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+    pub(super) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
     fn payload(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value {
         let mut object_type = json!({ "name": name });
@@ -426,7 +595,7 @@ mod tests {
         })
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         objects: &[&Value],
         catalog_json: &[Value],
         registry_names: &[&str],
@@ -462,7 +631,7 @@ mod tests {
             .ok_or_else(|| "missing effective object type".into())
     }
 
-    fn run_enrich(
+    pub(super) fn run_enrich(
         name: &str,
         body: &Value,
         ancestors: Vec<&Value>,
@@ -485,7 +654,12 @@ mod tests {
         fields
     }
 
-    fn decimal_ty(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
+    pub(super) fn decimal_ty(
+        scale: u8,
+        lo: &str,
+        hi: &str,
+        rounding: Option<Rounding>,
+    ) -> CoreType {
         CoreType::Decimal(Box::new(DecimalTy {
             scale,
             lo: DecimalLiteral(lo.to_owned()),
@@ -494,7 +668,7 @@ mod tests {
         }))
     }
 
-    fn foundation_catalog() -> Vec<Value> {
+    pub(super) fn foundation_catalog() -> Vec<Value> {
         vec![
             json!({ "name": "core.code", "type": { "kind": "text" }, "constraints": { "minLength": 1, "maxLength": 140 } }),
             json!({ "name": "core.quantity", "type": { "kind": "decimal", "scale": 6 } }),

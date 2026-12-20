@@ -428,11 +428,20 @@ mod tests {
         Ok(())
     }
 
+    fn assert_classify_rejected(cases: &[(CoreType, CoreType, bool)]) {
+        for (actual, declared, presence_only) in cases {
+            assert!(
+                classify_read(actual, declared, *presence_only).is_err(),
+                "expected rejection for {actual:?} -> {declared:?} (presence={presence_only})"
+            );
+        }
+    }
+
     #[test]
-    fn classify_read_rejects_boundaries() {
+    fn classify_read_rejects_scalar_and_domain_boundaries() {
         let wide_dec = CoreType::Decimal(Box::new(widest_decimal(6)));
         let narrow_dec = dec(6, "0.000000", "100.000000", None);
-        let rejected = [
+        assert_classify_rejected(&[
             (
                 CoreType::Int(IntRange { lo: -1, hi: 10 }),
                 CoreType::Int(IntRange { lo: 0, hi: 10 }),
@@ -487,6 +496,12 @@ mod tests {
                 false,
             ),
             (enums(&["USD"]), CoreType::Text { max_bytes: 16 }, false),
+        ]);
+    }
+
+    #[test]
+    fn classify_read_rejects_option_presence_and_unsupported_types() {
+        assert_classify_rejected(&[
             (
                 opt(enums(&["USD"])),
                 opt(CoreType::Text { max_bytes: 16 }),
@@ -519,13 +534,7 @@ mod tests {
             (CoreType::Instant, CoreType::Instant, false),
             (CoreType::Duration, CoreType::Duration, false),
             (CoreType::JsonExt, CoreType::JsonExt, false),
-        ];
-        for (actual, declared, presence_only) in rejected {
-            assert!(
-                classify_read(&actual, &declared, presence_only).is_err(),
-                "expected rejection for {actual:?} -> {declared:?} (presence={presence_only})"
-            );
-        }
+        ]);
     }
 
     fn resource_shape() -> Shape {
@@ -616,8 +625,17 @@ mod tests {
         Ok(())
     }
 
+    fn assert_inherited_rejected(shape: &Shape, cases: &[Value]) {
+        for bad in cases {
+            assert!(
+                Program::for_inherited(bad, "self", "core.Resource", shape).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+    }
+
     #[test]
-    fn for_inherited_rejects_presence_escapes_hops_outputs_and_params() {
+    fn for_inherited_rejects_presence_escapes_and_short_text() {
         let shape = resource_shape();
         let opt_cur = opt(CoreType::Text { max_bytes: 560 });
         let currency_eq = read_law(
@@ -668,6 +686,13 @@ mod tests {
             1,
             &CoreType::Bool,
         );
+        assert_inherited_rejected(&shape, &[currency_eq, currency_unwrap, too_short]);
+    }
+
+    #[test]
+    fn for_inherited_rejects_hops_optional_output_and_params() {
+        let shape = resource_shape();
+        let opt_cur = opt(CoreType::Text { max_bytes: 560 });
         let with_hop = read_law(
             "hop_read",
             "core.Resource",
@@ -701,18 +726,6 @@ mod tests {
                 }
             }
         });
-        for bad in [
-            &currency_eq,
-            &currency_unwrap,
-            &too_short,
-            &with_hop,
-            &opt_output,
-            &with_param,
-        ] {
-            assert!(
-                Program::for_inherited(bad, "self", "core.Resource", &shape).is_err(),
-                "expected rejection for {bad}"
-            );
-        }
+        assert_inherited_rejected(&shape, &[with_hop, opt_output, with_param]);
     }
 }

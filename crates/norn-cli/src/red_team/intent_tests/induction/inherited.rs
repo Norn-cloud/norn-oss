@@ -88,12 +88,13 @@ fn flag_rule(id: &str, owner: &str, prop: &str) -> Value {
 }
 
 fn invariant(id: &str, class: &str, rule: Value, message: &str) -> Value {
-    json!({
+    let mut entry = json!({
         "id": id,
         "classification": class,
-        "rule": rule,
         "message": message,
-    })
+    });
+    entry["rule"] = rule;
+    entry
 }
 
 fn interface_artifact(

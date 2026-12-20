@@ -9,7 +9,12 @@ fn stored_bool(id: &str) -> Value {
     json!({ "id": id, "type": { "kind": "boolean" } })
 }
 
-fn entity(name: &str, extends: Option<&str>, stored: Value, typed: Option<Value>) -> Value {
+pub(super) fn entity(
+    name: &str,
+    extends: Option<&str>,
+    stored: Value,
+    typed: Option<Value>,
+) -> Value {
     let mut object_type = json!({ "name": name });
     object_type["properties"] = stored;
     if let Some(parent) = extends {
@@ -68,6 +73,48 @@ fn shape(keys: &[&str]) -> Shape {
     keys.iter()
         .map(|key| ((*key).to_owned(), CoreType::Bool))
         .collect()
+}
+
+#[test]
+fn omitted_empty_storage_keeps_inherited_fields_but_malformed_storage_does_not() {
+    let typed = json!({"flag": {"type": CoreType::Bool}});
+    let parent = entity(
+        "Parent",
+        None,
+        json!([stored_bool("flag")]),
+        Some(typed.clone()),
+    );
+    let mut mid = entity("Mid", Some("Parent"), json!([]), Some(typed.clone()));
+    let mut child = entity("Child", Some("Mid"), json!([]), Some(typed));
+    for payload in [&mut mid, &mut child] {
+        assert!(
+            payload
+                .get_mut("objectType")
+                .and_then(Value::as_object_mut)
+                .and_then(|object| object.remove("properties"))
+                .is_some()
+        );
+    }
+    assert_eq!(infer(&child, vec![&mid, &parent]), Ok(shape(&["flag"])));
+    for invalid in [Value::Null, json!({}), json!("unresolved")] {
+        mid["objectType"]["properties"] = invalid.clone();
+        assert!(infer(&child, vec![&mid, &parent]).is_err());
+        assert!(
+            mid.get_mut("objectType")
+                .and_then(Value::as_object_mut)
+                .and_then(|row| row.remove("properties"))
+                .is_some()
+        );
+        child["objectType"]["properties"] = invalid;
+        assert!(infer(&child, vec![&mid, &parent]).is_err());
+        assert!(
+            child
+                .get_mut("objectType")
+                .and_then(Value::as_object_mut)
+                .and_then(|row| row.remove("properties"))
+                .is_some()
+        );
+    }
 }
 
 #[test]

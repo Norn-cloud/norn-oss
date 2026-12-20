@@ -312,6 +312,18 @@ fn legacy_refinement(field: &Value, ty: &CoreType) -> bool {
     }
 }
 
+fn stored_fields(object_type: &Value) -> Result<&[Value]> {
+    match object_type
+        .as_object()
+        .ok_or("missing object type")?
+        .get("properties")
+    {
+        None => Ok(&[]),
+        Some(Value::Array(fields)) => Ok(fields),
+        Some(_) => Err("invalid stored fields".to_owned()),
+    }
+}
+
 fn retain_projected(
     subject: &Subject<'_>,
     shape: &mut Shape,
@@ -321,9 +333,7 @@ fn retain_projected(
     let mut needs_storage = BTreeSet::new();
     for parent in subject.ancestors.iter().rev() {
         let object = at(at(parent, EXT), "/object");
-        let fields = at(parent, "/objectType/properties")
-            .as_array()
-            .ok_or("missing parent fields")?;
+        let fields = stored_fields(at(parent, "/objectType"))?;
         for field in fields {
             let key = at(field, "/id").as_str().ok_or("unnamed parent field")?;
             let Some(ty) = shape.get(key) else {
@@ -395,10 +405,7 @@ fn declared_fields(
         let ty = serde_json::from_value(raw_type.clone()).map_err(|why| why.to_string())?;
         shape.insert(name.clone(), ty);
     }
-    let stored = object_type
-        .get("properties")
-        .and_then(Value::as_array)
-        .ok_or("missing or inconsistent row fields")?;
+    let stored = stored_fields(object_type)?;
     if fields.is_empty()
         || (stored.len() != fields.len() && (!project || subject.ancestors.is_empty()))
         || object.get("name").and_then(Value::as_str) != Some(subject.name)
