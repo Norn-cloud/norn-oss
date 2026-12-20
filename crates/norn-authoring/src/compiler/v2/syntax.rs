@@ -295,6 +295,15 @@ impl Scope {
             return None;
         }
         let callee = call.as_call_expression().expression();
+        let bare = Self::unwrap(callee);
+        if bare.kind() == Kind::Identifier {
+            let name = match self.sdk_import(call, bare.text())? {
+                Import::Marking => "protected",
+                Import::Collaborative => "collaborative",
+                Import::Namespace(_) => return None,
+            };
+            return Some((Namespace::Type, name, call));
+        }
         if callee.kind() != Kind::PropertyAccessExpression {
             return None;
         }
@@ -336,34 +345,6 @@ impl Scope {
             "lexicon" => Some(Builder::Lexicon),
             _ => None,
         }
-    }
-
-    pub(super) fn marking_call(&self, input: P<Node>) -> Option<P<Node>> {
-        if let Some((Namespace::Type, "protected", call)) = self.builder_call(input) {
-            return Some(call);
-        }
-        let call = self.deref(input);
-        if call.kind() != Kind::CallExpression {
-            return None;
-        }
-        let callee = Self::unwrap(call.as_call_expression().expression());
-        (callee.kind() == Kind::Identifier
-            && self.sdk_import(call, callee.text()) == Some(Import::Marking))
-        .then_some(call)
-    }
-
-    pub(super) fn collaborative_call(&self, input: P<Node>) -> Option<P<Node>> {
-        if let Some((Namespace::Type, "collaborative", call)) = self.builder_call(input) {
-            return Some(call);
-        }
-        let call = self.deref(input);
-        if call.kind() != Kind::CallExpression {
-            return None;
-        }
-        let callee = Self::unwrap(call.as_call_expression().expression());
-        (callee.kind() == Kind::Identifier
-            && self.sdk_import(call, callee.text()) == Some(Import::Collaborative))
-        .then_some(call)
     }
 
     pub(super) fn file(&self) -> &str {

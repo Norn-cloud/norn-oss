@@ -155,6 +155,8 @@ import {{ Wrapped }} from "./origin"
         let labels: Vec<_> = flag.markings.iter().map(|m| m.0.as_str()).collect();
         assert_eq!(labels, ["lab.secret", "lab.restricted"]);
     });
+    let unbound = origin.replace(", marking as mark", "");
+    rejected(&[("/lab/origin.ts", &unbound)], "NORN-V2-LITERAL");
     for cyclic in [
         origin.replace("Ty.bool()", "Wrapped"),
         origin.replace(", Inner)", ", Wrapped)"),

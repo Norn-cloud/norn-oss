@@ -626,8 +626,8 @@ fn property(
     let mut visited = BTreeSet::new();
     let mut markings = Vec::new();
     let mut collaborative = None;
-    loop {
-        if let Some(call) = scope.marking_call(ty_node) {
+    while let Some((Namespace::Type, wrapper, call)) = scope.builder_call(ty_node) {
+        if wrapper == "protected" {
             if !visited.insert(call) {
                 return Err(CompileError::new(
                     "NORN-V2-LITERAL",
@@ -646,7 +646,7 @@ fn property(
             ty_node = *inner;
             continue;
         }
-        if let Some(call) = scope.collaborative_call(ty_node) {
+        if wrapper == "collaborative" {
             if collaborative.is_some() {
                 return Err(CompileError::new(
                     "NORN-V2-LITERAL",
@@ -967,7 +967,7 @@ pub(super) fn value_type(
             node,
         ));
     }
-    if let Some(call) = scope.marking_call(node)
+    if let Some((Namespace::Type, "protected", call)) = scope.builder_call(node)
         && let [_, inner] = call.as_call_expression().arguments().nodes()
     {
         return core_type(scope, *inner);
