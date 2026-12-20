@@ -1,4 +1,8 @@
 import { join } from "node:path"
+import { configureWebMCP } from "./webmcp-support.ts"
+import { nativeCli } from "./native-cli.ts"
+import { recordReads } from "../exact/objects.ts"
+import { shellReads } from "../exact/dashboard.ts"
 import { fileURLToPath } from "node:url"
 import { renameSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
@@ -75,10 +79,15 @@ export const overview = [
 if (import.meta.main && process.argv[2] === "--emit-overview") {
   if (!process.argv[3]) throw Error("Missing Exact build directory")
   const { admission } = await import("./screen-admission.ts")
+  const api = Bun.spawnSync([nativeCli(), "openapi"], {timeout: 10000})
+  if (!api.success) throw Error("Runtime API unavailable")
+  const spec = JSON.parse(api.stdout.toString())
+  const reads = recordReads(spec)
+  const supported = shellReads(spec)
   const dir = join(import.meta.dir,"../exact")
   const { admitInterface } = await import("./interface-admission.ts")
   const policy = admission(dir)
-  const ui = admitInterface(dir,policy.limits)
+  const ui = admitInterface(dir,policy.limits,process.env.EXACT_STUDIO_MODE === "pack")
   const admitted = overview.map(({revision,...plan}) => ({...policy.check(plan).projection,revision}))
   let maps: unknown[] = []
   let ontology: import("../exact/objects.ts").OntologyCatalog = { types: [] }
@@ -92,12 +101,12 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     ontology = adapter.projectOntology(artifacts)
 
     const root = fileURLToPath(fixtureRoot)
-    const samplePin = JSON.stringify({ org: "sample-workspace", env: "local", user: "sample-reader", role: "member" })
+    const samplePin = JSON.stringify({ org: "org_demo", env: "dev", user: "sample-reader", role: "member" })
     const files: string[] = []
     for await (const file of new Bun.Glob("objects/*.page.json").scan({ cwd: root })) files.push(file)
     const source = async (path: string) => {
       if (path === "/api/me") return Response.json({ user: { id: "sample-reader" },
-        organization: { id: "sample-workspace", role: "member" }, environmentId: "local" })
+        organization: { id: "org_demo", role: "member" }, environmentId: "dev" })
       if (path.startsWith("/api/host/v1/definitions?")) return Response.json({ admitted: true, artifacts })
       const request = new URL(path, "http://sample.invalid")
       const match = request.pathname.match(/^\/api\/host\/v1\/objects\/([^/]+)$/)
@@ -149,9 +158,17 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   }
   const output = process.argv[3]
   await Bun.write(output + "/.ui-build.json.tmp", JSON.stringify({receipt:policy.pack.receipt,limits:ui.shell.limits}))
+  if (await Bun.file(join(output,"app.json")).exists()) configureWebMCP(output,ui.faces)
+  else if (process.env.EXACT_STUDIO_MODE) throw Error("Missing Exact manifest")
+  if (process.env.EXACT_STUDIO_MODE === "release") {
+    const { emitMcp } = await import("./emit-mcp.ts")
+    await emitMcp(join(output,"../studio-mcp.js"),ui.remote)
+  }
   await Bun.write(output + "/.app.contract.tmp",ui.contract)
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
+    "\nexport const recordSupport = " + JSON.stringify(reads) + " as const" +
+    "\nexport const shellSupport = " + JSON.stringify(supported) + " as const" +
     "\nexport const limits = shell.limits" +
     "\nexport const explorer: import(\"./ontology.ts\").ExplorerConfig = " + JSON.stringify(ui.explorer) +
     "\nexport const hostBindings: import(\"./bindings.ts\").HostBindingProjection = " + JSON.stringify(ui.bindings) +

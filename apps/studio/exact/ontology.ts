@@ -1,4 +1,4 @@
-import type { OntologyType } from "./objects.ts"
+import { systemName, type OntologyType } from "./objects.ts"
 import { fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
 
@@ -9,6 +9,7 @@ export type ExplorerTab = { id: "Relationships" | "Fields" | "Records" | "Lineag
 export type ExplorerGrouping = { id: "Links" | "Source"; label: string; short: string; icon: "layers"; tone: "violet" }
 export type ExplorerSelection = "owned_or_managed" | "connected_then_first" | "first"
 export type ExplorerConfig = {
+  modes: ["Object types","Map"] | ["Map","Object types"]
   tabs: ExplorerTab[]
   groupings: ExplorerGrouping[]
   palette: Tone[]
@@ -18,11 +19,12 @@ export type ExplorerConfig = {
 }
 
 export const explorerDefaults: ExplorerConfig = {
+  modes: ["Object types","Map"],
   tabs: [
     {id:"Relationships",label:"Relationships",icon:"layers",tone:"violet"},
     {id:"Fields",label:"Fields",icon:"layers",tone:"violet"},
     {id:"Records",label:"Records",icon:"layers",tone:"violet"},
-    {id:"Lineage",label:"Lineage",icon:"layers",tone:"violet"},
+    {id:"Lineage",label:"Mappings",icon:"layers",tone:"violet"},
   ],
   groupings: [
     {id:"Links",label:"By links",short:"Links",icon:"layers",tone:"violet"},
@@ -71,6 +73,10 @@ export function objectTone(id: string, colors: ObjectColors = {}): Tone {
   return colorsPalette[hash % colorsPalette.length]!
 }
 
+function displayName(value:string) {
+  return value.replace(/_/g," ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./, c => c.toUpperCase())
+}
+
 function predicate(label: string) {
   const field = label.replace(/_/g," ")
   switch (field.toLowerCase()) {
@@ -81,15 +87,48 @@ function predicate(label: string) {
   }
 }
 
-function port(i: number, count: number, incoming: boolean) {
-  const slots = Math.min(3, count - i + i % 3)
-  const x = Math.round(276 + ((i % 3) - (slots - 1) / 2) * (slots === 3 ? 184 : 236))
-  const center = 276 + (x - 276) * 0.35
-  const to = incoming ? center : x
-  const y = incoming ? 140 : 92
-  const d = incoming ? `M${x} 48 V88 C${x} 114 ${center} 106 ${center} 135 V140`
-    : `M${center} 0 C${center} 33 ${x} 26 ${x} 52 V92`
-  return {x, d, arrow:`M${to-5} ${y-8} L${to} ${y} L${to+5} ${y-8} Z`}
+const symbols = new Map([
+  ["core.Agent","person"],["core.AgentRole","people"],["core.EconomicEvent","activity"],
+  ["core.Commitment","document"],["core.LedgerEffect","book"],["core.Resource","package"],
+])
+
+function typeIcon(type:OntologyType) {
+  for (const facet of type.interfaces) if (symbols.has(facet)) return "symbol:" + symbols.get(facet)
+  return type.incoming.length && !type.outgoing.length ? "symbol:bookmark" : "symbol:layers"
+}
+
+type DirectedLink = {icon:string; id:string; targetType:string; name:string; fieldCount:number; tone:Tone; label:string; statement:string}
+
+function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:number) {
+  const group = (links:DirectedLink[]) => {
+    const groups = new Map<string,DirectedLink[]>()
+    for (const edge of links) {
+      const bucket = groups.get(edge.targetType)
+      if (bucket) bucket.push(edge)
+      else groups.set(edge.targetType,[edge])
+    }
+    return [...groups.values()]
+  }
+  const left = group(incoming), right = group(outgoing)
+  const rows = Math.min(3,Math.max(left.length,right.length))
+  const height = Math.max(188,rows * 94)
+  const side = (groups:DirectedLink[][], inbound:boolean) => {
+    const shown = groups.slice(0,rows)
+    return shown.map((links,i) => {
+      const target = links[0]!
+      const y = height / 2 + (i - (shown.length - 1) / 2) * 94
+      const center = height / 2 + (y - height / 2) * 0.42
+      const d = inbound ? `M148 ${y} C200 ${y} 200 ${center} 252 ${center}`
+        : `M428 ${center} C480 ${center} 480 ${y} 532 ${y}`
+      const tip = inbound ? {x:252,y:center} : {x:532,y}
+      return {id:target.targetType, label:target.name, icon:target.icon, tone:target.tone, fieldCount:target.fieldCount, y, d, labelY:(center + y) / 2,
+        arrow:arrow(tip,{x:tip.x-1,y:tip.y}), title:links.map(link => link.statement).join(" · "),
+        roles:links.slice(0,2).map(({id,label}) => ({id,label})), extra:Math.max(0,links.length-2)}
+    })
+  }
+  const diagram = left.length + right.length + 1 <= limit
+  return {height, diagram, incoming:diagram ? side(left,true) : [], outgoing:diagram ? side(right,false) : [],
+    more:left.length > rows || right.length > rows || [...left,...right].some(group => group.length > 2)}
 }
 
 type Point = { x:number; y:number }
@@ -251,23 +290,47 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)
   const activeColors = explorerColors(config,colors)
-  const index = new Map(types.map(t => [t.id,t]))
+  const index = new Map(types.map(t => [t.id,{...t,icon:typeIcon(t)}]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
     const links = (edges: OntologyType["incoming"], incoming:boolean) => {
       const shown = edges.filter(edge => index.has(edge.targetType))
-      return shown.map((edge,i) => {
+      return shown.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
-        return {...edge, label, name, property:edge.label, tone:objectTone(edge.targetType,activeColors),
-          statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`,
-          ...port(i, shown.length, incoming)}
+        return {...edge, label, name, icon:index.get(edge.targetType)!.icon, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
+          statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`}
       })
     }
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
-    return {...t, owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
+    const counts = new Map<string,number>()
+    for (const m of t.mappings) if (!m.gap) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
+    const fields = t.fields.map(field => ({...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
+      kind:displayName(field.type.split(".").at(-1) || field.type)}))
+    const origins = new Map<string,{id:string; system:string; source:string; count:number}>()
+    const mappingOrder = new Map([...t.mappings].sort((a,b) => a.to.localeCompare(b.to)).map((m,i) => [m.id,i]))
+    const fieldIndex = new Map(fields.map(field => [field.id,field]))
+    const tones = new Map<string,Tone>()
+    const mappings = t.mappings.map((m,position) => {
+      const field = m.to.startsWith(t.id + ".") ? m.to.slice(t.id.length + 1) : m.to
+      const target = fieldIndex.get(field)
+      if (!tones.has(m.to)) tones.set(m.to,tone(tones.size,config.palette))
+      const system = systemName(m.system ?? "")
+      const origin = JSON.stringify([m.system ?? "",m.source])
+      const dataset = origins.get(origin) ?? {id:origin,system,source:m.source,count:0}
+      dataset.count++
+      origins.set(origin,dataset)
+      return {...m, system, origin, gap:m.gap === true, position, target:target?.label ?? displayName(field), kind:target?.kind ?? "",
+        rank:mappingOrder.get(m.id)!, tone:tones.get(m.to)!}
+    })
+    const summary = t.description.split(/(?<=[.!?])\s+|\n/u,1)[0] ?? ""
+    return {...t, fields, summary, mappings, mappingLimit:Math.min(6,limits.preview),
+      icon:index.get(t.id)!.icon, sourceCount:origins.size,
+      datasets:[...origins.values()].slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:objectTone(t.id,activeColors), incoming, outgoing,
-      search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...t.fields.map(f => f.label), ...outgoing.map(e => e.label)].join(" ").toLowerCase(),
+      neighborhood:neighborhood(incoming,outgoing,graphLimit),
+      previewFields:fields.slice(0,limits.preview),
+      search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...fields.flatMap(f => [f.label,f.id]), ...incoming.flatMap(e => [e.name,e.label]), ...outgoing.flatMap(e => [e.name,e.label])].join(" ").toLowerCase(),
       neighbors:[t.id, ...incoming.map(e=>e.targetType), ...outgoing.map(e=>e.targetType)]}
   })
   const initial = (config.selection === "owned_or_managed" ? items.find(t => t.owner || t.manager) : undefined) ??
@@ -278,7 +341,8 @@ export function exploreOntology(types: OntologyType[], limits: Limits, colors: O
       windows.push(layout(types.slice(i, i + graphLimit), id === "Source", i, activeColors, config.palette))
     return { id, windows }
   }
-  return {initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],
+  const mode = (label: ExplorerConfig["modes"][number]) => choice(label,"layers","violet",label,label === "Map" ? "Map" : "Types")
+  return {modes:fixedOptions(limits,mode(config.modes[0]),mode(config.modes[1])),initial:initial?.id ?? "", items, layouts:[grouped("Links"),grouped("Source")],
     tabs:fixedOptions(limits, ...(config.tabs.map(item => choice(item.label,item.icon,item.tone,item.label,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>,ReturnType<typeof choice>])),
     groupings:fixedOptions(limits, ...(config.groupings.map(item => choice(item.label,item.icon,item.tone,item.short,item.id)) as [ReturnType<typeof choice>,ReturnType<typeof choice>]))}
 }

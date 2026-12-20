@@ -1,0 +1,351 @@
+import { Database } from "bun:sqlite"
+import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
+import { join } from "node:path"
+import { randomUUID } from "node:crypto"
+import { quantity } from "./studio-form.ts"
+import type { ReleaseGroup } from "../exact/studio-view.ts"
+import type { Blueprint } from "../exact/blueprint.ts"
+import { isDeepStrictEqual } from "node:util"
+import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
+import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
+import { readBlueprint } from "./studio-ontology.ts"
+import { objectGrants, type ObjectGrant } from "./studio-permissions.ts"
+import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
+import { rebaseDraft } from "./studio-rebase.ts"
+import { advisorySummary, findings } from "./studio-findings.ts"
+import { hash } from "./screen-admission.ts"
+import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages } from "./studio-compile.ts"
+import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+
+export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
+export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
+
+export function releaseGroup(label:string,lines:string[],tone:ReleaseGroup["tone"]="normal"):ReleaseGroup {
+  return {label,tone,rows:lines.map((text,index)=>({id:String(index),label:text}))}
+}
+type Row = { revision: number; content: string; digest: string }
+type DraftRow = { base: number; stamp: string; content: string }
+
+function keepPublishedObjects(before:Blueprint,next:Blueprint) {
+  const sources=new Set(next.objects.map(object=>object.source))
+  for (const object of before.objects) if (!sources.has(object.source))
+    throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+}
+
+function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
+  const names=new Map(people.map(person=>[person.id,person.name]))
+  const changed=(project:Blueprint,other:Blueprint,verb:string)=>{
+    const prior=new Set(other.assignments.map(grant=>JSON.stringify([grant.user,grant.duty])))
+    const duties=new Map(project.duties.map(duty=>[duty.id,duty.label]))
+    return project.assignments.filter(grant=>!prior.has(JSON.stringify([grant.user,grant.duty]))).map(({user,duty})=>
+      [verb,names.get(user) ?? "Former member",duties.get(duty),duty].join(" · "))
+  }
+  return [...changed(next,before,"Assign"),...changed(before,next,"Revoke")]
+}
+
+function different(project:Blueprint,people:Person[],left:ObjectGrant[],right:ObjectGrant[]) {
+  const key = (grant:ObjectGrant) => JSON.stringify([grant.source,grant.role,grant.user,grant.duty])
+  const prior = new Set(right.map(key))
+  const names = new Map(people.map(person=>[person.id,person.name]))
+  const objects = new Map(project.objects.map(object=>[object.source,object.name]))
+  const duties = new Map(project.duties.map(duty=>[duty.id,duty.label]))
+  return left.filter(grant => !prior.has(key(grant))).map(({source,user,duty})=>
+    [names.get(user) ?? "Former member",objects.get(source),duties.get(duty),duty].join(" · "))
+}
+
+export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>) {
+  const path = join(home,"studio.sqlite")
+  if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
+    throw Error("Use a private Studio database.")
+  const db = new Database(path,{create:true})
+  chmodSync(path,0o600)
+  db.exec("PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL")
+  db.exec("CREATE TABLE IF NOT EXISTS draft (actor TEXT PRIMARY KEY, base INTEGER NOT NULL, stamp TEXT NOT NULL, content TEXT NOT NULL)")
+  db.exec("CREATE TABLE IF NOT EXISTS release (revision INTEGER PRIMARY KEY, content TEXT NOT NULL, digest TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0,1)))")
+  const read = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 1")
+  const pending = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=0 ORDER BY revision DESC LIMIT 1")
+  const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
+  const previews = new Map<string,Review>()
+  const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
+  const directory = hash(people)
+  const financePolicy=createFinancePolicyReader(dir)
+  let publishedFinance=installedFinance(blank(),[])
+  const decode = (row: Row): LiveVersion => {
+    const raw = JSON.parse(row.content)
+    if (hash(raw) !== row.digest || raw?.revision !== row.revision || raw.digest !== hash([raw.blueprint,raw.pages]))
+      throw Error("The Studio release has changed on disk.")
+    const value = decodeStrict(StoredReleaseSchema,raw)
+    return {...value,blueprint:readBlueprint(value.blueprint)}
+  }
+  let live = read.get() ? decode(read.get()!) : initial()
+  let busy = false
+  let writes = 0
+
+  function active() {
+    return live
+  }
+  function original(revision:number) {
+    if (!revision) return initial().blueprint
+    if (revision===live.revision) return live.blueprint
+    const row=db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(revision)
+    if (!row) throw Error("The original release could not be found.")
+    return decode(row).blueprint
+  }
+  function draft(actor: string): Draft {
+    const row = saved.get(actor)
+    return row ? { base:row.base, stamp:hash([row.stamp,live.revision,live.digest,directory]), project:readBlueprint(JSON.parse(row.content),()=>original(row.base)), saved:true }
+      : { base:live.revision, stamp:hash([actor,live.revision,live.digest,directory]), project:structuredClone(live.blueprint), saved:false }
+  }
+  const addresses = new Map<string,{owner:string;revision:number}>()
+  let indexed = 0
+  function releasedAddresses() {
+    if (indexed < live.revision) {
+      const after = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision>? ORDER BY revision")
+      for (const row of after.iterate(indexed)) {
+        const {revision,blueprint} = decode(row)
+        for (const app of blueprint.apps) {
+          addresses.set(app.id,{owner:app.id,revision})
+          for (const page of app.surfaces ?? []) addresses.set(page.id,{owner:app.id,revision})
+        }
+        indexed = revision
+      }
+    }
+    return addresses
+  }
+  function checkAddresses(before: Blueprint, next: Blueprint) {
+    keepPublishedObjects(live.blueprint,next)
+    for (const app of next.apps) {
+      const current = before.apps.find(a => a.id === app.id)
+      if (current && current.source!==app.source) throw Error("Keep the original company object at this app address.")
+      if (!current) {
+        const prior = releasedAddresses().get(app.id)
+        if (prior) throw Error("The address " + app.id + " is reserved by release " + prior.revision +
+          ". Choose another address or restore the original release to work with its retained records.")
+      }
+      for (const page of app.surfaces ?? []) if (!current?.surfaces?.some(p => p.id === page.id)) {
+        const prior = releasedAddresses().get(page.id)
+        if (prior && prior.owner !== app.id)
+          throw Error("The address " + page.id + " belongs to a different app in release " + prior.revision + ". Choose another page address.")
+      }
+    }
+  }
+  function history(item = "") {
+    const rows = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 32").all()
+    const requested = Number(item)
+    if (Number.isSafeInteger(requested) && requested > 0 && requested < (rows.at(-1)?.revision ?? 0)) {
+      const row = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(requested)
+      if (row) rows.push(row)
+    }
+    return rows.map(row => {
+      const {revision,author,at,blueprint,receipt} = decode(row)
+      return {revision,author,at,receipt,titles:blueprint.apps.map(a => a.title)}
+    })
+  }
+  function previous(revision: number) {
+    const row = db.query<Row,[number]>("SELECT revision,content,digest FROM release WHERE active=1 AND revision=?").get(revision)
+    if (!row || row.revision >= live.revision) throw Error("Choose a previous release.")
+    const prior = decode(row).blueprint
+    const current = live.blueprint
+    const objects = prior.objects.map(object=>{
+      const existing=current.objects.find(item=>item.source===object.source)
+      if (!existing) return object
+      for (const key of Object.keys(object.bindings))
+        if (Object.hasOwn(existing.bindings,key)) object.bindings[key]=existing.bindings[key]!
+      return object
+    })
+    for (const object of current.objects) if (!objects.some(item=>item.source===object.source)) objects.push(object)
+    const duties = [...current.duties,...prior.duties.filter(duty=>!current.duties.some(item=>item.id===duty.id))]
+    return {...current,apps:prior.apps,objects,duties}
+  }
+  function assertCurrent(editor: Editor, stamp: string, discard = false) {
+    const current = draft(editor.id)
+    if (current.stamp !== stamp || (!discard && current.base !== live.revision))
+      throw Error("This draft or the published workspace changed. Reload and compare before continuing.")
+    if (busy || pending.get()) throw Error("Studio is finishing a release. Refresh before continuing.")
+    return current
+  }
+  const save = db.transaction((editor: Editor, stamp: string, input: Blueprint | number | null) => {
+    const current = assertCurrent(editor,stamp,input === null)
+    if (typeof input === "number" && current.saved) throw Error("Discard or publish your draft before restoring a release.")
+    const project = typeof input === "number" ? previous(input) : input
+    if (project === null) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
+    else {
+      checkAccessChange(current.project,project,editor)
+      checkBlueprint(project,people)
+      if (typeof input !== "number") checkAddresses(current.project,project)
+      const content = JSON.stringify(decodeBlueprint(project))
+      if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
+      db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
+    }
+    previews.delete(editor.id)
+    results.delete(editor.id)
+    return draft(editor.id)
+  })
+  function compareDraft(editor: Editor, stamp: string) {
+    const current = assertCurrent(editor,stamp,true)
+    if (!current.saved || current.base >= live.revision) throw Error("There is no newer release to compare.")
+    const result = rebaseDraft(original(current.base),live.blueprint,current.project,financePolicy)
+    if (!result.conflicts.length) {
+      try {
+        checkAccessChange(live.blueprint,result.project,editor)
+        checkBlueprint(result.project,people)
+        checkAddresses(live.blueprint,result.project)
+      } catch (error) {
+        result.conflicts.push(error instanceof Error ? error.message : "The combined changes cannot be saved.")
+      }
+    }
+    return result
+  }
+  const rebase = db.transaction((editor: Editor, stamp: string) => {
+    const result = compareDraft(editor,stamp)
+    if (result.conflicts.length) throw Error("Review the overlapping changes before continuing.")
+    db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
+    const next = hash(result.project) === hash(live.blueprint) ? null : result.project
+    return save(editor,draft(editor.id).stamp,next)
+  })
+  function commit(value: LiveVersion) {
+    db.transaction(() => {
+      const row = pending.get()
+      if (!row || row.revision !== live.revision+1 || !isDeepStrictEqual(decode(row),value)) throw Error("Release changed during publication.")
+      db.query("UPDATE release SET active=1 WHERE revision=?").run(row.revision)
+      db.query("DELETE FROM draft WHERE actor=?").run(value.author)
+    }).immediate()
+    live = value
+    previews.clear()
+    results.clear()
+  }
+  async function recover() {
+    const row = pending.get()
+    if (!row && !live.revision) return
+    const installed = await catalog()
+    const matches = (value: LiveVersion) => installed.version === value.nativeVersion && installed.receiptSha256 === value.receipt
+    const validate = (value: LiveVersion) => {
+      if (!matches(value) || !isDeepStrictEqual(installedPages(dir,value,installed),value.pages))
+        throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
+      publishedFinance=installedFinance(value.blueprint,installed.artifacts)
+    }
+    if (row) {
+      const candidate = decode(row)
+      if (matches(candidate)) {
+        validate(candidate)
+        commit(candidate)
+        return
+      }
+      if (live.revision) validate(live)
+      else if (installed.version !== live.nativeVersion) throw Error("Check the installed cell before opening the interrupted release.")
+      db.query("DELETE FROM release WHERE active=0 AND revision=?").run(row.revision)
+    } else validate(live)
+  }
+  function compilation(project: Blueprint) {
+    return compileProject(dir,target,project,people)
+  }
+  function recordCase(editor:Editor,stamp:string,app:string,key:string,state:"matched"|"changed"|"unavailable") {
+    const {project}=assertCurrent(editor,stamp)
+    if (!project.apps.find(item=>item.id===app)?.examples?.some(test=>test.key===key))
+      throw Error("Choose a saved test in this draft.")
+    const tests=results.get(editor.id) ?? new Map<string,"matched"|"changed"|"unavailable">()
+    if (tests.get(app+"/"+key)!==state) previews.delete(editor.id)
+    tests.set(app+"/"+key,state)
+    results.set(editor.id,tests)
+  }
+  function caseSummary(actor:string,project:Blueprint) {
+    let caution=false
+    const rows=project.apps.flatMap(app=>{
+      if (!app.examples?.length) return []
+      const states=app.examples.map(test=>results.get(actor)?.get(app.id+"/"+test.key))
+      if (states.some(state=>state!=="matched")) caution=true
+      const counts=([["matched","matched"],["changed","changed"],["unavailable","could not run"],[undefined,"untested"]] as const)
+        .flatMap(([state,label])=>{
+          const count=states.filter(item=>item===state).length
+          return count ? [count+" "+label] : []
+        })
+      return [[app.title,...counts].join(" · ")]
+    })
+    return releaseGroup("Saved tests",rows,caution ? "caution" : "normal")
+  }
+  function draftGroups(actor:string,project:Blueprint) {
+    return [releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project)].filter(group=>group.rows.length)
+  }
+  async function inspect(editor: Editor, stamp: string, native: NativeRequest) {
+    const {project} = assertCurrent(editor,stamp)
+    if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
+    checkAccessChange(live.blueprint,project,editor)
+    keepPublishedObjects(live.blueprint,project)
+    const compiled = compilation(project)
+    const plan = await native("plan",compiled.artifacts)
+    if (plan.baseVersion !== live.nativeVersion) throw Error("The cell changed. Review the installed definitions first.")
+    assertCurrent(editor,stamp)
+    const assignments = objectGrants(project)
+    const before = objectGrants(live.blueprint)
+    const coverage = project.objects.flatMap(object => {
+      const grants = assignments.filter(a => a.source === object.source)
+      const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
+      const warn = missing.length ? [object.name + " · Unassigned duties · " + missing.map(r => r.label).join(", ")] : []
+      const independent = object.kind !== "records" || object.model.steps.some(s => s.independent) ||
+        object.model.rules.some(rule => rule.kind && rule.kind !== "condition")
+      if (independent && new Set(grants.map(g => g.user)).size < 2)
+        warn.push(object.name + " · Independent review needs a second person.")
+      return warn
+    })
+    const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
+    const groups = [
+      ...draftGroups(editor.id,project),
+      releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
+      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
+      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
+      releaseGroup("Definitions",[plan.added.length || plan.changed.length || plan.checkedObjects ?
+        quantity(plan.added.length,"new definition") + " · " + quantity(plan.changed.length,"replacement") + " · " + quantity(plan.checkedObjects,"stored record") + " checked" :
+        "The installed definitions are unchanged."]),
+      releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
+    ].filter(group=>group.rows.length)
+    const digest = hash([target.id,target.environmentId,editor.id,stamp,live.digest,hash(compiled.artifacts),compiled.pages,plan,groups,details])
+    return { reviewed:{ digest,groups,details,plan }, compiled, project }
+  }
+  async function review(editor: Editor, stamp: string, native: NativeRequest) {
+    const {reviewed} = await inspect(editor,stamp,native)
+    previews.set(editor.id,reviewed)
+    return reviewed
+  }
+  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>) {
+    if (!editor.publish || !digest || previews.get(editor.id)?.digest !== digest)
+      throw Error("Review this exact change before publishing it.")
+    const { reviewed, compiled, project } = await inspect(editor,stamp,native)
+    if (digest !== reviewed.digest || !await current()) throw Error("The plan or your access changed. Review it again.")
+    assertCurrent(editor,stamp)
+    if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
+    if (writes) throw Error("A record is being updated. Review the change again after it completes.")
+    busy = true
+    try {
+      const {plan} = reviewed
+      const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
+        author:editor.id, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
+        digest:hash([project,compiled.pages]) }
+      const policies=installedFinance(project,JSON.parse(compiled.artifacts))
+      db.query("INSERT INTO release VALUES (?,?,?,0)").run(value.revision,JSON.stringify(value),hash(value))
+      try {
+        const applied = await native("apply",compiled.artifacts,plan.baseVersion)
+        if (applied.nextVersion !== value.nativeVersion || applied.receiptSha256 !== value.receipt)
+          throw Error("The installed definitions differ from the review.")
+        commit(value)
+        publishedFinance=policies
+      } catch {
+        await recover()
+        if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.")
+      }
+      return live
+    } finally { busy = false }
+  }
+  function beginWrite() {
+    if (busy || pending.get()) throw Error("Publication in progress")
+    writes++
+    return () => { writes-- }
+  }
+  return { active, financePolicy, publishedFinance:()=>publishedFinance, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+    restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
+    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
+    reviewed:(actor: string) => previews.get(actor),
+    blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
+    close:() => db.close() }
+}
+
+export type StudioStore = ReturnType<typeof openStudioStore>
