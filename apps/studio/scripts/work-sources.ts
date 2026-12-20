@@ -6,12 +6,12 @@ import * as Schema from "effect/Schema"
 import { adapters } from "../exact/operations.ts"
 import { AppProjectionSchema, CompanyObjectSchema, decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
-import { memberCall, pageFields } from "./page-source.ts"
+import { pageFields } from "./page-source.ts"
+import { workDeclarations } from "./view-page-source.ts"
 
 const moduleKeyPattern = /^[a-z][a-z0-9-]{0,47}$/
 const sourceNamePattern = /^[A-Z][A-Za-z0-9_]{0,63}$/
 const actionNamePattern = /^[a-z][a-z0-9_]{0,63}$/
-const standardScope = ["org", "environment"] as const
 const previewSources = new Set(["purchasing","drawer"])
 export const isPreviewSource = (name:string) => previewSources.has(name)
 
@@ -215,113 +215,6 @@ function inspectPack(dir:string,id:string,root:string,report:boolean) {
   return path
 }
 
-const unwrap=(value:ts.Expression):ts.Expression=>ts.isParenthesizedExpression(value) ? unwrap(value.expression) : value
-
-function stringLiteral(value:ts.Expression|undefined):string|undefined {
-  if (!value) return undefined
-  const expression=unwrap(value)
-  return ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression) ? expression.text : undefined
-}
-
-function stringList(value:ts.Expression|undefined):string[]|undefined {
-  if (!value) return undefined
-  const expression=unwrap(value)
-  if (!ts.isArrayLiteralExpression(expression)) return undefined
-  const items:string[]=[]
-  for (const element of expression.elements) {
-    const item=stringLiteral(element)
-    if (item===undefined) return undefined
-    items.push(item)
-  }
-  return items
-}
-
-function literalProperties(value:ts.Expression|undefined):Map<string,ts.Expression> {
-  if (!value) throw Error("Expected an object declaration in typed Norn source.")
-  const expression=unwrap(value)
-  if (!ts.isObjectLiteralExpression(expression)) throw Error("Expected an object declaration in typed Norn source.")
-  const map=new Map<string,ts.Expression>()
-  for (const prop of expression.properties) {
-    if (!ts.isPropertyAssignment(prop) || ts.isComputedPropertyName(prop.name))
-      throw Error("Expected explicit literal properties in typed Norn source.")
-    const key=ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : ""
-    if (!key || map.has(key)) throw Error("Duplicate or invalid property in typed Norn source.")
-    map.set(key,prop.initializer)
-  }
-  return map
-}
-
-function inspectDomainSource(code:string,fileName:string) {
-  const source=ts.createSourceFile(fileName,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
-  const diagnostics=(source as ts.SourceFile & {parseDiagnostics?:readonly ts.Diagnostic[]}).parseDiagnostics
-  if (diagnostics?.length) throw Error("Invalid typed Norn source.")
-  const topLevelCalls=new Set<ts.CallExpression>()
-  let domain:{symbol:string;namespace:string;scope:string[]}|undefined
-  const objects=new Map<string,{name:string;exported:boolean}>()
-  const objectNames=new Set<string>()
-  const actions=new Set<string>()
-  for (const statement of source.statements) {
-    if (!ts.isVariableStatement(statement)) continue
-    const exported=Boolean(statement.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.ExportKeyword))
-    for (const declaration of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue
-      const init=unwrap(declaration.initializer)
-      if (!ts.isCallExpression(init) || !ts.isPropertyAccessExpression(init.expression) ||
-          !ts.isIdentifier(init.expression.expression) || init.expression.expression.text!=="Norn" ||
-          !ts.isIdentifier(init.expression.name)) continue
-      const kind=init.expression.name.text
-      if (!["domain","object","action"].includes(kind)) continue
-      if (!(statement.declarationList.flags & ts.NodeFlags.Const)) throw Error("Expected a constant Norn definition.")
-      const call=memberCall(init,"Norn")
-      topLevelCalls.add(init)
-      if (kind==="domain") {
-        if (domain || call.args.length!==1) throw Error("Expected one Norn.domain declaration.")
-        const props=literalProperties(call.args[0])
-        const namespace=stringLiteral(props.get("namespace"))
-        const scope=stringList(props.get("scope"))
-        if (!namespace || !scope) throw Error("Norn.domain requires literal namespace and scope.")
-        domain={symbol:declaration.name.text,namespace,scope}
-      } else if (kind==="object") {
-        if (!domain || call.args.length!==2) throw Error("Expected a scoped Norn.object declaration.")
-        const owner=unwrap(call.args[0]!)
-        if (!ts.isIdentifier(owner) || owner.text!==domain.symbol) throw Error("Object must belong to the declared domain.")
-        const props=literalProperties(call.args[1])
-        const name=stringLiteral(props.get("name"))
-        if (!name || !sourceNamePattern.test(name) || objectNames.has(name) || objects.has(declaration.name.text))
-          throw Error("Invalid or duplicate Norn.object declaration.")
-        const scope=props.has("scope") ? stringList(props.get("scope")) : undefined
-        if (props.has("scope") && !isDeepStrictEqual(scope,[...standardScope]))
-          throw Error("Object scope cannot differ from org and environment.")
-        objectNames.add(name)
-        objects.set(declaration.name.text,{name,exported})
-      } else if (kind==="action") {
-        if (!domain || call.args.length!==2) throw Error("Expected a scoped Norn.action declaration.")
-        const owner=unwrap(call.args[0]!)
-        if (!ts.isIdentifier(owner) || owner.text!==domain.symbol) throw Error("Action must belong to the declared domain.")
-        const props=literalProperties(call.args[1])
-        const id=stringLiteral(props.get("id"))
-        if (!id || !actionNamePattern.test(id) || actions.has(id))
-          throw Error("Invalid or duplicate Norn.action declaration.")
-        const scope=props.has("scope") ? stringList(props.get("scope")) : undefined
-        if (props.has("scope") && !isDeepStrictEqual(scope,[...standardScope]))
-          throw Error("Action scope cannot differ from org and environment.")
-        actions.add(id)
-      }
-    }
-  }
-  function checkNested(node:ts.Node) {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) && node.expression.expression.text==="Norn" &&
-        ts.isIdentifier(node.expression.name) && ["domain","object","action"].includes(node.expression.name.text) &&
-        !topLevelCalls.has(node))
-      throw Error("Norn domain, object and action declarations must be top-level constants.")
-    ts.forEachChild(node,checkNested)
-  }
-  checkNested(source)
-  if (!domain) throw Error("Missing Norn.domain declaration.")
-  return {namespace:domain.namespace,scope:domain.scope,objects,actions}
-}
-
 function inferScreenSource(code:string,screen:string,id:string) {
   if (Buffer.byteLength(code)>16384 || code.startsWith("#!") || ts.transpileModule(code,{reportDiagnostics:true}).diagnostics?.length)
     throw Error("Invalid page source")
@@ -378,11 +271,9 @@ function resolvePackModule(dir:string,packId:string):WorkModule|null {
   const domainFile=resolve(srcFolder,file+".norn.ts")
   if (!inside(srcFolder,domainFile)) throw Error("Invalid module source file in "+packId+".")
   const domainCode=projectFile(domainFile)
-  const parsed=inspectDomainSource(domainCode,file+".norn.ts")
+  const parsed=workDeclarations(domainCode)
   if (parsed.namespace!==registered.namespace)
     throw Error("Typed domain namespace does not match registered adapter "+key+".")
-  if (!isDeepStrictEqual(parsed.scope,[...standardScope]))
-    throw Error("Typed domain scope must be org and environment in "+packId+".")
   const registeredShorts=registered.actions.map(action=>{
     if (!action.startsWith(registered.namespace+".")) throw Error("Action outside installed domain")
     return action.slice(registered.namespace.length+1)

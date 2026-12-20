@@ -6,9 +6,12 @@ const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const sourceNamePattern = /^[A-Z][A-Za-z0-9_]{0,63}$/
 const maxViewIdLength = 128
 const nornModule = "@norn/authoring/v2"
-const domainStructural = new Set(["namespace"])
-const objectStructural = new Set(["name"])
-const viewStructural = new Set(["id", "from"])
+const requiredKeys = {
+  domain: new Set(["namespace","scope"]),
+  object: new Set(["name","scope"]),
+  action: new Set(["id","scope"]),
+  view: new Set(["id","from"]),
+}
 
 type WidgetKind = ViewWidget["kind"]
 
@@ -47,11 +50,12 @@ function requireStringLiteral(expr: ts.Expression | undefined, label: string): s
   return expr.text
 }
 
-function readSpec(expr: ts.Expression | undefined, structural: ReadonlySet<string>): Map<string, ts.Expression> {
+function readSpec(expr: ts.Expression | undefined, structural: ReadonlySet<string>, explicit: boolean): Map<string, ts.Expression> {
   if (!expr || !ts.isObjectLiteralExpression(expr)) throw Error("Expected an object literal specification")
   const seen = new Set<string>()
   const values = new Map<string, ts.Expression>()
   for (const prop of expr.properties) {
+    if (explicit && !ts.isPropertyAssignment(prop)) throw Error("Expected explicit literal properties in typed Norn source.")
     if (ts.isSpreadAssignment(prop)) throw Error("Spread properties are not allowed")
     if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
       throw Error("Accessor properties are not allowed")
@@ -102,33 +106,26 @@ function collectHoistedVars(node: ts.Node, out: string[]) {
   ts.forEachChild(node, child => collectHoistedVars(child, out))
 }
 
-function nornCallKind(expr: ts.Expression): "domain" | "object" | "view" | undefined {
-  if (!ts.isCallExpression(expr)) return undefined
+function nornCallKind(expr: ts.CallExpression) {
   const callee = unwrapParens(expr.expression)
-  if (ts.isPropertyAccessExpression(callee)) {
-    const owner = unwrapParens(callee.expression)
-    if (ts.isIdentifier(owner) && owner.text === "Norn" && ts.isIdentifier(callee.name)) {
-      const name = callee.name.text
-      if (name === "domain" || name === "object" || name === "view") return name
-    }
-  }
-  if (ts.isElementAccessExpression(callee)) {
-    const owner = unwrapParens(callee.expression)
-    if (ts.isIdentifier(owner) && owner.text === "Norn") {
-      const arg = callee.argumentExpression ? unwrapParens(callee.argumentExpression) : undefined
-      if (arg && ts.isStringLiteral(arg)) {
-        const name = arg.text
-        if (name === "domain" || name === "object" || name === "view") return name
-      }
-    }
-  }
-  return undefined
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return
+  const owner = unwrapParens(callee.expression)
+  if (!ts.isIdentifier(owner) || owner.text !== "Norn") return
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : unwrapParens(callee.argumentExpression)
+  if (!ts.isStringLiteral(name) && !ts.isIdentifier(name)) return
+  const kind=name.text
+  if (kind==="domain" || kind==="object" || kind==="action" || kind==="view") return kind
 }
 
-export function viewExports(code: string, namespace: string, source: string): ReadonlyMap<string, string> {
+function checkScope(scope: ts.Expression|undefined, owner:string, required=false) {
+  if (!scope && !required) return
+  if (!scope || !ts.isArrayLiteralExpression(scope) || scope.elements.length!==2 ||
+      !scope.elements.every((item,i)=>ts.isStringLiteral(item) && item.text===(i===0 ? "org" : "environment")))
+    throw Error(owner+" scope must be org and environment.")
+}
+
+function parseModule(code:string, work:boolean) {
   if (typeof code !== "string" || code.startsWith("#!")) throw Error("Invalid typed Norn source")
-  if (!segmentPattern.test(namespace)) throw Error("Invalid domain namespace")
-  if (!sourceNamePattern.test(source)) throw Error("Invalid source object name")
   const file = ts.createSourceFile("domain.norn.ts", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const diagnostics = (file as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
   if (diagnostics?.length) throw Error("Invalid typed Norn source")
@@ -184,43 +181,15 @@ export function viewExports(code: string, namespace: string, source: string): Re
       }
       continue
     }
-    if (ts.isFunctionDeclaration(statement)) {
-      if (statement.name) {
-        if (statement.name.text === "Norn") throw Error("Shadowed Norn binding")
-        if (statement.body || hasModifier(statement, ts.SyntaxKind.DeclareKeyword)) {
-          bump(bindings, statement.name.text)
-          if (hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) {
-            bump(exports, statement.name.text)
-          }
-        }
-      }
-      continue
-    }
-    if (ts.isClassDeclaration(statement)) {
-      if (statement.name) {
-        if (statement.name.text === "Norn") throw Error("Shadowed Norn binding")
-        bump(bindings, statement.name.text)
-        if (hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) {
-          bump(exports, statement.name.text)
-        }
-      }
-      continue
-    }
-    if (ts.isEnumDeclaration(statement)) {
-      if (statement.name.text === "Norn") throw Error("Shadowed Norn binding")
-      bump(bindings, statement.name.text)
-      if (hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) {
-        bump(exports, statement.name.text)
-      }
-      continue
-    }
-    if (ts.isModuleDeclaration(statement)) {
-      if (ts.isIdentifier(statement.name)) {
-        if (statement.name.text === "Norn") throw Error("Shadowed Norn binding")
-        bump(bindings, statement.name.text)
-        if (hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)) {
-          bump(exports, statement.name.text)
-        }
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
+        ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) {
+      if (statement.name && ts.isIdentifier(statement.name)) {
+        const name = statement.name.text
+        if (name === "Norn") throw Error("Shadowed Norn binding")
+        if (ts.isFunctionDeclaration(statement) && !statement.body && !hasModifier(statement, ts.SyntaxKind.DeclareKeyword)) continue
+        bump(bindings,name)
+        if (hasModifier(statement,ts.SyntaxKind.ExportKeyword) && !hasModifier(statement,ts.SyntaxKind.DefaultKeyword))
+          bump(exports,name)
       }
       continue
     }
@@ -245,96 +214,89 @@ export function viewExports(code: string, namespace: string, source: string): Re
   }
 
   if (nornImports !== 1) throw Error("Expected an explicit Norn import")
-  const domains = new Map<string, string>()
-  const domainsByNamespace = new Map<string, string>()
-  const objects = new Map<string, { readonly domainSymbol: string; readonly name: string; readonly exported: boolean }>()
-  const objectNamesByDomain = new Map<string, Set<string>>()
-  const viewsByDomain = new Map<string, Set<string>>()
-  const resolved = new Map<string, string>()
-
+  const domains = new Map<string,string>()
+  const namespaces = new Set<string>()
+  const objects = new Map<string,{namespace:string;name:string;exported:boolean}>()
+  const names = new Set<string>()
+  const views = new Map<string,{id:string;source:string}>()
+  const actions = new Set<string>()
+  const calls = new Set<ts.CallExpression>()
   for (const statement of file.statements) {
     if (!ts.isVariableStatement(statement)) continue
-    const isConst = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
-    const isExported = hasModifier(statement, ts.SyntaxKind.ExportKeyword) && !hasModifier(statement, ts.SyntaxKind.DefaultKeyword)
+    const exported = hasModifier(statement,ts.SyntaxKind.ExportKeyword) && !hasModifier(statement,ts.SyntaxKind.DefaultKeyword)
     for (const decl of statement.declarationList.declarations) {
-      if (!decl.initializer) continue
+      if (!decl.initializer || !ts.isCallExpression(decl.initializer)) continue
       const kind = nornCallKind(decl.initializer)
-      if (!kind) continue
-      if (!ts.isIdentifier(decl.name)) continue
-      const ident = decl.name.text
-      if (ident === "__proto__") throw Error("Forbidden declaration identifier")
-      if (!isConst) throw Error("Norn." + kind + " declaration must use const")
-      if ((bindings.get(ident) ?? 0) !== 1) throw Error("Duplicate or shadowed binding: " + ident)
-      if (isExported && (exports.get(ident) ?? 0) !== 1) throw Error("Duplicate export: " + ident)
-      const call = memberCall(decl.initializer, "Norn")
-
-      if (kind === "domain") {
-        if (call.args.length !== 1) throw Error("Expected Norn.domain({...})")
-        const spec = readSpec(call.args[0], domainStructural)
-        const ns = requireStringLiteral(spec.get("namespace"), "Norn.domain namespace")
-        if (!segmentPattern.test(ns)) throw Error("Invalid domain namespace: " + ns)
-        if (domainsByNamespace.has(ns)) throw Error("Duplicate Norn.domain for namespace: " + ns)
-        domains.set(ident, ns)
-        domainsByNamespace.set(ns, ident)
-      } else if (kind === "object") {
-        if (call.args.length !== 2) throw Error("Expected Norn.object(domain, {...})")
-        const domainArg = call.args[0]
-        if (!domainArg || !ts.isIdentifier(domainArg) || !domains.has(domainArg.text)) {
-          throw Error("Norn.object must reference a declared Norn.domain const")
-        }
-        const domainSymbol = domainArg.text
-        const spec = readSpec(call.args[1], objectStructural)
-        const objName = requireStringLiteral(spec.get("name"), "Norn.object name")
-        if (!sourceNamePattern.test(objName)) throw Error("Invalid Norn.object name: " + objName)
-        let domainObjects = objectNamesByDomain.get(domainSymbol)
-        if (!domainObjects) {
-          domainObjects = new Set()
-          objectNamesByDomain.set(domainSymbol, domainObjects)
-        }
-        if (domainObjects.has(objName)) throw Error("Duplicate Norn.object name: " + objName)
-        domainObjects.add(objName)
-        objects.set(ident, { domainSymbol, name: objName, exported: isExported })
-      } else {
-        if (call.args.length !== 2) throw Error("Expected Norn.view(domain, {...})")
-        const domainArg = call.args[0]
-        if (!domainArg || !ts.isIdentifier(domainArg) || !domains.has(domainArg.text)) {
-          throw Error("Norn.view must reference a declared Norn.domain const")
-        }
-        const domainSymbol = domainArg.text
-        const domainNs = domains.get(domainSymbol)!
-        const spec = readSpec(call.args[1], viewStructural)
-        const id = requireStringLiteral(spec.get("id"), "Norn.view id")
-        if (!segmentPattern.test(id)) throw Error("Invalid Norn.view id: " + id)
-        const qualifiedId = domainNs + "." + id
-        if (qualifiedId.length > maxViewIdLength) throw Error("View id exceeds maximum length: " + qualifiedId)
-        const fromExpr = spec.get("from")
-        if (!fromExpr || !ts.isIdentifier(fromExpr)) {
-          throw Error("Norn.view from must reference a declared Norn.object const")
-        }
-        const fromObject = objects.get(fromExpr.text)
-        if (!fromObject) throw Error("Norn.view references undeclared or aliased object: " + fromExpr.text)
-        let domainViews = viewsByDomain.get(domainSymbol)
-        if (!domainViews) {
-          domainViews = new Set()
-          viewsByDomain.set(domainSymbol, domainViews)
-        }
-        if (domainViews.has(id)) throw Error("Duplicate Norn.view id: " + qualifiedId)
-        domainViews.add(id)
-        if (isExported && domainNs === namespace && fromObject.domainSymbol === domainSymbol &&
-            fromExpr.text === source && fromObject.name === source && fromObject.exported) {
-          resolved.set(ident, qualifiedId)
-        }
+      if (!kind || (!work && kind==="action") || !ts.isIdentifier(decl.name)) continue
+      if (decl.name.text==="__proto__" || !(statement.declarationList.flags & ts.NodeFlags.Const))
+        throw Error("Expected an explicit constant Norn definition.")
+      const ident=decl.name.text
+      if (bindings.get(ident)!==1 || (exported && exports.get(ident)!==1))
+        throw Error("Duplicate or shadowed declaration: "+ident)
+      const {args}=memberCall(decl.initializer,"Norn")
+      calls.add(decl.initializer)
+      if (args.length!==(kind==="domain" ? 1 : 2)) throw Error("Invalid Norn."+kind+" arguments")
+      const spec=readSpec(args.at(-1),requiredKeys[kind],work && kind!=="view")
+      if (kind==="domain") {
+        const namespace=requireStringLiteral(spec.get("namespace"),"Norn.domain namespace")
+        if (!segmentPattern.test(namespace) || namespaces.has(namespace)) throw Error("Invalid or duplicate namespace: "+namespace)
+        checkScope(spec.get("scope"),"Domain",work)
+        domains.set(ident,namespace)
+        namespaces.add(namespace)
+        continue
       }
+      const domain=args[0]
+      const namespace=domain && ts.isIdentifier(domain) && domains.get(domain.text)
+      if (!namespace) throw Error("Norn."+kind+" must reference the declared domain.")
+      if (kind==="object") {
+        checkScope(spec.get("scope"),"Object")
+        const name=requireStringLiteral(spec.get("name"),"Norn.object name")
+        const key=namespace+"."+name
+        if (!sourceNamePattern.test(name) || names.has(key)) throw Error("Invalid or duplicate object: "+name)
+        objects.set(ident,{namespace,name,exported})
+        names.add(key)
+        continue
+      }
+      const id=requireStringLiteral(spec.get("id"),"Norn."+kind+" id")
+      if (kind==="action") {
+        checkScope(spec.get("scope"),"Action")
+        if (!/^[a-z][a-z0-9_]{0,63}$/.test(id) || actions.has(id)) throw Error("Invalid or duplicate action: "+id)
+        actions.add(id)
+        continue
+      }
+      const key=namespace+"."+id
+      const from=spec.get("from")
+      if (!from || !ts.isIdentifier(from) || !objects.has(from.text)) throw Error("View requires a declared object.")
+      if (!segmentPattern.test(id) || key.length>maxViewIdLength || names.has(key))
+        throw Error("Invalid or duplicate view: "+key)
+      names.add(key)
+      if (exported && objects.get(from.text)?.namespace===namespace) views.set(ident,{id:key,source:from.text})
     }
   }
-
-  const targetDomain = domainsByNamespace.get(namespace)
-  if (!targetDomain) throw Error("Missing Norn.domain for namespace: " + namespace)
-  const targetObject = objects.get(source)
-  if (!targetObject || !targetObject.exported || targetObject.domainSymbol !== targetDomain || targetObject.name !== source) {
-    throw Error("Missing directly exported Norn.object for source: " + source)
+  if (work) {
+    function topLevel(node:ts.Node) {
+      if (ts.isCallExpression(node) && nornCallKind(node) && !calls.has(node))
+        throw Error("Norn declarations must be top-level constants.")
+      ts.forEachChild(node,topLevel)
+    }
+    topLevel(file)
   }
-  return resolved
+  return {namespaces,objects,actions,views}
+}
+
+export function workDeclarations(code:string) {
+  const {namespaces,objects,actions}=parseModule(code,true)
+  const [namespace]=namespaces
+  if (!namespace || namespaces.size!==1) throw Error("Expected a single Norn.domain namespace.")
+  return {namespace,objects,actions}
+}
+
+export function viewExports(code:string, namespace:string, source:string):ReadonlyMap<string,string> {
+  const {objects,views}=parseModule(code,false)
+  const target=objects.get(source)
+  if (!target?.exported || target.namespace!==namespace || target.name!==source)
+    throw Error("Missing directly exported Norn.object for source: "+source)
+  return new Map([...views].filter(([,v])=>v.source===source).map(([name,v])=>[name,v.id]))
 }
 
 export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, string>): ViewWidget {
