@@ -1,4 +1,5 @@
 #![deny(clippy::default_numeric_fallback)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -44,10 +45,108 @@ pub(crate) struct BalanceStep {
     pub(crate) new_hold: i128,
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Partition<'a> {
+    pub(crate) unit_id: &'a str,
+    pub(crate) unit_term: &'a str,
+    pub(crate) dimension: &'a str,
+    pub(crate) precision: u8,
+    pub(crate) layer: &'a str,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Residual {
+    Added(i128),
+    WrongPartition,
+    Overflow,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     spec fn fits(amount: int) -> bool {
         i128::MIN as int <= amount <= i128::MAX as int
+    }
+
+    spec fn same_partition(bucket: Partition, key: Partition) -> bool {
+        bucket.unit_id@ == key.unit_id@
+            && bucket.unit_term@ == key.unit_term@
+            && bucket.dimension@ == key.dimension@
+            && bucket.precision == key.precision
+            && bucket.layer@ == key.layer@
+    }
+
+    spec fn residual_step(bucket: Partition, key: Partition, prior: i128, delta: i128, result: Residual) -> bool {
+        let next = prior as int + delta as int;
+        match result {
+            Residual::Added(amount) => same_partition(bucket, key) && amount as int == next,
+            Residual::WrongPartition => !same_partition(bucket, key),
+            Residual::Overflow => same_partition(bucket, key) && !fits(next),
+        }
+    }
+
+    #[verifier::verify]
+    proof fn partition_binding_is_exact(bucket: Partition, key: Partition, prior: i128, delta: i128, result: Residual)
+        requires residual_step(bucket, key, prior, delta, result),
+        ensures
+            (result != Residual::WrongPartition) <==> (
+                bucket.unit_id@ == key.unit_id@
+                    && bucket.unit_term@ == key.unit_term@
+                    && bucket.dimension@ == key.dimension@
+                    && bucket.precision == key.precision
+                    && bucket.layer@ == key.layer@
+            ),
+            bucket.unit_term@ != key.unit_term@ ==> result == Residual::WrongPartition,
+            bucket.dimension@ != key.dimension@ ==> result == Residual::WrongPartition,
+    {}
+
+    spec fn residual_end(steps: Seq<(Partition, i128, i128)>) -> i128 {
+        if steps.len() == 0 { 0 } else { steps.last().2 }
+    }
+
+    spec fn residual_fold(bucket: Partition, steps: Seq<(Partition, i128, i128)>) -> bool
+        decreases steps.len(),
+    {
+        if steps.len() == 0 { true } else {
+            let (key, delta, after) = steps.last();
+            let prefix = steps.drop_last();
+            residual_step(bucket, key, residual_end(prefix), delta, Residual::Added(after))
+                && residual_fold(bucket, prefix)
+        }
+    }
+
+    spec fn partition_totals(query: Partition, steps: Seq<(Partition, i128, i128)>) -> (int, nat)
+        decreases steps.len(),
+    {
+        if steps.len() == 0 { (0, 0) } else {
+            let (key, delta, _) = steps.last();
+            let (amount, count) = partition_totals(query, steps.drop_last());
+            if same_partition(query, key) {
+                (amount + delta as int, count + 1)
+            } else {
+                (amount, count)
+            }
+        }
+    }
+
+    #[verifier::verify]
+    proof fn residual_isolates_every_partition(bucket: Partition, query: Partition, steps: Seq<(Partition, i128, i128)>)
+        requires residual_fold(bucket, steps),
+        ensures
+            same_partition(bucket, query) ==> partition_totals(query, steps) == (residual_end(steps) as int, steps.len()),
+            !same_partition(bucket, query) ==> partition_totals(query, steps) == (0int, 0nat),
+        decreases steps.len(),
+    {
+        if steps.len() != 0 {
+            let (key, delta, after) = steps.last();
+            let prefix = steps.drop_last();
+            assert(residual_step(bucket, key, residual_end(prefix), delta, Residual::Added(after)));
+            assert(same_partition(bucket, key));
+            assert(same_partition(bucket, query) == same_partition(query, key));
+            assert(after as int == residual_end(prefix) as int + delta as int);
+            residual_isolates_every_partition(bucket, query, prefix);
+        }
     }
 
     spec fn opposite(value: i128, result: Option<i128>) -> bool {
@@ -278,6 +377,30 @@ verus! {
                 one_successful_reversal_at_most(original, is_reversal, commits.drop_first());
             }
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    residual_step(*bucket, *key, prior, delta, r),
+))]
+pub(crate) fn add_residual(
+    bucket: &Partition<'_>,
+    key: &Partition<'_>,
+    prior: i128,
+    delta: i128,
+) -> Residual {
+    if bucket.unit_id == key.unit_id
+        && bucket.unit_term == key.unit_term
+        && bucket.dimension == key.dimension
+        && bucket.precision == key.precision
+        && bucket.layer == key.layer
+    {
+        match prior.checked_add(delta) {
+            Some(next) => Residual::Added(next),
+            None => Residual::Overflow,
+        }
+    } else {
+        Residual::WrongPartition
     }
 }
 

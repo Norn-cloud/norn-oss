@@ -111,6 +111,7 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 "crates/norn-kernel/src/counter_identity.rs#rooted_chain" = ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::storage_chain"]
 "crates/norn-kernel/src/counter_identity.rs#walk_ancestry" = ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::project_ancestry"]
 "crates/norn-kernel/src/quantity/amount_core.rs#add_leg" = ["crates/norn-kernel/src/quantity.rs::funding", "crates/norn-kernel/src/quantity.rs::prepare_quantity"]
+"crates/norn-kernel/src/quantity/amount_core.rs#add_residual" = ["crates/norn-kernel/src/quantity.rs::prepare_quantity"]
 "crates/norn-kernel/src/quantity/amount_core.rs#required" = ["crates/norn-kernel/src/quantity.rs::funding"]
 "crates/norn-kernel/src/quantity/amount_core.rs#reversal_eligible" = ["crates/norn-kernel/src/quantity.rs::quantity_legs"]
 "crates/norn-kernel/src/quantity/amount_core.rs#reverse_amount" = ["crates/norn-kernel/src/quantity.rs::number", "crates/norn-kernel/src/quantity.rs::quantity_legs"]

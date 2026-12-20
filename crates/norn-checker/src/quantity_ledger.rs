@@ -266,6 +266,13 @@ fn check_pin(pin: &LedgerOntologyArtifactPin, d: &mut LedgerDiagnostics) {
     }
 }
 
+#[must_use]
+pub fn checked_ledger_units(pack: &LedgerPackIr) -> Option<BTreeMap<&str, &LedgerUnitIr>> {
+    let mut diagnostics = LedgerDiagnostics::default();
+    let units = check_units(pack, &mut diagnostics);
+    (!units.is_empty() && diagnostics.entries.is_empty()).then_some(units)
+}
+
 fn check_units<'a>(
     pack: &'a LedgerPackIr,
     d: &mut LedgerDiagnostics,
