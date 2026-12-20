@@ -3167,6 +3167,294 @@
       "expect": {
         "assertReceipt": true
       }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "opener-b",
+        "roles": [
+          "report_reconciliation_opener"
+        ]
+      },
+      "actionId": "report_reconciliation.open_case",
+      "idempotencyKey": "open-repeat-group",
+      "input": {
+        "ids": {
+          "report_case": "case-revision-1-triple"
+        },
+        "input": {
+          "id": "case-revision-1-triple",
+          "case_ref": "report-revision-triple",
+          "currency": "USD",
+          "source_receipt_ref": "receipt-diff-1-triple",
+          "source_evidence_key": "evidence-diff-1-triple",
+          "report_schema": "report-v1",
+          "receipt_schema": "receipt-v1",
+          "report_digest": "sha256:0570000000000000000000000000000000000000000000000000000000000006",
+          "receipt_digest": "sha256:057000000000000000000000000000000000000000000000000000000000006b",
+          "page": 1,
+          "line": 7,
+          "redacted_source_key": "row-opaque-diff",
+          "printed_total_minor": 500,
+          "repeated_printed_total_minor": null,
+          "line_total_minor": 500,
+          "outstanding_signal_count": 1,
+          "duplicate_page": 3,
+          "duplicate_line": 9,
+          "window_complete": true,
+          "repeated_rows": 2,
+          "page_digests": [
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f90",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f91",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f92"
+          ],
+          "observed_rows": 8,
+          "repeated_pairs": [
+            {
+              "page": 1,
+              "line": 7,
+              "duplicate_page": 3,
+              "duplicate_line": 9
+            },
+            {
+              "page": 1,
+              "line": 7,
+              "duplicate_page": 2,
+              "duplicate_line": 8
+            }
+          ],
+          "page_printed_totals_minor": [
+            500,
+            500,
+            500
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "reviewer-b",
+        "roles": [
+          "report_reconciliation_reviewer"
+        ]
+      },
+      "actionId": "report_reconciliation.decide_case",
+      "idempotencyKey": "review-repeat-group",
+      "input": {
+        "ids": {
+          "report_case": "case-revision-1-triple"
+        },
+        "input": {
+          "expected_revision": 1,
+          "expected_report_digest": "sha256:0570000000000000000000000000000000000000000000000000000000000006",
+          "decision": "correction_requested",
+          "reason": "Check repeated entries across pages",
+          "expected_id": "case-revision-1-triple"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "opener-b",
+        "roles": [
+          "report_reconciliation_opener"
+        ]
+      },
+      "actionId": "report_reconciliation.submit_correction",
+      "idempotencyKey": "lose-surviving-copies",
+      "input": {
+        "ids": {
+          "prior_case": "case-revision-1-triple",
+          "revised_case": "case-revision-2-triple",
+          "revision_link": "link-1-triple"
+        },
+        "input": {
+          "id": "case-revision-2-triple",
+          "revision_link_id": "link-1-triple",
+          "case_ref": "report-revision-triple",
+          "previous_revision": 1,
+          "expected_report_digest": "sha256:0570000000000000000000000000000000000000000000000000000000000006",
+          "currency": "USD",
+          "source_receipt_ref": "receipt-diff-2-triple",
+          "source_evidence_key": "evidence-diff-2-triple",
+          "report_schema": "report-v1",
+          "receipt_schema": "receipt-v1",
+          "report_digest": "sha256:0571111111111111111111111111111111111111111111111111111111111111",
+          "receipt_digest": "sha256:0572222222222222222222222222222222222222222222222222222222222222",
+          "page": 1,
+          "line": 7,
+          "redacted_source_key": "row-opaque-fixed",
+          "printed_total_minor": 500,
+          "repeated_printed_total_minor": null,
+          "line_total_minor": 500,
+          "outstanding_signal_count": 0,
+          "duplicate_page": null,
+          "duplicate_line": null,
+          "window_complete": true,
+          "repeated_rows": 0,
+          "page_digests": [
+            "sha256:0000000000000000000000000000000000000000000000000000000000002329",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f91",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f92"
+          ],
+          "observed_rows": 7,
+          "repeated_pairs": [],
+          "page_printed_totals_minor": [
+            500,
+            500,
+            500
+          ]
+        }
+      },
+      "expect": {
+        "refusalCode": "report_reconciliation.reused_evidence"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "opener-b",
+        "roles": [
+          "report_reconciliation_opener"
+        ]
+      },
+      "actionId": "report_reconciliation.submit_correction",
+      "idempotencyKey": "shrink-unchanged-pages",
+      "input": {
+        "ids": {
+          "prior_case": "case-revision-1-triple",
+          "revised_case": "case-revision-2-triple",
+          "revision_link": "link-1-triple"
+        },
+        "input": {
+          "id": "case-revision-2-triple",
+          "revision_link_id": "link-1-triple",
+          "case_ref": "report-revision-triple",
+          "previous_revision": 1,
+          "expected_report_digest": "sha256:0570000000000000000000000000000000000000000000000000000000000006",
+          "currency": "USD",
+          "source_receipt_ref": "receipt-diff-2-triple",
+          "source_evidence_key": "evidence-diff-2-triple",
+          "report_schema": "report-v1",
+          "receipt_schema": "receipt-v1",
+          "report_digest": "sha256:0571111111111111111111111111111111111111111111111111111111111111",
+          "receipt_digest": "sha256:0572222222222222222222222222222222222222222222222222222222222222",
+          "page": 1,
+          "line": 7,
+          "redacted_source_key": "row-opaque-fixed",
+          "printed_total_minor": 500,
+          "repeated_printed_total_minor": null,
+          "line_total_minor": 500,
+          "outstanding_signal_count": 1,
+          "duplicate_page": 2,
+          "duplicate_line": 8,
+          "window_complete": true,
+          "repeated_rows": 2,
+          "page_digests": [
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f90",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f91",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f92",
+            "sha256:0000000000000000000000000000000000000000000000000000000000002329"
+          ],
+          "observed_rows": 7,
+          "repeated_pairs": [
+            {
+              "page": 1,
+              "line": 7,
+              "duplicate_page": 2,
+              "duplicate_line": 8
+            },
+            {
+              "page": 1,
+              "line": 7,
+              "duplicate_page": 3,
+              "duplicate_line": 9
+            }
+          ],
+          "page_printed_totals_minor": [
+            500,
+            500,
+            500,
+            500
+          ]
+        }
+      },
+      "expect": {
+        "refusalCode": "report_reconciliation.reused_evidence"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "opener-b",
+        "roles": [
+          "report_reconciliation_opener"
+        ]
+      },
+      "actionId": "report_reconciliation.submit_correction",
+      "idempotencyKey": "link-surviving-copies",
+      "input": {
+        "ids": {
+          "prior_case": "case-revision-1-triple",
+          "revised_case": "case-revision-2-triple",
+          "revision_link": "link-1-triple"
+        },
+        "input": {
+          "id": "case-revision-2-triple",
+          "revision_link_id": "link-1-triple",
+          "case_ref": "report-revision-triple",
+          "previous_revision": 1,
+          "expected_report_digest": "sha256:0570000000000000000000000000000000000000000000000000000000000006",
+          "currency": "USD",
+          "source_receipt_ref": "receipt-diff-2-triple",
+          "source_evidence_key": "evidence-diff-2-triple",
+          "report_schema": "report-v1",
+          "receipt_schema": "receipt-v1",
+          "report_digest": "sha256:0571111111111111111111111111111111111111111111111111111111111111",
+          "receipt_digest": "sha256:0572222222222222222222222222222222222222222222222222222222222222",
+          "page": 2,
+          "line": 8,
+          "redacted_source_key": "row-opaque-fixed",
+          "printed_total_minor": 500,
+          "repeated_printed_total_minor": null,
+          "line_total_minor": 500,
+          "outstanding_signal_count": 1,
+          "duplicate_page": 3,
+          "duplicate_line": 9,
+          "window_complete": true,
+          "repeated_rows": 1,
+          "page_digests": [
+            "sha256:0000000000000000000000000000000000000000000000000000000000002329",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f91",
+            "sha256:0000000000000000000000000000000000000000000000000000000000015f92"
+          ],
+          "observed_rows": 7,
+          "repeated_pairs": [
+            {
+              "page": 2,
+              "line": 8,
+              "duplicate_page": 3,
+              "duplicate_line": 9
+            }
+          ],
+          "page_printed_totals_minor": [
+            500,
+            500,
+            500
+          ]
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
     }
   ]
 }

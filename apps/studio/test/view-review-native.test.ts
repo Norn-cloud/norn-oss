@@ -264,7 +264,7 @@ test("signed V2 report review survives retry and restart, while stale actors and
     const correctedText = evidence("case-2", "e", true)
     const candidate = parseReport(correctedText, {
       id:"case-1", case_ref:"synthetic-report-1", currency:"USD", revision:1, report_digest:"sha256:" + "b".repeat(64),
-      pages:prior, totals:[144000,141000,144000], pairs:[{page:1,line:2,duplicate_page:2,duplicate_line:2}],
+      rows:3, pages:prior, totals:[144000,141000,144000], pairs:[{page:1,line:2,duplicate_page:2,duplicate_line:2}],
     })
     const directActions = hostedTransport("https://studio.example.invalid", (url, init) =>
       send("synthetic-opener")("/api/host" + new URL(url).pathname + "?orgId=" + org + "&environmentId=" + env, init))
@@ -398,7 +398,7 @@ test("signed V2 report review survives retry and restart, while stale actors and
     expect(wrongPage.message).toContain("unchanged page")
     const draft = parseReport(fivePages(2),{
       id:"five-1", case_ref:"five-page-review", currency:"USD", revision:1, report_digest:fingerprint(8),
-      pages:priorFive, totals:[144000,141000,144000,144000,144000], pairs:repeatedLines,
+      rows:10, pages:priorFive, totals:[144000,141000,144000,144000,144000], pairs:repeatedLines,
     })
     const wrongInput = {...draft.input,page_digests:[1,2,3,4,7].map(fingerprint)}
     const actionId = "report_reconciliation.submit_correction"
@@ -416,6 +416,40 @@ test("signed V2 report review survives retry and restart, while stale actors and
       .toMatchObject({hasPageTotals:true,pairs:[],pages:[1,7,3,4,5].map(n => ({
         digest:fingerprint(n),total:"1,440.00 USD",differs:false,
       }))})
+    const groupSuite: {steps:{actionId:string;idempotencyKey:string;input:{ids:Record<string,string>;input:Record<string,unknown>}}[]} =
+      await Bun.file(join(source,"packs/report-reconciliation/scenarios/report-reconciliation.scenario.json")).json()
+    const directReviewer = hostedTransport("https://studio.example.invalid", (url, init) =>
+      send("synthetic-reviewer")("/api/host" + new URL(url).pathname + "?orgId=" + org + "&environmentId=" + env, init))
+    const applyGroup = async (idempotencyKey:string) => {
+      const step = groupSuite.steps.find(s => s.idempotencyKey === idempotencyKey)!
+      const transport = idempotencyKey === "review-repeat-group" ? directReviewer : directActions
+      return transport.submit(step.actionId,{...step.input,idempotencyKey},{idempotencyKey})
+    }
+    expect((await applyGroup("open-repeat-group")).ok).toBe(true)
+    expect((await applyGroup("review-repeat-group")).ok).toBe(true)
+    const groupBefore = await readRows("synthetic-reviewer",reviewer.identity)
+    for (const key of ["lose-surviving-copies","shrink-unchanged-pages"]) {
+      const denied = await applyGroup(key)
+      expect(denied).toMatchObject({ok:false,refusal:{code:"report_reconciliation.reused_evidence"}})
+      expect(denied).not.toHaveProperty("receiptHash")
+    }
+    expect(await readRows("synthetic-reviewer",reviewer.identity)).toEqual(groupBefore)
+    const grouped = await applyGroup("link-surviving-copies")
+    expect(grouped.ok).toBe(true)
+    const getGroup = async () => (await readRows("synthetic-reviewer",reviewer.identity)).rows
+      .find(row => row.reports[0]?.id === "case-revision-2-triple")!
+    const linkedCopies = await getGroup()
+    expect(await reportEvidence(send("synthetic-reviewer"),viewPins.get("synthetic-reviewer")!,reviewer.identity,linkedCopies.key))
+      .toMatchObject({pairs:[{page:2,line:8,otherPage:3,otherLine:9}]})
+    expect((await submit("synthetic-reviewer",linkedCopies.key,"confirmed","")).status).toBe("refused")
+    child!.kill()
+    await child!.exited
+    child = undefined
+    await startCell()
+    expect(await getGroup()).toEqual(linkedCopies)
+    const groupReplay = await applyGroup("link-surviving-copies")
+    expect(grouped.ok && grouped.receiptHash).toBeTruthy()
+    expect(groupReplay).toMatchObject({ok:true,receiptHash:grouped.ok && grouped.receiptHash})
     revoked.add("synthetic-reviewer")
     await expect(readRows("synthetic-reviewer", reviewer.identity)).rejects.toThrow()
     expect((await submit("synthetic-reviewer", "", "open", evidence("case-revoked", "f"))).status).toBe("unavailable")

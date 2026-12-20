@@ -75,7 +75,7 @@ test("normalizes a correction against the pinned previous version", () => {
     revision: 1,
     report_digest: "b".repeat(64),
     currency: "USD",
-    pages: [hash("1"),hash("4"),hash("3")], totals: [], pairs: [],
+    rows:3, pages: [hash("1"),hash("4"),hash("3")], totals: [], pairs: [],
   })
 
   expect(parsed.ids).toEqual({ prior_case: "case-1", revised_case: "case-2", revision_link: "link-2" })
@@ -213,7 +213,7 @@ const priorVersion = (): PreviousReportVersion => ({
   revision: 1,
   report_digest: hash("b"),
   currency: "USD",
-  pages: [hash("1"),hash("2"),hash("3")], totals: [], pairs: [{page:1,line:2,duplicate_page:2,duplicate_line:2}],
+  rows:3, pages: [hash("1"),hash("2"),hash("3")], totals: [], pairs: [{page:1,line:2,duplicate_page:2,duplicate_line:2}],
 })
 
 test("corrections require fresh pages and retain the evidence on every untouched page", () => {
@@ -235,6 +235,42 @@ test("corrections require fresh pages and retain the evidence on every untouched
   expect(() => parseReport(encode(cleared),{...prior, pages:[]})).toThrow("Invalid previous report version")
   expect(() => parseReport(encode(cleared),{...prior, totals:[144000]})).toThrow("Invalid previous report version")
   expect(() => parseReport(encode(cleared),{...prior, totals:[144000,141000,144000]})).toThrow("omits previous evidence")
+})
+
+test("corrections retain related rows after the original occurrence changes", () => {
+  const prior = priorVersion()
+  const file = { ...evidence(), caseId:"case-2", revisionLinkId:"link-2" }
+  file.diagnostic.pageEvidence[0]!.documentDigest = hash("7")
+  const cleared = { ...file, sourceLocation:{page:1,line:2},
+    diagnostic:{...file.diagnostic,repeatedRows:0,distinctRows:3,repeatedPairs:[],ambiguity:"amount_mismatch"} }
+  const parse = (input: unknown, previous: PreviousReportVersion) => parseReport(JSON.stringify(input),previous)
+  for (const page of [2,3]) {
+    const group = {...prior, pairs:[{page:1,line:2,duplicate_page:page,duplicate_line:4},...prior.pairs]}
+    expect(() => parse(cleared,group)).toThrow("Correction removes a repeated line")
+    expect(() => parse(file,group)).toThrow("Correction removes a repeated line")
+    const retained = {...file, diagnostic:{...file.diagnostic,repeatedPairs:[
+      {first:{page:2,line:2},repeated:{page,line:4}},
+    ]}}
+    expect(parse(retained,group).input.repeated_pairs)
+      .toEqual([{page:2,line:2,duplicate_page:page,duplicate_line:4}])
+    const split = {...retained,diagnostic:{...retained.diagnostic,repeatedPairs:[
+      {first:{page:2,line:2},repeated:{page,line:5}},
+    ]}}
+    expect(() => parse(split,group)).toThrow("Correction removes a repeated line")
+  }
+})
+
+test("appending evidence alone cannot subtract previously observed rows", () => {
+  const prior = {...priorVersion(),rows:4}
+  const file = { ...evidence(), caseId:"case-2", revisionLinkId:"link-2" }
+  file.diagnostic.pageEvidence.push({page:4,documentDigest:hash("4"),printedTotal:undefined,schema:"report-v1"})
+  file.diagnostic.pages = 4
+  const parse = () => parseReport(encode(file),prior)
+  expect(parse).toThrow("Correction removes rows")
+  expect(reportInputMessage(captureError(parse),true)).toContain("Adding pages")
+  file.diagnostic.rows++
+  file.diagnostic.distinctRows++
+  expect(parse().input.observed_rows).toBe(4)
 })
 
 test("missing amounts and unknown controls never become zero", () => {

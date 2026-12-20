@@ -105,9 +105,13 @@ const inputFailures = {
     "Correction changes an unchanged page",
     "An unchanged page moved or its printed total changed. Keep the original page order and totals for unchanged pages.",
   ],
+  lostRows: [
+    "Correction removes rows from unchanged pages",
+    "Adding pages cannot reduce the number of rows already observed. Check the row count or attach the corrected pages.",
+  ],
   lostRepeat: [
     "Correction removes a repeated line from unchanged pages",
-    "Both pages for a repeated line are unchanged. Keep its original coordinates or attach the corrected page.",
+    "Keep the link between repeated lines on unchanged pages, even if the first occurrence moved. Check the page and line numbers.",
   ],
   revisionLink: [
     "Correction requires a revision link id",
@@ -225,6 +229,7 @@ const PreviousVersion = Schema.Struct({
   revision: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 999999 })),
   report_digest: Digest,
   currency: Text.check(Schema.isPattern(/^[A-Z]{3}$/)),
+  rows: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 1000000 })),
   pages: StoredPages,
   totals: StoredPageTotals,
   pairs: StoredPairs,
@@ -271,7 +276,7 @@ function validateOccurrences(pairs: readonly Occurrence[], pages: number, rows: 
   }
 }
 
-function validateCorrection(previous: PreviousReportVersion, pages: string[], totals: number[], pairs: Occurrence[]) {
+function validateCorrection(previous: PreviousReportVersion, pages: string[], totals: number[], pairs: Occurrence[], rows: number) {
   const prior = previous.pages.map(canonical)
   if (previous.totals.length && previous.totals.length !== prior.length) failInput("previousVersion")
   if (pages.length < prior.length || totals.length < previous.totals.length) failInput("lostPages")
@@ -282,12 +287,19 @@ function validateCorrection(previous: PreviousReportVersion, pages: string[], to
     if (digest !== prior[index] || (previous.totals.length && totals[index] !== previous.totals[index]))
       failInput("changedPage")
   }
+  if (rows < previous.rows && prior.every((digest,index) => pages[index] === digest)) failInput("lostRows")
+  const groupOf = new Map<string,string>()
+  for (const pair of pairs) groupOf.set(pair.duplicate_page + "/" + pair.duplicate_line,pair.page + "/" + pair.line)
+  const remaining = new Map<string,string>()
   for (const pair of previous.pairs) {
     if (pair.page > prior.length || pair.duplicate_page > prior.length) failInput("previousVersion")
-    if (prior[pair.page - 1] !== pages[pair.page - 1] || prior[pair.duplicate_page - 1] !== pages[pair.duplicate_page - 1]) continue
-    if (!pairs.some(next => pair.page === next.page && pair.line === next.line &&
-        pair.duplicate_page === next.duplicate_page && pair.duplicate_line === next.duplicate_line))
-      failInput("lostRepeat")
+    if (prior[pair.duplicate_page - 1] !== pages[pair.duplicate_page - 1]) continue
+    const first = pair.page + "/" + pair.line
+    const copy = pair.duplicate_page + "/" + pair.duplicate_line
+    const root = groupOf.get(copy) ?? copy
+    if (prior[pair.page - 1] === pages[pair.page - 1] && root !== first) failInput("lostRepeat")
+    if (remaining.has(first) && remaining.get(first) !== root) failInput("lostRepeat")
+    remaining.set(first,root)
   }
 }
 
@@ -390,7 +402,7 @@ export function parseReport(text: string, previous?: PreviousReportVersion): Par
 
   if (!previous) return { ids: { report_case: report.caseId }, input: { id: report.caseId, ...input } }
   if (!report.revisionLinkId) failInput("revisionLink")
-  validateCorrection(previous,pageDigests,pagePrintedTotals,repeatedPairs)
+  validateCorrection(previous,pageDigests,pagePrintedTotals,repeatedPairs,diagnostic.rows)
   return {
     ids: { prior_case: previous.id, revised_case: report.caseId, revision_link: report.revisionLinkId },
     input: {

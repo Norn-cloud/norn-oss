@@ -36,7 +36,7 @@ function intake(text:string, prior?:{item:Report; evidence:Awaited<ReturnType<ty
   const previous = prior?.item
   const {ids,input} = parseReport(text,prior ? {
     id:prior.item.id, case_ref:prior.item.case_ref, revision:prior.item.revision,
-    report_digest:prior.item.report_digest,...prior.evidence,
+    report_digest:prior.item.report_digest,rows:Number(prior.item.observations),...prior.evidence,
   } : undefined)
   const currency = String(input.currency)
   const checks = reportMetrics(currency,String(input.printed_total_minor),String(input.line_total_minor))

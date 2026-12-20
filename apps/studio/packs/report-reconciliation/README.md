@@ -14,7 +14,8 @@ Open the returned case and choose **Add corrected report**. Keep the same `caseR
 
 - Replace the affected source page and include its new fingerprint. A new filename, receipt, report digest or extraction label alone cannot clear a discrepancy. This workflow has no separate re-extraction approval.
 - Keep every existing page position. An unchanged page must retain its fingerprint and printed total. If the previous revision included page totals, supply them throughout the correction.
-- Keep each repeated pair with its exact coordinates while both pages are unchanged. Changing an unrelated page cannot remove that pair. A correction may retain unresolved signals for the reviewer. Confirmation stays blocked while any remain.
+- Keep each repeated pair with its exact coordinates while both pages are unchanged. When the original entry on page 1 changes but two copies on pages 2 and 3 remain, link those copies to each other. Confirmation stays blocked while any repeated lines remain.
+- If the only change is an added page, the observed row count must stay the same or increase.
 
 For the example, keep page 1 and replace page 2 with corrected evidence showing the matching total. The reviewer can compare both revisions in **History**. Work reads the prior revision before checking the file. If that read is unavailable, the correction stays unavailable.
 

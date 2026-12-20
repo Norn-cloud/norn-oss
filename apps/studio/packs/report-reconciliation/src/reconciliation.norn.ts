@@ -16,6 +16,7 @@ const Line = T.int({ lo: 1, hi: 999999 })
 const Revision = T.int({ lo: 1, hi: 1000000 })
 const Principal = T.text({ maxBytes: 256 })
 const DuplicatePair = T.record({ page: Page, line: Line, duplicate_page: Page, duplicate_line: Line })
+const RowLocation = T.record({ page: Page, line: Line })
 const PageDigests = T.list(Digest, { maxLen: 100 })
 const PageTotals = T.list(Minor, { maxLen: 100 })
 const PageIndex = T.int({ lo: 0, hi: 100 })
@@ -480,6 +481,54 @@ export const submitCorrection = Norn.action(reconciliation, {
         })),
       ), position + 1, position),
     )) === E.len(ctx.prior_case.page_printed_totals_minor)
+    const keptRows = E.fold(ctx.prior_case.page_digests, E.int(0), (position, digest) => E.if(
+      E.eq(
+        E.fold(ctx.input.page_digests, emptyPage, (cursor, incoming) => E.record(PageAt, {
+          index: E.min(cursor.index + 1, position + 1), digest: cursor.index === position ? incoming : cursor.digest,
+        })),
+        E.record(PageAt, { index: position + 1, digest: digest }),
+      ), position + 1, position,
+    )) === E.len(ctx.prior_case.page_digests)
+    const retainedGroups = E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (valid, left) => valid && E.if(
+      E.fold(ctx.prior_case.repeated_pairs, E.bool(false), (linked, right) => linked || (
+        left.page === right.page && left.line === right.line &&
+        (left.duplicate_page < right.duplicate_page ||
+          (left.duplicate_page === right.duplicate_page && left.duplicate_line < right.duplicate_line))
+      )),
+      E.if(
+        E.ne(
+          E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
+            index: E.min(cursor.index + 1, left.duplicate_page), digest: cursor.index + 1 === left.duplicate_page ? digest : cursor.digest,
+          })),
+          E.fold(ctx.input.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
+            index: E.min(cursor.index + 1, left.duplicate_page), digest: cursor.index + 1 === left.duplicate_page ? digest : cursor.digest,
+          })),
+        ),
+        true,
+        E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (together, right) => together && E.if(
+          left.page === right.page && left.line === right.line &&
+          (left.duplicate_page < right.duplicate_page ||
+            (left.duplicate_page === right.duplicate_page && left.duplicate_line < right.duplicate_line)),
+          E.ne(
+            E.fold(ctx.prior_case.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
+              index: E.min(cursor.index + 1, right.duplicate_page), digest: cursor.index + 1 === right.duplicate_page ? digest : cursor.digest,
+            })),
+            E.fold(ctx.input.page_digests, emptyPage, (cursor, digest) => E.record(PageAt, {
+              index: E.min(cursor.index + 1, right.duplicate_page), digest: cursor.index + 1 === right.duplicate_page ? digest : cursor.digest,
+            })),
+          ) || E.eq(
+            E.fold(ctx.input.repeated_pairs, E.record(RowLocation, { page: left.duplicate_page, line: left.duplicate_line }), (root, candidate) =>
+              E.if(candidate.duplicate_page === left.duplicate_page && candidate.duplicate_line === left.duplicate_line,
+                E.record(RowLocation, { page: candidate.page, line: candidate.line }), root)),
+            E.fold(ctx.input.repeated_pairs, E.record(RowLocation, { page: right.duplicate_page, line: right.duplicate_line }), (root, candidate) =>
+              E.if(candidate.duplicate_page === right.duplicate_page && candidate.duplicate_line === right.duplicate_line,
+                E.record(RowLocation, { page: candidate.page, line: candidate.line }), root)),
+          ),
+          true,
+        )),
+      ),
+      true,
+    ))
     const retainedPairs = E.fold(ctx.prior_case.repeated_pairs, E.bool(true), (valid, pair) => valid && (
       E.fold(ctx.input.repeated_pairs, E.bool(false), (seen, candidate) => seen || E.eq(pair, candidate)) ||
       E.ne(
@@ -572,6 +621,8 @@ export const submitCorrection = Norn.action(reconciliation, {
       Norn.refuseIf(!stablePositions, ReusedEvidence),
       Norn.refuseIf(!stableTotals, ReusedEvidence),
       Norn.refuseIf(!retainedPairs, ReusedEvidence),
+      Norn.refuseIf(ctx.input.observed_rows < ctx.prior_case.observed_rows && keptRows, ReusedEvidence),
+      Norn.refuseIf(!retainedGroups, ReusedEvidence),
     ],
     write: {
       revised_case: {
