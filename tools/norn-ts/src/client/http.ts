@@ -49,9 +49,14 @@ export interface LiveSource {
   ) => () => void
 }
 
+function unwrapRefusal(raw: unknown): unknown {
+  const nested = field(raw, "refusal")
+  return nested !== undefined ? nested : raw
+}
+
 function preflightVerdict(raw: unknown, success: boolean) {
   if (success && field(raw, "ok") === true && field(raw, "refusal") === undefined) return { ok: true as const }
-  return { ok: false as const, refusal: decodeRefusal(field(raw, "refusal") ?? raw) }
+  return { ok: false as const, refusal: decodeRefusal(unwrapRefusal(raw)) }
 }
 
 export class NornRequestError extends Data.TaggedError("NornRequestError")<{ message: string }> {
@@ -105,14 +110,18 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
     Effect.catch(Effect.tryPromise(() => response.json()), () => Effect.succeed(null))
   const exactBody = (response: Awaited<ReturnType<FetchLike>>) => {
     const text = response.text?.bind(response)
-    return response.status === 200 && text !== undefined
+    return text !== undefined
       ? Effect.catch(Effect.flatMap(Effect.tryPromise(text), source => Effect.try(() => parseReadJson(source))), () => Effect.succeed(null))
       : body(response)
   }
   const actionBody = (response: Awaited<ReturnType<FetchLike>>) =>
     response.status === 200
-      ? Effect.catch(Effect.flatMap(exactBody(response), raw => Effect.try(() => actionReply(raw))), () => Effect.succeed(null))
-      : body(response)
+      ? Effect.catch(
+          Effect.flatMap(exactBody(response), raw =>
+            field(raw, "ok") === false ? Effect.succeed(raw) : Effect.try(() => actionReply(raw))),
+          () => Effect.succeed(null),
+        )
+      : exactBody(response)
   const read = (target: string, payload?: string) => Effect.runPromise(Effect.gen(function* () {
     const requestHeaders = yield* Effect.catch(headers(payload !== undefined), error => Effect.die(error.cause))
     const response = yield* Effect.tryPromise({
@@ -122,7 +131,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       catch: error => new NornRequestError(unreachable(error)),
     })
     const raw = yield* exactBody(response)
-    if (response.status !== 200) return yield* new NornRequestError(decodeRefusal(raw))
+    if (response.status !== 200) return yield* new NornRequestError(decodeRefusal(unwrapRefusal(raw)))
     return raw
   }))
   const segment = (value: string): string => encodeURIComponent(value)
@@ -158,7 +167,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
           return { ok: false, status: "pending", decision, refusal }
         }
       }
-      return { ok: false, status: "refused", refusal: decodeRefusal(field(raw, "refusal") ?? raw) }
+      return { ok: false, status: "refused", refusal: decodeRefusal(unwrapRefusal(raw)) }
     }))
   const live = options.live
   const watch: NornTransport["watch"] = live === undefined ? undefined : (type, id, receive, unavailable) =>
@@ -180,8 +189,8 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
       const response = yield* Effect.tryPromise(() => fetcher(url(`/v1/views/${segment(viewId)}/decision`), {
         method: "POST", headers: requestHeaders, body: JSON.stringify(goal),
       }))
-      const raw = yield* body(response)
-      return response.status === 200 ? raw : { refusal: field(raw, "refusal") ?? raw }
+      const raw = yield* exactBody(response)
+      return response.status === 200 ? raw : { refusal: unwrapRefusal(raw) }
     })),
     review: (actionId, request, verb = "review") => Effect.runPromise(Effect.gen(function* () {
       const requestHeaders = yield* headers(true)
@@ -189,7 +198,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
         method: "POST", headers: requestHeaders, body: JSON.stringify(request),
       }))
       const raw = yield* actionBody(response)
-      return response.status === 200 ? raw : { ok: false, refusal: field(raw, "refusal") ?? raw }
+      return response.status === 200 ? raw : { ok: false, refusal: unwrapRefusal(raw) }
     })),
     preflight: (actionId, request) => Effect.runPromise(Effect.gen(function* () {
       const sent = yield* Effect.result(Effect.flatMap(headers(true), requestHeaders =>
@@ -197,7 +206,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
           method: "POST", headers: requestHeaders, body: JSON.stringify(request),
         }))))
       if (Result.isFailure(sent)) return { ok: false as const, refusal: unreachable(sent.failure.cause) }
-      return preflightVerdict(yield* body(sent.success), sent.success.status === 200)
+      return preflightVerdict(yield* exactBody(sent.success), sent.success.status === 200)
     })),
     submit: send,
     applyCapacity: send,

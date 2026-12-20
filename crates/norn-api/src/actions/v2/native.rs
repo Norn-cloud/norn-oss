@@ -19,7 +19,7 @@ use crate::actions::{
     MAX_IDEMPOTENCY_KEY_CHARS, confidential,
     timers::{RetainedActions, load_retained_actions},
 };
-use crate::authz::{KernelAuthorizer, RefusalDetailRequest};
+use crate::authz::KernelAuthorizer;
 use crate::host::{ActionCell, DevHost};
 use crate::refusal::Refusal;
 
@@ -201,15 +201,7 @@ pub(crate) fn call_pinned<E: SqlEngine>(
     let (done, stored, outcome) = hosted
         .commit_with_receipt(&mut *cell, &caller, &msg)
         .map_err(|error| {
-            let mut projected = Refusal::new(
-                super::status(&error),
-                &error.code,
-                error.message,
-                error.explanation,
-            );
-            projected.retryable = error.retryable;
-            projected.reason = error.reason.map(Box::new);
-            projected
+            hosted.project_error(*error, super::may_disclose(host, &subject, action_id))
         })?;
     pinned_receipt(&cell, &msg, done, &stored, outcome)
 }
@@ -367,13 +359,7 @@ fn execute<E: SqlEngine>(
         })
         .map_err(Refusal::host)?
         .map_err(|err| {
-            let detail = host
-                .authorizer
-                .disclose_refusal_detail(&RefusalDetailRequest {
-                    scope: host.scope(),
-                    actor: &call.actor,
-                    action_id,
-                });
+            let detail = super::may_disclose(host, &call.actor, action_id);
             Refusal::from_action_host_error(&err)
                 .unwrap_or_else(|| Refusal::from_kernel(err.refusal(), detail))
         })?;

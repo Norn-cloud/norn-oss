@@ -1,6 +1,6 @@
 import { Result } from "effect"
 import { ValidationError } from "../validation.ts"
-import { mint } from "./brand.ts"
+import { mint, type QualifiedId as DottedId } from "./brand.ts"
 import type { DomainDef, SemVer } from "./define.ts"
 
 export type LocaleText = Readonly<Record<string, string>>
@@ -15,6 +15,7 @@ export type LabelTarget =
   | { readonly kind: "enumValue"; readonly objectType: string; readonly property: string; readonly value: string }
   | { readonly kind: "action"; readonly actionId: string }
   | { readonly kind: "rule"; readonly ruleId: string }
+  | { readonly kind: "refusal"; readonly code: DottedId }
   | { readonly kind: "law"; readonly lawId: string }
   | { readonly kind: "page"; readonly widgetId: string; readonly pageId: string }
   | { readonly kind: "uiString"; readonly namespace: string; readonly contentHash: string }
@@ -107,8 +108,15 @@ export function lexicon<const NS extends string, const Id extends string>(
 ): LexiconDef<QualifiedId<NS, CatalogId<Id>>>
 export function lexicon(first: unknown, second?: unknown): LexiconDef {
   return Result.getOrThrowWith(Result.gen(function* () {
+    const input = mint<LexiconSpec>(second === undefined ? first : second)
+    for (const {target} of input.entries ?? []) {
+      if (target.kind === "refusal" && (typeof target.code !== "string" ||
+          !/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(target.code))) {
+        return yield* Result.fail(new ValidationError("A refusal label requires a qualified code such as domain.reason"))
+      }
+    }
     if (second === undefined) {
-      const spec = mint<LexiconSpec>(first)
+      const spec = input
       const id = catalogId(spec.id)
       return {
         kind: "lexicon",
@@ -125,7 +133,7 @@ export function lexicon(first: unknown, second?: unknown): LexiconDef {
       }
     }
     const domain = mint<DomainDef>(first)
-    const spec = mint<LexiconSpec>(second)
+    const spec = input
     const id = catalogId(spec.id)
     if (id.includes(".") && !id.startsWith(`${domain.namespace}.`)) {
       return yield* Result.fail(new ValidationError("Lexicon ID must belong to its domain namespace"))

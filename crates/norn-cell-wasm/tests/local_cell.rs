@@ -905,3 +905,152 @@ fn capability_nonce_replay_is_rejected_while_idempotent_preflight_works() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn repeated_refusal_definitions_must_agree() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut bundle: Value = from_str(&definitions)?;
+    let duplicate = bundle
+        .pointer("/authoring/definitions")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item["kind"] == "refusal"))
+        .ok_or("missing refusal")?
+        .clone();
+    bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing definitions")?
+        .push(duplicate);
+    Definitions::from_json(&bundle.to_string())?;
+    let payload = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| items.last_mut())
+        .and_then(|item| item.get_mut("payload"))
+        .and_then(Value::as_object_mut)
+        .ok_or("missing duplicate")?;
+    payload.insert("message".into(), json!("Conflicting declaration."));
+    assert!(Definitions::from_json(&bundle.to_string()).is_err());
+    Ok(())
+}
+
+fn patch_refusal(
+    definitions: &str,
+    code: &str,
+    category: Option<&str>,
+    message: Option<Value>,
+) -> Res<String> {
+    let mut bundle: Value = from_str(definitions)?;
+    let def = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|entry| {
+            entry.get("kind").and_then(Value::as_str) == Some("refusal")
+                && entry.pointer("/payload/code").and_then(Value::as_str) == Some(code)
+        })
+        .ok_or("refusal")?;
+    let payload = def
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .ok_or("payload")?;
+    if let Some(cat) = category {
+        payload.insert("category".into(), json!(cat));
+    }
+    if let Some(copy) = message {
+        payload.insert("message".into(), copy);
+    }
+    Ok(bundle.to_string())
+}
+
+#[test]
+fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_closed() -> Res {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let cell = seeded()?;
+    let consumed = cell.consumed_claims(&keys)?;
+    let snapshot = serde_json::to_string(&wasm::Snapshot::capture(
+        &cell,
+        sup.clone(),
+        &keys,
+        consumed,
+        10,
+    )?)?;
+    let patch_defs = |code, category, message| patch_refusal(&definitions, code, category, message);
+    let copy = "Cash variance exceeds the allowed threshold.";
+    let authored_json = patch_defs("treasury.variance_out_of_band", None, Some(json!(copy)))?;
+    let authored_defs = Definitions::from_json(&authored_json)?;
+    let mut bad_count = msg("reconcile_count", "t-copy");
+    bad_count
+        .input
+        .insert("counted".into(), RuntimeValue::String("900.00".into()));
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "copy".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&authored_defs, &sup, &bad_count, grant)?;
+    let pf = LocalCell::load(&authored_json, &snapshot)?.preflight(&bad_count, Some(&token), 10);
+    let refusal = pf.refusal.ok_or("expected refusal")?;
+    assert!(!pf.can_run);
+    assert_eq!(refusal.code, "treasury.variance_out_of_band");
+    assert_eq!(refusal.message, copy);
+    assert_eq!(
+        refusal
+            .reason
+            .as_ref()
+            .and_then(|reason| reason.values.get("band")),
+        Some(&RuntimeValue::String("major".into()))
+    );
+    let explained: wasm::Explanation =
+        from_str(&wasm::explain_json(&serde_json::to_string(&refusal)?)?)?;
+    assert_eq!(explained.summary, copy);
+
+    let hidden_json = patch_defs(
+        "treasury.variance_out_of_band",
+        Some("visibility"),
+        Some(json!("Hidden text must not appear.")),
+    )?;
+    let hidden_defs = Definitions::from_json(&hidden_json)?;
+    let hidden_token = policies.issue(
+        &hidden_defs,
+        &sup,
+        &bad_count,
+        Grant {
+            now_ms: 10,
+            ttl_ms: 10,
+            nonce: "hidden".into(),
+            key: &signer,
+        },
+    )?;
+    let hidden_pf =
+        LocalCell::load(&hidden_json, &snapshot)?.preflight(&bad_count, Some(&hidden_token), 10);
+    let hidden = hidden_pf.refusal.ok_or("expected hidden refusal")?;
+    assert_eq!(hidden.message, norn_kernel::NOT_FOUND_MESSAGE);
+    assert!(hidden.reason.is_none());
+
+    for bad in [
+        json!(null),
+        json!(123),
+        json!(""),
+        json!(" padded "),
+        json!("line1\nline2"),
+        json!("bad {band}"),
+        json!("x".repeat(norn_ir::v2::refusal::MAX_REFUSAL_MESSAGE_BYTES.saturating_add(1))),
+    ] {
+        let invalid_json = patch_defs("treasury.variance_out_of_band", None, Some(bad.clone()))?;
+        assert!(
+            Definitions::from_json(&invalid_json).is_err(),
+            "expected Definitions::from_json to fail closed for {bad:?}"
+        );
+    }
+    Ok(())
+}
