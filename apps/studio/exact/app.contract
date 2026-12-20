@@ -750,12 +750,12 @@ component App
           if pending(identity)
             text t("Loading…") role="status" padding=24 font="type.row"
           else
-            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=orgCanSwitch, switchOrganization=settingsOrganizations)
+            Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=(orgCanSwitch and !accountOnly), switchOrganization=settingsOrganizations)
       dialog id="org-switcher" close=closedOrganizations closedby="any" aria-label=t("Switch organization") testId="org-switcher" width=340 max-width="92vw" padding=0 margin-top=52 margin-bottom="auto" margin-inline="10px auto" max-height="88vh" overflow-x="hidden" overflow-y="auto" border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         @media (max-width: 819px)
           width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
         if organizationsOpen
-          OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, settings=organizationSettings, signOut=signOutEverywhere)
+          OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, standalone=false, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, settings=organizationSettings, signOut=signOutEverywhere)
       if pending(identity) or (current(identity) and !failed(identity) and mountedPin != identity.workspacePin)
         ShellLoading(still=viewport.prefersReducedMotion)
       else if failed(identity)
@@ -776,7 +776,13 @@ component App
         else
           ShellLoading(still=viewport.prefersReducedMotion)
       else if accountOnly
-        WorkspacePicker(pin=identity.pin, account=identity.name, sample=identity.sample, choose=pickAccount, switchOrganization=openOrganizations)
+        if identity.sample
+          WorkspacePicker(pin=identity.pin, account=identity.name, sample=true, choose=pickAccount, switchOrganization=openOrganizations)
+        else
+          scroll flex=1 min-height=0 background-color="surface.ground" testId="organization-recovery"
+            column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+              column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
+                OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, settings=openPreferences, signOut=signOutEverywhere)
       else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !scoped))
         ShellLoading(still=viewport.prefersReducedMotion)
       else if !usingApps and nav.tab == "studio" and !studioActive
@@ -1132,6 +1138,7 @@ component OrganizationSwitcher
     accountName: string
     accountEmail: string
     sample: bool
+    standalone: bool
     signedIn: bool
     settling: bool
     offline: bool
@@ -1150,7 +1157,7 @@ component OrganizationSwitcher
     if pin != ""
       refresh directory
   view
-    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=dismiss, settings=settings, signOut=signOut)
+    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=dismiss, settings=settings, signOut=signOut)
 
 component LoadingRows
   props

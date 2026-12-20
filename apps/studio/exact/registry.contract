@@ -107,6 +107,7 @@ shape SwitchResult
 fn labelDirection(value: string): string = (value.trim() >= "\u0590" and value.trim() <= "\u08ff") or (value.trim() >= "\ufb1d" and value.trim() <= "\ufeff") ? "rtl" : "ltr"
 fn captionPart(part: string): string = part == "prod" or part == "production" ? t("Production") : part == "staging" ? t("Staging") : part == "dev" or part == "development" ? t("Development") : part == "sandbox" ? t("Sandbox") : part == "local" ? t("Local") : part == "owner" or part == "Owner" ? t("Owner") : part == "admin" or part == "Admin" ? t("Admin") : part == "member" or part == "Member" ? t("Member") : part == "viewer" or part == "Viewer" ? t("Viewer") : part == "guest" or part == "Guest" ? t("Guest") : part == "practice" or part == "Practice" ? t("Practice") : part == "sample" or part == "Sample" ? t("Sample") : part
 fn formatOrgContext(raw: string): string = raw == "" ? "" : raw.split(" · ").map(part => captionPart(part)).join(" · ")
+fn orgNoticeText(raw: string): string = raw == "The workspace selection is invalid. Choose a workspace again." ? t("The workspace selection is invalid. Choose a workspace again.") : raw == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : raw == "Workspace access was denied. Choose another workspace." ? t("Workspace access was denied. Choose another workspace.") : raw == "Your workspace changed. Choose a workspace again." ? t("Your workspace changed. Choose a workspace again.") : raw == "The workspace is unavailable. Choose another workspace." ? t("The workspace is unavailable. Choose another workspace.") : raw
 
 shape PageLocale
   lang: string
@@ -905,6 +906,7 @@ component OrganizationPicker
     accountEmail: string
     signedIn: bool
     sample: bool
+    standalone: bool
     problem: string
     busy: bool
     target: string
@@ -918,8 +920,8 @@ component OrganizationPicker
   state asking = ""
   state leaving = false
   derive term = query.trim().toLowerCase()
-  derive matches = term == "" ? directory.items : directory.items.filter(item => (item.name + " " + item.contextNote).toLowerCase().includes(term))
-  derive alert = problem != "" ? problem : unavailable ? "" : directory.notice
+  derive matches = term == "" ? directory.items : directory.items.filter(item => (item.name + " " + item.contextNote + " " + formatOrgContext(item.contextNote)).toLowerCase().includes(term))
+  derive alert = problem != "" ? problem : unavailable ? "" : orgNoticeText(directory.notice)
   action search(value: string)
     query = value
   action pickOrg(key: string, active: bool)
@@ -947,15 +949,22 @@ component OrganizationPicker
   view
     column min-width=0 testId="organization-picker"
       row align-items="center" gap=10 padding=12 padding-inline="14px 10px"
-        row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.well" aria-hidden=true
-          image glyph("person") class=IconAction color="ink.muted"
-        column flex=1 min-width=0 gap=1
-          text (accountName != "" ? accountName : t("Account")) font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-          if accountEmail != ""
-            row min-width=0
-              text accountEmail font="type.meta" color="ink.muted" direction="ltr" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-        button class=RailAction press=dismiss aria-label=t("Close") width=32 flex-shrink=0 padding=0 justify-content="center" border-radius="radius.pill" testId="org-close"
-          image glyph("close") class=IconControl color="ink.muted" aria-hidden=true
+        if standalone
+          row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.well" aria-hidden=true
+            image "assets/norn.png" width=20 height=20 object-fit="contain"
+          column flex=1 min-width=0 gap=1
+            text t("Choose an organization") role="heading" aria-level=1 font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+            text (accountEmail != "" ? accountEmail : accountName != "" ? accountName : t("Choose an organization for this tab.")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        else
+          row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.well" aria-hidden=true
+            image glyph("person") class=IconAction color="ink.muted"
+          column flex=1 min-width=0 gap=1
+            text (accountName != "" ? accountName : t("Account")) font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+            if accountEmail != ""
+              row min-width=0
+                text accountEmail font="type.meta" color="ink.muted" direction="ltr" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          button class=RailAction press=dismiss aria-label=t("Close") width=32 flex-shrink=0 padding=0 justify-content="center" border-radius="radius.pill" testId="org-close"
+            image glyph("close") class=IconControl color="ink.muted" aria-hidden=true
       view height=1 flex-shrink=0 background-color="line.hairline"
       if alert != ""
         column padding="10px 10px 0"

@@ -468,6 +468,12 @@ const messages = {
   "Practice": "تدريب",
   "Sample": "عيّنة",
   "Choose an organization for this tab.": "اختر مؤسسة لعلامة التبويب هذه.",
+  "Choose an organization": "اختر مؤسسة",
+  "The workspace selection is invalid. Choose a workspace again.": "اختيار مساحة العمل غير صالح. اختر مساحة عمل مرة أخرى.",
+  "Your session ended. Sign in again.": "انتهت جلستك. سجّل الدخول مرة أخرى.",
+  "Workspace access was denied. Choose another workspace.": "تم رفض الوصول إلى مساحة العمل. اختر مساحة عمل أخرى.",
+  "Your workspace changed. Choose a workspace again.": "تغيّرت مساحة عملك. اختر مساحة عمل مرة أخرى.",
+  "The workspace is unavailable. Choose another workspace.": "مساحة العمل غير متاحة. اختر مساحة عمل أخرى.",
 }
 
 const dir = process.argv[2]
