@@ -38,12 +38,14 @@ pub(super) fn exact_type(ty: &CoreType) -> bool {
             | CoreType::Date
             | CoreType::Text { .. }
             | CoreType::Enum { .. }
+            | CoreType::Currency
     ) || ty
         .decimal_parts()
         .is_some_and(|(dec, _)| dec.rounding.is_none())
 }
 
 struct Bindings<'a> {
+    rule: &'a Program,
     program: &'a CoreProgram,
     row: &'a Slots,
     input: &'a Slots,
@@ -111,10 +113,14 @@ impl Formula {
                 if !path.hops.is_empty() {
                     return Err("writer condition needs direct field reads".into());
                 }
-                let slot = bindings
-                    .row
-                    .get(path.property.as_str())
-                    .ok_or("row read before initialization")?;
+                let slot = if let Some(input) = bindings.rule.peer_input(path) {
+                    bindings.input.get(input).ok_or("missing peer field")?
+                } else {
+                    bindings
+                        .row
+                        .get(path.property.as_str())
+                        .ok_or("row read before initialization")?
+                };
                 slot.substitute(&term.ty)?
             } else if let Op::Param { param } = &term.op {
                 let key = bindings
@@ -194,6 +200,7 @@ impl Formula {
     fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<ValueId> {
         let program = rule.total_program()?;
         let bindings = Bindings {
+            rule,
             program,
             row,
             input,

@@ -11,6 +11,7 @@ const SLOT_LIMIT: usize = 4;
 pub(super) struct Targets {
     pub(super) slice: Vec<SliceDeclaration>,
     pub(super) groups: Vec<Vec<ResourceBinding>>,
+    pub(super) pins: BTreeMap<String, String>,
 }
 
 impl Targets {
@@ -36,9 +37,16 @@ impl Targets {
             return Err("need distinct bindings without implicit child writes".into());
         }
         let written = law_flow::written(action);
+        let mut pins = BTreeMap::new();
         let mut updates = Vec::new();
         let mut groups = Vec::new();
         for (index, binding) in bindings.iter().enumerate() {
+            if binding.mode == BindingMode::Pin
+                && slice.iter().any(|s| s.name == binding.name)
+                && check_source(&bindings, index, binding, &slice).is_ok()
+            {
+                pins.insert(binding.name.clone(), binding.object_type.0.clone());
+            }
             if binding.object_type.0 != name || !written.contains(&(binding.name.as_str(), name)) {
                 continue;
             }
@@ -62,7 +70,11 @@ impl Targets {
         if groups.is_empty() {
             return Err("no direct row binding".into());
         }
-        Ok(Self { slice, groups })
+        Ok(Self {
+            slice,
+            groups,
+            pins,
+        })
     }
 }
 

@@ -1,5 +1,6 @@
 mod aliases;
 mod refusals;
+mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,26 +24,18 @@ const STEPS: u64 = 1024;
 struct Group<'a> {
     members: &'a [ResourceBinding],
     slice: &'a [SliceDeclaration],
+    peers: &'a BTreeMap<&'a str, &'a Shape>,
     inputs: &'a Shape,
     action: &'a Value,
 }
 
 impl Group<'_> {
     fn guard(&self, rule: &RulePayloadV3, row: &Shape) -> Option<Program> {
-        let mut alias = None;
-        crate::v2_ext::each_op(&rule.program, &mut |op| {
-            if let Op::Read { path } = op {
-                alias = Some(path.alias.as_str());
-            }
-        });
-        let owner = self
-            .members
-            .iter()
-            .find(|m| alias.is_none_or(|a| m.name == a))?;
         Program::for_proposal(
             rule.clone(),
             self.slice,
-            owner,
+            self.members,
+            self.peers,
             self.inputs,
             row,
             &CoreType::Bool,
@@ -51,24 +44,44 @@ impl Group<'_> {
     }
 }
 
+pub(in super::super) fn shapes<'a>(
+    subjects: impl Iterator<Item = &'a Subject<'a>>,
+) -> BTreeMap<&'a str, Shape> {
+    subjects
+        .filter(|s| s.boundaries.is_empty())
+        .filter_map(|subject| {
+            let object = at(at(subject.payload, EXT), "/object");
+            let stored = at(subject.payload, "/objectType");
+            let fields = declared_fields(subject, object, stored, true).ok()?;
+            Some((subject.name, fields))
+        })
+        .collect()
+}
+
 struct Context<'a> {
-    fields: Shape,
+    fields: &'a Shape,
+    shapes: &'a BTreeMap<&'a str, Shape>,
     subject: &'a Subject<'a>,
     bindings: [u8; 32],
     pins: &'a ArtifactSetRef,
 }
 
 impl<'a> Context<'a> {
-    fn new(subject: &'a Subject<'a>, pins: &'a ArtifactSetRef) -> Result<Self> {
+    fn new(
+        subject: &'a Subject<'a>,
+        pins: &'a ArtifactSetRef,
+        shapes: &'a BTreeMap<&'a str, Shape>,
+    ) -> Result<Self> {
         check_writers(subject)?;
         if !subject.writers.values().any(|w| w.creates) {
             return Err("no constructor".into());
         }
-        let object = at(at(subject.payload, EXT), "/object");
-        let stored = at(subject.payload, "/objectType");
-        let fields = declared_fields(subject, object, stored, true)?;
+        let fields = shapes
+            .get(subject.name)
+            .ok_or("inconsistent row declaration")?;
         Ok(Self {
             fields,
+            shapes,
             subject,
             bindings: induction::binding(subject)?,
             pins,
@@ -86,7 +99,7 @@ impl<'a> Context<'a> {
             &alias,
             self.subject.name,
             &Shape::new(),
-            &self.fields,
+            self.fields,
             &CoreType::Bool,
         )?;
         target.total_program()?;
@@ -140,6 +153,15 @@ impl<'a> Context<'a> {
             }
             inputs.extend(system);
         }
+        let peers = targets
+            .pins
+            .iter()
+            .filter_map(|(alias, ty)| {
+                self.shapes
+                    .get(ty.as_str())
+                    .map(|fields| (alias.as_str(), fields))
+            })
+            .collect();
         let mut proofs = Vec::new();
         for members in &targets.groups {
             if !proofs.is_empty() {
@@ -148,6 +170,7 @@ impl<'a> Context<'a> {
             let group = Group {
                 members,
                 slice: &targets.slice,
+                peers: &peers,
                 inputs: &inputs,
                 action,
             };
@@ -171,13 +194,13 @@ impl<'a> Context<'a> {
             .clone();
         let mut writes = BTreeMap::new();
         for entry in array(at(group.action, "/writes")) {
-            let Some(owner) = group
+            if !group
                 .members
                 .iter()
-                .find(|m| at(entry, "/binding").as_str() == Some(m.name.as_str()))
-            else {
+                .any(|m| at(entry, "/binding").as_str() == Some(m.name.as_str()))
+            {
                 continue;
-            };
+            }
             let key = at(entry, "/property")
                 .as_str()
                 .ok_or("unnamed assignment")?;
@@ -189,9 +212,10 @@ impl<'a> Context<'a> {
             let rhs = Program::for_proposal(
                 decode(at(entry, "/rule"))?,
                 group.slice,
-                owner,
+                group.members,
+                group.peers,
                 group.inputs,
-                &self.fields,
+                self.fields,
                 ty,
             )?;
             if writes.insert(key.to_owned(), rhs).is_some() {
@@ -238,6 +262,7 @@ impl<'a> Context<'a> {
         let projected = projection::Projection::new(&row, &proposal)?;
         projection::check_size(&projected.inputs)?;
         let core = condition(&row, std::iter::once(target), target, &projected)?;
+        let (core, observations) = text::abstract_text(core)?;
         let mut proof =
             induction::certify(law, &core, self.bindings, projected.scale, STEPS, fuel)?;
         if let Some(data) = proof.as_object_mut() {
@@ -246,6 +271,15 @@ impl<'a> Context<'a> {
                 json!(row.keys().collect::<Vec<_>>()),
             );
             let (omitted, weakened) = sources.counts(guards.len(), &projected.refusals);
+            let peers = projected
+                .writes
+                .values()
+                .copied()
+                .chain(projected.refusals.iter().map(|(_, p)| *p))
+                .flat_map(Program::peer_reads)
+                .collect::<BTreeSet<_>>();
+            data.insert("peerReads".to_owned(), json!(peers));
+            data.insert("textObservations".to_owned(), json!(observations));
             data.insert("omittedRefusals".to_owned(), json!(omitted));
             data.insert("weakenedRefusals".to_owned(), json!(weakened));
             data.insert(
@@ -259,11 +293,12 @@ impl<'a> Context<'a> {
 
 fn linear_guard(guard: &Program, scale: Option<u8>) -> bool {
     let mut inputs = Shape::new();
-    if guard.include_inputs(&mut inputs).is_err()
-        || projection::extend_scale(scale, &inputs).is_err()
-    {
+    if guard.include_inputs(&mut inputs).is_err() {
         return false;
     }
+    let Ok(scale) = projection::extend_scale(scale, &inputs) else {
+        return false;
+    };
     guard
         .total_program()
         .is_ok_and(|program| linear_block(&program.body, scale))
@@ -272,6 +307,7 @@ fn linear_guard(guard: &Program, scale: Option<u8>) -> bool {
 fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
     block.lets.iter().all(|term| {
         if !super::condition::exact_type(&term.ty)
+            || (matches!(term.ty, CoreType::Int(_)) && scale.is_some_and(|s| s != 0))
             || term
                 .ty
                 .decimal_parts()
@@ -304,7 +340,7 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
                     ..
                 }
                 | Op::Un {
-                    fun: UnOp::Neg | UnOp::Not,
+                    fun: UnOp::Neg | UnOp::Not | UnOp::Len | UnOp::Trim,
                     ..
                 }
         )
@@ -314,9 +350,10 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
 pub(in super::super) fn assess(
     subject: &Subject<'_>,
     pins: &ArtifactSetRef,
+    shapes: &BTreeMap<&str, Shape>,
     fuel: &mut TurnFuel,
 ) -> Value {
-    let context = Context::new(subject, pins);
+    let context = Context::new(subject, pins, shapes);
     let writers = subject.writers.keys().collect::<Vec<_>>();
     let entries = subject
         .laws

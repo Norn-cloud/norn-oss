@@ -296,6 +296,8 @@ CONTROLS = [
      "kleene_or(prior, eval_exists(found, closure))", "eval_exists(found, closure)"),
     ("admit-without-evidence", "execution-refinement", LAW_GATE, "gate_write_law",
      "UnknownGate::Refuse => LawGate::EvidenceMissing,", "UnknownGate::Refuse => LawGate::Admit,"),
+    ("mix-ledger-unit-ids", "execution-refinement", AMOUNTS, "add_residual",
+     "bucket.unit_id == key.unit_id", "true"),
     ("mix-ledger-unit-terms", "execution-refinement", AMOUNTS, "add_residual",
      "bucket.unit_term == key.unit_term", "true"),
     ("mix-ledger-dimensions", "execution-refinement", AMOUNTS, "add_residual",

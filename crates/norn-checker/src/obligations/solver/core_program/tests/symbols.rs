@@ -24,6 +24,10 @@ fn date_lit(b: &mut Builder, s: &str) -> TestResult<ValueId> {
     b.lit(CoreType::Date, Literal::Date(s.to_owned()))
 }
 
+fn currency_lit(b: &mut Builder, code: &str) -> TestResult<ValueId> {
+    b.lit(CoreType::Currency, Literal::Text(code.to_owned()))
+}
+
 fn check<const N: usize>(cases: [(&str, RunOut, Option<Witness>); N]) -> TestResult {
     for (name, (totality, outcome), witness) in cases {
         assert_eq!(totality, Totality::Total, "{name}");
@@ -309,4 +313,39 @@ fn respects_branch_budget_on_noncontiguous_enum_splits() -> TestResult {
         CoreProofOutcome::Proved { certificates } if certificates.len() == 2
     ));
     Ok(())
+}
+
+#[test]
+fn proves_and_refutes_iso_currency_codes() -> TestResult {
+    let transitive = run(|b, _| {
+        let (left, right) = (
+            b.param("left", CoreType::Currency)?,
+            b.param("right", CoreType::Currency)?,
+        );
+        let shared = b.param("shared", CoreType::Currency)?;
+        let (left_eq, right_eq) = (
+            b.bin(BinOp::Eq, left, shared)?,
+            b.bin(BinOp::Eq, right, shared)?,
+        );
+        let premise = b.bin(BinOp::And, left_eq, right_eq)?;
+        let (not_premise, eq) = (b.not(premise)?, b.bin(BinOp::Eq, left, right)?);
+        b.bin(BinOp::Or, not_premise, eq)
+    })?;
+    let restricted = run(|b, _| {
+        let cur = b.param("currency", CoreType::Currency)?;
+        let (usd, eur) = (currency_lit(b, "USD")?, currency_lit(b, "EUR")?);
+        let (is_usd, is_eur) = (b.bin(BinOp::Eq, cur, usd)?, b.bin(BinOp::Eq, cur, eur)?);
+        b.bin(BinOp::Or, is_usd, is_eur)
+    })?;
+    let other: Witness = |m| {
+        matches!(
+            m,
+            [Value::Bool(_), Value::Text(code)]
+                if code != "USD" && code != "EUR" && norn_ir::is_currency_code(code)
+        )
+    };
+    check([
+        ("transitive", transitive, None),
+        ("restricted", restricted, Some(other)),
+    ])
 }

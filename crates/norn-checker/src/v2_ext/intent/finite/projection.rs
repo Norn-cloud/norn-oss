@@ -57,7 +57,11 @@ pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Opti
     for ty in fields.values() {
         let next = if matches!(
             ty,
-            CoreType::Bool | CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Date
+            CoreType::Bool
+                | CoreType::Text { .. }
+                | CoreType::Enum { .. }
+                | CoreType::Currency
+                | CoreType::Date
         ) {
             continue;
         } else if matches!(ty, CoreType::Int(_)) {

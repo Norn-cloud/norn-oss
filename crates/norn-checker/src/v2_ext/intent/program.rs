@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
-use norn_ir::v2::claims::ResourceBinding;
+use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::core::{Op, ReadPath, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{SliceDeclaration, SliceKey};
@@ -163,36 +163,18 @@ pub(super) struct Program {
     output: CoreType,
     facts: ProgramFacts,
     reads: BTreeSet<ReadPath>,
+    peers: BTreeMap<ReadPath, String>,
 }
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        Self::direct(
-            decode(value)?,
-            alias,
-            object,
-            inputs,
-            Some(&SliceKey::TriggerObject),
-        )
-    }
-
-    fn direct(
-        rule: RulePayloadV3,
-        alias: &str,
-        object: &str,
-        inputs: &Shape,
-        allowed_key: Option<&SliceKey>,
-    ) -> Result<Self> {
-        if !rule
-            .params
-            .iter()
-            .all(|(key, ty)| inputs.get(key) == Some(ty))
-            || rule.slice.len() > 1
+        let rule: RulePayloadV3 = decode(value)?;
+        if rule.slice.len() > 1
             || rule.slice.iter().any(|entry| {
                 entry.name != alias
                     || entry.object_type.0 != object
                     || entry.optional
-                    || allowed_key != Some(&entry.key)
+                    || entry.key != SliceKey::TriggerObject
             })
         {
             return Err(format!(
@@ -200,11 +182,26 @@ impl Program {
                 rule.rule_id
             ));
         }
+        let direct = Self::admit(rule, inputs)?;
+        if direct.reads.iter().any(|path| path.alias != alias) {
+            return Err(format!("{} reads outside a plain row", direct.id));
+        }
+        Ok(direct)
+    }
+
+    fn admit(rule: RulePayloadV3, inputs: &Shape) -> Result<Self> {
+        if !rule
+            .params
+            .iter()
+            .all(|(key, ty)| inputs.get(key) == Some(ty))
+        {
+            return Err(format!("{} needs named inputs", rule.rule_id));
+        }
         let mut reads = BTreeSet::new();
         let mut unsupported = false;
         each_op(&rule.program, &mut |op| {
             if let Op::Read { path } = op {
-                unsupported |= !path.hops.is_empty() || path.alias != alias;
+                unsupported |= !path.hops.is_empty();
                 reads.insert(path.clone());
             }
             unsupported |= matches!(
@@ -233,6 +230,7 @@ impl Program {
             output: rule.output,
             facts,
             reads,
+            peers: BTreeMap::new(),
         })
     }
 
@@ -248,9 +246,10 @@ impl Program {
     }
 
     pub(super) fn for_proposal(
-        mut rule: RulePayloadV3,
+        rule: RulePayloadV3,
         slice: &[SliceDeclaration],
-        binding: &ResourceBinding,
+        members: &[ResourceBinding],
+        peers: &BTreeMap<&str, &Shape>,
         inputs: &Shape,
         row: &Shape,
         expected: &CoreType,
@@ -258,19 +257,47 @@ impl Program {
         if rule.slice != slice {
             return Err(format!("{} needs the action's exact slice", rule.rule_id));
         }
-        let allowed_key = slice
-            .iter()
-            .find(|item| item.name == binding.name)
-            .map(|item| &item.key);
-        rule.slice.retain(|item| item.name == binding.name);
-        Self::direct(
-            rule,
-            &binding.name,
-            &binding.object_type.0,
-            inputs,
-            allowed_key,
-        )?
-        .in_row(row, expected)
+        let mut site = Self::admit(rule, inputs)?;
+        for path in std::mem::take(&mut site.reads) {
+            let alias = path.alias.as_str();
+            let key = path.property.as_str();
+            if !slice
+                .iter()
+                .any(|entry| entry.name == alias && !entry.optional)
+            {
+                return Err("unbound or optional read in proposal".into());
+            }
+            if members
+                .iter()
+                .any(|b| b.name == alias && b.mode == BindingMode::Pin)
+            {
+                site.reads.insert(path);
+            } else {
+                let field = peers
+                    .get(alias)
+                    .and_then(|fields| fields.get(key))
+                    .ok_or("expected a direct field of a required pin")?;
+                if site.facts.admitted().read_types().get(&path) != Some(field) {
+                    return Err("peer read type differs from its stored declaration".into());
+                }
+                let name = format!("$pin{}:{alias}{key}", alias.len());
+                if inputs.contains_key(&name) {
+                    return Err("named input overlaps a peer field".into());
+                }
+                site.peers.insert(path, name);
+            }
+        }
+        site.in_row(row, expected)
+    }
+
+    pub(super) fn peer_input(&self, path: &ReadPath) -> Option<&str> {
+        self.peers.get(path).map(String::as_str)
+    }
+
+    pub(super) fn peer_reads(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.peers
+            .keys()
+            .map(|p| (p.alias.as_str(), p.property.as_str()))
     }
 
     fn in_row(self, row: &Shape, expected: &CoreType) -> Result<Self> {
@@ -306,6 +333,17 @@ impl Program {
 
     pub(super) fn include_inputs(&self, inputs: &mut Shape) -> Result<()> {
         let program = self.total_program()?;
+        for (path, name) in &self.peers {
+            let ty = self
+                .facts
+                .admitted()
+                .read_types()
+                .get(path)
+                .ok_or("missing peer type")?;
+            if inputs.entry(name.clone()).or_insert_with(|| ty.clone()) != ty {
+                return Err("inconsistent peer field types".into());
+            }
+        }
         let mut valid = true;
         each_op(program, &mut |op| {
             if let Op::Param { param } = op {

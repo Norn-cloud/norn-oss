@@ -199,6 +199,166 @@ fn reversal_plan_wired(function: &syn::Block) -> bool {
         && same_expr(movement, "Movement::Post")
 }
 
+fn only_local(stmts: &[syn::Stmt], name: &str, expected: &str) -> Option<usize> {
+    let mut matches = stmts.iter().enumerate().filter(|(_, statement)| {
+        matches!(
+            statement,
+            syn::Stmt::Local(local)
+                if matches!(&local.pat, syn::Pat::Ident(ident) if ident.ident == name)
+        )
+    });
+    let (index, statement) = matches.next()?;
+    (matches.next().is_none() && same_stmt(statement, expected)).then_some(index)
+}
+
+fn for_body<'a>(stmt: &'a syn::Stmt, input: &str) -> Option<&'a [syn::Stmt]> {
+    let syn::Stmt::Expr(syn::Expr::ForLoop(iter), None) = stmt else {
+        return None;
+    };
+    (matches!(iter.pat.as_ref(), syn::Pat::Ident(p) if p.ident == "leg" && p.mutability.is_none())
+        && same_expr(&iter.expr, input))
+    .then_some(iter.body.stmts.as_slice())
+}
+
+fn checked_changes_wired(function: &syn::Block) -> bool {
+    let [
+        _,
+        _,
+        units,
+        residuals,
+        changes,
+        seen,
+        scan,
+        balanced,
+        syn::Stmt::Expr(result, None),
+    ] = function.stmts.as_slice()
+    else {
+        return false;
+    };
+    let Some(
+        [
+            unit,
+            identity,
+            layer,
+            declared,
+            observed,
+            amount,
+            bucket,
+            stage,
+            totals,
+            update,
+        ],
+    ) = for_body(scan, "legs")
+    else {
+        return false;
+    };
+    same_stmt(units, "let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;")
+        && same_stmt(residuals, "let mut residuals = BTreeMap::new();")
+        && same_stmt(changes, "let mut changes = BTreeMap::<QuantityKey, (i128, i128)>::new();")
+        && same_stmt(seen, "let mut seen = BTreeSet::new();")
+        && same_stmt(unit, "let unit = units.get(leg.unit_id.as_str()).ok_or(QuantityError::Corrupt)?;")
+        && same_stmt(identity, "if !seen.insert(&leg.leg_id) || !identity(&leg.layer) || !pack.accounts.iter().any(|a| {
+            a.account_id == leg.account_id && a.allowed_unit_ids.contains(&leg.unit_id)
+        }) { return Err(QuantityError::Corrupt); }")
+        && same_stmt(layer, "let layer = pack.layers.iter().find(|l| l.layer_id == leg.layer).ok_or(QuantityError::Corrupt)?;")
+        && same_stmt(declared, "let declared = Partition { unit_id: &unit.unit_id, unit_term: &unit.unit_term_id, dimension: &unit.quantity_kind_term_id, precision: unit.precision, layer: &layer.layer_id, };")
+        && same_stmt(observed, "let observed = Partition { unit_id: &leg.unit_id, precision: leg.unit_precision, layer: &leg.layer, ..declared };")
+        && same_stmt(bucket, "let (_, terms) = residuals.entry((declared.unit_id, declared.layer)).or_insert_with(|| (declared, VecDeque::new()));")
+        && same_stmt(amount, "let amount = number(&leg.amount_unscaled)?;")
+        && same_stmt(stage, "if amount < 0 { terms.push_front((observed, amount)); } else { terms.push_back((observed, amount)); }")
+        && same_stmt(totals, "let totals = changes.entry(key(leg)).or_default();")
+        && same_stmt(update, "*totals = amount_core::add_leg(totals.0, totals.1, amount).ok_or(QuantityError::Overflow)?;")
+        && same_stmt(balanced, "for (bucket, mut terms) in residuals.into_values() {
+            let mut net = 0_i128;
+            while let Some((observed, amount)) = if net > 0 { terms.pop_front() } else { terms.pop_back() } {
+                net = match amount_core::add_residual(&bucket, &observed, net, amount) {
+                    Residual::Added(next) => next,
+                    Residual::WrongPartition => return Err(QuantityError::Corrupt),
+                    Residual::Overflow => return Err(QuantityError::Overflow),
+                };
+            }
+            if net != 0 { return Err(QuantityError::InvalidContract); }
+        }")
+        && same_expr(result, "Ok(changes)")
+}
+
+fn checked_changes_plan_wired(function: &syn::Block) -> bool {
+    let Some((at, _)) = movement_arm(
+        function,
+        "QuantityOperation::Reverse { original_id, posting_id, }",
+    ) else {
+        return false;
+    };
+    let unique = |name, expected| only_local(&function.stmts, name, expected);
+    let Some(legs) = unique("legs", "let legs = quantity_legs(request, state)?;") else {
+        return false;
+    };
+    let Some(pack) = unique(
+        "pack",
+        "let pack = state.pack.as_ref().ok_or(QuantityError::Corrupt)?;",
+    ) else {
+        return false;
+    };
+    let Some(changes) = unique(
+        "changes",
+        "let mut changes = checked_changes(pack, &legs)?;",
+    ) else {
+        return false;
+    };
+    let settled = function.stmts.iter().enumerate().any(|(i,statement)| {
+        i > at && matches!(statement, syn::Stmt::Expr(syn::Expr::ForLoop(iter), None) if same_expr(&iter.expr,"changes"))
+    });
+    let overwritten = function.stmts.iter().any(|statement| {
+        matches!(statement, syn::Stmt::Expr(syn::Expr::Assign(assign), _) if same_expr(&assign.left, "changes"))
+    });
+    legs < changes && pack < changes && changes < at && settled && !overwritten
+}
+
+fn selected_legs_wired(function: &syn::Block) -> bool {
+    let [
+        reservation,
+        pack,
+        bounds,
+        checked,
+        ids,
+        totals,
+        scan,
+        balanced,
+        syn::Stmt::Expr(syn::Expr::Match(selection), None),
+    ] = function.stmts.as_slice()
+    else {
+        return false;
+    };
+    let Some([_, _, _, _, net, update]) = for_body(scan, "&reservation.remaining") else {
+        return false;
+    };
+    same_stmt(reservation, "let reservation = open_reservation(state)?;")
+        && same_stmt(
+            pack,
+            "let pack = state.pack.as_ref().ok_or(QuantityError::Corrupt)?;",
+        )
+        && same_stmt(
+            bounds,
+            "if reservation.remaining.is_empty() || reservation.remaining.len() > reservation.legs.len() { return Err(QuantityError::Corrupt); }",
+        )
+        && same_stmt(checked, "checked_changes(pack, &reservation.legs)?;")
+        && same_stmt(ids, "let mut remaining_ids = BTreeSet::new();")
+        && same_stmt(totals, "let mut remaining_totals = BTreeMap::new();")
+        && same_stmt(
+            net,
+            "let net = remaining_totals.entry((&leg.unit_id, &leg.layer)).or_insert(norn_ir::ExactSum::ZERO);",
+        )
+        && same_stmt(
+            update,
+            "*net = net.add(value).ok_or(QuantityError::Overflow)?;",
+        )
+        && same_stmt(
+            balanced,
+            "if remaining_totals.values().any(|net| !net.is_zero()) { return Err(QuantityError::Corrupt); }",
+        )
+        && same_expr(&selection.expr, "resolution")
+}
+
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     let source = parse(root, "crates/norn-kernel/src/quantity.rs")?;
     let planner = body(&source, "prepare_quantity");
@@ -218,13 +378,35 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
             "the production reversal path must project &state.original faithfully, derive reversal status from that original's reverses field, deny ineligible reversals as InvalidReversal before arithmetic, propagate amount_core::reverse_amount(number(&leg.amount_unscaled)?) onto each cloned leg, bind legs via quantity_legs(request, state)? in prepare_quantity, and record the Reverse posting with checked legs, Some(original_id.clone()), and Movement::Post",
         );
     }
+    if body(&source, "checked_ledger_units").is_some()
+        || !body(&source, "checked_changes").is_some_and(checked_changes_wired)
+        || !planner.is_some_and(checked_changes_plan_wired)
+        || !body(&source, "selected_legs").is_some_and(selected_legs_wired)
+    {
+        fail(
+            findings,
+            "quantity checked changes",
+            "checked_changes must validate pack units via checked_ledger_units, propagate amount_core::add_residual results and wrong-partition/overflow refusals, reject nonzero residuals, and gate both prepare_quantity and selected_legs",
+        );
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{reversal_plan_wired, reversal_wired, wired};
+    use super::{
+        checked_changes_plan_wired, checked_changes_wired, reversal_plan_wired, reversal_wired,
+        selected_legs_wired, wired,
+    };
     use crate::assurance::mediation::wiring::parsed;
+
+    fn checked_changes_accepted(source: &str) -> bool {
+        let file = parsed(source);
+        super::body(&file, "checked_ledger_units").is_none()
+            && super::body(&file, "checked_changes").is_some_and(checked_changes_wired)
+            && super::body(&file, "prepare_quantity").is_some_and(checked_changes_plan_wired)
+            && super::body(&file, "selected_legs").is_some_and(selected_legs_wired)
+    }
 
     fn accepted(source: &str) -> bool {
         let file = parsed(source);
@@ -360,6 +542,135 @@ mod tests {
         ] {
             assert!(source.contains(from));
             assert!(!accepted(&source.replacen(from, to, 1)));
+        }
+    }
+
+    #[test]
+    fn production_checked_changes_validates_units_and_residuals() {
+        let source = include_str!("../../../../../../crates/norn-kernel/src/quantity.rs");
+        assert!(checked_changes_accepted(source));
+        let spaced = source.replacen(
+            "amount_core::add_residual",
+            "amount_core :: add_residual",
+            1,
+        );
+        assert_ne!(source, spaced);
+        assert!(checked_changes_accepted(&spaced));
+        for (from, to) in [
+            (
+                "let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;",
+                "let units = BTreeMap::new();",
+            ),
+            (
+                "let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;",
+                "let units = checked_ledger_units(pack).unwrap_or_default();",
+            ),
+            (
+                "let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;",
+                "let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?; let units = BTreeMap::new();",
+            ),
+            (
+                "let unit = units\n            .get(leg.unit_id.as_str())\n            .ok_or(QuantityError::Corrupt)?;",
+                "let unit = pack.units.first().ok_or(QuantityError::Corrupt)?;",
+            ),
+            (
+                "net = match amount_core::add_residual(&bucket, &observed, net, amount) {",
+                "let _ = match amount_core::add_residual(&bucket, &observed, net, amount) {",
+            ),
+            (
+                "Residual::Added(next) => next,",
+                "Residual::Added(_) => net,",
+            ),
+            (
+                "Residual::WrongPartition => return Err(QuantityError::Corrupt),",
+                "Residual::WrongPartition => net,",
+            ),
+            (
+                "Residual::Overflow => return Err(QuantityError::Overflow),",
+                "Residual::Overflow => net,",
+            ),
+            (
+                "amount_core::add_residual(&bucket, &observed, net, amount)",
+                "amount_core::add_residual(&bucket, &bucket, net, amount)",
+            ),
+            ("terms.pop_front()", "terms.pop_back()"),
+            (
+                "terms.push_front((observed, amount))",
+                "terms.push_back((observed, amount))",
+            ),
+            (
+                "Residual::Overflow => return Err(QuantityError::Overflow),\n            };",
+                "Residual::Overflow => return Err(QuantityError::Overflow),\n            };\n            net = 0;",
+            ),
+            (
+                "precision: leg.unit_precision,",
+                "precision: unit.precision,",
+            ),
+            (
+                "if net != 0 {\n            return Err(QuantityError::InvalidContract);\n        }",
+                "",
+            ),
+            ("if net != 0 {", "if false {"),
+            (
+                "if net != 0 {",
+                "return Ok(changes);\n        if net != 0 {",
+            ),
+            ("!net.is_zero()", "false"),
+        ] {
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(source, changed, "{from}");
+            assert!(!checked_changes_accepted(&changed), "{from}");
+        }
+    }
+
+    #[test]
+    fn production_quantity_callers_cannot_bypass_checked_changes() {
+        let source = include_str!("../../../../../../crates/norn-kernel/src/quantity.rs");
+        assert!(checked_changes_accepted(source));
+        let shadowed_helper = format!("{source}\nfn checked_ledger_units() {{}}");
+        assert!(!checked_changes_accepted(&shadowed_helper));
+        for (from, to) in [
+            (
+                "let mut changes = checked_changes(pack, &legs)?;",
+                "let mut changes = BTreeMap::new();",
+            ),
+            (
+                "let mut changes = checked_changes(pack, &legs)?;",
+                "let mut changes = checked_changes(pack, &legs).unwrap_or_default();",
+            ),
+            (
+                "let mut changes = checked_changes(pack, &legs)?;",
+                "let mut changes = checked_changes(pack, &[])?;",
+            ),
+            (
+                "let mut changes = checked_changes(pack, &legs)?;",
+                "let mut changes = checked_changes(pack, &legs)?; let mut changes = BTreeMap::new();",
+            ),
+            (
+                "let mut changes = checked_changes(pack, &legs)?;",
+                "let mut changes = checked_changes(pack, &legs)?; changes = BTreeMap::new();",
+            ),
+            (
+                "for (key, (net, _gross)) in changes {",
+                "for (key, (net, _gross)) in BTreeMap::new() {",
+            ),
+            ("checked_changes(pack, &reservation.legs)?;", ""),
+            (
+                "checked_changes(pack, &reservation.legs)?;",
+                "let _ = checked_changes(pack, &reservation.legs);",
+            ),
+            (
+                "checked_changes(pack, &reservation.legs)?;",
+                "if false { checked_changes(pack, &reservation.legs)?; }",
+            ),
+            (
+                "checked_changes(pack, &reservation.legs)?;",
+                "checked_changes(pack, &reservation.remaining)?;",
+            ),
+        ] {
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(source, changed, "{from}");
+            assert!(!checked_changes_accepted(&changed), "{from}");
         }
     }
 }

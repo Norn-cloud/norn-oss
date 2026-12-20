@@ -133,13 +133,15 @@ fn slice(body: &Block, result: ValueId) -> Option<Block> {
         if !live.remove(&term.id) {
             continue;
         }
-        match &term.op {
-            Op::Bin { lhs, rhs, .. } => live.extend([*lhs, *rhs]),
-            Op::Un { arg, .. } => {
-                live.insert(*arg);
-            }
-            Op::Read { .. } | Op::Param { .. } | Op::Const { .. } => {}
-            _ => return None,
+        if let Op::Bin { lhs, rhs, .. } = &term.op {
+            live.extend([*lhs, *rhs]);
+        } else if let Op::Un { arg, .. } = &term.op {
+            live.insert(*arg);
+        } else if !matches!(
+            &term.op,
+            Op::Read { .. } | Op::Param { .. } | Op::Const { .. }
+        ) {
+            return None;
         }
         lets.push(term.clone());
     }

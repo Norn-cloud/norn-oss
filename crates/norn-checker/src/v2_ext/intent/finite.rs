@@ -67,20 +67,20 @@ fn matches_constraints(
     }
 }
 
-fn matches_enum_type(stored_type: &Value, values: &BTreeSet<String>) -> bool {
+fn matches_enum_type<'a>(
+    stored_type: &Value,
+    values: impl ExactSizeIterator<Item = &'a str>,
+) -> bool {
     let Some(object) = stored_type.as_object() else {
         return false;
     };
-    if values.is_empty()
-        || object.len() != 2
-        || object.get("kind").and_then(Value::as_str) != Some("enum")
-    {
+    if object.len() != 2 || object.get("kind").and_then(Value::as_str) != Some("enum") {
         return false;
     }
     let Some(items) = object.get("values").and_then(Value::as_array) else {
         return false;
     };
-    if items.len() != values.len() {
+    if items.is_empty() || items.len() != values.len() {
         return false;
     }
     let mut options = BTreeSet::new();
@@ -98,7 +98,7 @@ fn matches_enum_type(stored_type: &Value, values: &BTreeSet<String>) -> bool {
             return false;
         }
     }
-    values.iter().map(String::as_str).eq(options)
+    values.eq(options)
 }
 
 fn plain_text_within_stored_ceiling(max_bytes: u32) -> bool {
@@ -172,7 +172,11 @@ fn matches_stored(field: &Value, ty: &CoreType, project: bool) -> bool {
                 )
         }
         CoreType::Enum { values } => {
-            matches_enum_type(stored_type, values)
+            matches_enum_type(stored_type, values.iter().map(String::as_str))
+                && matches_constraints(constraints, Map::new(), nullable)
+        }
+        CoreType::Currency => {
+            matches_enum_type(stored_type, norn_ir::ISO_4217.iter().copied())
                 && matches_constraints(constraints, Map::new(), nullable)
         }
         CoreType::Text { max_bytes } => {
@@ -185,7 +189,6 @@ fn matches_stored(field: &Value, ty: &CoreType, project: bool) -> bool {
                 && matches_constraints(constraints, Map::new(), nullable)
         }
         CoreType::Option { .. }
-        | CoreType::Currency
         | CoreType::Instant
         | CoreType::Duration
         | CoreType::List { .. }

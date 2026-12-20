@@ -167,12 +167,13 @@ fn field_samples(name: &str, ty: &CoreType, hints: &[Cell]) -> Analysis<Vec<Cell
                 push(Cell::Some(Box::new(val)));
             }
         }
-        Abs::Currency
-        | Abs::Instant
-        | Abs::Duration
-        | Abs::List { .. }
-        | Abs::Record(_)
-        | Abs::Json => return Err(format!("unsupported input domain for {name}").into()),
+        Abs::Currency => norn_ir::ISO_4217
+            .iter()
+            .take(MAX_SAMPLES)
+            .for_each(|&code| push(Cell::Text(code.to_owned()))),
+        Abs::Instant | Abs::Duration | Abs::List { .. } | Abs::Record(_) | Abs::Json => {
+            return Err(format!("unsupported input domain for {name}").into());
+        }
     }
     if out.is_empty() {
         return Err(format!("no valid sample values for {name}").into());

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::quantity_ledger::{
@@ -320,10 +320,8 @@ pub fn quantity_legs(
             Ok(evaluation.legs)
         }
         QuantityOperation::PostReservation { resolution, .. }
-        | QuantityOperation::Void { resolution, .. } => {
-            selected_legs(open_reservation(state)?, resolution)
-        }
-        QuantityOperation::Expire { .. } => Ok(open_reservation(state)?.remaining.clone()),
+        | QuantityOperation::Void { resolution, .. } => selected_legs(state, resolution),
+        QuantityOperation::Expire { .. } => selected_legs(state, &QuantityResolution::All),
         QuantityOperation::Reverse { .. } => {
             let (status, original) = match &state.original {
                 OriginalPostingState::Absent => (amount_core::OriginalStatus::Absent, None),
@@ -356,25 +354,95 @@ pub fn quantity_legs(
     }
 }
 
-fn selected_legs(
-    reservation: &QuantityReservation,
-    resolution: &QuantityResolution,
-) -> Result<Vec<EvaluatedLedgerLeg>, QuantityError> {
-    let mut residuals = BTreeMap::<(&str, &str), i128>::new();
-    let mut ids = BTreeSet::new();
-    for leg in &reservation.legs {
-        if !ids.insert(&leg.leg_id) {
-            return Err(QuantityError::InvalidContract);
-        }
-        let value = residuals.entry((&leg.unit_id, &leg.layer)).or_default();
-        *value = value
-            .checked_add(number(&leg.amount_unscaled)?)
-            .ok_or(QuantityError::Overflow)?;
-    }
-    if residuals.values().any(|value| *value != 0) {
+fn checked_changes(
+    pack: &LedgerPackIr,
+    legs: &[EvaluatedLedgerLeg],
+) -> Result<BTreeMap<QuantityKey, (i128, i128)>, QuantityError> {
+    if legs.is_empty() || legs.len() > MAX_QUANTITY_LEGS {
         return Err(QuantityError::InvalidContract);
     }
+    if pack.units.len() > MAX_QUANTITY_PACK_MEMBERS {
+        return Err(QuantityError::Corrupt);
+    }
+    let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;
+    let mut residuals = BTreeMap::new();
+    let mut changes = BTreeMap::<QuantityKey, (i128, i128)>::new();
+    let mut seen = BTreeSet::new();
+    for leg in legs {
+        let unit = units
+            .get(leg.unit_id.as_str())
+            .ok_or(QuantityError::Corrupt)?;
+        if !seen.insert(&leg.leg_id)
+            || !identity(&leg.layer)
+            || !pack.accounts.iter().any(|a| {
+                a.account_id == leg.account_id && a.allowed_unit_ids.contains(&leg.unit_id)
+            })
+        {
+            return Err(QuantityError::Corrupt);
+        }
+        let layer = pack
+            .layers
+            .iter()
+            .find(|l| l.layer_id == leg.layer)
+            .ok_or(QuantityError::Corrupt)?;
+        let declared = Partition {
+            unit_id: &unit.unit_id,
+            unit_term: &unit.unit_term_id,
+            dimension: &unit.quantity_kind_term_id,
+            precision: unit.precision,
+            layer: &layer.layer_id,
+        };
+        let observed = Partition {
+            unit_id: &leg.unit_id,
+            precision: leg.unit_precision,
+            layer: &leg.layer,
+            ..declared
+        };
+        let amount = number(&leg.amount_unscaled)?;
+        let (_, terms) = residuals
+            .entry((declared.unit_id, declared.layer))
+            .or_insert_with(|| (declared, VecDeque::new()));
+        if amount < 0 {
+            terms.push_front((observed, amount));
+        } else {
+            terms.push_back((observed, amount));
+        }
+        let totals = changes.entry(key(leg)).or_default();
+        *totals =
+            amount_core::add_leg(totals.0, totals.1, amount).ok_or(QuantityError::Overflow)?;
+    }
+    for (bucket, mut terms) in residuals.into_values() {
+        let mut net = 0_i128;
+        while let Some((observed, amount)) = if net > 0 {
+            terms.pop_front()
+        } else {
+            terms.pop_back()
+        } {
+            net = match amount_core::add_residual(&bucket, &observed, net, amount) {
+                Residual::Added(next) => next,
+                Residual::WrongPartition => return Err(QuantityError::Corrupt),
+                Residual::Overflow => return Err(QuantityError::Overflow),
+            };
+        }
+        if net != 0 {
+            return Err(QuantityError::InvalidContract);
+        }
+    }
+    Ok(changes)
+}
+
+fn selected_legs(
+    state: &QuantityState,
+    resolution: &QuantityResolution,
+) -> Result<Vec<EvaluatedLedgerLeg>, QuantityError> {
+    let reservation = open_reservation(state)?;
+    let pack = state.pack.as_ref().ok_or(QuantityError::Corrupt)?;
+    if reservation.remaining.is_empty() || reservation.remaining.len() > reservation.legs.len() {
+        return Err(QuantityError::Corrupt);
+    }
+    checked_changes(pack, &reservation.legs)?;
     let mut remaining_ids = BTreeSet::new();
+    let mut remaining_totals = BTreeMap::new();
     for leg in &reservation.remaining {
         let original = reservation
             .legs
@@ -384,6 +452,7 @@ fn selected_legs(
         let value = number(&leg.amount_unscaled)?;
         let total = number(&original.amount_unscaled)?;
         if !remaining_ids.insert(&leg.leg_id)
+            || (value == 0 && total != 0)
             || !resolution_core::leg_remaining_valid(value, total)
             || leg.account_id != original.account_id
             || leg.unit_id != original.unit_id
@@ -392,6 +461,13 @@ fn selected_legs(
         {
             return Err(QuantityError::Corrupt);
         }
+        let net = remaining_totals
+            .entry((&leg.unit_id, &leg.layer))
+            .or_insert(norn_ir::ExactSum::ZERO);
+        *net = net.add(value).ok_or(QuantityError::Overflow)?;
+    }
+    if remaining_totals.values().any(|net| !net.is_zero()) {
+        return Err(QuantityError::Corrupt);
     }
     match resolution {
         QuantityResolution::All => Ok(reservation.remaining.clone()),
@@ -605,58 +681,8 @@ pub fn prepare_quantity(
         return Ok(plan);
     }
     let legs = quantity_legs(request, state)?;
-    if legs.is_empty() || legs.len() > MAX_QUANTITY_LEGS {
-        return Err(QuantityError::InvalidContract);
-    }
     let pack = state.pack.as_ref().ok_or(QuantityError::Corrupt)?;
-    if pack.units.len() > MAX_QUANTITY_PACK_MEMBERS {
-        return Err(QuantityError::Corrupt);
-    }
-    let units = checked_ledger_units(pack).ok_or(QuantityError::Corrupt)?;
-    let mut residuals = BTreeMap::new();
-    let mut changes = BTreeMap::<QuantityKey, (i128, i128)>::new();
-    let mut seen = BTreeSet::new();
-    for leg in &legs {
-        let unit = units
-            .get(leg.unit_id.as_str())
-            .ok_or(QuantityError::Corrupt)?;
-        if !seen.insert(&leg.leg_id)
-            || !identity(&leg.layer)
-            || !pack.accounts.iter().any(|a| {
-                a.account_id == leg.account_id && a.allowed_unit_ids.contains(&leg.unit_id)
-            })
-            || !pack.layers.iter().any(|l| l.layer_id == leg.layer)
-        {
-            return Err(QuantityError::Corrupt);
-        }
-        let declared = Partition {
-            unit_id: &unit.unit_id,
-            unit_term: &unit.unit_term_id,
-            dimension: &unit.quantity_kind_term_id,
-            precision: unit.precision,
-            layer: &leg.layer,
-        };
-        let observed = Partition {
-            unit_id: &leg.unit_id,
-            precision: leg.unit_precision,
-            ..declared
-        };
-        let (bucket, net) = residuals
-            .entry((declared.unit_id, declared.layer))
-            .or_insert((declared, 0_i128));
-        let amount = number(&leg.amount_unscaled)?;
-        *net = match amount_core::add_residual(bucket, &observed, *net, amount) {
-            Residual::Added(next) => next,
-            Residual::WrongPartition => return Err(QuantityError::Corrupt),
-            Residual::Overflow => return Err(QuantityError::Overflow),
-        };
-        let totals = changes.entry(key(leg)).or_default();
-        *totals =
-            amount_core::add_leg(totals.0, totals.1, amount).ok_or(QuantityError::Overflow)?;
-    }
-    if residuals.values().any(|(_, net)| *net != 0) {
-        return Err(QuantityError::InvalidContract);
-    }
+    let mut changes = checked_changes(pack, &legs)?;
     let movement = match &request.operation {
         QuantityOperation::Define { .. } => return Err(QuantityError::InvalidContract),
         QuantityOperation::Post { posting_id, .. } => {

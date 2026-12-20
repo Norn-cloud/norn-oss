@@ -119,6 +119,7 @@ fn exact(ty: &CoreType, scale: u8) -> bool {
             | CoreType::Date
             | CoreType::Text { .. }
             | CoreType::Enum { .. }
+            | CoreType::Currency
     ) || ty
         .decimal_parts()
         .is_some_and(|(dec, _)| dec.scale == scale && dec.rounding.is_none())

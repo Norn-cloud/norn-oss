@@ -4,9 +4,9 @@ use super::preservation::{assert_no_proof_policy_grant as assert_no_grade, check
 const DIRECT: &str = "inv.bin.non_negative";
 const LAWS: [&str; 2] = ["inv.active_depot", DIRECT];
 const WRITERS: [&str; 2] = ["inv.create", "inv.update"];
-const DISJUNCTION: &str = "ctx.input.stock < 0 || E.len(E.trim(ctx.input.note)) === 0";
+const DISJUNCTION: &str = "ctx.input.stock < 0 || E.abs(ctx.input.stock) > 40";
 const NESTED_DISJUNCTION: &str =
-    "(E.len(E.trim(ctx.input.note)) === 0 || ctx.input.stock < 0) || E.len(ctx.input.note) > 40";
+    "(E.len(E.trim(ctx.input.note)) === 0 || ctx.input.stock < 0) || E.abs(ctx.input.stock) > 40";
 const CONJUNCTION: &str = "E.len(E.trim(ctx.input.note)) === 0 && ctx.input.stock < 0";
 
 fn bin_source(create_guard: &str, update_guard: &str) -> String {
@@ -55,6 +55,7 @@ fn top_level_and_nested_disjunctive_refusal_parts_prove_direct_preservation_with
 fn conjunctive_nested_under_conjunction_and_negated_disjunctions_receive_no_credit() -> Result<()> {
     let unsafe_guards = [
         CONJUNCTION,
+        "E.abs(ctx.input.stock) > 40 && ctx.input.stock < 0",
         "E.len(ctx.input.note) > 40 && (ctx.input.stock < 0 || E.len(E.trim(ctx.input.note)) === 0)",
         "(ctx.input.stock < 0 || E.len(E.trim(ctx.input.note)) === 0) && ctx.input.stock > -10",
         "!(ctx.input.stock >= 0 || E.len(E.trim(ctx.input.note)) === 0)",

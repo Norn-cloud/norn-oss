@@ -159,6 +159,22 @@ fn linked_pin_direct_reads_prove_local_law_and_decline_cross_row_law() -> Result
 }
 
 #[test]
+fn peer_value_used_by_both_guard_and_assignment_preserves_the_local_law() -> Result<()> {
+    let source = linked_source(
+        Some("Norn.refuseIf(ctx.order.cap + ctx.input.delta > ctx.item.limit, overLimit)"),
+        "ctx.order.cap + ctx.input.delta",
+    );
+    assert!(check_row(&source, "rec.Item", &LAWS, &WRITERS, DIRECT, true)?.is_some());
+    let ctx = context();
+    let entry = direct_entry(&compile_envelopes(&source, &ctx)?, &ctx)?;
+    assert_eq!(
+        entry.pointer("/writerCertificates/rec.fulfill/peerReads"),
+        Some(&json!([["order", "cap"]]))
+    );
+    Ok(())
+}
+
+#[test]
 fn linked_pin_declines_hops_alias_substitution_and_cross_row_predicates() -> Result<()> {
     let cases = [
         (
@@ -174,7 +190,7 @@ fn linked_pin_declines_hops_alias_substitution_and_cross_row_predicates() -> Res
             "ctx.item.base + ctx.input.delta",
         ),
         (
-            "Norn.refuseIf(ctx.order.cap + ctx.input.delta > ctx.item.limit, overLimit)",
+            "Norn.refuseIf(ctx.item.base + ctx.input.delta > ctx.item.limit, overLimit)",
             "ctx.order.cap + ctx.input.delta",
         ),
     ];

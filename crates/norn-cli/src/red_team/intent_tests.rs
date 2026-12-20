@@ -278,12 +278,15 @@ mod alias_groups;
 mod base_writer;
 mod catalog;
 mod currency;
+mod currency_binding;
 mod currency_preservation;
+mod identity_text;
 mod induction;
 mod journal;
 mod lifecycle;
 mod linked_pin;
 mod metadata;
+mod peer_pins;
 mod preservation;
 mod refusal_parts;
 

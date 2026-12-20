@@ -101,6 +101,19 @@ verus! {
             bucket.dimension@ != key.dimension@ ==> result == Residual::WrongPartition,
     {}
 
+    #[verifier::verify]
+    proof fn opposite_sign_step_is_representable(bucket: Partition, key: Partition, prior: i128, delta: i128, result: Residual)
+        requires
+            same_partition(bucket, key),
+            residual_step(bucket, key, prior, delta, result),
+            (prior >= 0 && delta <= 0) || (prior <= 0 && delta >= 0),
+        ensures
+            result != Residual::Overflow,
+            result != Residual::WrongPartition,
+    {
+        assert(fits(prior as int + delta as int));
+    }
+
     spec fn residual_end(steps: Seq<(Partition, i128, i128)>) -> i128 {
         if steps.len() == 0 { 0 } else { steps.last().2 }
     }

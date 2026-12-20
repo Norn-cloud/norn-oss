@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use norn_core::{Abs, Date, Value};
 use norn_ir::calendar::{civil_from_days, days_from_civil};
@@ -17,6 +17,11 @@ pub(super) struct Symbols<'a> {
 impl<'a> Symbols<'a> {
     pub(super) fn for_program(program: &'a CoreProgram) -> Self {
         let mut table = Self::default();
+        if program.params.iter().any(|p| p.ty == CoreType::Currency) {
+            for code in norn_ir::ISO_4217 {
+                table.intern(code);
+            }
+        }
         for param in program.params.iter() {
             if let CoreType::Enum { values } = &param.ty {
                 for value in values {
@@ -85,7 +90,10 @@ impl<'a> Symbols<'a> {
         Some(ParamDomain::contiguous(ParamKind::Symbol, 0, hi))
     }
 
-    pub(super) fn enum_domain(&self, values: &BTreeSet<String>) -> Option<ParamDomain> {
+    pub(super) fn enum_domain<'b>(
+        &self,
+        values: impl ExactSizeIterator<Item = &'b str>,
+    ) -> Option<ParamDomain> {
         let mut codes = Vec::with_capacity(values.len());
         for label in values {
             codes.push(self.code(label)?);

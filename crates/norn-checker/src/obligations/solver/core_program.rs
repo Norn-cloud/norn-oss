@@ -86,7 +86,8 @@ fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
 fn param_domain(ty: &CoreType, symbols: &Symbols<'_>) -> Option<ParamDomain> {
     match ty {
         CoreType::Date => symbols::date_domain(),
-        CoreType::Enum { values } => symbols.enum_domain(values),
+        CoreType::Enum { values } => symbols.enum_domain(values.iter().map(String::as_str)),
+        CoreType::Currency => symbols.enum_domain(norn_ir::ISO_4217.iter().copied()),
         CoreType::Text { .. } => symbols.text_domain(),
         CoreType::Bool => Some(ParamDomain::contiguous(ParamKind::Bool, 0, 1)),
         CoreType::Int(range) => (range.lo <= range.hi).then_some(ParamDomain::contiguous(
@@ -114,7 +115,6 @@ fn param_domain(ty: &CoreType, symbols: &Symbols<'_>) -> Option<ParamDomain> {
         }
         CoreType::Decimal(_)
         | CoreType::Quantity(_)
-        | CoreType::Currency
         | CoreType::Instant
         | CoreType::Duration
         | CoreType::Option { .. }

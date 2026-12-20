@@ -231,6 +231,7 @@ impl Statements {
         assessment: Option<&Assessment>,
         linked: &BTreeSet<&str>,
         pins: &ArtifactSetRef,
+        shapes: &BTreeMap<&str, super::program::Shape>,
         fuel: &mut norn_core::TurnFuel,
     ) -> Result<(), ChallengeError> {
         let start = self.writers.len();
@@ -308,7 +309,7 @@ impl Statements {
         {
             fields.insert(
                 "preservation".to_owned(),
-                super::finite::preservation::assess(subject, pins, fuel),
+                super::finite::preservation::assess(subject, pins, shapes, fuel),
             );
         }
         self.objects.push(object);
@@ -366,6 +367,7 @@ pub(crate) fn challenge(
     }
     let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     let mut statements = Statements::default();
+    let shapes = super::finite::preservation::shapes(graph.subjects.values());
     let mut fuel = norn_core::TurnFuel::new(super::PROJECT_FUEL);
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {
@@ -374,6 +376,7 @@ pub(crate) fn challenge(
                 assessments.get(subject.name),
                 &linked,
                 &pins,
+                &shapes,
                 &mut fuel,
             )?;
         }

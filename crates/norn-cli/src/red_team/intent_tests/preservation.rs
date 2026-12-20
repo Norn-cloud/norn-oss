@@ -90,6 +90,12 @@ fn check_entry(entry: &Value, writers: &[&str], proved: bool) -> Result<Option<S
             assert!(s(case, "/certificate").is_some_and(|id| id.starts_with("sha256:")));
             assert!(case.get("omittedRefusals").is_some_and(Value::is_u64));
             assert!(case.get("weakenedRefusals").is_some_and(Value::is_u64));
+            assert!(arr(case, "/peerReads")?.len() <= 16);
+            assert!(
+                case.get("textObservations")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n <= 16)
+            );
             assert!(!arr(case, "/bindings")?.is_empty());
             assert!(!arr(case, "/checkedFields")?.is_empty());
             total = total
@@ -154,13 +160,17 @@ fn check_bin(source: &str, proved: bool) -> Result<Option<String>> {
 }
 
 pub(super) fn assert_no_proof_policy_grant(source: &str) -> Result<()> {
+    check_grades(source, LAWS.len())
+}
+
+pub(super) fn check_grades(source: &str, count: usize) -> Result<()> {
     let ctx = context();
     let raw = fixture_envelopes("inv.ts", source)?;
     let candidates = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&raw, &ctx)?;
     let proofs: Vec<Value> = serde_json::from_str(&honesty(&candidates, &ctx)?)?;
     let report: Value = serde_json::from_str(&grades(&candidates, &ctx)?)?;
     let items = arr(&report, "/grades")?;
-    assert_eq!((proofs.len(), items.len()), (LAWS.len(), LAWS.len()));
+    assert_eq!((proofs.len(), items.len()), (count, count));
     assert!(proofs.iter().all(|law| {
         s(law, "/proof") == Some("structural") && law.get("evidenceDigest").is_none()
     }));
