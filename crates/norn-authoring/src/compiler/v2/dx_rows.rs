@@ -147,7 +147,7 @@ fn owned_rows(
 ) -> Result<(), CompileError> {
     let record = scope.record(value, &ROWS_MEMBERS, &["of"])?;
     let child_type = object_ref(scope, registry, record.require("of")?)?;
-    let Some(child) = registry.objects.get(&child_type.0) else {
+    let Some(child) = registry.local_object(&child_type.0) else {
         return Err(rows_error(
             prop,
             format!(
@@ -290,7 +290,7 @@ pub(super) fn action_rows(
                 format!("{binding:?} is not a consumes, pins or produces binding"),
             ));
         };
-        let parent = registry.objects.get(&resource.object_type.0);
+        let parent = registry.local_object(&resource.object_type.0);
         for (collection, field_node, at) in scope.entries(value)? {
             let Some(rows) = parent.and_then(|decl| decl.owned_rows.get(collection)) else {
                 return Err(rows_error(
@@ -310,8 +310,7 @@ pub(super) fn action_rows(
                 binding: binding.to_owned(),
                 collection: collection.to_owned(),
                 parent_link: registry
-                    .objects
-                    .get(&rows.child_type.0)
+                    .local_or_base_object(&rows.child_type.0)
                     .and_then(|child| {
                         child
                             .links
@@ -328,7 +327,7 @@ pub(super) fn action_rows(
 }
 
 fn row_list(registry: &Registry, rows: &OwnedRowsDecl) -> CoreType {
-    let child = registry.objects.get(&rows.child_type.0);
+    let child = registry.local_or_base_object(&rows.child_type.0);
     let members: BTreeMap<String, CoreType> = child
         .into_iter()
         .flat_map(|decl| &decl.properties)

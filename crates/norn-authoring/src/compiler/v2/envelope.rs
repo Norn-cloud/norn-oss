@@ -37,6 +37,7 @@ struct Module<'a> {
     lexicons: Vec<&'a LexiconDecl>,
     carried: Vec<(&'a str, Value)>,
     modules: Option<&'a BTreeMap<String, String>>,
+    components: Option<&'a BTreeMap<String, usize>>,
 }
 
 pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value>, String> {
@@ -132,6 +133,7 @@ impl<'a> Module<'a> {
     fn collect(output: &'a Output) -> Self {
         let mut module = Self {
             modules: Some(&output.modules),
+            components: Some(&output.components),
             ..Self::default()
         };
         for definition in &output.definitions {
@@ -171,15 +173,17 @@ impl<'a> Module<'a> {
                 )),
             }
         }
-        let objects: BTreeSet<&str> = module
+        let objects: BTreeSet<&'a str> = module
             .objects
             .iter()
             .map(|object| object.name.0.as_str())
             .collect();
-        let (bound, unbound): (Vec<_>, Vec<_>) = module.laws.into_iter().partition(|law| {
-            law.slice
-                .first()
-                .is_some_and(|row| objects.contains(row.object_type.0.as_str()))
+        let laws = std::mem::take(&mut module.laws);
+        let (bound, unbound): (Vec<_>, Vec<_>) = laws.into_iter().partition(|law| {
+            law.slice.first().is_some_and(|row| {
+                objects.contains(row.object_type.0.as_str())
+                    && module.same_component(&law.rule_id, &row.object_type.0)
+            })
         });
         module.laws = bound;
         module.carried.extend(
@@ -188,6 +192,30 @@ impl<'a> Module<'a> {
                 .map(|law| (namespace_of(&law.rule_id), json!({ "law": law }))),
         );
         module
+    }
+
+    fn same_component(&self, left: &str, right: &str) -> bool {
+        self.components.is_some_and(|components| {
+            components
+                .get(left)
+                .is_some_and(|id| components.get(right) == Some(id))
+        })
+    }
+
+    fn component_actions(&self, owner: &str) -> Vec<&'a ActionDecl> {
+        self.actions
+            .iter()
+            .copied()
+            .filter(|action| self.same_component(&action.contract.action_id, owner))
+            .collect()
+    }
+
+    fn component_objects(&self, owner: &str) -> Vec<&'a ObjectDecl> {
+        self.objects
+            .iter()
+            .copied()
+            .filter(|object| self.same_component(&object.name.0, owner))
+            .collect()
     }
 
     fn version(&self, namespace: &str) -> &'a str {
@@ -249,7 +277,9 @@ impl<'a> Module<'a> {
         let ledgered: BTreeMap<&str, &str> = self
             .ledgers
             .iter()
-            .filter(|ledger| ledger.object_type == object.name)
+            .filter(|ledger| {
+                ledger.object_type == object.name && self.same_component(&ledger.id, &object.name.0)
+            })
             .map(|ledger| (ledger.property.0.as_str(), ledger.id.as_str()))
             .collect();
         let properties: Vec<Value> = object
@@ -300,12 +330,13 @@ impl<'a> Module<'a> {
             object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
         }
         if let Some(lc) = &object.lifecycle {
+            let actions = self.component_actions(&object.name.0);
             if BTreeSet::contains(&object.inherited.singletons, &InheritedSingleton::Lifecycle) {
-                lifecycle::validate_object(object, &self.actions)?;
+                lifecycle::validate_object(object, &actions)?;
             } else {
                 object_type.insert(
                     "lifecycles".to_owned(),
-                    json!([lifecycle::lower_json(object, lc, &self.actions)?]),
+                    json!([lifecycle::lower_json(object, lc, &actions)?]),
                 );
             }
         }
@@ -343,13 +374,16 @@ impl<'a> Module<'a> {
                 law.slice
                     .first()
                     .is_some_and(|row| row.object_type == object.name)
+                    && self.same_component(&law.rule_id, &object.name.0)
             })
             .collect();
         let ledgers: Vec<&LedgerDecl> = self
             .ledgers
             .iter()
             .copied()
-            .filter(|ledger| ledger.object_type == object.name)
+            .filter(|ledger| {
+                ledger.object_type == object.name && self.same_component(&ledger.id, &object.name.0)
+            })
             .collect();
         let mut obj_json = json!(object);
         if let Some(object_json) = obj_json.as_object_mut() {
@@ -365,14 +399,22 @@ impl<'a> Module<'a> {
         if !ledgers.is_empty() {
             set(&mut extension, "ledgers", json!(ledgers));
         }
-        let overlaps = ext::overlaps(&self.overlaps, object);
+        let component_overlaps: Vec<&NoOverlapDecl> = self
+            .overlaps
+            .iter()
+            .copied()
+            .filter(|law| self.same_component(&law.id, &object.name.0))
+            .collect();
+        let overlaps = ext::overlaps(&component_overlaps, object);
         if !overlaps.is_empty() {
             set(&mut extension, "noOverlap", json!(overlaps));
         }
         let views: Vec<_> = self
             .views
             .iter()
-            .filter(|view| view.from == object.name)
+            .filter(|view| {
+                view.from == object.name && self.same_component(&view.view_id, &object.name.0)
+            })
             .collect();
         if !views.is_empty() {
             set(&mut extension, "views", json!(views));
@@ -406,7 +448,10 @@ impl<'a> Module<'a> {
                 continue;
             }
             for ledger in &self.ledgers {
-                if ledger.object_type == write.object_type && ledger.property == write.property {
+                if ledger.object_type == write.object_type
+                    && ledger.property == write.property
+                    && self.same_component(&ledger.id, &action.contract.action_id)
+                {
                     effects.push(json!({ "ledger": ledger.id, "binding": write.binding, "property": write.property }));
                 }
             }
@@ -430,7 +475,13 @@ impl<'a> Module<'a> {
         if !effects.is_empty() {
             set(&mut extension, "quantityEffects", Value::Array(effects));
         }
-        let sod_makers = ext::action_sod_makers(&self.access, action);
+        let component_access: BTreeMap<&str, &AccessDecl> = self
+            .access
+            .iter()
+            .filter(|(policy_id, _)| self.same_component(policy_id, &action.contract.action_id))
+            .map(|(&policy_id, &access)| (policy_id, access))
+            .collect();
+        let sod_makers = ext::action_sod_makers(&component_access, action);
         if !sod_makers.is_empty() {
             set(&mut extension, "makerChecker", Value::Array(sod_makers));
         }
@@ -573,13 +624,16 @@ impl<'a> Module<'a> {
                 .copied()
                 .filter(|intent| {
                     carriers.get(namespace_of(intent.id())).copied() == Some(policy_id)
+                        && (access.is_none() || self.same_component(intent.id(), policy_id))
                 })
                 .collect();
             if !intents.is_empty() {
                 set(&mut extension, "intents", json!(intents));
             }
             for (namespace, carrier) in &carriers {
-                if *carrier == policy_id {
+                if *carrier == policy_id
+                    && (access.is_none() || self.same_component(namespace, policy_id))
+                {
                     self.carry(namespace, &mut extension);
                 }
             }
@@ -641,18 +695,19 @@ impl<'a> Module<'a> {
         }
     }
 
-    fn rules(&self, policy_id: &str, access: Option<&AccessDecl>) -> Result<Vec<Value>, String> {
+    fn rules(&self, policy_id: &str, access: Option<&'a AccessDecl>) -> Result<Vec<Value>, String> {
         let Some(access) = access else {
             return Ok(Vec::new());
         };
         let dimensions = self.dimensions(namespace_of(policy_id));
-        let timer_targets: BTreeSet<&str> = self
-            .actions
+        let component_actions = self.component_actions(policy_id);
+        let component_objects = self.component_objects(policy_id);
+        let timer_targets: BTreeSet<&str> = component_actions
             .iter()
             .flat_map(|action| action.timers.iter().map(|timer| timer.action.as_str()))
             .collect();
         let mut granted: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for action in &self.actions {
+        for action in &component_actions {
             if action.access == policy_id {
                 let roles = granted.entry(&action.contract.action_id).or_default();
                 roles.extend(access.roles.iter().map(String::as_str));
@@ -666,8 +721,7 @@ impl<'a> Module<'a> {
                 granted.entry(action).or_default().insert(role);
             }
         }
-        let declared: BTreeMap<&str, &ActionDecl> = self
-            .actions
+        let declared: BTreeMap<&'a str, &'a ActionDecl> = component_actions
             .iter()
             .map(|action| (action.contract.action_id.as_str(), *action))
             .collect();
@@ -705,11 +759,17 @@ impl<'a> Module<'a> {
         }
         rules.extend(ext::abac_rules(access, &dimensions, &declared));
         let namespace = namespace_of(policy_id);
-        let mut read_roles = ext::read_roles_by_object(namespace, access, &self.objects, &declared);
-        ext::add_timer_read_roles(policy_id, &self.actions, &timer_targets, &mut read_roles);
+        let mut read_roles =
+            ext::read_roles_by_object(namespace, access, &component_objects, &declared);
+        ext::add_timer_read_roles(
+            policy_id,
+            &component_actions,
+            &timer_targets,
+            &mut read_roles,
+        );
         push_read_rules(
             &mut rules,
-            &self.objects,
+            &component_objects,
             namespace,
             &dimensions,
             &mut read_roles,

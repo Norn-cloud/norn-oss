@@ -420,6 +420,15 @@ fn intent_references_stay_local_across_independent_components() -> Result<()> {
         .replace("book.access", "store.access")
         .replace("writer", "clerk");
     let options = v2::Options::default();
+    let alone: Vec<Value> = serde_json::from_str(&fixture_envelopes("journal.ts", &local)?)?;
+    let policy = |items: &[Value]| {
+        items
+            .iter()
+            .find(|item| item["payload"]["policyId"] == "book.access")
+            .map(|item| item["payload"].clone())
+            .ok_or("missing book access policy")
+    };
+    let expected = policy(&alone)?;
     let left = ("journal.ts", local.as_str());
     let right = ("inventory.ts", other.as_str());
     for roots in [[left, right], [right, left]] {
@@ -438,6 +447,7 @@ fn intent_references_stay_local_across_independent_components() -> Result<()> {
                 ..EnvelopeOptions::default()
             },
         )?;
+        assert_eq!(policy(&envelopes)?, expected);
         let (report, admitted) =
             check_with_red_team(&serde_json::to_string(&envelopes)?, &context())?;
         let result: Value = serde_json::from_str(&report)?;
