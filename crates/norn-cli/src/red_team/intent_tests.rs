@@ -419,7 +419,7 @@ fn the_row_model_requires_all_executable_action_clauses() -> Result<()> {
             "makerChecker" => ext[case] = json!([{"binding":"voucher","requesterField":"debit"}]),
             "noOverlap" => {
                 ext[case] =
-                    json!([{"binding":"voucher","partition":[],"start":"debit","end":"credit"}])
+                    json!([{"binding":"voucher","partition":[],"start":"debit","end":"credit"}]);
             }
             "payload" => {
                 let guard = &mut ext["action"]["preconditions"][0];
