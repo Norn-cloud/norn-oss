@@ -37,6 +37,47 @@ fn compare(
 }
 
 #[test]
+fn resting_states_still_admit_outgoing_transitions() -> Result<(), Box<dyn std::error::Error>> {
+    let ir: Lifecycle = serde_json::from_value(json!({
+        "property": "status", "initial": ["active"], "terminal": [],
+        "endings": [{"state": "active", "outcome": "resting"}],
+        "transitions": fixtures::edges(&[("freeze", &["active"], "locked"), ("restore", &["locked"], "active")]),
+    }))?;
+    let machine = LifecycleModel::from_ir(&ir, 1000)?;
+    assert!(machine.terminal.is_empty());
+    assert!(machine.allows_rest("active"));
+    assert!(!machine.allows_rest("locked"));
+    let item = fixtures::obj("test.Switch", "one");
+    let mut model = McModel::default();
+    model.types.insert(
+        item.object_type.clone(),
+        fixtures::ty(
+            norn_ir::ConsumptionMode::Unrestricted,
+            Some(machine),
+            &[(
+                "status",
+                fixtures::states(&["active", "locked"]),
+                fixtures::enumv("active"),
+            )],
+        ),
+    );
+    model
+        .initial
+        .insert(item.clone(), std::collections::BTreeMap::new());
+    assert_eq!(compare(&model, FairnessMode::None)?, None);
+    model.actions.push(fixtures::fires(
+        fixtures::action("freeze", &[("item", &item)]),
+        "item",
+        "freeze",
+    ));
+    assert_eq!(
+        compare(&model, FairnessMode::None)?,
+        Some((ViolationKind::Deadlock, Property::DeadlockFreedom))
+    );
+    Ok(())
+}
+
+#[test]
 fn escrow_fault_model_and_reduction_agree() {
     norn_testkit::finite::check_property(Escrow::ALL, |variant| {
         for pair in ["a", "b", "c"] {

@@ -765,7 +765,7 @@ pub(crate) fn settled(model: &McModel, state: &McState) -> bool {
         };
         instances.values().all(|instance| {
             instance.claim == ClaimStatus::Consumed
-                || current(instance, lifecycle).is_some_and(|at| holds(&lifecycle.terminal, at))
+                || current(instance, lifecycle).is_some_and(|at| lifecycle.allows_rest(at))
         })
     })
 }
