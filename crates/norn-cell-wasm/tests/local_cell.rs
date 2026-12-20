@@ -480,14 +480,20 @@ fn unsigned_principal_clearance_cannot_escalate_past_signed_capability() -> Res 
     );
     let local = LocalCell::load(&definitions, &snap_json)?;
     let preflight = local.preflight(&req, Some(&narrow_token), 10);
-    assert!(!preflight.can_run);
-    assert!(preflight.optimistic_preview.is_none());
-    assert_eq!(preflight.refusal.ok_or("refusal")?.code, "ifc.uncleared");
+    assert!(preflight.can_run);
     assert!(
         preflight
             .masked_fields
             .iter()
             .any(|field| field.marking.as_str() == "treasury.blind_count")
+    );
+    let narrow_preview = preflight.optimistic_preview.ok_or("narrow preview")?;
+    assert_eq!(
+        narrow_preview
+            .output
+            .get("count")
+            .and_then(|row| row.get("variance")),
+        Some(&RuntimeValue::Null)
     );
     let mut tampered = narrow_token.clone();
     tampered.claims.clearance = sup.clearance.clone();
@@ -504,21 +510,6 @@ fn unsigned_principal_clearance_cannot_escalate_past_signed_capability() -> Res 
         decoded_legacy.claims.clearance,
         Vec::<norn_ir::MarkingId>::new()
     );
-    let query: wasm::Query = from_str(DQ)?;
-    let unauthenticated = local.query(&query);
-    assert!(
-        unauthenticated
-            .rows
-            .iter()
-            .all(|row| !row.values.contains_key("expected_balance"))
-    );
-    let narrow_query = local.query_with_token(&query, Some(&narrow_token), 10);
-    assert!(
-        narrow_query
-            .rows
-            .iter()
-            .all(|row| !row.values.contains_key("expected_balance"))
-    );
     let full_token = policies.issue(
         &defs,
         &sup,
@@ -530,7 +521,37 @@ fn unsigned_principal_clearance_cannot_escalate_past_signed_capability() -> Res 
             key: &key,
         },
     )?;
-    let cleared_query = local.query_with_token(&query, Some(&full_token), 10);
+    let full_pf = local.preflight(&req, Some(&full_token), 10);
+    assert!(full_pf.can_run && full_pf.masked_fields.is_empty());
+    assert_ne!(
+        full_pf
+            .optimistic_preview
+            .ok_or("full preview")?
+            .output
+            .get("count")
+            .and_then(|row| row.get("variance")),
+        Some(&RuntimeValue::Null)
+    );
+    assert_clearance_query_bounds(&local, &narrow_token, &full_token)
+}
+
+fn assert_clearance_query_bounds(
+    local: &LocalCell,
+    narrow_token: &wasm::CapabilityToken,
+    full_token: &wasm::CapabilityToken,
+) -> Res {
+    let query: wasm::Query = from_str(DQ)?;
+    for res in [
+        local.query(&query),
+        local.query_with_token(&query, Some(narrow_token), 10),
+    ] {
+        assert!(
+            res.rows
+                .iter()
+                .all(|row| !row.values.contains_key("expected_balance"))
+        );
+    }
+    let cleared_query = local.query_with_token(&query, Some(full_token), 10);
     assert!(
         cleared_query
             .rows

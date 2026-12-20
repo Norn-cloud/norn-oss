@@ -542,7 +542,7 @@ success = "Preview or query locally and revalidate every authoritative effect on
 forbid = "Stale subscriptions, resurrected authority, or provisional effects on the server"
 profiles = ["browser"]
 layers = ["ui", "derived", "authority"]
-entries = ["replica loadSnapshot", "replica Cell.apply", "replica Cell.fork", "replica Cell.query", "replica preflight", "replica explain"]
+entries = ["replica loadSnapshot", "replica Cell.apply", "replica Cell.fork", "replica Cell.query", "replica Cell.queryWithToken", "replica preflight", "replica explain"]
 
 [features.conformance]
 role = "Conformance runner"
