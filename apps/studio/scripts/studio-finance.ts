@@ -3,11 +3,10 @@ import * as Schema from "effect/Schema"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
 import { dutyOf } from "./studio-ontology.ts"
-import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { domainPath } from "./work-sources.ts"
+import { projectFile, workModule } from "./work-sources.ts"
 import { load } from "./screen-admission.ts"
-import { modules } from "./work-admission.ts"
+import { installedView } from "./view-access.ts"
 
 const grantMap=Schema.Record(Schema.String,Schema.Array(Schema.String))
 const accessSchema=Schema.Struct({
@@ -58,7 +57,15 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
   const grants=translate(policy.grants)
   if (Object.values(grants).some(list=>list.some(action=>!adapter.actions.includes(action))))
     throw Error("The finance policy refers to an unavailable action.")
-  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify)}
+  const policies=new Map<string,ReturnType<typeof installedView>["permits"]>()
+  const canReadView=(source:string,id:string,assigned:readonly string[])=>{
+    if (!source.startsWith(object.source+".") || !id.startsWith(object.source+".")) return false
+    const key=source+"/"+id
+    const permits=policies.get(key) ?? installedView(artifacts,source,id,[...keys.keys()]).permits
+    policies.set(key,permits)
+    return permits([...keys].filter(([,duty])=>assigned.includes(duty)).map(([role])=>role))
+  }
+  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify),canReadView}
 }
 
 export function installedFinance(project:Blueprint,artifacts:Artifact[]):FinancePolicyReader {
@@ -75,9 +82,9 @@ export function installedFinance(project:Blueprint,artifacts:Artifact[]):Finance
 export function createFinancePolicyReader(dir:string):FinancePolicyReader {
   const admitted=new Map<string,{hash:string;artifacts:Artifact[]}>()
   return object=>{
-    const module=modules[object.kind]
-    if (!module) throw Error("Choose a finance definition.")
-    const source=readFileSync(domainPath(dir,module.file),"utf8")
+    if (object.kind==="records") throw Error("Choose a finance definition.")
+    const module=workModule(dir,object.kind)
+    const source=projectFile(module.domainPath)
     const digest=createHash("sha256").update(source).digest("hex")
     const cached=admitted.get(object.kind)
     if (cached?.hash!==digest) {

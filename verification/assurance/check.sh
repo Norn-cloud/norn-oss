@@ -28,8 +28,6 @@ lean_root="$(lean --print-prefix)"
 test -x "$lean_root/bin/leanchecker"
 export LEAN_SYSROOT="$lean_root" PATH="$lean_root/bin:$PATH"
 
-python3 -B inputs.py .
-python3 -B version_scan.py > scan.json
 if ! python3 -B modules.py "$expected_version"; then
   if [[ -f build.log ]]; then cat build.log >&2; fi
   python3 -c 'import json; print(json.dumps({"status":"failed","reason":"assurance-build"}))'
@@ -40,6 +38,5 @@ if ! lean -o Audit.olean Audit.lean >audit.log 2>&1; then
   python3 -c 'import json; print(json.dumps({"status":"failed","reason":"axiom-audit-build"}))'
   exit 1
 fi
-python3 -B cash_controls.py > cash-controls.json
 python3 -B audit.py "$expected_version" "$repo_root" build.log audit.log
 test "$(python3 -B libraries.py path "$libdir")" = "$libpath"

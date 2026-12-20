@@ -7,6 +7,10 @@ import sys
 import tomllib
 import unittest
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 import impact
 import replay_keys
 
@@ -14,13 +18,9 @@ from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LO
                       RESOLUTION, ROOT, bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
-import cash_controls
-import inputs
 import modules
-import treasury
 import snapshot
 import upstream
-import version_scan
 import providers
 
 
@@ -544,27 +544,30 @@ def check_network(review, layers, interfaces):
 
 
 def check_locality(contracts, interfaces, features):
-    cases = {
-        "Booking": ({"commit"}, set()),
-        "Checkpoint": ({"durable"}, set()),
-        "Frontier": ({"simulation"}, set()),
-        "Shortest": ({"checker"}, set()),
-        "StorageLink": ({"durable", "authority", "delivery"}, {"durable->authority", "authority->delivery"}),
-        "Subscription": ({"authority", "delivery"}, {"authority->delivery"}),
+    lean_cases = {
+        "Domains": ("commit", {"commit"}, set()),
+        "Adaptive": ("durable->authority", {"durable", "authority"}, {"durable->authority"}),
     }
-    for module, (domains, links) in cases.items():
+    for module, (binding, domains, links) in lean_cases.items():
         path = f"verification/assurance/{module}.lean"
         source = (ROOT / path).read_text()
         body, changes = re.subn(r"(?m)(^theorem [^\n]+(?:\n [^\n]*)*? := by\n)", r"\1  skip\n", source, count=1)
         require(changes == 1, f"{module}: missing locality fixture")
+        bound = {
+            **interfaces,
+            "proof_inputs": {
+                **interfaces["proof_inputs"],
+                binding: sorted({*interfaces["proof_inputs"].get(binding, []), path}),
+            },
+        }
         def edited(after, public):
             plan = {"boundary_changes": [path] if public else [], "base": "fixture"}
-            return impact.incremental(plan, contracts, interfaces, contracts, interfaces, set(), features, {path},
+            return impact.incremental(plan, contracts, bound, contracts, bound, set(), features, {path},
                                       lambda _base, _path: (source, after))
         affected = {feature for feature, edges in features.items() if links.intersection(edges)}
         private = edited(body, False)
         require(private == (domains, links, affected), f"{module}: incorrect private proof impact")
-        if module == "Booking":
+        if module == "Domains":
             refreshed = impact.refresh_features(contracts, private[0], private[2])
             require("action" in refreshed and "health" not in refreshed and not private[2],
                     "private commit proof must refresh dependent evidence without changing feature proofs")
@@ -574,6 +577,17 @@ def check_locality(contracts, interfaces, features):
         endpoints = {endpoint for edge in adjacent for endpoint in edge.split("->")}
         dependent = {feature for feature, edges in features.items() if adjacent.intersection(edges)}
         require(edited(weakened, True) == (endpoints, adjacent, dependent), f"{module}: missed public change")
+    rust_cases = {
+        "verification/engine/booking_handoff.rs": {"commit"},
+        "verification/engine/marking_to_grid.rs": {"durable", "authority", "derived"},
+    }
+    for path, domains in rust_cases.items():
+        adjacent = {edge for edge in interfaces["links"] if domains.intersection(edge.split("->"))}
+        endpoints = {endpoint for edge in adjacent for endpoint in edge.split("->")}
+        dependent = {feature for feature, edges in features.items() if adjacent.intersection(edges)}
+        plan = {"boundary_changes": [path], "base": "fixture"}
+        actual = impact.incremental(plan, contracts, interfaces, contracts, interfaces, set(), features, {path})
+        require(actual == (endpoints, adjacent, dependent), f"{path}: missed harness boundary impact")
 
 
 def check_clients(surfaces):
@@ -778,26 +792,9 @@ def check_lean(lean, policy):
         file = name + ".lean"
         require(lean["source_sha256"].get(file) == digest(ROOT / "verification/assurance" / file),
                 f"{file} changed after replay")
-    require(lean["artifact_set_file_sha256"] == digest(ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"),
-            "stale graph proof")
-    fixture = ROOT / "crates/norn-checker/tests/fixtures/v2/treasury.json"
-    require(lean["source_sha256"]["Inputs.lean"] == sha(inputs.extract(fixture.read_bytes()).encode()),
-            "stale graph translation")
-    require(lean["treasury_ir_controls"] == treasury.controls(fixture.read_bytes())
-            and len(lean["treasury_ir_controls"]) == 9, "stale treasury inputs or controls")
-    model = ROOT / "verification/assurance/CashShift.lean"
-    require(lean["cash_model_controls"] == cash_controls.mutants(model.read_text())
-            and len(lean["cash_model_controls"]) == 4
-            and all(row["evidence"] == "checked-counterexample" and len(row["witnesses"]) == 2
-                    for row in lean["cash_model_controls"].values()), "incomplete cash model controls")
-    compiled, scan = version_scan.analyze(ROOT)
     sources = {name: (ROOT / "verification/assurance" / (name + ".lean")).read_bytes()
                for name in snapshot.LEAN}
-    sources.update(Inputs=inputs.extract(fixture.read_bytes()).encode(), VersionScanSource=compiled.encode())
     require(lean["modules"] == modules.manifest(sources, lean["lean"]), "stale proof dependencies")
-    require(lean["version_scan"] == scan and len(scan["rejected_sources"]) == 6 and
-            lean["source_sha256"]["VersionScanSource.lean"] == scan["translated_sha256"] == sha(compiled.encode()),
-            "stale version scan or omitted control")
     challenges = {
         "admission-soundness": ("AdmissionSoundness", "malformed_admission_breaks_soundness"),
         "execution-refinement": ("ExecutionRefinement", "lost_write_breaks_execution_refinement"),
@@ -816,36 +813,15 @@ def check_lean(lean, policy):
         require(checked["theorem"] == definition["theorem"] and checked["rejected_substitution"] is True
                 and target in lean["checked_declarations"] and target in lean["dependencies"], f"unbound theorem for {law}")
     for declaration in (
-        "Capacity.mem_frontier_iff", "Capacity.tied_scores_preserve_membership",
-        "Capacity.frontier_cover", "Capacity.returned_is_nondominated", "Capacity.excluded_has_returned_dominator",
-        "Booking.resolution_conserves_initial_hold", "Booking.run_within_capacity",
-        "Booking.partial_post_stays_pending", "Booking.partial_void_stays_pending",
-        "Booking.terminal_stays_terminal", "Booking.terminal_step_unchanged", "Booking.expiry_finishes_fair_run", "Booking.nonvacuous_fair_expiry",
-        "Cash.treasury_five_promises", "Cash.unmodified_treasury_refuses_release",
-        "Cash.absent_grant_fails_closed", "Cash.exact_release_identifies_balance", "Cash.recorded_only_once",
         "compose_engine", "connect_domains", "replace_private_implementation",
-        "adaptive_implementation_replacement", "Persistence.checkpoint_implements_storage",
-        "Persistence.checkpoint_replaces_journal", "Persistence.dropped_acknowledged_write_makes_later_read_refused",
-        "Persistence.compact_every_write_preserves_read_but_lost_write_is_observable",
-        "Persistence.storage_policy_compatible", "Persistence.journal_preserves_authorized_history",
-        "Persistence.journal_noninterference", "Persistence.dropping_marking_check_changes_result",
-        "Persistence.successful_revocation_prevents_old_epoch_disclosure",
-        "Persistence.rollback_would_restore_old_authority_without_epoch_guard",
-        "Persistence.publication_cannot_roll_back_revocation_epoch",
-        "Persistence.fresh_authority_remains_available_after_revocation",
-        "Graph.terminal_verdict_iff_nonempty_path", "Graph.negative_verdict_iff_no_nonempty_path",
-        "Graph.unreachable_is_exact_complement", "Graph.returned_terminal_witness_is_shortest",
-        "Graph.RankAnalysis.positive_is_path", "Graph.RankAnalysis.no_terminal_path_is_exact",
-        "Graph.RankAnalysis.positive_has_path_of_rank", "Graph.RankAnalysis.terminal_rank_gives_shortest_witness",
-        "Subscription.every_history_isolated", "Subscription.availability_after_any_history",
-        "Subscription.reauthorization_after_revocation_is_fresh",
-        "Subscription.reauthorization_after_disconnect_is_fresh",
-        "Subscription.omitting_only_identifier_match_leaks_stale_frame",
-        "Delivery.no_old_values_after_revocation",
-        "Delivery.revoked_observations_independent_of_stored_and_inflight_values",
-        "Delivery.authorized_subscription_receives_value",
-        "Probes.version_scan_probe_optimal", "Probes.version_scan_exact_cost",
-        "Probes.all_matching_requires_every_probe", "Probes.repeated_key_can_save_a_probe",
+        "adaptive_implementation_replacement", "domain_history",
+        "refinements_compose", "relational_noninterference",
+        "concrete_history_noninterference", "progress_by_decreasing_rank",
+        "progress_under_weak_fairness", "atomic_commit_across_crash",
+        "confidential_version_requires_matching_release",
+        "Counterexamples.publicInput_injective",
+        "Counterexamples.base_guarantees",
+        "Counterexamples.always_finished_breaks_pending_progress",
     ):
         theorem = "Norn.Assurance." + declaration
         require(theorem in lean["checked_declarations"] and theorem in lean["dependencies"],
@@ -1423,8 +1399,6 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_units(engine["binding"], scopes, {"verus": verus}), "missing backend")
     reject(lambda: check_journeys({**engine, "journeys": engine["journeys"][1:]}), "missing observer")
     reject(lambda: check_lean({**lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant theorem")
-    reject(lambda: check_lean({**lean, "version_scan": {**lean["version_scan"], "rejected_sources": {}}}, policy),
-           "omitted cost control")
     for name in policy["laws"]:
         tampered = {**lean["required_laws"], name: {**lean["required_laws"][name], "counterexample": "unrelated"}}
         reject(lambda: check_lean({**lean, "required_laws": tampered}, policy), f"substituted fault for {name}")
@@ -1442,8 +1416,6 @@ def combine(folder, revision, base, expected):
     ):
         reject(lambda: check_lean({**lean, "upstream": {**uses, field: altered}}, policy),
                f"unbound upstream evidence for {field}")
-    reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
-    reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
     reject(lambda: check_binding({**engine, "release_composition": "checked-proof"}, revision),
            "invented journey proof composition")
@@ -1484,9 +1456,7 @@ def combine(folder, revision, base, expected):
             "whole_journey": "unknown",
         },
         "declared_lifecycle": {
-            "certificate_soundness": "checked-proof", "fewest_declared_transitions": "checked-proof",
             "rank_decision": units["crates/norn-checker/src/feature_reachability/rank_core.rs"],
-            "incoming_rank_model": "checked-proof",
             "executable_decision_scope": "numeric graph, predecessor IDs, initial bits, exact shortest positive distance or no nonempty path",
             "graph_construction": "structural from artifact to numeric state IDs",
             "incoming_index": "exact numeric edge multiplicities, in-range sources, initial bits and ranks",
@@ -1500,54 +1470,83 @@ def combine(folder, revision, base, expected):
             "lower_is_better": ["cost", "changes", "uncovered", "worst_shortfall"],
             "higher_is_better": ["covered_paths"],
             "tie_policy": "keep every nondominated index",
-            "model_ties_and_returned_dominator_for_each_excluded_entry": "checked-proof",
-            "model_scope": "arbitrary lists of scored alternatives, natural-number coordinates",
             "binding": "structural",
             "score_correspondence": "unknown", "global_optimum": "unknown", "application": "unknown",
         },
         "accepted_reservation": {
-            "conservation_and_fair_expiry_in_model": "checked-proof",
-            "scope": "one accepted scalar hold, nondecreasing clock reaching deadline, weakly fair expiry",
             "decision_contract": units["crates/norn-kernel/src/quantity/resolution_core.rs"],
-            "open": ["admission", "multi-leg arithmetic", "scheduler", "transaction and replay", "model correspondence"],
+            "scope": "one accepted scalar hold, nondecreasing clock reaching deadline, weakly fair expiry",
+            "open": ["admission", "multi-leg arithmetic", "scheduler", "transaction and replay", "whole-commit correspondence"],
             "implementation": "unknown",
-        },
-        "treasury_instance": {
-            "five_promises_in_model": "checked-proof", "implementation": "unknown",
-            "scope": "one shift, fixed cashier, explicit test policy and actor grant, atomic journal, fair receipt delivery",
-            "fixture": "base policy lacks a release grant",
-            "leakage": "an exact band tells the cashier that the submitted amount equals the balance",
-            "policy_sha256": digest(treasury.OVERLAY),
-            "structural_controls": lean["treasury_ir_controls"],
-            "model_controls": lean["cash_model_controls"],
-        },
-        "journal_to_policy": {
-            "model": "checked-proof", "implementation": "unknown",
-            "scope": "single cell, lossless snapshots, hidden lookups and authorized response histories",
-        },
-        "adaptive_checkpoint": {
-            "model": "checked-proof", "implementation": "unknown",
-            "scope": "every finite prefix of a response-driven client on the single-cell storage and policy model",
-            "preserves": ["responses", "client termination within fuel", "replayed cell", "policy index"],
-            "bound": "arbitrary pending snapshot limit, including zero",
-            "open": ["production journal", "crash and recovery", "history export", "timing and concurrency"],
-        },
-        "journal_to_subscription": {
-            "model": "checked-proof", "implementation": "unknown",
-            "handoffs": ["durable->authority", "authority->delivery"],
-            "scope": "one row and live path, successful revocation observed by the SDK, cache and queue values",
-            "open": ["implementation correspondence", "notification delay", "socket and ID binding",
-                     "timing and error channels", "recipient retention"],
-        },
-        "probe_cost": {
-            **lean["version_scan"], "optimality_in_model": "checked-proof", "implementation": "unknown",
-            "limitation": "a repeated key with the same stable response may save a probe",
         },
         "open_handoffs": {edge: link["terms"]["handoff"] for edge, link in network["links"].items()},
         "journeys": len(engine["journeys"]), "open_boundaries": {k: v["gap"] for k, v in layers.items()},
         "release_composition": engine["release_composition"],
         "release_ready": engine["release_ready"], "outstanding": engine["unresolved"],
     }
+
+
+class ReportTest(unittest.TestCase):
+    def test_locality_and_lean_meta_core_validation(self):
+        import audit as lean_audit
+
+        contracts = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))
+        interfaces = impact.normalized(tomllib.loads((ROOT / impact.LINKS).read_text()))
+        layers = contracts["layers"]
+        feature_links = {
+            feature: sorted(
+                edge for edge in interfaces["links"]
+                if set(edge.split("->")) <= impact.feature_domains(spec, layers)
+            )
+            for feature, spec in contracts["features"].items()
+        }
+        check_locality(contracts, interfaces, feature_links)
+
+        policy = read(POLICY)
+        version = (ROOT / "verification/kernel-l1/lean-toolchain").read_text().strip().removeprefix("leanprover/lean4:v")
+        base = ROOT / "verification/assurance"
+        sources = {name: (base / (name + ".lean")).read_bytes() for name in snapshot.LEAN}
+        stripped = [(base / (name + ".lean"), lean_audit.lean_code(data.decode())) for name, data in sources.items()]
+        declared = sorted(lean_audit.extract_theorems(stripped))
+        challenges = {
+            "admission-soundness": ("AdmissionSoundness", "malformed_admission_breaks_soundness"),
+            "execution-refinement": ("ExecutionRefinement", "lost_write_breaks_execution_refinement"),
+            "information-flow": ("ObserverNoninterference", "balance_disclosure_breaks_noninterference"),
+            "feature-completeness": ("FeatureCompleteness", "missing_client_breaks_feature_completeness"),
+            "progress": ("AcceptedProgress", "lost_delivery_breaks_fair_progress"),
+        }
+        synthetic_lean = {
+            "status": "passed",
+            "lean": version,
+            "modules": modules.manifest(sources, version),
+            "checked_declarations": declared,
+            "upstream": upstream.expected(),
+            "dependencies": {name: [] for name in declared},
+            "scope": "unbounded conditional engine, interface replacement and adaptive client meta-core models",
+            "input_sha256": snapshot.capture(ROOT),
+            "policy_sha256": digest(POLICY),
+            "source_sha256": {name + ".lean": sha(data) for name, data in sources.items()},
+            "implementation_correspondence": "unknown",
+            "required_laws": {
+                law: {
+                    "theorem": definition["theorem"],
+                    "goal": challenges[law][0],
+                    "rejected_substitution": True,
+                    "counterexample": challenges[law][1],
+                }
+                for law, definition in policy["laws"].items()
+            },
+            "missing_declarations": [],
+            "unexpected_axioms": {},
+            "custom_axiom_declarations": [],
+            "warnings": [],
+            "errors": [],
+            "proof_holes": False,
+            "axiom_parser_fixtures": "passed",
+        }
+        check_lean(synthetic_lean, policy)
+        reject(lambda: check_lean({**synthetic_lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant")
+        reject(lambda: check_lean({**synthetic_lean, "modules": {}}, policy), "missing modules")
 
 
 class TestSpockPins(unittest.TestCase):

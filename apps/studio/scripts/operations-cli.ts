@@ -1,19 +1,20 @@
-import { domainPath } from "./work-sources.ts"
+import { installedAdapters, workModule } from "./work-sources.ts"
 import { copyDemo } from "./operations-copy.ts"
 import { nativeCli } from "./native-cli.ts"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path"
 import { runOperationsHost, type OperationsHostUser } from "./operations-host.ts"
-import { addPack, studioPacks } from "./studio-packs.ts"
+import { addPack } from "./studio-packs.ts"
+import { checkedStudioPacks } from "./hosted-project.ts"
 import { hostedDirectory } from "./operations-directory.ts"
 import { blank, makeDesign, type StudioAccess } from "./studio-project.ts"
 import { dutyOf, projectOf, projectionOf } from "./studio-ontology.ts"
 import { checkPackPages, compileProject } from "./studio-compile.ts"
 import { runScenario, sampleScenario } from "./studio-scenario.ts"
 import { openReleases } from "./operations-release.ts"
-import { adapters } from "../exact/operations.ts"
-import { admitWorkPage, modules } from "./work-admission.ts"
-import { checkFiles } from "./operations-files.ts"
+import { admitWorkPage } from "./work-admission.ts"
+import { installedView, projectWidgets } from "./view-access.ts"
+import { checkFiles, matchesPageRelease, pageRelease } from "./operations-files.ts"
 import { hash, load } from "./screen-admission.ts"
 
 const root = dirname(realpathSync(process.argv[1]!))
@@ -39,7 +40,7 @@ function usage(mode:string,origin:string|null) {
 type WorkspaceSpec = { id: string; name: string; environmentId: string; practice: boolean; apps: string[]; studio?: StudioAccess }
 type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
 
-function sample(): Config {
+function sample(adapters:ReturnType<typeof installedAdapters>): Config {
   const members: [string,string,string[]][] = [
     ["sam","Sam",["collector","cashier"]],
     ["kim","Kim",["reviewer","supervisor"]],
@@ -56,12 +57,12 @@ function sample(): Config {
   }
 }
 
-function sampleDirectory() {
-  const {users,workspaces}=sample()
+function sampleDirectory(adapters:ReturnType<typeof installedAdapters>) {
+  const {users,workspaces}=sample(adapters)
   return {users,workspaces:workspaces.map(workspace=>({
     ...workspace,sourcePaths:Object.fromEntries(workspace.apps.map(id=>{
       const adapter=adapters.find(app=>app.id===id)!
-      return [adapter.namespace,domainPath(dir,modules[id]!.file)]
+      return [adapter.namespace,workModule(dir,id,adapter).domainPath]
     })),
   }))}
 }
@@ -92,22 +93,23 @@ async function main([command, data, ...args]: string[]) {
   if (!existsSync(binary) || !lstatSync(binary).isFile()) throw Error("Missing packaged Norn CLI")
   process.env.PATH = dirname(binary) + delimiter + (process.env.PATH ?? "")
   if (nativeCli() !== binary) throw Error("The packaged Norn CLI is not executable")
+  const adapters = installedAdapters(dir)
   const policy = load(dir,"pack")
   if (policy.receipt !== release.interface) throw Error("The interface differs from the packaged definition")
   if (verify) {
     if (release.pages.length !== adapters.length) throw Error("Expected an entry for each installed application")
     for (const adapter of adapters) {
       const expected = release.pages.find(page => page.id === adapter.id)
-      const { projection } = admitWorkPage(dir,adapter)
-      if (!expected || expected.definition !== projection.definition || expected.content !== hash(projection))
+      const admitted = admitWorkPage(dir,adapter)
+      if (!expected || !matchesPageRelease(expected,pageRelease(adapter.id,admitted,hash(admitted.projection))))
         throw Error("The installed application differs from the packaged page " + adapter.id)
     }
     const installed = blank()
-    for (const pack of studioPacks(dir)) addPack(installed,pack)
+    for (const pack of checkedStudioPacks(dir)) addPack(installed,pack)
     const target = {id:"local",environmentId:"dev"}
     if (installed.objects.length) {
       const {pages} = compileProject(dir,target,installed,[])
-      checkPackPages(installed,pages)
+      checkPackPages(dir,installed,pages)
     }
     const app = makeDesign("records","Requests","People","requests")
     const people = [{id:"sam",name:"Sam",roles:["editor"]},{id:"kim",name:"Kim",roles:["reviewer"]}]
@@ -134,7 +136,7 @@ async function main([command, data, ...args]: string[]) {
     throw Error("Use a private directory with mode 0700 and no symbolic links")
   const configuration = join(home,"workspaces.json")
   if (!release.origin) {
-    const expected = JSON.stringify(sample(),null,2) + "\n"
+    const expected = JSON.stringify(sample(adapters),null,2) + "\n"
     if (command === "demo" && !existsSync(configuration)) {
       if (readdirSync(home).length) throw Error("Use an empty directory for the sample")
       writeFileSync(configuration,expected,{ mode: 0o600, flag: "wx" })
@@ -144,9 +146,9 @@ async function main([command, data, ...args]: string[]) {
     if (!stat.isFile() || stat.size !== Buffer.byteLength(expected) || readFileSync(configuration,"utf8") !== expected)
       throw Error("Sample accounts are available only in the original sample workspace")
     if (command === "copy-demo")
-      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory().workspaces,expected))
+      return print(await copyDemo(root,home,resolve(args[0]!),sampleDirectory(adapters).workspaces,expected))
   }
-  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory()
+  const { users,workspaces } = release.origin ? accountDirectory(configuration) : sampleDirectory(adapters)
   if (release.origin && command === "inspect")
     return print({interface:policy.receipt,workspaces:workspaces.map(({id,environmentId,practice})=>({id,environmentId,practice}))})
   const releases = release.origin ? undefined : openReleases(home,dir,adapters)
@@ -159,13 +161,26 @@ async function main([command, data, ...args]: string[]) {
     if (releases && command === "rollback") return print(releases.rollback(a,b,c,d))
     if (releases && command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
+    const definitions=new Map<string,ReturnType<typeof load>>()
+    const views=new Map<string,ReturnType<typeof installedView>["permits"]>()
     const host = await runOperationsHost({
       home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
       identity: release.origin ? { kind:"studio", origin:release.origin } : { kind:"sample" },
-      ...(releases ? {pages: (workspaceId:string) => {
+      ...(releases ? {pages: (workspaceId:string,roles:readonly string[]) => {
         const workspace = workspaces.find(w => w.id === workspaceId)
         const pages = releases.pages()
-        return adapters.filter(a => workspace?.apps.includes(a.id)).map(a => pages.find(p => p.id === a.id)!)
+        return adapters.filter(a => workspace?.apps.includes(a.id)).map(adapter => {
+          const page=pages.find(p=>p.id===adapter.id)!
+          return projectWidgets(page,view=>{
+            const key=page.definition+"/"+page.source+"/"+view
+            const program=definitions.get(page.definition) ?? load(dir,workModule(dir,adapter.id).file)
+            if (program.receipt!==page.definition) throw Error("The view definitions changed.")
+            definitions.set(page.definition,program)
+            const allowed=views.get(key) ?? installedView(program.artifacts,page.source,view,adapter.roles).permits
+            views.set(key,allowed)
+            return allowed(roles)
+          })
+        })
       }} : {}),
     })
     console.log((release.mode === "service" ? "Norn Work API · " + release.origin + "/work/api/" :

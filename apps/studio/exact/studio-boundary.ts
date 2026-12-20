@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { ViewWidgetSchema } from "./view-widgets.ts"
 import { AppProjectionSchema, BlueprintSchema, CompanyObjectSchema, type Mutable } from "./studio-schema.ts"
 
 const Text = Schema.String
@@ -17,10 +18,18 @@ export const WorkBindingSchema = Schema.Struct({
   ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
   inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),
 })
-export const WorkPageSchema = Schema.Struct({
+const pageFields = {
   id:Text,title:Text,accent:Schema.Literals(["indigo","amber","emerald","violet"]),
+  source:Text,
+}
+const Widgets=Schema.Array(ViewWidgetSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24))
+export const ViewLayoutSchema = Schema.Struct({ ...pageFields,widgets:Widgets })
+export const ViewPageSchema = Schema.Struct({ ...ViewLayoutSchema.fields,definition:Digest })
+export type ViewPage = Mutable<typeof ViewPageSchema.Type>
+export const WorkPageSchema = Schema.Struct({
+  ...pageFields,definition:Digest,widgets:Schema.optionalKey(Widgets),
   size:Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:1,maximum:24})),
-  source:Text,bindings:Schema.Array(WorkBindingSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24)),definition:Digest,
+  bindings:Schema.Array(WorkBindingSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24)),
 })
 export type WorkPage = Mutable<typeof WorkPageSchema.Type>
 export type WorkBinding = Mutable<typeof WorkBindingSchema.Type>

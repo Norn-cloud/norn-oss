@@ -3432,6 +3432,7 @@ dependencies = [
  "futures",
  "jiff",
  "norn-cell",
+ "norn-checker",
  "norn-core",
  "norn-ir",
  "parquet",

@@ -173,7 +173,7 @@ fn classified_projection(file: &syn::File) -> bool {
                 && !self.permits(markings.values().flatten().map(String::as_str)))
         { return Ok(false); }
         Ok(self.reader.identity_properties(&rec.object_type)?.iter()
-            .all(|f| self.permits(markings.get(f).into_iter().flatten().map(String::as_str))))
+            .all(|f| { markings.get(f).is_some_and(|ids| self.permits(ids.iter().map(String::as_str))) }))
     }",
     ) && same_body(
         file,
@@ -203,7 +203,7 @@ fn classified_projection(file: &syn::File) -> bool {
         let rec = check.record;
         let Some(markings) = check.markings.as_ref() else { return Ok(None); };
         let fields = rec.values.iter().filter(|(f, _)| {
-            self.permits(markings.get(*f).into_iter().flatten().map(String::as_str))
+            markings.get(*f).is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))
         }).map(|(f, v)| (f.clone(), DisclosedField(v.clone()))).collect();
         Ok(Some(DisclosedRow {
             object_type: rec.object_type.clone(), id: rec.id.clone(), fields,
@@ -621,7 +621,11 @@ mod tests {
             ("check.held ||", "false ||"),
             ("!check.held &&", "true &&"),
             ("row.version != version", "false"),
-            ("markings.get(*f)", "markings.get(another)"),
+            (".get(*f)", ".get(another)"),
+            (
+                "is_some_and(|ids| self.permits(ids.iter().map(String::as_str)))",
+                "is_none_or(|ids| self.permits(ids.iter().map(String::as_str)))",
+            ),
         ] {
             let mutant = source.replace(old, new);
             assert_ne!(source, mutant, "{old}");

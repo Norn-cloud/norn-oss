@@ -2,16 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datafusion::arrow::record_batch::RecordBatch;
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Block, CoreProgram, Footprint, Op};
 use norn_ir::v2::idx::{TableId, ValueId};
+use norn_ir::v2::integrity::integrity_join;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3, MatchReport};
 use norn_ir::v2::view::ViewIrV2;
 
 use crate::snapshot_bus::{
-    ArrowSnapshotBus, GovernedSlice, LABEL_METADATA_KEY, ROWS_LABEL_METADATA_KEY, label_flows_to,
-    label_join,
+    ArrowSnapshotBus, GovernedSlice, LABEL_METADATA_KEY, ROWS_LABEL_METADATA_KEY,
+    label_flows_to_in_catalog, label_join,
 };
 
 use super::{Program, ViewError};
@@ -52,7 +54,7 @@ pub(super) fn resolve_declassified_slice(
         .ok_or_else(|| ViewError::Withheld(first_withheld.clone()))?;
     if declass.version != raw_slice.version
         || batch.num_rows() != raw_batch.num_rows()
-        || !label_flows_to(&rows_label, clearance)
+        || !bus.flows_to(&rows_label, clearance)
     {
         return Err(ViewError::Withheld(first_withheld));
     }
@@ -70,7 +72,7 @@ pub(super) fn resolve_declassified_slice(
         let label = col_labels
             .get(&path.property)
             .ok_or_else(|| ViewError::Withheld(path.property.clone()))?;
-        if !label_flows_to(label, clearance) {
+        if !bus.flows_to(label, clearance) {
             return Err(ViewError::Withheld(path.property));
         }
         out_label = label_join(&out_label, label);
@@ -80,6 +82,7 @@ pub(super) fn resolve_declassified_slice(
             program,
             &col_labels,
             clearance,
+            bus.catalog(),
             declassify_rules,
             &first_withheld,
         )?;
@@ -114,6 +117,7 @@ struct ProgramIfc<'a> {
     program: &'a CoreProgram,
     col_labels: &'a BTreeMap<PropertyId, LabelSet>,
     clearance: &'a LabelSet,
+    catalog: Option<&'a LabelCatalog>,
     declassify_rules: &'a BTreeMap<String, LabelSet>,
     fallback: &'a PropertyId,
     traps: BTreeSet<ValueId>,
@@ -223,16 +227,7 @@ impl ProgramIfc<'_> {
                 list,
                 filter,
                 measure,
-            } => {
-                let mut label = self.label_of(*list)?;
-                if let Some(filter) = filter {
-                    label = label.join(&self.label_of(filter.rhs)?);
-                }
-                if let norn_ir::v2::core::TallyMeasure::SumCompare { rhs, .. } = measure {
-                    label = label.join(&self.label_of(*rhs)?);
-                }
-                Ok(label)
-            }
+            } => self.eval_tally(*list, filter.as_ref(), measure),
             Op::If {
                 cond,
                 then,
@@ -255,18 +250,39 @@ impl ProgramIfc<'_> {
         }
     }
 
+    fn eval_tally(
+        &self,
+        list: ValueId,
+        filter: Option<&norn_ir::v2::core::TallyFilter>,
+        measure: &norn_ir::v2::core::TallyMeasure,
+    ) -> Result<DualLabel, ViewError> {
+        let mut label = self.label_of(list)?;
+        if let Some(filter) = filter {
+            label = label.join(&self.label_of(filter.rhs)?);
+        }
+        if let norn_ir::v2::core::TallyMeasure::SumCompare { rhs, .. } = measure {
+            label = label.join(&self.label_of(*rhs)?);
+        }
+        Ok(label)
+    }
+
     fn eval_declassify(&self, value: ValueId, rule: &str) -> Result<DualLabel, ViewError> {
         let source = self.label_of(value)?;
         if let Some(rule_label) = self.declassify_rules.get(rule)
             && (!source.obs.local_only || self.clearance.local_only)
-            && label_flows_to(&source.obs, &label_join(rule_label, self.clearance))
+            && label_flows_to_in_catalog(
+                self.catalog,
+                &source.obs,
+                &label_join(rule_label, self.clearance),
+            )
         {
-            let mut lowered = if label_flows_to(&source.obs, rule_label) {
+            let mut lowered = if label_flows_to_in_catalog(self.catalog, &source.obs, rule_label) {
                 LabelSet::default()
             } else {
                 self.clearance.clone()
             };
             lowered.local_only = source.obs.local_only || lowered.local_only;
+            lowered.integrity = integrity_join(source.obs.integrity, lowered.integrity);
             Ok(DualLabel {
                 obs: lowered,
                 raw: source.raw,
@@ -337,6 +353,7 @@ fn check_program_ifc(
     program: &Program,
     col_labels: &BTreeMap<PropertyId, LabelSet>,
     clearance: &LabelSet,
+    catalog: Option<&LabelCatalog>,
     declassify_rules: &BTreeMap<String, LabelSet>,
     fallback: &PropertyId,
 ) -> Result<LabelSet, ViewError> {
@@ -346,6 +363,7 @@ fn check_program_ifc(
         program: core_program,
         col_labels,
         clearance,
+        catalog,
         declassify_rules,
         fallback,
         traps: report.traps.iter().map(|site| site.at).collect(),
@@ -356,14 +374,14 @@ fn check_program_ifc(
     };
     let body_label = ifc.eval_block(&core_program.body, &DualLabel::default())?;
     let final_label = label_join(&body_label.obs, &ifc.side_channel);
-    if !label_flows_to(&final_label, clearance) {
+    if !label_flows_to_in_catalog(catalog, &final_label, clearance) {
         let withheld = program
             .paths
             .iter()
             .find(|path| {
                 col_labels
                     .get(&path.property)
-                    .is_none_or(|label| !label_flows_to(label, clearance))
+                    .is_none_or(|label| !label_flows_to_in_catalog(catalog, label, clearance))
             })
             .map_or_else(|| fallback.clone(), |path| path.property.clone());
         return Err(ViewError::Withheld(withheld));
