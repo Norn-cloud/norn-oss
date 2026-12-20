@@ -21,11 +21,11 @@ fn object_def(name: &str, extends: Option<&str>) -> Result<ObjectTypeDef, serde_
         Some(parent) => json!({
             "name": name,
             "extends": parent,
-            "properties": {}
+            "properties": []
         }),
         None => json!({
             "name": name,
-            "properties": {}
+            "properties": []
         }),
     };
     serde_json::from_value(value)

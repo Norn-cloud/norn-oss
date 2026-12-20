@@ -175,7 +175,7 @@ fn selects_root(file: &File) -> bool {
         "try_canonical_claim",
         "{
         let path = self.catalog.checked_counter_path(&claim.object_type)?;
-        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path);
+        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path,);
         Some(CanonicalKey::from_canonical(FactKey::new(root, id)))
     }",
     ) && same_body(
@@ -191,7 +191,7 @@ fn selects_root(file: &File) -> bool {
         "canonical_claim",
         "{
         let path = self.catalog.counter_path(&claim.object_type);
-        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path);
+        let (root, id) = crate::counter_identity::canonical_fact(claim.object_type.as_str(), &claim.object_id, &path,);
         CanonicalKey::from_canonical(FactKey::new(root, id))
     }",
     ) && same_body(
