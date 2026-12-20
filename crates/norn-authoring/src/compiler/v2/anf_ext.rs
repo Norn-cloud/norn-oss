@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Op, ScaledOp};
 use norn_ir::v2::idx::{Idx, ValueId};
 use norn_ir::v2::ty::CoreType;
-use tsrs_ast::Node;
+use tsrs_ast::{Node, get_source_file_of_node, is_node_descendant_of};
 use tsrs_core::P;
 
-use super::{Core, Env, Lowered, ill_typed, unbounded};
+use super::{Core, Env, ListBinding, Lowered, ill_typed, unbounded};
 use crate::compiler::types::CompileError;
 use crate::compiler::v2::core_ty;
 use crate::compiler::v2::lambda::{Step, step};
@@ -77,12 +77,24 @@ impl<'a> Core<'a> {
         Ok(id)
     }
 
-    pub(super) fn fold_param(&self, name: &str) -> Option<Lowered> {
-        self.folds
+    pub(super) fn list_binding(&self, reference: P<Node>) -> Result<Option<Lowered>, CompileError> {
+        let Some(current) = self.folds.last() else {
+            return Ok(None);
+        };
+        if get_source_file_of_node(reference) != get_source_file_of_node(current.owner) {
+            return Err(CompileError::new(
+                "NORN-V2-IMPORT",
+                "a list step cannot resolve a name inside an imported expression in the caller's scope",
+                reference,
+            ));
+        }
+        let name = reference.text();
+        Ok(self
+            .folds
             .iter()
             .rev()
-            .find(|(param, _, _)| *param == name)
-            .map(|(_, id, ty)| (*id, ty.clone()))
+            .find(|binding| binding.name == name && is_node_descendant_of(reference, binding.owner))
+            .map(|binding| binding.value.clone()))
     }
 
     pub(super) fn fields(
@@ -128,7 +140,7 @@ impl<'a> Core<'a> {
                 || env.aliases.contains_key(name)
                 || env.locals.contains_key(name)
                 || self.scope.imports_name(name)
-                || self.fold_param(name).is_some()
+                || self.folds.iter().any(|binding| binding.name == name)
             {
                 return Err(fold_error(
                     step.node,
@@ -141,7 +153,11 @@ impl<'a> Core<'a> {
             step.params
                 .into_iter()
                 .zip(args)
-                .map(|(name, (id, ty))| (name, id, ty)),
+                .map(|(name, value)| ListBinding {
+                    name,
+                    owner: step.node,
+                    value,
+                }),
         );
         let outer = std::mem::take(&mut self.lets);
         let mut lets = Vec::new();
@@ -157,7 +173,11 @@ impl<'a> Core<'a> {
                 }
                 let (local, ty) = self.block(init, depth)?;
                 lets.extend(local.lets);
-                self.folds.push((name, local.result, ty));
+                self.folds.push(ListBinding {
+                    name,
+                    owner: step.node,
+                    value: (local.result, ty),
+                });
                 Ok(())
             })
             .and_then(|()| lower(self, step.result, depth));
@@ -183,7 +203,7 @@ impl<'a> Core<'a> {
             ));
         };
         let (init, init_ty) = self.lower(init, depth)?;
-        let step = step(self.scope, step_node)?;
+        let step = step(step_node)?;
         let mut acc_ty = core_ty::widen(&init_ty).unwrap_or(init_ty);
         for _ in 0..MAX_WIDENINGS {
             let tables = self.tables.clone();

@@ -330,6 +330,101 @@ fn list_bindings_are_lexical_and_reject_non_declarative_steps() {
     }
 }
 
+fn list_label_consumer() -> String {
+    let (before, tail) = LIST_LOCALS.split_once("same: row => ").unwrap();
+    let (_, after) = tail.split_once("    }),").unwrap();
+    format!(r#"{before}same: row => E.agreeBy(row.slots, ["group"], threshold => label),{after}"#)
+}
+
+#[test]
+fn module_labels_keep_their_lexical_binding_when_a_callback_is_renamed() {
+    let consumer = list_label_consumer();
+    let local = consumer.replace(
+        "const Slot =",
+        "const threshold = 1; const label = { when: true, value: threshold }; const Slot =",
+    );
+    let renamed = local.replace("threshold => label", "item => label");
+    let path = "/lab/consumer.ts";
+    let opts = Options::default();
+    let program = |source| expect_ok(&[(path, source)], &opts).core_programs;
+    assert_eq!(program(&local), program(&renamed));
+    let unbound = renamed.replace("value: threshold", "value: item.pos");
+    expect_err(&[(path, &unbound)], &opts);
+    for declaration in ["const threshold = 1;", ""] {
+        let source = local
+            .replace(
+                "const Slot =",
+                "const inner = (ok, n) => ok && n > threshold; const Slot =",
+            )
+            .replace(
+                "threshold => label",
+                "threshold => ({ when: E.fold(row.before, true, inner), value: 1 })",
+            )
+            .replace("const threshold = 1;", declaration);
+        let diagnostics = expect_err(&[(path, &source)], &opts);
+        assert!(diagnostics.iter().any(|d| d.code == "NORN-V2-LITERAL"));
+    }
+}
+
+#[test]
+fn imported_group_labels_do_not_borrow_the_callers_constant_or_alias() {
+    let path = "/lab/consumer.ts";
+    let opts = Options::default();
+    let consumer = list_label_consumer();
+    let label = (
+        "/lab/label.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+const threshold = 1
+export const label = { when:true, value:threshold }"#,
+    );
+    let other = (
+        "/lab/other.ts",
+        r#"import { Norn } from "@norn/authoring/v2"
+export const substitute = 2"#,
+    );
+    for (param, alias) in [
+        ("threshold", ""),
+        (
+            "item",
+            r#"import { substitute as threshold } from "./other.ts""#,
+        ),
+    ] {
+        let source = consumer
+            .replace("threshold => label", &format!("{param} => label"))
+            .replace(
+                "const Slot =",
+                &format!("import {{ label }} from \"./label.ts\"\n{alias}\nconst Slot ="),
+            );
+        let target = (path, source.as_str());
+        for files in [[label, target, other], [other, target, label]] {
+            let rejected = expect_err(&files, &opts);
+            assert!(
+                rejected.iter().any(|d| d.code == "NORN-V2-IMPORT"),
+                "{rejected:?}"
+            );
+        }
+    }
+    let aliased = label.1.replace(
+        "const threshold = 1;",
+        r#"import { substitute as threshold } from "./other.ts""#,
+    );
+    let sibling = (label.0, aliased.as_str());
+    let source = consumer
+        .replace("threshold => label", "item => label")
+        .replace(
+            "const Slot =",
+            "import { label } from \"./label.ts\"\nconst threshold = 1\nconst Slot =",
+        );
+    let target = (path, source.as_str());
+    for files in [[sibling, target, other], [other, target, sibling]] {
+        assert!(
+            expect_err(&files, &opts)
+                .iter()
+                .any(|d| d.code == "NORN-V2-IMPORT")
+        );
+    }
+}
+
 #[test]
 fn named_settings_resolve_before_actions_in_any_source_order() {
     let source = include_str!("../../../tests/fixtures/v2/dx/numeric.ts");

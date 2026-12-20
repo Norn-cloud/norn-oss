@@ -144,7 +144,7 @@ impl Core<'_> {
             return Err(ill_typed(source, "E.agreeBy"));
         };
         let (fields, _) = self.list_fields(&elem, projection)?;
-        let body = step(self.scope, step_node)?;
+        let body = step(step_node)?;
         let item = self.fresh(at)?;
         let (step, _) = self.list_step(&body, [(item, *elem)], depth, Self::group_label)?;
         self.bind(

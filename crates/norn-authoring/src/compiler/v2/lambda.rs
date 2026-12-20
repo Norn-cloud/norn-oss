@@ -25,7 +25,7 @@ pub(super) struct Step<const N: usize> {
 }
 
 pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileError> {
-    let (node, params, body) = arrow(scope, input, 1)?;
+    let (node, params, body) = arrow(scope.deref(input), 1)?;
     let [param] = params.as_slice() else {
         return Err(refused(node, "a lambda takes exactly one parameter"));
     };
@@ -47,8 +47,8 @@ pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileErr
     })
 }
 
-pub(super) fn step<const N: usize>(scope: &Scope, input: P<Node>) -> Result<Step<N>, CompileError> {
-    let (node, args, body) = arrow(scope, input, N)?;
+pub(super) fn step<const N: usize>(input: P<Node>) -> Result<Step<N>, CompileError> {
+    let (node, args, body) = arrow(Scope::unwrap(input), N)?;
     let mut names = BTreeSet::new();
     let mut params = [""; N];
     for (param, arg) in params.iter_mut().zip(args) {
@@ -72,8 +72,7 @@ pub(super) fn step<const N: usize>(scope: &Scope, input: P<Node>) -> Result<Step
 
 type Arrow = (P<Node>, Vec<P<Node>>, P<Node>);
 
-fn arrow(scope: &Scope, input: P<Node>, arity: usize) -> Result<Arrow, CompileError> {
-    let node = scope.deref(input);
+fn arrow(node: P<Node>, arity: usize) -> Result<Arrow, CompileError> {
     if node.kind() != Kind::ArrowFunction {
         return Err(refused(
             node,
