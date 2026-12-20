@@ -81,6 +81,10 @@ test("typed UI view widgets project exact JSON and compose with Norn.page", () =
   expect(m).toEqual({ kind: "metrics", view: "purchasing.balances", columns: ["total", "received"] })
   expect(mOne).toEqual({ kind: "metrics", view: "purchasing.outstanding", columns: ["unpaid"] })
   expect(c).toEqual({ kind: "chart", view: "ops.daily_score", label: "day", value: "score" })
+  for (const kind of ["line","waterfall","bar"] as const) {
+    expect(UI.chart(DailyScore,{label:"day",value:"score",kind})).toEqual({...c,chartKind:kind})
+  }
+  expect(() => viewWidget({...c,chartKind:"pie"})).toThrow()
   expect(calFull).toEqual({ kind: "calendar", view: "ops.shift_schedule", title: "name", start: "starts_at", end: "ends_at", group: "team" })
   expect(calMin).toEqual({ kind: "calendar", view: "ops.shift_schedule", title: "name", start: "starts_at" })
   expect(Object.keys(calMin)).toEqual(["kind", "view", "title", "start"])
@@ -316,6 +320,7 @@ test("strict TypeScript infers exact literals, preserves Norn.page and rejects l
     writeFileSync(validFile, prelude + "\n" + [
       'const m = UI.metrics(Balances, { columns: ["total"] })',
       'const c = UI.chart(Daily, { label: "day", value: "score" })',
+      'export const line: "line" = UI.chart(Daily, { label: "day", value: "score", kind:"line" }).chartKind',
       'const calFull = UI.calendar(Schedule, { title: "name", start: "starts_at", end: "ends_at", group: "team" })',
       'const calMin = UI.calendar(Schedule, { title: "name", start: "starts_at" })',
       'const ros = UI.roster(Schedule, { title: "name", start: "starts_at", group: "team" })',
@@ -357,6 +362,7 @@ test("strict TypeScript infers exact literals, preserves Norn.page and rejects l
       ["metrics unknown type", 'declare const k: unknown; export const x = UI.metrics(Balances, { columns: [k] })'],
       ["metrics any column", 'declare const k: any; export const x = UI.metrics(Balances, { columns: [k] })'],
       ["metrics excess key", 'const opts = { columns: ["total"], extra: true } as const; export const x = UI.metrics(Balances, opts)'],
+      ["chart unknown kind", 'export const x = UI.chart(Daily, { label: "day", value: "score", kind:"pie" })'],
       ["chart unknown label", 'export const x = UI.chart(Daily, { label: "missing", value: "score" })'],
       ["chart unknown value", 'export const x = UI.chart(Daily, { label: "day", value: "missing" })'],
       ["chart wide string", 'declare const k: string; export const x = UI.chart(Daily, { label: k, value: "score" })'],

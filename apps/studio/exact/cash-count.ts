@@ -249,12 +249,15 @@ function item(account: Row, counts: Row[], reviews: Row[], context: WorkContext)
   }
 }
 
+const setupActions = ["register_account"] as const
+
 export const cashCount: WorkAdapter = {
   id: "cash-count",
   namespace: "treasury",
   roles: ["cashier", "supervisor"],
+  origins: { setup: setupActions },
   actions: [
-    "treasury.register_account",
+    ...setupActions.map(action => "treasury." + action),
     "treasury.open_shift",
     "treasury.submit_count",
     "treasury.reconcile_count",

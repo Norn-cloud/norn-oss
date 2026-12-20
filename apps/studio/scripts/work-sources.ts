@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema"
 import { adapters } from "../exact/operations.ts"
 import { AppProjectionSchema, CompanyObjectSchema, decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
-import { memberCall, pageInput } from "./page-source.ts"
+import { memberCall, pageFields } from "./page-source.ts"
 
 const moduleKeyPattern = /^[a-z][a-z0-9-]{0,47}$/
 const sourceNamePattern = /^[A-Z][A-Za-z0-9_]{0,63}$/
@@ -204,27 +204,15 @@ function literalProperties(value:ts.Expression|undefined):Map<string,ts.Expressi
   return map
 }
 
-function bindingTargets(value:ts.Expression|undefined):string[] {
-  if (!value) return []
-  const props=literalProperties(value)
-  const targets:string[]=[]
-  for (const target of props.values()) {
-    const expression=unwrap(target)
-    if (!ts.isIdentifier(expression)) throw Error("Expected typed object references in action bindings.")
-    targets.push(expression.text)
-  }
-  return targets
-}
-
 function inspectDomainSource(code:string,fileName:string) {
   const source=ts.createSourceFile(fileName,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
   const diagnostics=(source as ts.SourceFile & {parseDiagnostics?:readonly ts.Diagnostic[]}).parseDiagnostics
   if (diagnostics?.length) throw Error("Invalid typed Norn source.")
   const topLevelCalls=new Set<ts.CallExpression>()
   let domain:{symbol:string;namespace:string;scope:string[]}|undefined
-  const objects=new Map<string,{symbol:string;name:string;exported:boolean;implements:string[]}>()
+  const objects=new Map<string,{name:string;exported:boolean}>()
   const objectNames=new Set<string>()
-  const actions=new Map<string,{id:string;pins:string[];produces:string[]}>()
+  const actions=new Set<string>()
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue
     const exported=Boolean(statement.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.ExportKeyword))
@@ -236,6 +224,7 @@ function inspectDomainSource(code:string,fileName:string) {
           !ts.isIdentifier(init.expression.name)) continue
       const kind=init.expression.name.text
       if (!["domain","object","action"].includes(kind)) continue
+      if (!(statement.declarationList.flags & ts.NodeFlags.Const)) throw Error("Expected a constant Norn definition.")
       const call=memberCall(init,"Norn")
       topLevelCalls.add(init)
       if (kind==="domain") {
@@ -256,10 +245,8 @@ function inspectDomainSource(code:string,fileName:string) {
         const scope=props.has("scope") ? stringList(props.get("scope")) : undefined
         if (props.has("scope") && !isDeepStrictEqual(scope,[...standardScope]))
           throw Error("Object scope cannot differ from org and environment.")
-        const interfaces=props.has("implements") ? stringList(props.get("implements")) : []
-        if (!interfaces) throw Error("Object implements must be literal interface names.")
         objectNames.add(name)
-        objects.set(declaration.name.text,{symbol:declaration.name.text,name,exported,implements:interfaces})
+        objects.set(declaration.name.text,{name,exported})
       } else if (kind==="action") {
         if (!domain || call.args.length!==2) throw Error("Expected a scoped Norn.action declaration.")
         const owner=unwrap(call.args[0]!)
@@ -271,7 +258,7 @@ function inspectDomainSource(code:string,fileName:string) {
         const scope=props.has("scope") ? stringList(props.get("scope")) : undefined
         if (props.has("scope") && !isDeepStrictEqual(scope,[...standardScope]))
           throw Error("Action scope cannot differ from org and environment.")
-        actions.set(id,{id,pins:bindingTargets(props.get("pins")),produces:bindingTargets(props.get("produces"))})
+        actions.add(id)
       }
     }
   }
@@ -285,36 +272,16 @@ function inspectDomainSource(code:string,fileName:string) {
   }
   checkNested(source)
   if (!domain) throw Error("Missing Norn.domain declaration.")
-  for (const action of actions.values()) {
-    for (const ref of [...action.pins,...action.produces])
-      if (!objects.has(ref)) throw Error("Action references an undeclared object "+ref+".")
-  }
   return {namespace:domain.namespace,scope:domain.scope,objects,actions}
 }
 
-function inferScreenSource(code:string,screen:string,file:string,id:string) {
+function inferScreenSource(code:string,screen:string,id:string) {
   if (Buffer.byteLength(code)>16384) throw Error("Invalid page source")
   const source=ts.createSourceFile(screen+".screen.ts",code,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
-  const diagnostics=(source as ts.SourceFile & {parseDiagnostics?:readonly ts.Diagnostic[]}).parseDiagnostics
-  if (diagnostics?.length) throw Error("Invalid page source")
-  const expectedImport="../src/"+file+".norn.ts"
-  const matchedImports:string[]=[]
-  for (const statement of source.statements.slice(0,-1)) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
-        statement.moduleSpecifier.text!==expectedImport) continue
-    if (statement.attributes || statement.importClause?.name || statement.importClause?.isTypeOnly)
-      throw Error("Invalid page import")
-    const named=statement.importClause?.namedBindings
-    const item=named && ts.isNamedImports(named) && named.elements.length===1 && named.elements[0]
-    if (!item || item.propertyName || item.isTypeOnly) throw Error("Unregistered page import")
-    matchedImports.push(item.name.text)
-  }
-  if (matchedImports.length!==1) throw Error("Expected a single source object import in "+screen+".screen.ts.")
-  const sourceName=matchedImports[0]!
-  if (!sourceNamePattern.test(sourceName)) throw Error("Invalid source object in "+screen+".screen.ts.")
-  const [pageId]=pageInput(source,[sourceName,expectedImport],"@norn/exact-studio/screens")
+  const {source:name,fields:[pageId]}=pageFields(source)
+  if (!sourceNamePattern.test(name)) throw Error("Invalid source object in "+screen+".screen.ts.")
   if (!ts.isStringLiteral(pageId) || pageId.text!==id) throw Error("Screen page id does not match app pack "+id+".")
-  return sourceName
+  return name
 }
 
 function registeredAdapter(id:string,adapter?:WorkAdapter) {
@@ -370,40 +337,29 @@ function resolvePackModule(dir:string,packId:string):WorkModule|null {
     if (!action.startsWith(registered.namespace+".")) throw Error("Action outside installed domain")
     return action.slice(registered.namespace.length+1)
   })
-  if (!sameSet([...parsed.actions.keys()],registeredShorts))
+  if (!sameSet([...parsed.actions],registeredShorts))
     throw Error("Typed domain actions do not match registered adapter "+key+".")
   const screen=manifest.module?.screen ?? key
   const exactFolder=projectDir(resolve(folder,"exact"))
   const screenFile=resolve(exactFolder,screen+".screen.ts")
   if (!inside(exactFolder,screenFile)) throw Error("Invalid module screen file in "+packId+".")
   const screenCode=projectFile(screenFile)
-  const source=manifest.module ? manifest.module.source : inferScreenSource(screenCode,screen,file,key)
+  const source=manifest.module ? manifest.module.source : inferScreenSource(screenCode,screen,key)
   const declaredObject=parsed.objects.get(source)
   if (!declaredObject || !declaredObject.exported || declaredObject.name!==source)
     throw Error("Declared module source object "+source+" is missing in "+packId+".")
-  const derivedImports=registeredShorts.filter(short=>
-    parsed.actions.get(short)!.produces.some(symbol=>parsed.objects.get(symbol)?.implements.includes("source.Synced")))
-  if (derivedImports.length && !registered.planImport)
+  const origins = manifest.module ?? registered.origins
+  const imports = origins?.imports ?? []
+  const setup = origins?.setup ?? []
+  const classified = [...imports,...setup]
+  if (new Set(classified).size !== classified.length)
+    throw Error("Module imports and setup actions must be unique and disjoint in "+packId+".")
+  if (classified.some(action=>!parsed.actions.has(action)))
+    throw Error("Declared module actions must belong to registered adapter "+key+".")
+  if (imports.length && !registered.planImport)
     throw Error("Import actions require a registered import adapter for "+packId+".")
-  const derivedSetup=registeredShorts.filter(short=>
-    !derivedImports.includes(short) && parsed.actions.get(short)!.pins.length===0 &&
-    parsed.actions.get(short)!.produces.some(symbol=>parsed.objects.get(symbol)?.implements.includes("canon.Catalog")))
-  let imports:string[]=derivedImports
-  let setup:string[]=derivedSetup
-  if (manifest.module) {
-    if (new Set(manifest.module.imports).size!==manifest.module.imports.length ||
-        new Set(manifest.module.setup).size!==manifest.module.setup.length ||
-        manifest.module.imports.some(action=>manifest.module!.setup.includes(action)))
-      throw Error("Module imports and setup actions must be unique and disjoint in "+packId+".")
-    if ([...manifest.module.imports,...manifest.module.setup].some(action=>!registeredShorts.includes(action)))
-      throw Error("Declared module actions must belong to registered adapter "+key+".")
-    if (manifest.module.imports.length && !registered.planImport)
-      throw Error("Import actions require a registered import adapter for "+packId+".")
-    if (!sameSet(manifest.module.imports,derivedImports) || !sameSet(manifest.module.setup,derivedSetup))
-      throw Error("Declared module action origins do not match typed declarations in "+packId+".")
-    imports=[...manifest.module.imports]
-    setup=[...manifest.module.setup]
-  }
+  if (!sameSet(imports,registered.origins?.imports ?? []) || !sameSet(setup,registered.origins?.setup ?? []))
+    throw Error("Declared module action origins do not match the installed adapter in "+packId+".")
   return {
     id:key,packId,namespace:registered.namespace,source:source as Capitalize<string>,
     file,screen,domainPath:domainFile,screenPath:screenFile,imports,setup,

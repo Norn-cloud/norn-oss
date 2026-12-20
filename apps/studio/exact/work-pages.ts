@@ -1,6 +1,6 @@
 import type { Command, WorkAdapter } from "./work-items.ts"
 
-import { WorkPageSchema, boundCommandSchema, type WorkPage, type WorkScope, type WorkDestination } from "./studio-boundary.ts"
+import { ViewPageSchema, type ViewPage, WorkPageSchema, boundCommandSchema, type WorkPage, type WorkScope, type WorkDestination } from "./studio-boundary.ts"
 import { decodeStrict } from "./studio-schema.ts"
 export type { WorkPage, WorkScope, WorkDestination, WorkBinding } from "./studio-boundary.ts"
 
@@ -16,13 +16,25 @@ export function interaction(action: string, scope: WorkScope, after: WorkDestina
   return { kind: "interaction", action, scope, after } as const
 }
 
-export function validatePage(raw: unknown, adapter: WorkAdapter): WorkPage {
-  const page=decodeStrict(WorkPageSchema,raw)
-  if (page.id !== adapter.id || !/^[a-z][a-z0-9-]{0,39}$/.test(page.id) ||
+function validateIdentity(page: WorkPage | ViewPage, expected: Pick<WorkAdapter, "id" | "namespace">) {
+  if (page.id !== expected.id || !/^[a-z][a-z0-9-]{0,39}$/.test(page.id) ||
       !page.title.trim() || page.title.length > 64 ||
       /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(page.title) ||
-      !page.source.startsWith(adapter.namespace + ".") || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(page.source.slice(adapter.namespace.length+1)))
+      !page.source.startsWith(expected.namespace + ".") || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(page.source.slice(expected.namespace.length+1)))
     throw Error("Invalid app page")
+  if (page.widgets?.some(widget => !widget.view.startsWith(expected.namespace+".")))
+    throw Error("Widget outside the installed domain")
+}
+
+export function validateViewPage(raw: unknown, expected: Pick<WorkAdapter,"id"|"namespace">): ViewPage {
+  const page=decodeStrict(ViewPageSchema,raw)
+  validateIdentity(page,expected)
+  return page
+}
+
+export function validatePage(raw: unknown, adapter: WorkAdapter): WorkPage {
+  const page=decodeStrict(WorkPageSchema,raw)
+  validateIdentity(page,adapter)
   const actions = new Set<string>()
   for (const binding of page.bindings) {
     interaction(binding.action, binding.scope, binding.after)

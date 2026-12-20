@@ -27,6 +27,7 @@ const ChartWidgetSchema = Schema.Struct({
   view: ViewId,
   label: Column,
   value: Column,
+  chartKind: Schema.optionalKey(Schema.Literals(["bar","line","waterfall"])),
 })
 
 const scheduleFields = {
@@ -177,6 +178,7 @@ export type ExactMetricsOptions<O extends MetricsOptions<Col>, Col extends strin
 export type ChartOptions<Col extends string> = {
   readonly label: Col
   readonly value: Col
+  readonly kind?: "bar" | "line" | "waterfall"
 }
 
 export type ScheduleOptions<Col extends string> = {
@@ -203,7 +205,7 @@ export type ChartWidget<View extends string, O extends ChartOptions<string>> = {
   readonly view: View
   readonly label: O["label"]
   readonly value: O["value"]
-}
+} & (O extends { readonly kind: infer K } ? { readonly chartKind: K } : {})
 
 export type ScheduleWidget<
   Kind extends "calendar" | "roster" | "timeline",
@@ -285,10 +287,11 @@ export function viewChart<
   options: ExactOptions<O, ChartOptions<ViewColumnKey<NoInfer<S>>>>,
 ): ChartWidget<LiteralViewId<Id>, O> {
   const { viewId, select } = readView(view)
-  const parsed = readOptions(options, ["label", "value"])
+  const parsed = readOptions(options, ["label", "value"], ["kind"])
   const label = requireColumn(select, parsed.label)
   const value = requireColumn(select, parsed.value)
-  return viewWidget({ kind: "chart", view: viewId, label, value }) as ChartWidget<LiteralViewId<Id>, O>
+  const style = Object.hasOwn(parsed, "kind") ? { chartKind: parsed.kind } : {}
+  return viewWidget({ kind: "chart", view: viewId, label, value, ...style }) as ChartWidget<LiteralViewId<Id>, O>
 }
 
 function makeSchedule<

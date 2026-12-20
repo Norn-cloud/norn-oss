@@ -75,6 +75,7 @@ function comparePage(before: WorkPage, after: WorkPage) {
     ...(before.title === after.title ? [] : ["title"]),
     ...(before.accent === after.accent ? [] : ["accent"]),
     ...(before.size === after.size ? [] : ["queueSize"]),
+    ...(isDeepStrictEqual(before.widgets,after.widgets) ? [] : ["widgets"]),
     ...(before.bindings.every((binding, i) => binding.after === after.bindings[i]?.after) ? [] : ["destinations"]),
   ]
   const destinations = before.bindings.flatMap((binding, i) => {
