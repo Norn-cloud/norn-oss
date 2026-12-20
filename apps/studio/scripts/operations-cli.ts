@@ -160,6 +160,7 @@ async function main([command, data, ...args]: string[]) {
     if (releases && command === "rollback") return print(releases.rollback(a,b,c,d))
     if (releases && command === "inspect") return print({ ...releases.snapshot(), interface: policy.receipt,
       workspaces: workspaces.map(({id,apps,environmentId,practice}) => ({id,apps,environmentId,practice})) })
+    const definitions=new Map<string,ReturnType<typeof load>>()
     const views=new Map<string,ReturnType<typeof installedView>["permits"]>()
     const host = await runOperationsHost({
       home,...(release.mode === "service" ? {serviceOnly:true} : {assets}),binary,users,workspaces,definitions:dir,revision: releases?.revision ?? (()=>policy.receipt),
@@ -171,8 +172,10 @@ async function main([command, data, ...args]: string[]) {
           const page=pages.find(p=>p.id===adapter.id)!
           return projectWidgets(page,view=>{
             const key=page.definition+"/"+page.source+"/"+view
-            const allowed=views.get(key) ?? installedView(load(dir,workModule(dir,adapter.id).file).artifacts,
-              page.source,view,adapter.roles).permits
+            const program=definitions.get(page.definition) ?? load(dir,workModule(dir,adapter.id).file)
+            if (program.receipt!==page.definition) throw Error("The view definitions changed.")
+            definitions.set(page.definition,program)
+            const allowed=views.get(key) ?? installedView(program.artifacts,page.source,view,adapter.roles).permits
             views.set(key,allowed)
             return allowed(roles)
           })

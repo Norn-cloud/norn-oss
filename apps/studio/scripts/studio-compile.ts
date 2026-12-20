@@ -83,7 +83,7 @@ export type InstalledCatalog = {
   artifacts: ReturnType<typeof load>["artifacts"]
 }
 
-function scoped(target:Target,artifacts:InstalledCatalog["artifacts"]) {
+export function scoped(target:Target,artifacts:InstalledCatalog["artifacts"]) {
   return artifacts.filter(({scope})=>scope?.orgId===target.id && scope.environmentId===target.environmentId)
 }
 
@@ -142,6 +142,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       throw Error("The native checker refused this definition set.")
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
+    if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")
     const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }

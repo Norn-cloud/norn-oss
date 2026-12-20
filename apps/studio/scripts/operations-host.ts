@@ -3,6 +3,7 @@ import { businessClock, confirmedMembers, selectedCashier, userSubject, workToke
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { validKey } from "../exact/pipeline.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
@@ -61,7 +62,7 @@ export type OperationsHostOptions = {
   users: OperationsHostUser[]
   workspaces: OperationsWorkspace[]
   revision: () => string
-  pages?: (workspaceId: string, roles:readonly string[]) => unknown
+  pages?: (workspaceId: string, roles:readonly string[]) => readonly WorkPage[]
   identity: { kind: "sample" } | ({ kind: "studio" } & StudioService)
   host?: string
   port?: number
@@ -131,8 +132,7 @@ function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
-    /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path) ||
-    /^\/v1\/views\/[^/]+\/decision$/.test(path)
+    /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
 
 async function fileBody(path: string, assets: string) {
@@ -331,6 +331,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           : [])
         return studio ? confirmedMembers(studio,request,session,candidates,privateKey).catch(() => undefined) : candidates
       }
+      const currentPages=() => managed?.pages ??
+        (workspace && userRoles.length && options.pages ? options.pages(workspace.id,userRoles) : [])
       if (profile && session) {
         const assignees = await cashiers()
         if (assignees?.length && !await sameAccount()) return denied(403)
@@ -350,7 +352,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
-          operationPages: managed?.pages ?? (workspace && userRoles.length && options.pages ? options.pages(workspace.id,userRoles) : []),
+          operationPages: currentPages(),
         })
       }
 
@@ -371,6 +373,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length || (runtime && !managed?.allowed(endpoint))) return denied(403)
+        if (!runtime && endpoint.startsWith("/v1/views/") &&
+            !currentPages().some(page=>page.widgets?.some(widget=>endpoint==="/v1/views/"+widget.view))) return denied(403)
         if (runtime?.blocked() && !managed?.testing) return json({status:"stale"},409)
         const currentRoles = JSON.stringify(userRoles)
         const stillCurrent = async () => {

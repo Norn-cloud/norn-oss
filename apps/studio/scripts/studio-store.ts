@@ -15,7 +15,7 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
-import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages } from "./studio-compile.ts"
+import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -225,7 +225,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const validate = (value: LiveVersion) => {
       if (!matches(value) || !isDeepStrictEqual(installedPages(dir,target,value,installed),value.pages))
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
-      publishedFinance=installedFinance(value.blueprint,installed.artifacts)
+      publishedFinance=installedFinance(value.blueprint,scoped(target,installed.artifacts))
     }
     if (row) {
       const candidate = decode(row)

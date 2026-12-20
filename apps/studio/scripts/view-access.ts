@@ -27,30 +27,30 @@ const decodeView=Schema.decodeUnknownSync(Schema.Struct({
 }))
 const decodeObject=Schema.decodeUnknownSync(Schema.Struct({
   name:Schema.String,scope:Schema.Array(Schema.String),
+  unique:Schema.optionalKey(Schema.Array(Schema.Array(Key))),
   markings:Schema.optionalKey(Schema.Array(Schema.String)),
   properties:Schema.Record(Key,Schema.Struct({markings:Schema.optionalKey(Schema.Array(Schema.String))})),
   presentation:Presentation,
 }))
 
 const Read=Schema.decodeUnknownSync(Schema.Struct({path:Path}))
-const conditions=Schema.Array(Schema.Struct({
-  role:Schema.optionalKey(Schema.Struct({anyOf:Schema.Array(Schema.NonEmptyString)})),
-  marking:Schema.optionalKey(Schema.Struct({anyOf:Schema.Array(Schema.NonEmptyString)})),
-}))
+const Holder=Schema.Struct({anyOf:Schema.Array(Schema.NonEmptyString).check(Schema.isMinLength(1))})
+const Role=Schema.Struct({role:Holder})
+const Marking=Schema.Struct({marking:Holder})
+const decodeGrant=Schema.decodeUnknownSync(Schema.Struct({
+  ruleId:Schema.String,actions:Schema.Array(Schema.String),resourceType:Schema.String,
+  allOf:Schema.Union([Schema.Tuple([Role]),Schema.Tuple([Role,Marking])]),
+  scope:Schema.Struct({dimensions:Schema.Tuple([Schema.Literal("org"),Schema.Literal("environment")])}),
+}),{onExcessProperty:"error"})
 const decodePolicy=Schema.decodeUnknownSync(Schema.Struct({
-  policyId:Schema.String,
-  rules:Schema.Array(Schema.Struct({
-    actions:Schema.Array(Schema.String),resourceType:Schema.String,
-    allOf:Schema.optionalKey(conditions),
-    scope:Schema.Struct({dimensions:Schema.Array(Schema.String)}),
-  })),
+  policyId:Schema.String, rules:Schema.Array(Schema.Unknown),
 }))
 
 function requiredReads(value:unknown) {
   const paths:(typeof Path.Type)[]=[]
   const visit=(node:unknown) => {
     if (!node || typeof node!=="object") return
-    if ("kind" in node && node.kind==="read") paths.push(Read(node).path)
+    if ("kind" in node && (node.kind==="read" || node.kind==="exists")) paths.push(Read(node).path)
     else for (const child of Object.values(node)) visit(child)
   }
   visit(value)
@@ -63,15 +63,18 @@ function audience(policy:Artifacts[number],id:string,source:string,roles:readonl
   if (access?.policyId!==id || policyId!==id) throw Error("The view has no matching installed access policy")
   const readers=new Set<string>()
   const reveal=new Map<string,Set<string>>()
-  for (const {scope,actions,resourceType,allOf} of rules) {
-    if (actions.length!==1 || !allOf || !isDeepStrictEqual(scope.dimensions,["org","environment"])) continue
-    const names=allOf[0]?.role?.anyOf
-    if (!names?.length) continue
+  for (const rule of rules) {
+    let grant
+    try { grant=decodeGrant(rule) }
+    catch { continue }
+    const {actions,resourceType,allOf}=grant
+    if (actions.length!==1) continue
+    const names=allOf[0].role.anyOf
     if (actions[0]==="norn.read" && resourceType===source && allOf.length===1) {
       for (const name of names) readers.add(name)
     }
     if (actions[0]==="norn.reveal" && resourceType==="norn.Marking" && allOf.length===2) {
-      for (const marking of allOf[1]?.marking?.anyOf ?? []) {
+      for (const marking of allOf[1].marking.anyOf) {
         const holders=reveal.get(marking) ?? new Set<string>()
         for (const name of names) holders.add(name)
         reveal.set(marking,holders)
@@ -100,7 +103,8 @@ export function installedView(artifacts:Artifacts,source:string,id:string,roles?
   const sources=artifacts.filter(artifact=>artifact.artifactId===source+".entity")
   const entity=sources[0]
   if (!entity || sources.length!==1 || entity.payload.objectType?.name!==source ||
-      !entity.scope?.orgId || !entity.scope.environmentId) throw Error("Missing installed page source")
+      !entity.scope?.orgId || !entity.scope.environmentId ||
+      !isDeepStrictEqual(entity.scope,{orgId:entity.scope.orgId,environmentId:entity.scope.environmentId})) throw Error("Missing installed page source")
   const object=decodeObject(extensions(entity)?.object)
   if (object.name!==source || !isDeepStrictEqual(object.scope,["org","environment"]))
     throw Error("Invalid widget owner scope")
@@ -108,7 +112,7 @@ export function installedView(artifacts:Artifacts,source:string,id:string,roles?
     .filter(row=>row.viewId===id).map(row=>({artifact,row})))
   if (entries.length!==1 || entries[0]?.artifact!==entity) throw Error("Missing or ambiguous installed view "+id)
   const view=decodeView(entries[0].row)
-  if (view.from!==source || view.defaultLimit<1 || view.defaultLimit>view.maxLimit)
+  if (view.from!==source || view.defaultLimit<1 || view.defaultLimit>view.maxLimit || view.maxLimit>10_000)
     throw Error("Invalid view owner or result bound")
   const policies=artifacts.filter(row=>row.artifactId===view.access+".policy")
   const policy=policies[0]
@@ -123,6 +127,9 @@ export function installedView(artifacts:Artifacts,source:string,id:string,roles?
       throw Error("Unknown or linked view source")
     for (const mark of field.markings ?? []) required.add(mark)
     return visible(object.presentation,path.property)
+  }
+  for(const components of object.unique ?? []) {
+    for(const property of components) requireProperty({property})
   }
   for(const key of view.groupBy ?? []) requireProperty({property:key})
   for(const path of requiredReads(view.filter)) requireProperty(path)
