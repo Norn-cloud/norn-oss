@@ -251,6 +251,49 @@ fn entitlement_conditions_never_widen_access() {
 }
 
 #[test]
+fn direct_person_entitlement_requires_every_grant_and_identity_condition() {
+    let person = AttrValue::Record(attrs([
+        ("type", AttrValue::String("party.Person".into())),
+        ("key", AttrValue::String("visitor".into())),
+    ]));
+    let mut attributes = str_set("entitlement_roles", "visitor");
+    attributes.insert("represents".into(), person);
+    let base = pdp_request(attributes, &[]);
+    crate::check_property(0_u8..128, |mask| {
+        let mut req = base.clone();
+        let mut capability = grant("alice", pdp_scope("o1"), &["orders.read"]);
+        let status = if mask & 1 == 0 { "enforced" } else { "shadow" };
+        let mut input = entitlement_input(status, "visitor", "finance");
+        if mask & 2 == 0 {
+            input.entitlement.grantee = EntitlementGrantee::Principal {
+                object_type: ObjectTypeName("party.Person".into()),
+                key: "visitor".into(),
+            };
+        }
+        if mask & 4 != 0 {
+            req.principal.attributes.remove("represents");
+        }
+        if mask & 8 != 0 {
+            req.delegation = crate::Delegation::Biscuit("delegation".into());
+        }
+        if mask & 16 != 0 {
+            capability.subject_id = "other".into();
+        }
+        if mask & 32 != 0 {
+            input.scope = pdp_scope("other");
+        }
+        if mask & 64 != 0 {
+            req.resource.scope = pdp_scope("other");
+        }
+        assert_eq!(
+            req.matches_direct_entitlement(&capability, &input),
+            mask == 0,
+            "mismatch mask {mask:#09b}"
+        );
+    });
+}
+
+#[test]
 fn entitlement_grantee_types_are_typed_and_distinct() {
     let pdp = entitlement_pdp();
     let types = ["identity.Role", "identity.Group", "party.Person"];

@@ -249,6 +249,20 @@ fn a_named_field_retains_its_mask_and_the_guest_has_no_reveal_action() -> Test {
         body["values"],
         json!({"note": norn_api::privacy::REDACTED_TEXT})
     );
+    let path = "/v1/objects/archive.Record/entry-1:reveal";
+    let reveal = json!({
+        "property":"note","purpose":"review","expectedVersion":1,
+        "idempotencyKey":"customer-reveal-1"
+    });
+    let customer = f.call(&f.customer(), path, Some(&reveal), 200)?;
+    assert_eq!(customer["value"], "never-disclose");
+    drop(f);
+    let reopened = Fixture::open(&dir, "org_demo", "staging", false)?;
+    let retry = reopened.request(&guest, path, Some(&reveal));
+    let response = dispatch_serve(&reopened.cell, &reopened.state, &retry);
+    assert_eq!(response.status, 403);
+    assert!(!response.body.contains("never-disclose"));
+    assert_eq!(reopened.call(&guest, READ, Some(&scope), 200)?, body);
     Ok(())
 }
 
