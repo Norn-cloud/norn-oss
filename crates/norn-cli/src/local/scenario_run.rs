@@ -1,74 +1,22 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod batch;
+mod progress;
+
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::thread;
 
-use norn_api::local_cell::ScenarioCell;
-
-use super::pack::{LoadedBaseLayers, LoadedPacks, MAX_PACK_BYTES, PackInput};
-use super::scenario::seed::{SeedTargetKey, collect_seed_targets};
-use super::scenario::{
-    Scenario, ScenarioOutcome, ScenarioStep, TestArgs, render_test_outcomes, run_started_scenario,
-};
+use super::pack::{MAX_PACK_BYTES, PackInput};
+use super::scenario::{Scenario, ScenarioStep, TestArgs, render_test_outcomes};
 use super::scenario_parse::parse_loaded_scenario;
-use super::{
-    BootFailure, SnapshotAccess, collect_referenced_questions, load_boot_app_layer,
-    load_boot_base_layers, open_scenario_cell, scenario_snapshot, scenario_start_ms,
-};
 use crate::authoring::{
     CommandOutput, InvocationBudget, TrustedDir, base_packs::is_foundation_alias,
     find_norn_app_root_from_dir,
 };
-use crate::cache::{self, Entry, KeyBuilder, SnapshotEntry, sha256_hex};
+use crate::cache::{self, Entry, KeyBuilder, sha256_hex};
+pub(super) use progress::Progress;
 
 const MAX_SCENARIO_BYTES_LABEL: &str = "16 MiB scenario file limit";
 const MAX_DEP_FILES: usize = 512;
 const MAX_IMPORT_DEPTH: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct BaseKey<'a> {
-    org: &'a str,
-    env: &'a str,
-    base: &'a [PathBuf],
-    boundary: Option<&'a Path>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct PackKey<'a> {
-    org: &'a str,
-    env: &'a str,
-    base: &'a [PathBuf],
-    app: Option<&'a PackInput>,
-    boundary: Option<&'a Path>,
-}
-
-type SnapshotKey = (u64, Vec<SeedTargetKey>, Vec<String>);
-
-struct PreparedBoot {
-    packs: Arc<LoadedPacks>,
-    start_ms: u64,
-    seed_targets: Vec<SeedTargetKey>,
-    referenced_questions: BTreeSet<String>,
-    snapshot: Option<SnapshotEntry>,
-}
-
-impl PreparedBoot {
-    fn open(&self, scenario: &Scenario, save_snapshot: bool) -> Result<ScenarioCell, BootFailure> {
-        let _stage = cache::stage("scenario_setup");
-        open_scenario_cell(
-            &scenario.org,
-            &scenario.env,
-            self.start_ms,
-            &self.packs,
-            &self.seed_targets,
-            &self.referenced_questions,
-            SnapshotAccess::new(self.snapshot.as_ref(), save_snapshot),
-        )
-    }
-}
-
-type BootPlan = Result<PreparedBoot, BootFailure>;
-type Outcome = Result<ScenarioOutcome, String>;
 
 fn scenario_has_external_step_io(scenario: &Scenario) -> bool {
     scenario
@@ -77,295 +25,42 @@ fn scenario_has_external_step_io(scenario: &Scenario) -> bool {
         .any(|step| matches!(step, ScenarioStep::Plan(_) | ScenarioStep::Apply(_)))
 }
 
-fn outcome_key<'a>(
-    scenario: &'a Scenario,
-    boot: &'a BootPlan,
-) -> Option<(&'a str, &'a [u8], &'a str)> {
-    if scenario_has_external_step_io(scenario) {
-        return None;
-    }
-    Some((
-        boot.as_ref().ok()?.snapshot.as_ref()?.key()?,
-        scenario.source.path.as_os_str().as_encoded_bytes(),
-        scenario.source.digest.as_deref()?,
-    ))
-}
-
-fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
-    let mut unique_bases: Vec<BaseKey<'_>> = Vec::new();
-    let mut seen_bases: BTreeSet<BaseKey<'_>> = BTreeSet::new();
-    let mut unique_packs: Vec<PackKey<'_>> = Vec::new();
-    let mut seen_packs: BTreeSet<PackKey<'_>> = BTreeSet::new();
-    for scenario in scenarios {
-        let pack_key = PackKey {
-            org: &scenario.org,
-            env: &scenario.env,
-            base: &scenario.base_packs,
-            app: scenario.pack.as_ref(),
-            boundary: scenario.boundary_root.as_deref(),
-        };
-        if seen_packs.insert(pack_key) {
-            unique_packs.push(pack_key);
-        }
-        let base_key = BaseKey {
-            org: pack_key.org,
-            env: pack_key.env,
-            base: pack_key.base,
-            boundary: pack_key.boundary,
-        };
-        if seen_bases.insert(base_key) {
-            unique_bases.push(base_key);
-        }
-    }
-
-    let bases = load_bases_parallel(&unique_bases);
-    let loaded_packs = load_packs_parallel(&unique_packs, &bases);
-
-    let mut snapshots_by_pack: BTreeMap<PackKey<'_>, BTreeMap<SnapshotKey, Option<SnapshotEntry>>> =
-        BTreeMap::new();
-    scenarios
-        .iter()
-        .map(|scenario| {
-            let key = PackKey {
-                org: &scenario.org,
-                env: &scenario.env,
-                base: &scenario.base_packs,
-                app: scenario.pack.as_ref(),
-                boundary: scenario.boundary_root.as_deref(),
-            };
-            let loaded = loaded_packs
-                .get(&key)
-                .ok_or_else(|| BootFailure::Io("missing prepared pack entry".to_owned()))?
-                .as_ref()
-                .map_err(Clone::clone)?;
-            let start_ms = scenario_start_ms(scenario.clock_ms);
-            let seed_targets = collect_seed_targets(&scenario.steps);
-            let referenced_questions = collect_referenced_questions(&scenario.steps);
-            let standalone_key: Vec<String> = loaded
-                .standalone_questions
-                .iter()
-                .filter(|q| super::has_question_id(&referenced_questions, &q.id))
-                .map(|q| q.id.clone())
-                .collect();
-            let snapshot = snapshots_by_pack
-                .entry(key)
-                .or_default()
-                .entry((start_ms, seed_targets.clone(), standalone_key))
-                .or_insert_with(|| {
-                    let _stage = cache::stage("scenario_setup");
-                    scenario_snapshot(
-                        &scenario.org,
-                        &scenario.env,
-                        start_ms,
-                        loaded,
-                        &seed_targets,
-                        &referenced_questions,
-                    )
-                });
-            Ok(PreparedBoot {
-                packs: Arc::clone(loaded),
-                start_ms,
-                seed_targets,
-                referenced_questions,
-                snapshot: snapshot.clone(),
-            })
-        })
-        .collect()
-}
-
-fn load_bases_parallel<'a>(
-    keys: &[BaseKey<'a>],
-) -> BTreeMap<BaseKey<'a>, Result<LoadedBaseLayers, BootFailure>> {
-    if keys.len() <= 1 {
-        return keys
-            .iter()
-            .copied()
-            .map(|key| {
-                (
-                    key,
-                    load_boot_base_layers(key.org, key.env, key.base, key.boundary),
-                )
-            })
-            .collect();
-    }
-    let workers = thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(keys.len());
-    let chunk_size = keys.len().div_ceil(workers);
-    let context = cache::Context::current();
-    let mut results: Vec<Option<Result<LoadedBaseLayers, BootFailure>>> =
-        (0..keys.len()).map(|_| None).collect();
-    thread::scope(|scope| {
-        for (key_chunk, out_chunk) in keys.chunks(chunk_size).zip(results.chunks_mut(chunk_size)) {
-            let context = &context;
-            scope.spawn(move || {
-                context.run(|| {
-                    for (key, slot) in key_chunk.iter().zip(out_chunk) {
-                        *slot = Some(load_boot_base_layers(
-                            key.org,
-                            key.env,
-                            key.base,
-                            key.boundary,
-                        ));
-                    }
-                });
-            });
-        }
-    });
-    keys.iter()
-        .copied()
-        .zip(results)
-        .filter_map(|(key, res)| res.map(|val| (key, val)))
-        .collect()
-}
-
-fn load_packs_parallel<'a>(
-    keys: &[PackKey<'a>],
-    bases: &BTreeMap<BaseKey<'a>, Result<LoadedBaseLayers, BootFailure>>,
-) -> BTreeMap<PackKey<'a>, Result<Arc<LoadedPacks>, BootFailure>> {
-    let load_one = |key: PackKey<'a>| -> Result<Arc<LoadedPacks>, BootFailure> {
-        let base_key = BaseKey {
-            org: key.org,
-            env: key.env,
-            base: key.base,
-            boundary: key.boundary,
-        };
-        let base = bases
-            .get(&base_key)
-            .ok_or_else(|| BootFailure::Io("missing prepared base layer".to_owned()))?
-            .as_ref()
-            .map_err(Clone::clone)?;
-        load_boot_app_layer(base, key.org, key.env, key.app, key.boundary).map(Arc::new)
-    };
-    if keys.len() <= 1 {
-        return keys
-            .iter()
-            .copied()
-            .map(|key| (key, load_one(key)))
-            .collect();
-    }
-    let workers = thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(keys.len());
-    let chunk_size = keys.len().div_ceil(workers);
-    let context = cache::Context::current();
-    let mut results: Vec<Option<Result<Arc<LoadedPacks>, BootFailure>>> =
-        (0..keys.len()).map(|_| None).collect();
-    thread::scope(|scope| {
-        for (key_chunk, out_chunk) in keys.chunks(chunk_size).zip(results.chunks_mut(chunk_size)) {
-            let context = &context;
-            let load_one = &load_one;
-            scope.spawn(move || {
-                context.run(|| {
-                    for (&key, slot) in key_chunk.iter().zip(out_chunk) {
-                        *slot = Some(load_one(key));
-                    }
-                });
-            });
-        }
-    });
-    keys.iter()
-        .copied()
-        .zip(results)
-        .filter_map(|(key, res)| res.map(|val| (key, val)))
-        .collect()
-}
-
-fn run_chunk(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [Option<Outcome>]) {
-    for ((scenario, plan), slot) in scenarios.iter().zip(plans).zip(outcomes) {
-        let boot = match plan {
-            Ok(prepared) => prepared
-                .open(scenario, false)
-                .map(|cell| (cell, prepared.packs.base.clone())),
-            Err(failure) => Err(failure.clone()),
-        };
-        *slot = Some(run_started_scenario(scenario, boot));
-    }
-}
-
-pub(super) fn run_scenarios(scenarios: &[Scenario]) -> Result<Vec<ScenarioOutcome>, String> {
-    let mut plans = prepare(scenarios);
-    let entry = {
-        let _stage = cache::stage("scenario_result");
-        let entry = scenarios
-            .iter()
-            .zip(&plans)
-            .map(|(scenario, plan)| outcome_key(scenario, plan))
-            .collect::<Option<Vec<_>>>()
-            .and_then(|keys| Entry::new("scenario_result", keys));
-        if let Some(cached) = entry.as_ref().and_then(Entry::read) {
-            return Ok(cached);
-        }
-        entry
-    };
-    let mut outcomes: Vec<Option<Outcome>> = (0..scenarios.len()).map(|_| None).collect();
-    if scenarios.len() <= 1 {
-        run_chunk(scenarios, &mut plans, &mut outcomes);
-    } else {
-        run_parallel(scenarios, &mut plans, &mut outcomes);
-    }
-    let outcomes: Vec<_> = outcomes
-        .into_iter()
-        .map(|slot| slot.ok_or_else(|| "scenario worker left an empty result".to_owned())?)
-        .collect::<Result<_, _>>()?;
-    if let Some(entry) = entry
-        && outcomes
-            .iter()
-            .all(|outcome| outcome.startup_error.is_none())
-    {
-        let _stage = cache::stage("scenario_result");
-        entry.write(&outcomes);
-    }
-    Ok(outcomes)
-}
-
-fn run_parallel(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [Option<Outcome>]) {
-    cache::mark_parallel("scenario_steps");
-    let workers = thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(scenarios.len());
-    let context = cache::Context::current();
-    let chunk_size = scenarios.len().div_ceil(workers);
-    thread::scope(|scope| {
-        let chunks = scenarios
-            .chunks(chunk_size)
-            .zip(plans.chunks_mut(chunk_size))
-            .zip(outcomes.chunks_mut(chunk_size));
-        for ((inputs, boots), slots) in chunks {
-            let context = &context;
-            scope.spawn(move || context.run(|| run_chunk(inputs, boots, slots)));
-        }
-    });
-}
-
 pub(super) fn run_unconfined_test(args: &TestArgs, files: &[PathBuf]) -> CommandOutput {
-    let mut raw_files: Vec<(&Path, String)> = Vec::with_capacity(files.len());
+    let progress = Progress::new(files.len(), args.jobs);
+    progress.report(args.progress, || run_files(args, files, &progress))
+}
+
+pub(super) fn run_files(args: &TestArgs, files: &[PathBuf], progress: &Progress) -> CommandOutput {
+    let mut scenarios = Vec::with_capacity(files.len());
     for file in files {
-        match crate::cell::read_regular_file_bounded(file, MAX_PACK_BYTES, MAX_SCENARIO_BYTES_LABEL)
-        {
-            Ok(text) => raw_files.push((file.as_path(), text)),
+        let text = match crate::cell::read_regular_file_bounded(
+            file,
+            MAX_PACK_BYTES,
+            MAX_SCENARIO_BYTES_LABEL,
+        ) {
+            Ok(text) => text,
+            Err(err) => return CommandOutput::usage_or_io_error(&err),
+        };
+        match parse_loaded_scenario(file, &text, args) {
+            Ok(scenario) => {
+                progress.loaded(scenario.steps.len());
+                scenarios.push(scenario);
+            }
             Err(err) => return CommandOutput::usage_or_io_error(&err),
         }
     }
 
     let raw_entry = {
         let _stage = cache::stage("test_inputs");
-        let entry = build_test_inputs_entry(args, &raw_files);
+        let entry = build_test_inputs_entry(args, &scenarios);
         if let Some(output) = entry.as_ref().and_then(try_read_test_inputs) {
+            progress.cached(files.len());
             return output;
         }
         entry
     };
 
-    let mut scenarios = Vec::with_capacity(raw_files.len());
-    for (file, text) in &raw_files {
-        match parse_loaded_scenario(file, text, args) {
-            Ok(scenario) => scenarios.push(scenario),
-            Err(err) => return CommandOutput::usage_or_io_error(&err),
-        }
-    }
-
-    let outcomes = match run_scenarios(&scenarios) {
+    let outcomes = match batch::run(&scenarios, progress) {
         Ok(outcomes) => outcomes,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
@@ -381,7 +76,7 @@ pub(super) fn run_unconfined_test(args: &TestArgs, files: &[PathBuf]) -> Command
     output
 }
 
-fn build_test_inputs_entry(args: &TestArgs, raw_files: &[(&Path, String)]) -> Option<Entry> {
+fn build_test_inputs_entry(args: &TestArgs, scenarios: &[Scenario]) -> Option<Entry> {
     if !cache::active() {
         return None;
     }
@@ -398,10 +93,10 @@ fn build_test_inputs_entry(args: &TestArgs, raw_files: &[(&Path, String)]) -> Op
     for base in &args.pack.base {
         key.push_bytes(base.as_os_str().as_encoded_bytes());
     }
-    key.push_u64(u64::try_from(raw_files.len()).ok()?);
-    for (file, text) in raw_files {
-        key.push_bytes(file.as_os_str().as_encoded_bytes());
-        key.push_str(&sha256_hex(text.as_bytes()));
+    key.push_u64(u64::try_from(scenarios.len()).ok()?);
+    for scenario in scenarios {
+        key.push_bytes(scenario.source.path.as_os_str().as_encoded_bytes());
+        key.push_str(scenario.source.digest.as_deref()?);
     }
     Entry::new_raw("test_inputs", key.as_bytes())
 }

@@ -6,7 +6,7 @@ use norn_api::privacy::{DisclosedObjectQueryPage, DisclosedQueriedObject, serial
 use norn_api::refusal::Refusal;
 use norn_api::routes::DefsResponse;
 use norn_ir::{RuntimeObject, RuntimeValue};
-use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 use super::format_refusal;
 use super::scenario::ScenarioOutcome;
@@ -118,20 +118,27 @@ pub(super) fn object_contains(actual: &RuntimeValue, subset: &RuntimeObject) -> 
     None
 }
 
-pub(super) fn step_report_entry(
-    index: usize,
-    op: &str,
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StepReport {
+    step: usize,
+    op: Cow<'static, str>,
     passed: bool,
-    detail: Option<&str>,
-) -> Value {
-    let mut map = Map::new();
-    map.insert("step".to_owned(), Value::from(index));
-    map.insert("op".to_owned(), Value::from(op));
-    map.insert("passed".to_owned(), Value::from(passed));
-    if let Some(msg) = detail {
-        map.insert("error".to_owned(), Value::from(msg));
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+pub(super) fn step_report_entry(
+    step: usize,
+    op: &'static str,
+    passed: bool,
+    error: Option<String>,
+) -> StepReport {
+    StepReport {
+        step,
+        op: Cow::Borrowed(op),
+        passed,
+        error,
     }
-    Value::Object(map)
 }
 
 fn expect_ok_default(expect: &StepExpect) -> bool {
@@ -421,24 +428,16 @@ pub(super) fn check_list_objects_result(
 }
 
 pub(super) fn render_json_summary(outcomes: &[ScenarioOutcome], all_passed: bool) -> String {
-    let scenario_values: Vec<Value> = outcomes
-        .iter()
-        .map(|outcome| {
-            let mut obj = Map::new();
-            obj.insert("name".to_owned(), Value::from(outcome.name.as_str()));
-            obj.insert("file".to_owned(), Value::from(outcome.file.as_str()));
-            obj.insert("passed".to_owned(), Value::from(outcome.passed));
-            if let Some(err) = &outcome.startup_error {
-                obj.insert("startupError".to_owned(), Value::from(err.as_str()));
-            }
-            obj.insert("steps".to_owned(), Value::Array(outcome.steps.clone()));
-            Value::Object(obj)
-        })
-        .collect();
-    let mut root = Map::new();
-    root.insert("ok".to_owned(), Value::from(all_passed));
-    root.insert("scenarios".to_owned(), Value::Array(scenario_values));
-    serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_else(|_err| "{}".to_owned())
+    #[derive(serde::Serialize)]
+    struct Report<'a> {
+        ok: bool,
+        scenarios: &'a [ScenarioOutcome],
+    }
+    serde_json::to_string_pretty(&Report {
+        ok: all_passed,
+        scenarios: outcomes,
+    })
+    .unwrap_or_else(|_err| "{}".to_owned())
 }
 
 pub(super) fn render_text_summary(outcomes: &[ScenarioOutcome]) -> String {
@@ -463,13 +462,10 @@ pub(super) fn render_text_summary(outcomes: &[ScenarioOutcome]) -> String {
             let _written = writeln!(out, "  startup: {startup}");
         }
         for step in &outcome.steps {
-            if step.get("passed").and_then(Value::as_bool) == Some(false) {
-                let idx = step.get("step").and_then(Value::as_u64).unwrap_or(0);
-                let op = step.get("op").and_then(Value::as_str).unwrap_or("?");
-                let err = step
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("assertion failed");
+            if !step.passed {
+                let idx = step.step;
+                let op = &step.op;
+                let err = step.error.as_deref().unwrap_or("assertion failed");
                 let _written = writeln!(out, "  step {idx} ({op}): {err}");
             }
         }

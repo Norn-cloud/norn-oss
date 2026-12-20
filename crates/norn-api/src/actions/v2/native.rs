@@ -75,6 +75,31 @@ fn request(action: &str, body: &str, preview: bool) -> Result<ActionMsg, Refusal
     Ok(msg)
 }
 
+#[cfg(feature = "scenario-harness")]
+#[derive(Default)]
+pub(crate) struct ScenarioActions(std::sync::Mutex<Option<Arc<RetainedActions>>>);
+
+#[cfg(feature = "scenario-harness")]
+impl ScenarioActions {
+    pub(crate) fn attach(
+        self: &Arc<Self>,
+        host: &DevHost<norn_cell::engine::NativeEngine>,
+    ) -> Result<(), Refusal> {
+        host.hosted_v2.lock().map_err(Refusal::host)?.scenario = Some(Arc::clone(self));
+        Ok(())
+    }
+
+    fn load<E: SqlEngine>(&self, cell: &ActionCell<E>) -> Result<Arc<RetainedActions>, Refusal> {
+        let mut slot = self.0.lock().map_err(Refusal::host)?;
+        if let Some(retained) = slot.as_ref() {
+            return Ok(Arc::clone(retained));
+        }
+        let retained = Arc::new(load_retained_actions(cell)?);
+        *slot = Some(Arc::clone(&retained));
+        Ok(retained)
+    }
+}
+
 fn installed<E: SqlEngine>(
     mount: &mut Mount,
     cell: &ActionCell<E>,
@@ -107,6 +132,12 @@ fn installed<E: SqlEngine>(
     {
         return Ok(Arc::clone(retained));
     }
+    #[cfg(feature = "scenario-harness")]
+    let retained = match &mount.scenario {
+        Some(shared) => shared.load(cell)?,
+        None => Arc::new(load_retained_actions(cell)?),
+    };
+    #[cfg(not(feature = "scenario-harness"))]
     let retained = Arc::new(load_retained_actions(cell)?);
     if retained.version != active || retained.receipt_sha256 != digest {
         return Err(Refusal::host("definitions changed during action mount"));

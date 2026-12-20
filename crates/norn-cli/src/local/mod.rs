@@ -187,170 +187,58 @@ fn boot_local_cell_with_seeds(
     referenced_questions: &BTreeSet<String>,
 ) -> Result<(ScenarioCell, pack::InstalledBase), BootFailure> {
     let (org, env) = scope;
-    let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
+    let mut loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
     let _stage = crate::cache::stage("scenario_setup");
     let start_ms = scenario_start_ms(clock_ms);
-    let snapshot = scenario_snapshot(
-        org,
-        env,
-        start_ms,
-        &loaded,
-        seed_targets,
-        referenced_questions,
-    );
-    open_scenario_cell(
-        org,
-        env,
-        start_ms,
-        &loaded,
-        seed_targets,
-        referenced_questions,
-        SnapshotAccess::new(snapshot.as_ref(), false),
-    )
-    .map(|cell| (cell, loaded.base))
+    append_scenario_seeds(org, env, &mut loaded, seed_targets)?;
+    let packs = LocalCellPacks {
+        base_artifacts: &loaded.base.artifacts,
+        app_artifacts: &loaded.app_artifacts,
+    };
+    let cell = ScenarioCell::open_in_memory(local_scope(org, env), start_ms, &packs)
+        .map_err(|why| scenario_refusal(&why))?;
+    install_scenario_questions(&cell, &loaded, referenced_questions)?;
+    Ok((cell, loaded.base))
 }
 
-fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
-    clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS)
+fn scenario_refusal(refusal: &Refusal) -> BootFailure {
+    BootFailure::Refused(format_refusal(refusal))
 }
 
-fn scenario_snapshot(
+fn append_scenario_seeds(
     org: &str,
     env: &str,
-    start_ms: u64,
-    loaded: &LoadedPacks,
+    loaded: &mut LoadedPacks,
     seed_targets: &[scenario::seed::SeedTargetKey],
-    referenced_questions: &BTreeSet<String>,
-) -> Option<crate::cache::SnapshotEntry> {
-    use crate::cache::{self, SnapshotEntry, sha256_hex};
-
-    if !cache::active() {
-        return None;
-    }
-    let base_hashes: Vec<_> = loaded
-        .base
-        .artifacts
-        .iter()
-        .map(|raw| sha256_hex(raw.get().as_bytes()))
-        .collect();
-    let app_hashes: Vec<_> = loaded
-        .app_artifacts
-        .iter()
-        .map(|raw| sha256_hex(raw.get().as_bytes()))
-        .collect();
-    let question_hashes: Vec<_> = scenario_questions_to_install(loaded, referenced_questions)
-        .into_iter()
-        .map(|question| {
-            (
-                question.id.as_str(),
-                sha256_hex(question.payload.to_string().as_bytes()),
-            )
-        })
-        .collect();
-    if seed_targets.is_empty() {
-        SnapshotEntry::new(
-            "scenario_cell",
-            (org, env, start_ms, base_hashes, app_hashes, question_hashes),
-        )
-    } else {
-        SnapshotEntry::new(
-            "scenario_cell",
-            (
-                org,
-                env,
-                start_ms,
-                base_hashes,
-                app_hashes,
-                question_hashes,
-                seed_targets,
-            ),
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
-enum SnapshotAccess<'a> {
-    None,
-    ReadOnly(&'a crate::cache::SnapshotEntry),
-    ReadWrite(&'a crate::cache::SnapshotEntry),
-}
-
-impl<'a> SnapshotAccess<'a> {
-    fn new(entry: Option<&'a crate::cache::SnapshotEntry>, save: bool) -> Self {
-        match entry {
-            Some(entry) if save => Self::ReadWrite(entry),
-            Some(entry) => Self::ReadOnly(entry),
-            None => Self::None,
-        }
-    }
-
-    fn reader(self) -> Option<&'a crate::cache::SnapshotEntry> {
-        match self {
-            Self::None => None,
-            Self::ReadOnly(entry) | Self::ReadWrite(entry) => Some(entry),
-        }
-    }
-
-    fn writer(self) -> Option<&'a crate::cache::SnapshotEntry> {
-        match self {
-            Self::ReadWrite(entry) => Some(entry),
-            Self::None | Self::ReadOnly(_) => None,
-        }
-    }
-}
-
-fn open_scenario_cell(
-    org: &str,
-    env: &str,
-    start_ms: u64,
-    loaded: &LoadedPacks,
-    seed_targets: &[scenario::seed::SeedTargetKey],
-    referenced_questions: &BTreeSet<String>,
-    snapshot: SnapshotAccess<'_>,
-) -> Result<ScenarioCell, BootFailure> {
-    let scope = local_scope(org, env);
-    if let Some(cell) = snapshot.reader().and_then(|entry| {
-        entry.try_open(|path| {
-            ScenarioCell::open_in_memory_from_snapshot(path, scope.clone(), start_ms).ok()
-        })
-    }) {
-        return Ok(cell);
-    }
-    let extra_seeds = if seed_targets.is_empty() {
-        Vec::new()
-    } else {
-        scenario::seed::synthesize_seed_artifacts(
+) -> Result<(), BootFailure> {
+    if !seed_targets.is_empty() {
+        let extra_seeds = scenario::seed::synthesize_seed_artifacts(
             org,
             env,
             &loaded.base.artifacts,
             &loaded.app_artifacts,
             seed_targets,
         )
-        .map_err(BootFailure::Io)?
-    };
-    let merged_app;
-    let app_slice = if extra_seeds.is_empty() {
-        loaded.app_artifacts.as_slice()
-    } else {
-        let mut combined = loaded.app_artifacts.clone();
-        combined.extend(extra_seeds);
-        merged_app = combined;
-        merged_app.as_slice()
-    };
-    let packs = LocalCellPacks {
-        base_artifacts: &loaded.base.artifacts,
-        app_artifacts: app_slice,
-    };
-    let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
-        .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+        .map_err(BootFailure::Io)?;
+        loaded.app_artifacts.extend(extra_seeds);
+    }
+    Ok(())
+}
+
+fn install_scenario_questions(
+    cell: &ScenarioCell,
+    loaded: &LoadedPacks,
+    referenced_questions: &BTreeSet<String>,
+) -> Result<(), BootFailure> {
     for question in scenario_questions_to_install(loaded, referenced_questions) {
         cell.install_question(&question.id, &question.payload.to_string())
-            .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+            .map_err(|why| scenario_refusal(&why))?;
     }
-    if let Some(entry) = snapshot.writer() {
-        entry.save(|tmp| cell.save_snapshot(tmp).is_ok());
-    }
-    Ok(cell)
+    Ok(())
+}
+
+fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
+    clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS)
 }
 
 fn validate_boot_scope(org: &str, env: &str) -> Result<(), BootFailure> {

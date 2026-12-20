@@ -1,3 +1,5 @@
+mod reuse;
+
 use crate::test_support::TempWorkspace;
 use norn_testkit::hegel::generators as gs;
 use std::error::Error;
@@ -9,6 +11,8 @@ use super::scenario::{TestArgs, execute_test, execute_test_confined};
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     TestArgs {
+        jobs: std::num::NonZeroUsize::MIN,
+        progress: false,
         selection: super::scenario::ScenarioSelection {
             scenarios,
             schema: false,

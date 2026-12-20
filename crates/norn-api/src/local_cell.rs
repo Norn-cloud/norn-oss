@@ -38,8 +38,13 @@ impl LocalCell {
     }
 }
 
+#[cfg(feature = "scenario-harness")]
+pub use crate::cell_definitions::scenario::ScenarioBatch;
+#[cfg(feature = "scenario-harness")]
+pub use crate::runtime::scenario::ScenarioBase;
+
 pub struct ScenarioCell {
-    inner: LocalCell,
+    pub(crate) inner: LocalCell,
 }
 
 impl Deref for ScenarioCell {

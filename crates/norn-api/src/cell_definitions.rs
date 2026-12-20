@@ -1,5 +1,7 @@
 mod disclosure;
 mod refusals;
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+pub(crate) mod scenario;
 
 pub use refusals::live_law_refusal;
 
@@ -183,7 +185,7 @@ fn preflight_refusal(error: CellError) -> Refusal {
 
 struct Candidate {
     disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
-    admitted: AdmittedSet,
+    input: InstalledDefinitionInput,
     model: Model,
     active: InstalledDefinitionSet,
     plan: DefinitionsPlan,
@@ -221,8 +223,8 @@ fn check_body_size(body: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn submission<E: SqlEngine>(
-    host: &DevHost<E>,
+fn submission(
+    scope: &crate::scope::CellScope,
     body: &str,
 ) -> Result<(DefinitionsChangeRequest, Vec<ArtifactEnvelope>), Refusal> {
     check_body_size(body)?;
@@ -237,7 +239,7 @@ fn submission<E: SqlEngine>(
             "a definitions change names at least one artifact",
         ));
     }
-    let tenant = crate::provision::tenant_artifacts(host.scope(), &request.artifacts, refused)?;
+    let tenant = crate::provision::tenant_artifacts(scope, &request.artifacts, refused)?;
     let mut ids = std::collections::BTreeSet::new();
     let repeated: Vec<RefusalDiagnostic> = tenant
         .iter()
@@ -328,38 +330,52 @@ fn candidate<E: SqlEngine>(
     body: &str,
     include_advisory: bool,
 ) -> Result<(Candidate, Option<u64>), Refusal> {
-    let (request, tenant) = submission(host, body)?;
-    let (active, admitted) = admit_submission(host, &tenant)?;
+    let (request, tenant) = submission(host.scope(), body)?;
+    let active = active_set(host)?;
+    let admitted = admit_submission(&active, &tenant)?;
+    let prepared = prepare_change(host, active, admitted, &tenant, include_advisory)?;
+    Ok((prepared, request.expected_version))
+}
+
+fn prepare_change<E: SqlEngine>(
+    host: &DevHost<E>,
+    active: InstalledDefinitionSet,
+    admitted: AdmittedSet,
+    tenant: &[ArtifactEnvelope],
+    include_advisory: bool,
+) -> Result<Candidate, Refusal> {
+    host.check_pack_seal(&active, &admitted.canonical_set)?;
     let before_artifacts =
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
-    let (added, changed, same) = diff(&tenant, &before_artifacts)?;
+    let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
-        admission_diagnostics(&tenant, &after_artifacts, &admitted)
+        admission_diagnostics(tenant, &after_artifacts, &admitted)
     } else {
         Vec::new()
     };
+    let input = install_input(admitted, &active);
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
         let disclosure_catalog = disclosure::disclosure_catalog(
             store,
             &host.scope().as_scope_ref(),
-            &tenant,
+            tenant,
             &after_artifacts,
             &same,
         )?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
         let serving = serves_actions(store.model());
-        let model = reopen_model(&admitted.canonical_set, serving)
+        let model = reopen_model(&input.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
-        let unchanged = admitted.canonical_set == active.canonical_set
+        let unchanged = input.canonical_set == active.canonical_set
             && !kernel_set::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
             (active.version, 0)
         } else {
-            preflight_version(store, &model, &admitted, &active)?
+            preflight_version(store, &model, &input, active.version)?
         };
         let new_object_types = unserved_object_types(store.model(), &model);
         (
@@ -371,42 +387,42 @@ fn candidate<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    check_upgrade(&before_artifacts, &after_artifacts, &tenant)?;
-    Ok((
-        Candidate {
-            disclosure_catalog,
-            plan: DefinitionsPlan {
-                base_version: active.version,
-                next_version,
-                unchanged,
-                added,
-                changed,
-                same,
-                new_object_types,
-                checked_objects,
-                diagnostics,
-                receipt_sha256: admitted.receipt_sha256.clone(),
-            },
-            admitted,
-            model,
-            active,
+    check_upgrade(&before_artifacts, &after_artifacts, tenant)?;
+    Ok(Candidate {
+        disclosure_catalog,
+        plan: DefinitionsPlan {
+            base_version: active.version,
+            next_version,
+            unchanged,
+            added,
+            changed,
+            same,
+            new_object_types,
+            checked_objects,
+            diagnostics,
+            receipt_sha256: input.receipt_sha256.clone(),
         },
-        request.expected_version,
-    ))
+        input,
+        model,
+        active,
+    })
 }
 
-fn admit_submission<E: SqlEngine>(
-    host: &DevHost<E>,
-    tenant: &[ArtifactEnvelope],
-) -> Result<(InstalledDefinitionSet, AdmittedSet), Refusal> {
-    let active = host.active_definitions()?.ok_or_else(|| {
+fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet, Refusal> {
+    host.active_definitions()?.ok_or_else(|| {
         conflict(
             codes::NOT_INSTALLED,
             "the cell has no definitions to change",
             "provision the cell with POST /v1/cell:provision first".to_owned(),
         )
-    })?;
-    let admitted = kernel_set::admit_over(
+    })
+}
+
+fn admit_submission(
+    active: &InstalledDefinitionSet,
+    tenant: &[ArtifactEnvelope],
+) -> Result<AdmittedSet, Refusal> {
+    kernel_set::admit_over(
         &active.canonical_set,
         active.admission_receipt.as_deref(),
         tenant,
@@ -414,9 +430,7 @@ fn admit_submission<E: SqlEngine>(
     .map_err(|refusal| match refusal {
         KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
-    })?;
-    host.check_pack_seal(&active, &admitted.canonical_set)?;
-    Ok((active, admitted))
+    })
 }
 
 fn check_upgrade(
@@ -439,15 +453,11 @@ fn check_upgrade(
 fn preflight_version<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
     model: &Model,
-    admitted: &AdmittedSet,
-    active: &InstalledDefinitionSet,
+    input: &InstalledDefinitionInput,
+    active_version: u64,
 ) -> Result<(u64, u64), Refusal> {
     let version = store
-        .check_definitions(
-            model,
-            &install_input(admitted, active, 0),
-            Some(active.version),
-        )
+        .check_definitions(model, input, Some(active_version))
         .map_err(preflight_refusal)?
         .version;
     Ok((version, store.live_law_checked()))
@@ -465,18 +475,17 @@ fn unserved_object_types(served: &Model, model: &Model) -> Vec<String> {
 }
 
 fn install_input(
-    admitted: &AdmittedSet,
+    admitted: AdmittedSet,
     active: &InstalledDefinitionSet,
-    installed_at: u64,
 ) -> InstalledDefinitionInput {
     InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set.clone(),
+        canonical_set: admitted.canonical_set,
         registry: vec![],
-        receipt_sha256: admitted.receipt_sha256.clone(),
-        admission_receipt: Some(admitted.receipt.clone()),
+        receipt_sha256: admitted.receipt_sha256,
+        admission_receipt: Some(admitted.receipt),
         readmission: None,
         diff: serde_json::json!({}),
-        installed_at: installed_at.max(active.installed_at.saturating_add(1)),
+        installed_at: active.installed_at.saturating_add(1),
         layout: None,
     }
 }
@@ -528,24 +537,20 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, expected) = candidate(host, body, include_advisory)?;
-    let input = install_input(&candidate.admitted, &candidate.active, now_ms);
-    let expected = expected.ok_or_else(|| {
-        Refusal::invalid("an apply names the expectedVersion its plan was made against")
-    })?;
     let Candidate {
-        disclosure_catalog,
-        model,
         active,
         mut plan,
-        ..
+        input,
+        model,
+        disclosure_catalog,
     } = candidate;
-    if expected != active.version {
-        return Err(preflight_refusal(CellError::DefinitionVersionConflict {
-            expected: Some(expected),
-            actual: Some(active.version),
-        }));
-    }
-    if plan.unchanged {
+    let change = DefinitionInstall {
+        model: &model,
+        input,
+        disclosure_catalog: disclosure_catalog.as_ref(),
+    };
+    let installed = change.install_if_changed(host, &active, expected, &plan, now_ms)?;
+    let Some(installed) = installed else {
         return Ok(DefinitionsApplied {
             outcome: ApplyOutcome::Unchanged,
             definitions_version: active.version,
@@ -554,14 +559,7 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
             commit_seq: active.commit_seq,
             plan,
         });
-    }
-    let installed = host.install_reopened_definitions(
-        model,
-        input,
-        expected,
-        |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref()),
-        &[],
-    )?;
+    };
     plan.checked_objects = host.cell()?.owner().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,
@@ -571,6 +569,45 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         commit_seq: installed.commit_seq,
         plan,
     })
+}
+
+struct DefinitionInstall<'a> {
+    model: &'a Model,
+    input: InstalledDefinitionInput,
+    disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
+}
+
+impl DefinitionInstall<'_> {
+    fn install_if_changed<E: SqlEngine>(
+        mut self,
+        host: &DevHost<E>,
+        active: &InstalledDefinitionSet,
+        expected: Option<u64>,
+        plan: &DefinitionsPlan,
+        now_ms: u64,
+    ) -> Result<Option<InstalledDefinitionSet>, Refusal> {
+        let expected = expected.ok_or_else(|| {
+            Refusal::invalid("an apply names the expectedVersion its plan was made against")
+        })?;
+        if expected != active.version {
+            return Err(preflight_refusal(CellError::DefinitionVersionConflict {
+                expected: Some(expected),
+                actual: Some(active.version),
+            }));
+        }
+        if plan.unchanged {
+            return Ok(None);
+        }
+        self.input.installed_at = now_ms.max(active.installed_at.saturating_add(1));
+        host.install_reopened_definitions(
+            self.model.clone(),
+            self.input,
+            expected,
+            |store| kernel_set::check_retained_disclosure(store, self.disclosure_catalog),
+            &[],
+        )
+        .map(Some)
+    }
 }
 
 #[cfg(test)]

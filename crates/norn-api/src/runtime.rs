@@ -1,3 +1,6 @@
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+pub(crate) mod scenario;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
@@ -207,6 +210,16 @@ fn provision_fresh_store<E: SqlEngine>(
     base: &[ArtifactEnvelope],
     clock_ms: u64,
 ) -> Result<HostStore<E>, Refusal> {
+    let (model, input) = prepare_base(seal, scope, base, clock_ms)?;
+    HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
+}
+
+fn prepare_base(
+    seal: Option<&PackSeal>,
+    scope: &CellScope,
+    base: &[ArtifactEnvelope],
+    clock_ms: u64,
+) -> Result<(norn_cell::Model, InstalledDefinitionInput), Refusal> {
     for artifact in base {
         if norn_checker::scope_conflict(&scope.as_scope_ref(), &artifact.scope).is_some() {
             return Err(Refusal::invalid(format!(
@@ -234,7 +247,7 @@ fn provision_fresh_store<E: SqlEngine>(
         installed_at: clock_ms,
         layout: None,
     };
-    HostStore::provision_definitions(engine, model, &input, &scope.key()).map_err(Refusal::host)
+    Ok((model, input))
 }
 
 fn sql_text(value: Option<&norn_cell::engine::SqlValue>) -> Option<String> {
@@ -328,7 +341,7 @@ fn intern_active_pack<E: SqlEngine>(store: &HostStore<E>) -> Option<Arc<Compiled
     Some(global_pack_registry().get_or_compile(model.clone(), &active, &retained))
 }
 
-fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
+pub(crate) fn encode_apply_body(artifacts: &[Box<RawValue>], expected_version: u64) -> String {
     let items: Vec<&str> = artifacts.iter().map(|raw| raw.get()).collect();
     format!(
         r#"{{"artifacts":[{}],"expectedVersion":{expected_version}}}"#,
@@ -345,12 +358,15 @@ impl<E: SqlEngine> CellRuntime<E> {
         seal: Option<PackSeal>,
     ) -> Result<Self, Refusal> {
         let runtime = Self::open_base(engine, scope, clock_ms, packs.base_artifacts, seal)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::actions::v2::bind_receipt_key(&runtime.host)?;
-        runtime
-            .clock
-            .advance_to(runtime.host.cell()?.now().as_millis());
+        runtime.initialize_cell()?;
         runtime.apply_startup_pack(packs.app_artifacts)
+    }
+
+    fn initialize_cell(&self) -> Result<(), Refusal> {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::actions::v2::bind_receipt_key(&self.host)?;
+        self.clock.advance_to(self.host.cell()?.now().as_millis());
+        Ok(())
     }
 
     fn open_base(
@@ -364,6 +380,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         let base = decode_base_artifacts(artifacts)?;
         let (store, compiled_pack) =
             open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
+        Self::from_base_store(store, compiled_pack, scope, clock_ms, seal)
+    }
+
+    fn from_base_store(
+        store: HostStore<E>,
+        compiled_pack: Option<Arc<CompiledPack>>,
+        scope: CellScope,
+        clock_ms: u64,
+        seal: Option<PackSeal>,
+    ) -> Result<Self, Refusal> {
         let policy = PolicyEngine::new();
         if let Some(pack) = &compiled_pack {
             policy.use_compiled(&store, pack)?;
@@ -388,15 +414,21 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
+    pub(crate) fn startup_owner(&self) -> (LocalActor, ScopeQuery) {
+        (
+            LocalActor::owner(LOCAL_OWNER_ACTOR),
+            ScopeQuery {
+                org_id: Some(self.scope().org_id.clone()),
+                environment_id: Some(self.scope().environment_id.clone()),
+            },
+        )
+    }
+
     fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
         if !artifacts.is_empty() {
             let expected = self.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(artifacts, expected);
-            let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
-            let sq = ScopeQuery {
-                org_id: Some(self.scope().org_id.clone()),
-                environment_id: Some(self.scope().environment_id.clone()),
-            };
+            let (owner, sq) = self.startup_owner();
             let _applied = self.apply_definitions(&sq, Some(&owner), &body)?;
         }
         Ok(self)
@@ -471,8 +503,15 @@ impl<E: SqlEngine> CellRuntime<E> {
     }
 
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
+        self.refresh_with(intern_active_pack)
+    }
+
+    fn refresh_with(
+        &self,
+        select: impl FnOnce(&HostStore<E>) -> Option<Arc<CompiledPack>>,
+    ) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
-        if let Some(pack) = intern_active_pack(cell.owner()) {
+        if let Some(pack) = select(cell.owner()) {
             if let Err(refusal) = self.policy.use_compiled(cell.owner(), &pack) {
                 self.host.set_compiled_pack(None);
                 return Err(refusal);

@@ -1,0 +1,193 @@
+use std::error::Error;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+use norn_api::actions::{ActionAnswer, ActionCallOutcome, ActionQuery};
+use norn_api::local_cell::{LocalActor, LocalCellPacks, ScenarioBase, ScenarioBatch, ScenarioCell};
+use serde_json::json;
+
+use super::{TempWorkspace, V2_TICKET_TS, args_for, confined, ticket_steps};
+use crate::local::pack::PackInput;
+use crate::local::scenario_run::{Progress, run_files};
+use crate::local::{load_boot_packs, local_scope};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+fn run(files: &[PathBuf], jobs: usize) -> Result<(String, String), Box<dyn Error>> {
+    let mut args = args_for(files.to_vec());
+    args.jobs = NonZeroUsize::new(jobs).ok_or("zero jobs")?;
+    let progress = Progress::new(files.len(), args.jobs);
+    let output = run_files(&args, files, &progress);
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    Ok((output.stdout, progress.summary()))
+}
+
+#[test]
+fn shared_scopes_and_overlays_admit_once_across_different_clocks() -> TestResult {
+    let ws = TempWorkspace::new("batch-catalog")?;
+    ws.write(
+        "base.ts",
+        &V2_TICKET_TS
+            .replace("ops", "stock")
+            .replace("subject", "description"),
+    )?;
+    let mut files = Vec::new();
+    for index in 0..5 {
+        let role = format!("worker{index}");
+        ws.write(
+            &format!("app{index}.ts"),
+            &V2_TICKET_TS.replace("member", &role),
+        )?;
+        let member = json!({"userId":"reader","roles":[role]});
+        let guest = json!({"userId":"guest","roles":["guest"]});
+        let mut steps = ticket_steps(29, &member, &guest);
+        steps.insert(0, json!({"op":"list_objects","type":"ops.Ticket","actor":member,"limit":1,"expect":{"count":0}}));
+        let cases = if index == 0 { 47_u64 } else { 1 };
+        for copy in 0..cases {
+            let mut doc = json!({
+                "name":format!("case {index} {copy}"),
+                "org":if index == 0 {"org_west"} else {"org_east"},
+                "env":"dev", "basePacks":["base.ts"], "pack":{"source":format!("app{index}.ts")},
+                "steps":steps
+            });
+            if copy % 7 != 0 {
+                doc.as_object_mut().ok_or("invalid case")?.insert(
+                    "clockMs".to_owned(),
+                    json!(1_800_000_000_000_u64.saturating_add(copy % 9)),
+                );
+            }
+            files.push(ws.write(&format!("case{index}-{copy}.json"), &doc.to_string())?);
+        }
+    }
+    files.rotate_right(2);
+    let (serial, counts) = run(&files, 1)?;
+    assert_eq!(
+        counts,
+        "norn test  scenarios 51/51  cached 0  steps 357/357  active 0  peak 1  base admissions 2  app admissions 5"
+    );
+    let (parallel, counted) = run(&files, 3)?;
+    assert_eq!(serial, parallel);
+    assert!(
+        counted.ends_with("base admissions 2  app admissions 5"),
+        "{counted}"
+    );
+    let cold = confined(ws.path(), files.into_iter().take(6).collect());
+    assert_eq!(cold.exit_code, 0, "{cold:?}");
+    let first = serde_json::from_str::<serde_json::Value>(&serial)?;
+    let isolated = serde_json::from_str::<serde_json::Value>(&cold.stdout)?;
+    assert!(
+        first
+            .get("scenarios")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|rows| rows.len() == 51)
+    );
+    for position in 0..6 {
+        let path = format!("/scenarios/{position}");
+        assert_eq!(
+            first.pointer(&path),
+            Some(isolated.pointer(&path).ok_or("missing scenario")?)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn upgrading_before_first_action_cannot_publish_new_actions_to_peers() -> TestResult {
+    let ws = TempWorkspace::new("batch-upgrade")?;
+    ws.write(
+        "before.ts",
+        include_str!("../../../tests/fixtures/v2/batch/upgrade_v1.ts"),
+    )?;
+    ws.write(
+        "after.ts",
+        include_str!("../../../tests/fixtures/v2/batch/upgrade_v2.ts"),
+    )?;
+    let mut files = Vec::new();
+    for upgrade in [true, false, false] {
+        let mut steps = Vec::new();
+        if upgrade {
+            steps.push(json!({"op":"apply", "actor":{"userId":"owner","roles":["owner"]},"source":"after.ts","expectedVersion":2,"expect":{"definitionsVersion":3}}));
+        }
+        let clerk = json!({"userId":"c1","roles":["clerk"]});
+        steps.push(json!({"op":"action","actionId":"batch.open","idempotencyKey":"create","actor":clerk,"input":{"ids":{"note":"n1"},"input":{"title":"first"}},"expect":{"replayed":false}}));
+        steps.push(json!({"op":"action","actionId":"batch.retitle","idempotencyKey":"update","actor":clerk,"input":{"ids":{"note":"n1"},"input":{"title":"next"}},"expect":{"ok":upgrade}}));
+        steps.push(json!({"op":"get_object","type":"batch.Note","id":"n1","actor":clerk,"expect":{"fields":{"title":if upgrade {"next"} else {"first"}}}}));
+        let doc = json!({"name":"upgrade","org":"org_demo","env":"dev","pack":{"source":"before.ts"},"steps":steps});
+        files.push(ws.write(&format!("run-{}.json", files.len()), &doc.to_string())?);
+    }
+    let cold = confined(ws.path(), files.clone());
+    assert_eq!(cold.exit_code, 0, "{cold:?}");
+    for jobs in [1, 2] {
+        let (report, counts) = run(&files, jobs)?;
+        assert_eq!(cold.stdout, report);
+        assert!(counts.ends_with("base admissions 1  app admissions 1"));
+    }
+    Ok(())
+}
+
+#[test]
+fn fresh_stores_retain_private_receipts_and_their_own_installation_times() -> TestResult {
+    let ws = TempWorkspace::new("scenario-receipts")?;
+    let app = PackInput::Source(ws.write("model.ts", V2_TICKET_TS)?);
+    let scope = local_scope("org_demo", "dev");
+    let loaded = load_boot_packs("org_demo", "dev", &[], Some(&app), None)
+        .map_err(|why| format!("{:?}", why.into_output()))?;
+    let base = ScenarioBase::admit(scope.clone(), &loaded.base.artifacts).map_err(|e| e.message)?;
+    let batch = ScenarioBatch::new(&base, &loaded.app_artifacts);
+    let query = ActionQuery {
+        org_id: Some(scope.org_id.clone()),
+        environment_id: Some(scope.environment_id.clone()),
+        version: Some(2),
+    };
+    let member = LocalActor::new("caller", vec!["member".to_owned()]);
+    let mut handles = std::collections::BTreeSet::new();
+    for now in [1_800_000_000_000, 1_700_000_000_000, 1_800_000_000_000] {
+        let cell = batch.open(now).map_err(|e| e.explanation)?;
+        let installed = cell
+            .host()
+            .active_definitions()
+            .map_err(|e| e.message)?
+            .ok_or("no definitions")?;
+        assert_eq!(installed.installed_at, now.saturating_add(1));
+        assert_eq!(cell.clock_ms(), now);
+        let create =
+            || {
+                cell.call_action(&query, Some(&member), "ops.open",
+            r#"{"ids":{"ticket":"t1"},"input":{"subject":"hello"},"idempotencyKey":"same"}"#)
+            };
+        let ActionAnswer::Receipt(committed) = create().map_err(|e| e.message)? else {
+            return Err("no commit".into());
+        };
+        let ActionAnswer::Receipt(repeated) = create().map_err(|e| e.message)? else {
+            return Err("no replay".into());
+        };
+        assert_eq!(committed.outcome, ActionCallOutcome::Committed);
+        assert_eq!(repeated.outcome, ActionCallOutcome::Replayed);
+        assert_eq!(committed.receipt, repeated.receipt);
+        assert!(handles.insert(committed.receipt.receipt_hash));
+        assert_eq!(cell.advance_clock(5000), now.saturating_add(5000));
+    }
+    assert_eq!(batch.admissions(), 1);
+    let bad: Vec<_> = loaded
+        .app_artifacts
+        .iter()
+        .chain(&loaded.app_artifacts)
+        .cloned()
+        .collect();
+    let rejected = ScenarioBatch::new(&base, &bad);
+    let direct = ScenarioCell::open_in_memory(
+        scope,
+        100,
+        &LocalCellPacks {
+            base_artifacts: &loaded.base.artifacts,
+            app_artifacts: &bad,
+        },
+    )
+    .err()
+    .ok_or("duplicate accepted")?;
+    for now in [100, 200] {
+        assert_eq!(rejected.open(now).err().as_ref(), Some(&direct));
+    }
+    assert_eq!(rejected.admissions(), 1);
+    Ok(())
+}
