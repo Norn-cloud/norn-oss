@@ -6,6 +6,7 @@ use super::{fail, parse};
 use crate::Violation;
 
 mod preflight;
+mod publication;
 
 const V2_COMMIT: &str = "crates/norn-kernel/src/action_commit/v2_commit.rs";
 const V2_REPLAY_CORE: &str = "crates/norn-kernel/src/action_commit/v2_replay_core.rs";
@@ -458,6 +459,7 @@ fn valid_witness_ordering(file: &syn::File) -> bool {
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     preflight::check(root, findings)?;
+    publication::check(root, findings)?;
     let commit = parse(root, V2_COMMIT)?;
     let core = parse(root, V2_REPLAY_CORE)?;
     let witness = parse(root, V2_WITNESS)?;

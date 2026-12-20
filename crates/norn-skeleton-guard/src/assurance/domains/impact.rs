@@ -569,7 +569,11 @@ impl Impact {
                 public.insert(id.clone());
             }
             if public.contains(id)
-                || previous.is_none_or(|p| p.sources != layer.sources || p.units != layer.units)
+                || previous.is_none_or(|p| {
+                    p.sources != layer.sources
+                        || p.units != layer.units
+                        || p.callers != layer.callers
+                })
             {
                 self.reprove_domains.insert(id.clone());
             }

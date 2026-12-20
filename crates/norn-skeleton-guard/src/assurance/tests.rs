@@ -377,6 +377,7 @@ fn exact_proof_scope_never_promotes_a_model_or_trace_to_a_journey() -> Result<()
     units.insert(removed.into(), scope);
     let network = super::domains::Network::load(&root, &contracts, &units, None, &mut Vec::new())?;
     let review = super::Review {
+        production_calls: std::collections::BTreeMap::new(),
         network,
         policy: super::policy::Policy::load(&root)?,
         requirements_sha256: super::policy::inputs(&root)?,

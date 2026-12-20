@@ -305,7 +305,7 @@ fn keys(
         domains.insert(
             id.clone(),
             Domain {
-                implementation_sha256: fingerprint(&(id, &inputs, &units))?,
+                implementation_sha256: fingerprint(&(id, &inputs, &units, &layer.callers))?,
                 contract_sha256: fingerprint(&(id, &layer.laws, &layer.requires, &incident))?,
                 inputs,
             },

@@ -38,6 +38,8 @@ pub(super) struct Layer {
     pub(super) laws: Names,
     pub(super) sources: Names,
     pub(super) units: Names,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) callers: BTreeMap<String, Names>,
     pub(super) gap: String,
 }
 
@@ -254,6 +256,17 @@ impl Contracts {
                 layer.requires.is_subset(&new.requires)
                     && layer.laws.is_subset(&new.laws)
                     && layer.units.is_subset(&new.units)
+                    && layer.callers.iter().all(|(binding, sites)| {
+                        new.callers.get(binding).is_some_and(|updated| {
+                            updated.len() >= sites.len()
+                                && sites.iter().all(|old| {
+                                    updated.contains(old)
+                                        || old
+                                            .split_once("::")
+                                            .is_some_and(|(path, _)| !new.sources.contains(path))
+                                })
+                        })
+                    })
             }) {
                 reject(id);
             }

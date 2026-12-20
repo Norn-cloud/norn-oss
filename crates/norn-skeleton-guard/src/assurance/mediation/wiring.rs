@@ -18,6 +18,7 @@ mod read;
 mod replay;
 mod search;
 mod storage;
+mod versions;
 
 const CHECK: &str = "assurance-production-wiring";
 
@@ -143,6 +144,7 @@ fn fail(findings: &mut Vec<Violation>, component: &str, message: &str) {
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     storage::check(root, findings)?;
+    versions::check(root, findings)?;
     disclosure::check(root, findings)?;
     flow::check(root, findings)?;
     search::check(root, findings)?;

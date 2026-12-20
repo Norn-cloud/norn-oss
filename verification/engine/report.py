@@ -102,7 +102,7 @@ def check_network(review, layers, interfaces):
         require(incident and all(f"{other}->{name}" in incident for other in layer["requires"]),
                 f"isolated prerequisite at {name}")
         public = [name, sorted(layer["laws"]), sorted(layer["requires"]), incident]
-        require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units]),
+        require(domains[name] == {"inputs": inputs, "implementation_sha256": fingerprint([name, inputs, units, layer.get("callers", {})]),
                                   "contract_sha256": fingerprint(public)}, f"stale domain keys at {name}")
     spec = review["contracts"]
     keys = {}
@@ -247,6 +247,31 @@ def named_contracts(check, unit, pins):
             "specification_sha256": check["specification_sha256"]}
 
 
+def bind_callers(review, units):
+    declarations = {path: {} for path, unit in units.items() if unit["scope"] == "implementation-contract"}
+    for domain, layer in review["contracts"]["layers"].items():
+        for binding, callers in layer.get("callers", {}).items():
+            path, _, symbol = binding.partition("#")
+            require(path in declarations and path in layer["units"] and symbol not in declarations[path]
+                    and symbol in units[path]["executable_contracts"] and callers and callers == sorted(set(callers)),
+                    f"{domain}: invalid call target {binding}")
+            for site in callers:
+                source, _, caller = site.partition("::")
+                require(source in layer["sources"] and source != path and caller
+                        and review["network"]["domains"][domain]["inputs"].get(source) == digest(ROOT / source),
+                        f"{binding}: unbound caller {site}")
+            declarations[path][symbol] = callers
+    require(review.get("production_calls") == declarations, "production calls differ from declared anchors")
+    bound = dict(units)
+    for path, entries in declarations.items():
+        local = units[path]
+        bound[path] = {**local, "direct_callers": entries,
+                       "without_direct_caller": sorted(local["executable_contracts"].keys() - entries.keys()),
+                       "caller_evidence": "structural" if entries else "unknown",
+                       "runtime_reachability": "unknown"}
+    return bound
+
+
 def product_theorems(units):
     registry = ROOT / "registry/features"
     result = {}
@@ -266,7 +291,8 @@ def product_theorems(units):
                 require(ref not in references and symbol in unit.get("theorem_statements", {}),
                         f"{name}: no unique theorem verification for {ref}")
                 references[ref] = {"statement_sha256": unit["theorem_statements"][symbol],
-                                   "evidence": unit["evidence"], "unit_key": unit["key"]}
+                                   "evidence": unit["evidence"], "unit_key": unit["key"],
+                                   "module_caller": unit["caller_evidence"], "runtime_reachability": "unknown"}
             result[name] = {"scope": feature["evidenceScope"], "theorems": references,
                             "whole_feature_correspondence": "unknown"}
     return result
@@ -466,7 +492,8 @@ def domain_compositions(controls, units, interfaces, network):
         production = inputs.keys() - harnesses
         require(LOCAL_COMPOSITIONS[key].path in harnesses and production
                 and all(path in units and units[path]["scope"] == "implementation-contract"
-                        and units[path]["executable_contracts"] for path in production),
+                        and units[path]["executable_contracts"] and units[path]["direct_callers"]
+                        for path in production),
                 f"{key}: missing local implementation contracts")
         output[key] = {**result, "model": "checked-proof", "implementation_correspondence": "structural",
                        "production_units": {path: units[path]["key"] for path in sorted(production)}}
@@ -497,7 +524,8 @@ def partial_handoffs(controls, units, interfaces, network):
         for path in production:
             unit = units[path]
             require(unit["scope"] == "implementation-contract" and unit["executable_contracts"]
-                    and digest(ROOT / path) == inputs[path], f"{key}: unrelated implementation input {path}")
+                    and unit["direct_callers"] and digest(ROOT / path) == inputs[path],
+                    f"{key}: unrelated implementation input {path}")
             checked[path] = {"key": unit["key"], "evidence": unit["evidence"]}
         for domain in (detail["provider"], detail["consumer"]):
             sources = network["domains"][domain]["inputs"]
@@ -526,9 +554,17 @@ def progress(engine, units, controls):
                     sum(count(unit) for unit in matching if unit["evidence"] == fresh),
                 "cached": sum(count(unit) for unit in matching if unit["evidence"] == "cached-verdict"),
                 "required": sum(map(count, matching))}
+    rust = {path: unit for path, unit in units.items() if unit["scope"] == "implementation-contract"}
     return {
         "journeys": coverage(engine["journeys"]), "handoffs": coverage(network["links"].values()),
         "rust_modules": local("implementation-contract"),
+        "production_calls": {
+            "evidence": "structural", "runtime_reachability": "unknown",
+            "modules_with_direct_caller": sum(bool(unit["direct_callers"]) for unit in rust.values()),
+            "modules_without_direct_caller": sorted(path for path, unit in rust.items() if not unit["direct_callers"]),
+            "contracts_with_direct_caller": sum(len(unit["direct_callers"]) for unit in rust.values()),
+            "contracts_without_direct_caller": sum(len(unit["without_direct_caller"]) for unit in rust.values()),
+        },
         "executable_contracts": local("implementation-contract", "executable_contracts"),
         "named_theorems": local("implementation-contract", "theorem_statements"),
         "spock_models": local("protocol-model"),
@@ -650,7 +686,14 @@ def combine(folder, revision, base, expected):
     reject(lambda: check_network(missing, layers, interfaces), "unearned handoff proof")
     scopes = engine["review"]["units"]
     replay = {"verus": verus, "spock": spock}
-    units = check_units(engine["binding"], scopes, replay)
+    raw_units = check_units(engine["binding"], scopes, replay)
+    units = bind_callers(engine["review"], raw_units)
+    calls = engine["review"]["production_calls"]
+    linked = next(path for path, entries in calls.items() if entries)
+    decoy = {linked: {"unrelated": [linked + "::unrelated"]}}
+    for change in ({linked: {}}, decoy):
+        spoof = {**engine["review"], "production_calls": {**calls, **change}}
+        reject(lambda review=spoof: bind_callers(review, raw_units), "missing or substituted implementation caller")
     products = product_theorems(units)
     without_proofs = {name: {**unit, "theorem_statements": {}} for name, unit in units.items()}
     reject(lambda: product_theorems(without_proofs), "executable verification standing in for product theorems")

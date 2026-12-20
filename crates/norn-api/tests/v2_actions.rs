@@ -258,11 +258,13 @@ mod confidential_outcome {
         authz::{AccessRequest, Authorizer, ReadRequest, read_denied},
         host::DevHost,
         object_routes::get_queried_object,
-        policy::{LocalActor, PolicyObjectAccess, with_actor},
+        policy::{LocalActor, PolicyEngine, PolicyObjectAccess, with_actor},
         refusal::Refusal,
         scope::ScopeQuery,
     };
-    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine, flow_run::RunStarter};
+    use norn_cell::{
+        HostStore, Model, SqliteCell, StoreOptions, engine::NativeEngine, flow_run::RunStarter,
+    };
     use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
     use norn_kernel::action_commit::v2_exec::V2Policy;
     use norn_kernel::{
@@ -551,13 +553,7 @@ mod confidential_outcome {
         reconcile: ActionRoot,
     }
 
-    fn count_store(
-        policy_release: bool,
-    ) -> (
-        norn_cell::HostStore<NativeEngine>,
-        Vec<ArtifactEnvelope>,
-        V2Policy,
-    ) {
+    fn count_bundle(policy_release: bool) -> (String, Vec<ArtifactEnvelope>, Model, V2Policy) {
         let mut docs: Vec<Value> = serde_json::from_str(include_str!(
             "../../norn-checker/tests/fixtures/v2/treasury.json"
         ))
@@ -577,20 +573,22 @@ mod confidential_outcome {
                 .unwrap()
                 .push(grant);
         }
-        let arts: Vec<ArtifactEnvelope> =
-            serde_json::from_value(Value::Array(docs.clone())).unwrap();
+        let canonical = serde_json::to_string(&docs).unwrap();
+        let arts: Vec<ArtifactEnvelope> = serde_json::from_value(Value::Array(docs)).unwrap();
         let policy = V2Policy::from_artifacts(&arts).unwrap();
         let declared = norn_api::kernel_set::kernel_model(&arts).unwrap();
         let model = norn_api::kernel_set::prepare_action_model_for(&declared, &arts).unwrap();
-        let install =
-            crate::cell_fixture::retained(serde_json::to_string(&docs).unwrap(), "treasury-v2", 1);
-        let mut store = HostStore::provision_definitions(
-            NativeEngine::open_in_memory().unwrap(),
-            model,
-            &install,
-            "org_demo/dev",
-        )
-        .unwrap();
+        (canonical, arts, model, policy)
+    }
+
+    fn count_store_on(
+        engine: NativeEngine,
+        policy_release: bool,
+    ) -> (HostStore<NativeEngine>, Vec<ArtifactEnvelope>, V2Policy) {
+        let (canonical, arts, model, policy) = count_bundle(policy_release);
+        let install = crate::cell_fixture::retained(canonical, "treasury-v2", 1);
+        let mut store =
+            HostStore::provision_definitions(engine, model, &install, "org_demo/dev").unwrap();
         let mut batch = writes(
             "org_demo/dev".into(),
             2,
@@ -626,6 +624,12 @@ mod confidential_outcome {
         });
         store.commit(&batch).unwrap();
         (store, arts, policy)
+    }
+
+    fn count_store(
+        policy_release: bool,
+    ) -> (HostStore<NativeEngine>, Vec<ArtifactEnvelope>, V2Policy) {
+        count_store_on(NativeEngine::open_in_memory().unwrap(), policy_release)
     }
 
     fn count_fixture(policy_release: bool, actor_release: bool) -> CountFixture {
@@ -989,6 +993,92 @@ mod confidential_outcome {
             )
         });
         assert_eq!(refused.err().unwrap().code, read_denied().code);
+    }
+
+    #[test]
+    fn policy_engine_tracks_installed_receipt_refresh_and_cell_isolation() {
+        use http::StatusCode;
+        let policy_host = |store| {
+            let policy = PolicyEngine::new();
+            policy.refresh(&store).unwrap();
+            (
+                dev_host(store, demo_scope(), policy.clone()).unwrap(),
+                policy,
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy_engine.sqlite");
+        let (store, _, _) = count_store_on(
+            NativeEngine::open(&path, StoreOptions::default()).unwrap(),
+            false,
+        );
+        let (host, policy) = policy_host(store);
+        assert_eq!(
+            policy.authority_identity(),
+            Some((1, "treasury-v2".to_owned()))
+        );
+        let cashier = LocalActor::new("cashier", vec!["cashier".to_owned()]);
+        let post =
+            |h: &DevHost<NativeEngine>, act, req| send_served_count_action(h, &cashier, act, req);
+        let begin = json!({"ids":{"shift":"shift-1"},"idempotencyKey":"pe-begin"}).to_string();
+        let reconcile = json!({
+            "ids":{"shift":"shift-1","drawer":"drawer-1","count":"count-1"},
+            "input":{"counted":"950.00"},
+            "idempotencyKey":"pe-reconcile"
+        })
+        .to_string();
+        let (status, body) = post(&host, "treasury.begin_count", &begin);
+        assert_eq!((status, &body["ok"]), (StatusCode::OK, &json!(true)));
+
+        let (updated_json, _, updated_model, _) = count_bundle(true);
+        let installed = host
+            .install_definitions(
+                updated_model.clone(),
+                crate::cell_fixture::retained(updated_json, "treasury-v2-release", 10_000),
+                Some(1),
+            )
+            .unwrap();
+        assert_eq!(installed.version, 2);
+        let (stale_status, stale_body) = post(&host, "treasury.reconcile_count", &reconcile);
+        assert_eq!(
+            stale_status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{stale_body}"
+        );
+        assert_eq!(
+            stale_body["refusal"]["code"],
+            norn_api::refusal::codes::HOST_ERROR
+        );
+
+        let reopened = HostStore::open(&path, updated_model, StoreOptions::default()).unwrap();
+        policy.refresh(&reopened).unwrap();
+        drop(reopened);
+        assert_eq!(
+            policy.authority_identity(),
+            Some((2, "treasury-v2-release".to_owned()))
+        );
+        let (ok_status, ok_body) = post(&host, "treasury.reconcile_count", &reconcile);
+        assert_eq!((ok_status, &ok_body["ok"]), (StatusCode::OK, &json!(true)));
+
+        let (peer_host, peer_policy) = policy_host(count_store(true).0);
+        let (blocked_host, blocked_policy) = policy_host(count_store(false).0);
+        assert_eq!(
+            peer_policy.authority_identity(),
+            blocked_policy.authority_identity()
+        );
+        with_actor(Some(&cashier), || {
+            assert!(peer_policy.declassify("cashier", "treasury.blind_count"));
+            assert!(!blocked_policy.declassify("cashier", "treasury.blind_count"));
+        });
+        commit_served_count(&peer_host, &cashier);
+        assert_eq!(
+            post(&blocked_host, "treasury.begin_count", &begin).0,
+            StatusCode::OK
+        );
+        let (denied_status, denied_body) =
+            post(&blocked_host, "treasury.reconcile_count", &reconcile);
+        assert_eq!(denied_status, StatusCode::FORBIDDEN, "{denied_body}");
+        assert_eq!(denied_body["refusal"]["code"], "ifc.v2.flow");
     }
 
     #[hegel::test(crate::hegel_cases(8))]

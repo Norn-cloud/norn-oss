@@ -12,7 +12,7 @@ pub(crate) use crate::ci::modules::{
     extract_mod_tree, resolve_mod_tree, resolve_module_declarations,
 };
 
-pub const CACHE_SCHEMA_VERSION: u32 = 27;
+pub const CACHE_SCHEMA_VERSION: u32 = 28;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

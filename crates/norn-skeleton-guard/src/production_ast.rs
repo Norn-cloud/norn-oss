@@ -136,9 +136,11 @@ pub(crate) fn extract_path_attrs_raw(
     Ok((direct, conditional))
 }
 
-fn nonproduction_cfg(meta: &Meta) -> bool {
+fn nonproduction_cfg(meta: &Meta, runtime: bool) -> bool {
     match meta {
-        Meta::Path(p) => p.is_ident("test") || p.is_ident("kani"),
+        Meta::Path(p) => {
+            p.is_ident("test") || p.is_ident("kani") || (runtime && p.is_ident("verus_keep_ghost"))
+        }
         Meta::List(l) if l.path.is_ident("all") || l.path.is_ident("any") => {
             let all = l.path.is_ident("all");
             l.parse_args_with(|input: ParseStream<'_>| {
@@ -147,7 +149,7 @@ fn nonproduction_cfg(meta: &Meta) -> bool {
                     let term = if input.peek(syn::LitBool) {
                         !input.parse::<syn::LitBool>()?.value
                     } else {
-                        nonproduction_cfg(&input.parse()?)
+                        nonproduction_cfg(&input.parse()?, runtime)
                     };
                     excluded = if all {
                         excluded || term
@@ -167,10 +169,19 @@ fn nonproduction_cfg(meta: &Meta) -> bool {
 }
 
 pub(crate) fn production(attrs: &[Attribute]) -> bool {
+    available(attrs, false)
+}
+
+pub(crate) fn runtime(attrs: &[Attribute]) -> bool {
+    available(attrs, true)
+}
+
+fn available(attrs: &[Attribute], runtime: bool) -> bool {
     !attrs.iter().any(|a| {
         is_test_attr(a)
             || (a.path().is_ident("cfg")
-                && a.parse_args::<Meta>().is_ok_and(|m| nonproduction_cfg(&m)))
+                && a.parse_args::<Meta>()
+                    .is_ok_and(|m| nonproduction_cfg(&m, runtime)))
     })
 }
 
@@ -350,6 +361,47 @@ impl<'a> ModuleGraph<'a> {
 
     pub(crate) fn file(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
         self.summaries.get(path).filter(|s| s.facts.production)
+    }
+
+    pub(crate) fn library_paths(&self) -> BTreeMap<&'a Path, BTreeSet<String>> {
+        let mut pending = self
+            .nodes
+            .keys()
+            .copied()
+            .filter_map(|path| {
+                let krate = source_crate(path)?;
+                (is_crate_root(path) && path.ends_with("src/lib.rs"))
+                    .then(|| (path, krate.replace('-', "_")))
+            })
+            .collect::<Vec<_>>();
+        let mut modules = BTreeMap::<_, BTreeSet<_>>::new();
+        while let Some((path, module)) = pending.pop() {
+            if self.file(path).is_none() {
+                continue;
+            }
+            let paths = modules.entry(path).or_default();
+            if !paths.insert(module.clone()) || paths.len() > 1 {
+                continue;
+            }
+            let Some(edges) = self.nodes.get(path) else {
+                continue;
+            };
+            for edge in edges.iter().filter(|e| !e.test_only) {
+                let mut candidates = edge.candidates.iter().filter_map(|p| {
+                    let (&candidate, _) = self.nodes.get_key_value(p.as_path())?;
+                    (source_crate(candidate) == source_crate(path)).then_some(candidate)
+                });
+                if let (Some(next), None) = (candidates.next(), candidates.next()) {
+                    let mut child = module.clone();
+                    for part in edge.modules.iter().rev() {
+                        child.push_str("::");
+                        child.push_str(part);
+                    }
+                    pending.push((next, child));
+                }
+            }
+        }
+        modules
     }
 
     pub(crate) fn production_files(&self) -> &BTreeMap<&'a Path, bool> {

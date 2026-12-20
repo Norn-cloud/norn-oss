@@ -374,7 +374,7 @@ def incremental(plan, old, before, contracts, current, local, features, touched,
         prior = old["layers"].get(name, {})
         if any(layer[k] != prior.get(k) for k in ("requires", "laws")):
             public.add(name)
-        if name in public or any(layer[k] != prior.get(k) for k in ("units", "sources")):
+        if name in public or any(layer.get(k) != prior.get(k) for k in ("units", "sources", "callers")):
             local.add(name)
     for name, terms in current["links"].items():
         ends = set(name.split("->"))

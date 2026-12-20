@@ -11,6 +11,7 @@ use crate::production_ast::ModuleGraph;
 use crate::workspace_policy::read;
 use crate::{Violation, proofs, route_authz, workspace};
 
+mod callers;
 mod contracts;
 mod domains;
 mod effects;
@@ -51,6 +52,7 @@ struct Review {
     policy: policy::Policy,
     requirements_sha256: BTreeMap<&'static str, String>,
     contracts: Contracts,
+    production_calls: callers::Index,
     network: domains::Network,
     surfaces: Inventory,
     units: BTreeMap<String, proofs::Scope>,
@@ -72,11 +74,13 @@ fn review(root: &Path, graph: &ModuleGraph<'_>, base: Option<&str>) -> Result<Re
     if let Some(ref commit) = commit {
         policy.compare(root, commit, &mut findings)?;
     }
+    let production_calls = callers::check(root, graph, &contracts, &units, commit.as_deref())?;
     let network =
         domains::Network::load(root, &contracts, &units, commit.as_deref(), &mut findings)?;
     Ok(Review {
         policy,
         requirements_sha256: policy::inputs(root)?,
+        production_calls,
         contracts,
         network,
         surfaces,
@@ -525,6 +529,19 @@ impl Report<'_> {
             self.review.contracts.features.len(),
             self.review.surfaces.legacy_client.len()
         )?;
+        let calls = &self.review.production_calls;
+        let linked = calls
+            .values()
+            .filter(|bindings| !bindings.is_empty())
+            .count();
+        writeln!(
+            out,
+            "Production call sites found for {linked}/{} Verus modules (structural evidence only)",
+            calls.len()
+        )?;
+        for (path, _) in calls.iter().filter(|(_, bindings)| bindings.is_empty()) {
+            writeln!(out, "  No recorded production caller for {path}")?;
+        }
         writeln!(
             out,
             "Checked end-to-end journeys {}/{}. Unresolved dependencies {}",

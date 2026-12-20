@@ -1,6 +1,10 @@
 use syn::visit_mut::{self, VisitMut};
 
-use crate::production_ast::{node_is_production, production};
+use crate::production_ast::{Attributes, runtime as production};
+
+fn node_is_production(node: &impl Attributes) -> bool {
+    production(node.attrs())
+}
 
 struct Production;
 
