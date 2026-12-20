@@ -341,6 +341,9 @@ impl CompiledPackRegistry {
         set: &InstalledDefinitionSet,
         artifacts: &[ArtifactEnvelope],
     ) -> Arc<CompiledPack> {
+        if set.admission_receipt.is_none() {
+            return Arc::new(CompiledPack::compile(model, set, artifacts));
+        }
         let key = PackKey::from_parts(
             &set.receipt_sha256,
             model.model_hash(),

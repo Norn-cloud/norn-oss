@@ -13,10 +13,6 @@ pub mod cell_commitment;
 pub mod cell_host;
 mod cell_host_proofs;
 mod commit;
-#[allow(
-    dead_code,
-    reason = "Verus-verified commit_versions retained for nightly proofs"
-)]
 mod commit_versions;
 pub mod connector_function;
 mod decider;
@@ -41,10 +37,6 @@ mod replay_decision;
 pub mod result_reconciliation;
 pub mod system_types;
 pub mod timer_schedule;
-#[allow(
-    dead_code,
-    reason = "Verus-verified version_check retained for nightly proofs"
-)]
 mod version_check;
 pub mod world;
 

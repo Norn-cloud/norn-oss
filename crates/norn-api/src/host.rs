@@ -3,7 +3,7 @@ use definition_cache::{CachedCatalog, CachedViewResults, CachedViews};
 mod install_backfill;
 mod pack_seal;
 use crate::{
-    authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, bind_result_authz, read_denied},
+    authz::{Authorizer, DenyAll, ReadRequest, bind_result_authz, read_denied},
     kernel_set::Serving,
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -296,10 +296,7 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) fn read_permitted(&self, request: &ReadRequest<'_>) -> bool {
         let physical = self.scope.authz_key();
         let access = request.access;
-        let matches = access.scope() == Some(&physical)
-            && access.resource().scope == physical
-            && (request.capability != ReadCapability::Population
-                || access.action_id() == "norn.read");
+        let matches = request.matches_physical_scope(&physical);
         let bound = access.clone().with_physical_scope(physical);
         let allowed = self
             .authorizer

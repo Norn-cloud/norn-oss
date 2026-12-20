@@ -1,19 +1,14 @@
+#[path = "../../crates/norn-kernel/src/commit_versions.rs"]
 mod commit_versions;
-use commit_versions::{CurrentVersion, first_conflict};
-
-struct View(Result<u64, ()>);
-
-impl CurrentVersion<(), ()> for View {
-    fn current(&mut self, _: &()) -> Result<u64, ()> {
-        self.0
-    }
-}
+#[path = "../../verification/kernel-v2/drivers/lookups.rs"]
+mod lookups;
 
 fn admits(expected: u64, observed: Result<u64, ()>) -> bool {
-    first_conflict(&mut View(observed), &[], &[((), expected)]) == Ok(None)
+    commit_versions::compare_version((), expected, observed) == Ok(None)
 }
 
 fn main() {
+    lookups::check_order();
     for expected in 0..=4 {
         for actual in 0..=4 {
             assert_eq!(

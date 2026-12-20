@@ -45,7 +45,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     clippy::disallowed_methods,
     reason = "reads base commit blobs from Git"
 )]
-fn base_blob(root: &Path, commit: &str, path: &str) -> Result<Option<String>, String> {
+pub(crate) fn base_blob(root: &Path, commit: &str, path: &str) -> Result<Option<String>, String> {
     let spec = format!("{commit}:{path}");
     let out = Command::new("git")
         .current_dir(root)

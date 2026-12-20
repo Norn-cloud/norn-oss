@@ -67,6 +67,7 @@ fn run(case: &Value) -> String {
             w::check_artifact_set_json(&format!("[{feed}]"), &format!(r#"{{"base":{base}}}"#))
         }
         "checkArtifactSet" => w::check_artifact_set_json(&arts(), &context()),
+        "featureReachability" => w::feature_reachability_with_context_json(&arts(), &context()),
         "lifecycleDiagrams" => w::lifecycle_diagrams_json(&arts()),
         "ruleGrades" => w::rule_grades_json(&arts()),
         "checkCoreProgram" => w::check_core_program_json(program()),
@@ -120,6 +121,31 @@ fn assert_matches_the_direct_checker(case: &Value) {
     assert_eq!(abi["diagnostics"].to_string(), diag.to_string(),);
     assert_eq!(abi["receipt"].to_string(), rcpt, "receipt");
     assert_eq!(abi["admitted"], direct.receipt.admitted, "admitted");
+    assert_eq!(
+        abi["featureReachability"]["format"],
+        "norn-checker/feature-reachability@2"
+    );
+    assert_eq!(
+        abi["featureReachability"]["admitted"],
+        direct.receipt.admitted
+    );
+    assert_eq!(
+        abi["featureReachability"]["admissionReceiptSha256"],
+        abi["receiptSha256"]
+    );
+    assert_eq!(
+        abi["featureReachability"]["inputBinding"]["artifactSetSha256"],
+        abi["receipt"]["artifactSet"]["sha256"]
+    );
+    assert_eq!(
+        abi["featureReachability"]["inputBinding"]["artifacts"],
+        abi["receipt"]["artifactSet"]["artifacts"]
+    );
+    assert_eq!(
+        abi["featureReachability"]["inputBinding"]["base"],
+        abi["receipt"]["artifactSet"]["base"]
+    );
+    assert_eq!(abi["featureReachability"]["semanticCoverage"], "unknown");
 }
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {

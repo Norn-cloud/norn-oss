@@ -155,6 +155,67 @@ pub fn lifecycle_diagrams_json(artifacts_json: &str) -> Result<String, AbiError>
     Ok(crate::abi_json(Value::Array(diagrams)))
 }
 
+pub fn feature_reachability_json(artifacts_json: &str) -> Result<String, AbiError> {
+    feature_reachability_with_context_json(artifacts_json, "{}")
+}
+
+pub fn feature_reachability_with_context_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    let admission = check_artifact_set_json(artifacts_json, context_json)?;
+    let report: Value = serde_json::from_str(&admission)
+        .map_err(|error| invalid("artifacts", error.to_string()))?;
+    let features = report
+        .get("featureReachability")
+        .cloned()
+        .ok_or_else(|| invalid("artifacts", "checker response omitted feature reachability"))?;
+    Ok(crate::abi_json(features))
+}
+
+pub(crate) fn feature_reachability_for_admission(
+    envelopes: &[ArtifactEnvelope],
+    admitted: bool,
+    receipt_sha256: &str,
+    artifact_set: &norn_checker::ArtifactSetRef,
+) -> String {
+    let mut report = norn_checker::analyze_feature_reachability(envelopes);
+    let status = if !admitted {
+        "admission_refused"
+    } else if norn_checker::validate_feature_reachability_certificate(envelopes, &report).is_ok() {
+        "structural_with_unknown_semantics"
+    } else {
+        "certificate_rejected"
+    };
+    if status != "structural_with_unknown_semantics" {
+        report = json!({
+            "format": norn_checker::FEATURE_REACHABILITY_FORMAT,
+            "proofPolicy": norn_checker::grades::proof_policy(),
+            "featureCount": 0, "features": [], "actionCount": 0, "actions": [],
+            "semanticCoverage": "unknown", "uncoveredSurfaces": [status],
+        });
+    }
+    if let Some(object) = report.as_object_mut() {
+        object.insert("status".to_owned(), json!(status));
+        object.insert(
+            "certificateReplayed".to_owned(),
+            json!(status == "structural_with_unknown_semantics"),
+        );
+        object.insert("admitted".to_owned(), json!(admitted));
+        object.insert("admissionReceiptSha256".to_owned(), json!(receipt_sha256));
+        object.insert(
+            "inputBinding".to_owned(),
+            json!({
+                "profile": "norn1",
+                "artifactSetSha256": artifact_set.sha256,
+                "artifacts": artifact_set.artifacts.iter().map(|artifact| json!({"artifactId": artifact.artifact_id, "version": artifact.version, "sha256": artifact.sha256})).collect::<Vec<_>>(),
+                "base": artifact_set.base.iter().map(|artifact| json!({"artifactId": artifact.artifact_id, "version": artifact.version, "sha256": artifact.sha256})).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    crate::abi_json(report)
+}
+
 pub fn canonical_runtime_value_json(text: &str) -> Result<String, AbiError> {
     let invalid = |detail: String| AbiError::InvalidInput {
         argument: "value",
@@ -271,4 +332,33 @@ pub fn version_json() -> String {
         "receiptFormat": RECEIPT_FORMAT,
         "exprProfile": EXPR_PROFILE,
     }))
+}
+
+#[cfg(test)]
+mod feature_reachability_tests {
+    use super::check_artifact_set_json;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn refused_admission_is_reflected_in_feature_report() {
+        let artifacts = json!([{
+            "irVersion": "0.1",
+            "artifactId": "test.action",
+            "kind": "action",
+            "namespace": "test",
+            "name": "action",
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "scope": {"orgId": "org", "environmentId": "dev"},
+            "dependencies": [],
+            "provenance": {"source": "authoring_sdk"},
+            "payload": {"actionId": "test.action"}
+        }]);
+        let report: Value =
+            serde_json::from_str(&check_artifact_set_json(&artifacts.to_string(), "{}").unwrap())
+                .unwrap();
+        assert_eq!(report["admitted"], false);
+        assert_eq!(report["featureReachability"]["admitted"], false);
+        assert_eq!(report["featureReachability"]["status"], "admission_refused");
+    }
 }

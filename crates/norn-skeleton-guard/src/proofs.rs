@@ -10,15 +10,22 @@ use sha2::{Digest, Sha256};
 use crate::ci::cache::{available_jobs, read_json, write_json};
 use crate::ci::stat_memo::StatMemo;
 
+mod contracts;
+mod obligations;
 mod pins;
+mod results;
+mod surface;
 mod tools;
 mod units;
 
+pub(crate) use contracts::parse_contracts;
 pub(crate) use pins::{GUARD, check};
+pub use surface::specification_digests;
 use tools::Resolved;
 pub(crate) use units::enrolled_protocol;
 use units::{Tool, Unit};
 
+pub(crate) const PINNED_CONTRACTS: &str = "crates/norn-skeleton-guard/verus-obligations.json";
 const SCHEMA: u32 = 1;
 
 #[derive(Clone, Copy, Default)]
@@ -82,6 +89,9 @@ pub struct UnitReport {
 pub struct Report {
     pub ok: bool,
     pub key: String,
+    pub material_schema: u32,
+    pub tool_fingerprints: BTreeMap<&'static str, String>,
+    pub unit_order: Vec<String>,
     pub elapsed_ms: u128,
     pub units: Vec<UnitReport>,
 }
@@ -158,8 +168,11 @@ fn run_one(root: &Path, item: &Keyed<'_>, verdicts: Option<&Path>) -> UnitReport
     };
     say(&format!("{label} {}", item.unit.id));
     let exec = units::execute(&item.unit, item.tool, root);
-    let outcome = if exec.failure.is_some() {
-        say(&exec.output);
+    let outcome = if let Some(failure) = &exec.failure {
+        say(failure);
+        if !exec.output.is_empty() {
+            say(&exec.output);
+        }
         Outcome::Failed
     } else {
         if let Some(dir) = verdicts {
@@ -228,11 +241,19 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
         let key = hex::encode(Sha256::digest(canonical_json(&mat)?));
         keyed.push(Keyed { unit, tool, key });
     }
+    let unit_order: Vec<_> = keyed.iter().map(|item| item.unit.id.clone()).collect();
     let mut agg = Sha256::new();
     for item in &keyed {
         agg.update(item.key.as_bytes());
     }
     let key = hex::encode(agg.finalize());
+    let mut tool_fingerprints = BTreeMap::new();
+    if let Some(resolved) = &verus {
+        tool_fingerprints.insert("verus", resolved.fingerprint.clone());
+    }
+    if let Some(resolved) = &spock {
+        tool_fingerprints.insert("spock", resolved.fingerprint.clone());
+    }
     let verdicts = options.cache.map(|d| d.join("proof"));
     let read_dir = verdicts.as_deref().filter(|_| !options.cold);
     let (hits, pending): (Vec<_>, Vec<_>) = keyed.iter().partition(|k| {
@@ -288,7 +309,62 @@ pub fn run(root: &Path, options: &Options<'_>) -> Result<Report, String> {
     Ok(Report {
         ok,
         key,
+        material_schema: SCHEMA,
+        tool_fingerprints,
+        unit_order,
         elapsed_ms: started.elapsed().as_millis(),
         units,
     })
+}
+
+#[derive(Serialize)]
+pub(crate) struct Scope {
+    pub(crate) kind: &'static str,
+    check: units::Check,
+    pub(crate) inputs: Vec<PathBuf>,
+}
+
+impl Scope {
+    pub(crate) fn executable_names(&self) -> impl Iterator<Item = &str> {
+        self.obligation_names(obligations::QueryMode::Exec)
+    }
+
+    pub(crate) fn theorem_names(&self) -> impl Iterator<Item = &str> {
+        self.obligation_names(obligations::QueryMode::Proof)
+    }
+
+    fn obligation_names(&self, mode: obligations::QueryMode) -> impl Iterator<Item = &str> {
+        let items: &[obligations::Obligation] = match &self.check {
+            units::Check::Verus { obligations, .. } => obligations,
+            units::Check::SpockProve { .. }
+            | units::Check::SpockScript { .. }
+            | units::Check::SpockTraces { .. } => &[],
+        };
+        items
+            .iter()
+            .filter(move |item| item.mode == mode)
+            .map(|item| item.function.as_str())
+    }
+}
+
+pub(crate) fn scopes(root: &Path) -> Result<BTreeMap<String, Scope>, String> {
+    let mut scopes = BTreeMap::new();
+    for unit in units::plan(root, Stages::BOTH, None, Some(1))? {
+        let kind = match unit.check {
+            units::Check::Verus { .. } => "implementation-contract",
+            units::Check::SpockProve { .. } => "protocol-model",
+            units::Check::SpockScript { .. } | units::Check::SpockTraces { .. } => {
+                "trace-or-script"
+            }
+        };
+        let scope = Scope {
+            kind,
+            check: unit.check,
+            inputs: unit.inputs,
+        };
+        if scopes.insert(unit.id, scope).is_some() {
+            return Err("duplicate proof unit".to_owned());
+        }
+    }
+    Ok(scopes)
 }

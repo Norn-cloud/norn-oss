@@ -858,7 +858,7 @@ impl HostedCell {
             now_ms: caller.now_ms,
             authz: &scoped_policies,
         };
-        let catalog = cell.owner().model().type_catalog();
+        let catalog = cell.owner().model().action_catalog();
         Ok(decide_with_catalog(&ctx, msg, Some(&catalog)))
     }
 

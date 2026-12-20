@@ -343,15 +343,16 @@ fn read_instance_pin<'a>(
 
 impl RetainedActions {
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
-        if host
-            .authorizer
-            .authority_version()
-            .is_some_and(|v| v != self.version)
-            || host
-                .authorizer
-                .authority_identity()
-                .is_some_and(|(ver, receipt)| ver != self.version || receipt != self.receipt_sha256)
-        {
+        let identity = host.authorizer.authority_identity();
+        if !crate::privacy::read_binding::retained_authority_matches(
+            self.version,
+            &self.receipt_sha256,
+            host.authorizer.requires_authority_identity(),
+            host.authorizer.authority_version(),
+            identity
+                .as_ref()
+                .map(|(version, receipt)| (*version, receipt.as_str())),
+        ) {
             return Err(Refusal::host("action authority is stale"));
         }
         Ok(())
@@ -607,9 +608,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
 ) -> Result<(), Refusal> {
     let model = cell.owner().model().clone();
-    let catalog = model
-        .type_catalog()
-        .with_governing_laws(model.law_artifacts());
+    let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
         host.authorizer.as_ref(),
         host.scope(),
@@ -932,9 +931,7 @@ mod tests {
             trace: None,
         };
         let model = cell.owner().model().clone();
-        let catalog = model
-            .type_catalog()
-            .with_governing_laws(model.law_artifacts());
+        let catalog = model.action_catalog();
         let authority = KernelAuthorizer(
             host.authorizer.as_ref(),
             host.scope(),

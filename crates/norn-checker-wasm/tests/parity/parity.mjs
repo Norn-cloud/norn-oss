@@ -55,6 +55,7 @@ const calls = {
     return abi.checkArtifactSet(JSON.stringify([feed]), '{"base":' + base + '}');
   },
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
+  featureReachability: (c) => abi.featureReachability(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
   checkCoreProgram: (c) => abi.checkCoreProgram(program(c)),

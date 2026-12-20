@@ -20,8 +20,8 @@ use crate::host::DevHost;
 use crate::object_routes::ObjectAccess;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 use crate::object_routes::{
-    MAX_QUERY_SCAN, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached, held_marked_disclosed,
-    locked, not_found as object_not_found, rows_with_sources,
+    MAX_QUERY_SCAN, ObservedRow, RowVisibilityCache, SCAN_BATCH, grid_visibility_cached,
+    held_marked_disclosed, locked, not_found as object_not_found, rows_with_sources,
 };
 use crate::refusal::{Refusal, RefusalCategory};
 use crate::scope::ScopeQuery;
@@ -46,9 +46,11 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
     };
     values
         .into_iter()
-        .map(|(name, value)| match value {
-            norn_ir::RuntimeValue::String(value) => Ok((name, value)),
-            _ => Err(D::Error::custom("expected a text key component")),
+        .map(|(name, value)| {
+            let norn_ir::RuntimeValue::String(value) = value else {
+                return Err(D::Error::custom("expected a text key component"));
+            };
+            Ok((name, value))
         })
         .collect()
 }
@@ -712,7 +714,8 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
-    let mut visibility_cache = RowVisibilityCache::new(access);
+    let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
+    let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
             if !reader.model().has_type(object_type) {
@@ -749,24 +752,15 @@ fn scan_view_rows<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen = grid_visibility_cached(host, access, actor, batch, &mut visibility_cache);
-        let checked = held_marked_disclosed(host, access, actor, &seen, &mut start)?;
-        for ((((readable, row), quarantined), markings), disclosed) in seen
-            .into_iter()
-            .zip(checked.held)
-            .zip(checked.markings)
-            .zip(checked.disclosed)
-        {
-            if quarantined
-                || !readable
-                || (!checked.catalog.is_empty() && markings.is_none())
-                || !disclosed
-            {
+        let seen = grid_visibility_cached(&mut visibility_cache, batch);
+        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        for observed in checked.rows {
+            let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;
-            }
-            row_keys.push((row.id, row.version));
-            rows.push((row.values, markings));
-            if rows.len() > MAX_QUERY_SCAN {
+            };
+            row_keys.push((identity.id, values.version));
+            rows.push((values.values, Some(markings)));
+            if rows.len() > max {
                 return Ok(ViewScan {
                     rows,
                     row_keys,

@@ -22,9 +22,9 @@ use crate::store::{
 };
 use crate::system::{
     FACT_VALUES, INBOX, LEDGER, LINK_CREATION, LINK_VERSIONS, MARKING_CURRENT, MARKING_OCCURRENCE,
-    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, TIMER, VERSIONS,
-    apply_sparse_declassification, ensure_marking_subject, has_marking_snapshot, marking_subject,
-    persist_sparse_marking_rows, query_marking_slot, write_nonempty_marking_slot,
+    MARKING_SNAPSHOT, META, MarkingSlot, MarkingTarget, OUTBOX, RECEIPT, RUN, SlotEdit, TIMER,
+    VERSIONS, apply_sparse_declassification, edit_marking_slot, ensure_marking_subject,
+    has_marking_snapshot, marking_subject, persist_sparse_marking_rows, query_marking_slot,
 };
 
 type DestinationMarkings = BTreeMap<(String, String), BTreeSet<String>>;
@@ -363,6 +363,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         (inherited, occ_inherited): (&BTreeSet<String>, &BTreeSet<String>),
         (split, destinations): (&SplitLineage, &DestinationMarkings),
     ) -> Result<(), CellError> {
+        row.snapshot_sha256 = Some(self.capture_value_commitment(row, cached_snapshot)?);
         let root = self.reader().root_type(&row.object_type)?.to_owned();
         let whole = self.dest_lineage(inherited, destinations, &row.object_type, &row.key)?;
         let write_inherited = self.dest_lineage(
@@ -450,7 +451,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             let ver = self.reader().version(self.world, &c, &row.key)?;
             self.propagate_computed_markings_at(&c, &row.key, ver)?;
         }
-        row.snapshot_sha256 = Some(self.capture_value_commitment(row, cached_snapshot)?);
         Ok(())
     }
 
@@ -617,7 +617,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     concrete = self
                         .retained_snapshot_type(ty, key, current)?
                         .unwrap_or_else(|| ty.to_owned());
-                    self.persist_marking_snapshot(&concrete, key, version, true)?;
+                    self.persist_marking_snapshot(&concrete, key, version)?;
                     self.record_version(&concrete, key, version)?;
                     self.clear_current_markings(&concrete, key)?;
                 }
@@ -834,7 +834,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)
             .map_err(CellError::unique_key_conflict)?;
-        self.persist_marking_snapshot(object_type, key, version, false)
+        self.persist_marking_snapshot(object_type, key, version)
     }
 
     fn replace_with_effective(
@@ -898,7 +898,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         crate::identity::subtype::sync(self.conn, self.model, &tables, self.world, key)
             .map_err(CellError::unique_key_conflict)?;
-        self.persist_marking_snapshot(object_type, key, version, false)
+        self.persist_marking_snapshot(object_type, key, version)
     }
 
     fn delete(&mut self, object_type: &str, concrete: &str, key: &str) -> Result<(), CellError> {
@@ -910,7 +910,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let root = tables
             .first()
             .ok_or_else(|| CellError::UnknownObjectType(concrete.to_owned()))?;
-        self.persist_marking_snapshot(concrete, key, version, true)?;
+        self.persist_marking_snapshot(concrete, key, version)?;
         self.conn.execute(
             &format!(
                 "DELETE FROM {} WHERE {}=?1 AND {}=?2",
@@ -944,7 +944,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         object_type: &str,
         key: &str,
         version: u64,
-        always_write_snapshot: bool,
     ) -> Result<(), CellError> {
         let existing_sub = marking_subject(self.conn, self.world, object_type, key)?;
         let (mut stored, mut markings) =
@@ -1023,14 +1022,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             key,
             version: to_i64(version, "marking snapshot version")?,
         };
-        persist_sparse_marking_rows(
-            self.conn,
-            &target,
-            existing_sub,
-            &stored,
-            &markings,
-            always_write_snapshot,
-        )
+        persist_sparse_marking_rows(self.conn, &target, existing_sub, &stored, &markings)
     }
 
     fn value_lineage_markings(&self) -> Result<DestinationMarkings, CellError> {
@@ -1190,7 +1182,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         labels: &BTreeSet<String>,
     ) -> Result<(), CellError> {
         let sub = ensure_marking_subject(self.conn, self.world, ty, key)?;
-        let enc = serde_json::to_string(labels).map_err(CellError::Json)?;
         let v_sql = to_i64(ver, "marking snapshot version")?;
         let target = MarkingTarget {
             world: self.world,
@@ -1198,9 +1189,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             key,
             version: v_sql,
         };
-        write_nonempty_marking_slot(self.conn, false, &target, sub, prop, &enc)?;
+        edit_marking_slot(self.conn, &target, sub, prop, SlotEdit::Historical(labels))?;
         if self.has_effective_snapshot(ty, key, ver, true)? {
-            write_nonempty_marking_slot(self.conn, true, &target, sub, prop, &enc)?;
+            edit_marking_slot(self.conn, &target, sub, prop, SlotEdit::Current(labels))?;
         }
         Ok(())
     }
@@ -1617,7 +1608,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         self.write_value(&concrete, self.model.column(ty, prop)?, key, value)?;
         let ver = self.bump_version(ty, key)?;
-        self.persist_marking_snapshot(&concrete, key, ver, false)
+        self.persist_marking_snapshot(&concrete, key, ver)
     }
 
     fn transition(
@@ -1664,7 +1655,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         self.write_value(&concrete, col, key, &Value::String(step.to.clone()))?;
         let ver = self.bump_version(ty, key)?;
-        self.persist_marking_snapshot(&concrete, key, ver, false)
+        self.persist_marking_snapshot(&concrete, key, ver)
     }
 
     fn write_value(

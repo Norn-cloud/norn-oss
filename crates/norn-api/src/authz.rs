@@ -26,16 +26,35 @@ pub struct AccessRequest<'a> {
     pub operation: Operation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadCapability {
-    Population,
-    Values,
-    Sources,
-}
+pub use crate::privacy::read_binding::ReadCapability;
 
 pub struct ReadRequest<'a> {
     pub capability: ReadCapability,
     pub access: &'a norn_kernel::authz::AccessRequest,
+}
+
+fn scope_fields(
+    scope: &norn_kernel::authz::ScopeKey,
+) -> crate::privacy::read_binding::ScopeFields<'_> {
+    crate::privacy::read_binding::ScopeFields {
+        org: &scope.org,
+        tenant: scope.tenant.as_deref(),
+        workspace: scope.workspace.as_deref(),
+        environment: scope.environment.as_deref(),
+        business_unit: scope.business_unit.as_deref(),
+    }
+}
+
+impl ReadRequest<'_> {
+    pub(crate) fn matches_physical_scope(&self, physical: &norn_kernel::authz::ScopeKey) -> bool {
+        crate::privacy::read_binding::scoped_read_matches(
+            self.access.scope().map(scope_fields),
+            scope_fields(&self.access.resource().scope),
+            scope_fields(physical),
+            self.capability,
+            self.access.action_id(),
+        )
+    }
 }
 
 pub struct RefusalDetailRequest<'a> {
@@ -115,6 +134,10 @@ pub trait Authorizer: Send + Sync {
 
     fn authority_identity(&self) -> Option<(u64, String)> {
         None
+    }
+
+    fn requires_authority_identity(&self) -> bool {
+        false
     }
 
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
@@ -304,10 +327,7 @@ impl<E: norn_cell::engine::SqlEngine> crate::host::DevHost<E> {
     pub(crate) fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
         let physical = self.scope.authz_key();
         let access = request.access;
-        let matches = access.scope() == Some(&physical)
-            && access.resource().scope == physical
-            && (request.capability != ReadCapability::Population
-                || access.action_id() == "norn.read");
+        let matches = request.matches_physical_scope(&physical);
         let bound = access.clone().with_physical_scope(physical);
         let bound_request = ReadRequest {
             capability: request.capability,
