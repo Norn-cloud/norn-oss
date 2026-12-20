@@ -25,7 +25,8 @@ leaves the others off. Only Git hosting installs the governance bridge.
 **Upgrading an existing runner** requires setting the corresponding switches
 for any search or analytics endpoints you want to keep. A lake directory alone
 no longer enables either service. With all switches off the runner leaves the
-directory unopened.
+directory unopened. The startup message lists the enabled and disabled
+services and warns when a configured directory is unused.
 
 For any enabled service, use an HTTPS Rivet endpoint and set `NORN_LAKE_DIR`
 to a persistent, case-sensitive directory with file locking and one exclusive

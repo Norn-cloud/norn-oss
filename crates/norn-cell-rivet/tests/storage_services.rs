@@ -1,17 +1,22 @@
 #![doc = module_path!()]
 
+mod signed;
+
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, anyhow};
 use axum::body::Body;
-use http::{Request, StatusCode};
+use http::{HeaderMap, Method, Request, StatusCode, Uri};
 use norn_api::route_table::ROUTE_TABLE;
 use norn_cell_rivet::blob_store::{InMemoryBlobStore, blob_store, install_blob_store};
-use norn_cell_rivet::router::Router;
+use norn_cell_rivet::router::{Router, parse_route_target};
 use norn_cell_rivet::services::{ActorKind, StorageServices};
 use rivetkit::client::{Client, ClientConfig};
+use rivetkit::{EngineSpawnMode, ServeConfig, ServerlessRequest};
+use tokio_util::sync::CancellationToken;
 
 const FLAGS: [(&str, ActorKind); 3] = [
     ("NORN_ANALYTICS_ENABLED", ActorKind::Analytics),
@@ -28,6 +33,10 @@ fn storage_configuration_is_explicit_and_never_uses_an_implicit_memory_store() -
     assert_eq!(unset.directory(endpoint, dir()), Ok(None));
     assert_eq!(unset.directory("http://engine.example", None), Ok(None));
     for (key, actor) in FLAGS {
+        let mixed = StorageServices::from_lookup(|name| {
+            Some(OsString::from(if name == key { "invalid" } else { "true" }))
+        });
+        assert!(mixed.is_err_and(|error| error.contains(key)));
         let parse = |value: &str| {
             StorageServices::from_lookup(|name| (name == key).then(|| OsString::from(value)))
         };
@@ -42,12 +51,20 @@ fn storage_configuration_is_explicit_and_never_uses_an_implicit_memory_store() -
         );
         assert_eq!(active.directory(endpoint, dir()), Ok(dir()));
         assert!(active.directory(endpoint, None).is_err());
+        assert!(active.directory(endpoint, Some(PathBuf::new())).is_err());
         assert!(
             active
                 .directory(endpoint, Some(PathBuf::from(" ")))
                 .is_err()
         );
-        for invalid in ["http://engine.example", "https:", "/relative", ""] {
+        for invalid in [
+            "http://engine.example",
+            "https:",
+            "https://:443",
+            "https://default:t@",
+            "/relative",
+            "",
+        ] {
             assert!(active.directory(invalid, dir()).is_err());
         }
     }
@@ -95,31 +112,44 @@ async fn check_route(
 #[tokio::test]
 async fn registry_and_routes_select_the_same_independent_services() -> Result<()> {
     let client = Client::new(ClientConfig::new("http://default:t@127.0.0.1:1".to_owned()));
+    assert_eq!(
+        registered(norn_cell_rivet::registry()).await?,
+        BTreeSet::from(["cell".to_owned()])
+    );
     for analytics in [false, true] {
         for search in [false, true] {
             for git in [false, true] {
-                let services = StorageServices {
-                    analytics,
-                    search,
-                    git,
-                };
-                let selected = services.actors().collect::<Vec<_>>();
+                let services = StorageServices::from_lookup(|name| match name {
+                    "NORN_ANALYTICS_ENABLED" => Some(analytics.to_string().into()),
+                    "NORN_SEARCH_ENABLED" => Some(search.to_string().into()),
+                    "NORN_GIT_HOSTING_ENABLED" => Some(git.to_string().into()),
+                    _ => None,
+                })
+                .map_err(anyhow::Error::msg)?;
+                let selected = registered(norn_cell_rivet::registry_with_storage(services)).await?;
+                let mut expected = BTreeSet::from(["cell".to_owned()]);
                 let router = Arc::new(Router::new_with_storage(
                     client.clone(),
                     Vec::new(),
                     services,
                 ));
-                assert!(selected.contains(&ActorKind::Cell));
                 check_route(&router, "GET", "/healthz", StatusCode::OK).await?;
                 for (kind, enabled, prefix) in [
-                    (ActorKind::Analytics, analytics, "/v2/analytics/"),
-                    (ActorKind::Search, search, "/v2/search/"),
-                    (ActorKind::Git, git, "/git/"),
+                    ("analytics", analytics, "/v2/analytics/"),
+                    ("search", search, "/v2/search/"),
+                    ("git_repo", git, "/git/"),
                 ] {
-                    assert_eq!(selected.contains(&kind), enabled);
                     let status = if enabled {
+                        expected.insert(kind.to_owned());
                         StatusCode::FORBIDDEN
                     } else {
+                        check_route(
+                            &router,
+                            "GET",
+                            prefix.trim_end_matches('/'),
+                            StatusCode::NOT_FOUND,
+                        )
+                        .await?;
                         StatusCode::NOT_FOUND
                     };
                     let routes = ROUTE_TABLE
@@ -139,8 +169,78 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                         }
                     }
                 }
+                assert_eq!(selected, expected);
             }
         }
     }
+    Ok(())
+}
+
+async fn registered(registry: rivetkit::Registry) -> Result<BTreeSet<String>> {
+    let runtime = registry
+        .into_serverless_runtime(ServeConfig {
+            engine_spawn: EngineSpawnMode::Never,
+            serverless_base_path: Some("/test".to_owned()),
+            ..ServeConfig::default()
+        })
+        .await?;
+    let mut response = runtime
+        .handle_request(ServerlessRequest {
+            method: "GET".to_owned(),
+            url: "http://localhost/test/metadata".to_owned(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+            cancel_token: CancellationToken::new(),
+        })
+        .await;
+    assert_eq!(response.status, 200);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.body.recv().await {
+        body.extend(chunk.map_err(|err| anyhow!("registry response: {err:?}"))?);
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&body)?;
+    let names = metadata
+        .get("actorNames")
+        .and_then(serde_json::Value::as_object)
+        .context("registry actor names")?;
+    Ok(names.keys().cloned().collect())
+}
+
+#[tokio::test]
+async fn analytics_only_authorizes_administrators_and_leaves_other_services_unavailable()
+-> Result<()> {
+    let services = StorageServices {
+        analytics: true,
+        ..StorageServices::default()
+    };
+    let (client, server, issue) = signed::install(axum::Router::new(), services).await?;
+    let router = Arc::new(Router::new_with_storage(client, Vec::new(), services));
+    let mut headers = HeaderMap::new();
+    for (role, allowed) in [("admin", true), ("member", false), ("viewer", false)] {
+        headers.insert("authorization", issue(role).parse()?);
+        for (method, path) in [
+            (Method::GET, "/v2/analytics/manifest"),
+            (Method::POST, "/v2/search/query"),
+            (Method::GET, "/git/org_acme/prod/core-repo/info/refs"),
+        ] {
+            let query = "orgId=org_acme&environmentId=prod";
+            let uri: Uri = format!("{path}?{query}").parse()?;
+            let target = parse_route_target(path, query)?;
+            let authorized =
+                norn_cell_rivet::access::authorize(&target, &method, &uri, &headers).await;
+            let analytics = path == "/v2/analytics/manifest";
+            assert_eq!(authorized.is_some(), allowed && analytics, "{role} {path}");
+            if !analytics {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())?;
+                request.headers_mut().clone_from(&headers);
+                let response = Arc::clone(&router).serve(request).await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            }
+        }
+    }
+    server.abort();
     Ok(())
 }

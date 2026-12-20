@@ -7,6 +7,8 @@
     reason = "integration test helpers and assertions"
 )]
 
+mod signed;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1149,62 +1151,16 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
 
 #[tokio::test]
 async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    use ed25519_dalek::{Signer as _, SigningKey};
-    use norn_api::http_server::{JwksVerifier, PrincipalResolver};
     use norn_cell_rivet::access;
-    use rivetkit::client::{Client, ClientConfig};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let key = SigningKey::from_bytes(&[7; 32]);
-    let jwks = serde_json::json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"fixture","x":B64.encode(key.verifying_key().as_bytes())}]});
-    let server = tokio::spawn(async move {
-        let app = axum::Router::new()
-            .route(
-                "/jwks",
-                axum::routing::get(move || async move { axum::Json(jwks) }),
-            )
-            .fallback(cell_fixture);
-        let _served = axum::serve(listener, app).await;
-    });
-    let client = Client::new(ClientConfig::new(format!("http://default:t@{addr}")));
-    let verifier = JwksVerifier::new(
-        format!("http://{addr}/jwks"),
-        "test-issuer".into(),
-        "test-cell".into(),
-    )
-    .map_err(anyhow::Error::msg)?
-    .with_environment_scope();
-    let resolver = PrincipalResolver::serve(None, Some(verifier)).map_err(anyhow::Error::msg)?;
     let services = StorageServices {
         analytics: false,
         search: true,
         git: true,
     };
-    assert!(
-        access::install(
-            Arc::new(PrincipalResolver::dev("token".to_owned())),
-            client.clone(),
-            services,
-        )
-        .is_err()
-    );
-    access::install(Arc::new(resolver), client.clone(), services)?;
+    let (client, server, issue) =
+        signed::install(axum::Router::new().fallback(cell_fixture), services).await?;
     let mut headers = HeaderMap::new();
     headers.insert("x-opaque", http::HeaderValue::from_bytes(&[0x80])?);
-    let issue = |role: &str| {
-        let now = norn_cell_rivet::actor::now_ms() / 1000;
-        let claims = serde_json::json!({"iat":now,"exp":now.saturating_add(120),"iss":"test-issuer","aud":"test-cell","sub":"alice","norn":{"kind":"user","org":"org_acme","env":"prod","role":role,"amr":"password"}});
-        let msg = format!(
-            "{}.{}",
-            B64.encode(br#"{"alg":"EdDSA","kid":"fixture"}"#),
-            B64.encode(claims.to_string())
-        );
-        format!(
-            "Bearer {msg}.{}",
-            B64.encode(key.sign(msg.as_bytes()).to_bytes())
-        )
-    };
     headers.insert("authorization", issue("admin").parse()?);
     let analytics = "/v2/analytics/manifest?orgId=org_acme&environmentId=prod".parse()?;
     assert!(

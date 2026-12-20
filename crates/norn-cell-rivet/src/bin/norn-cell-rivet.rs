@@ -60,11 +60,12 @@ async fn main() -> Result<()> {
     });
     let services =
         StorageServices::from_lookup(|key| std::env::var_os(key)).map_err(anyhow::Error::msg)?;
+    let lake = std::env::var_os("NORN_LAKE_DIR").map(PathBuf::from);
+    let warning = (services == StorageServices::default()
+        && lake.as_ref().is_some_and(|dir| !dir.as_os_str().is_empty()))
+    .then_some("NORN_LAKE_DIR is unused because analytics, search and Git hosting are disabled");
     let directory = services
-        .directory(
-            &endpoint,
-            std::env::var_os("NORN_LAKE_DIR").map(PathBuf::from),
-        )
+        .directory(&endpoint, lake)
         .map_err(anyhow::Error::msg)?;
     let auth_config = RivetAuthConfig::from_lookup(|key| std::env::var(key).ok())
         .map_err(|err| anyhow::anyhow!("invalid auth configuration: {err}"))?;
@@ -98,7 +99,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("listen on {listen}"))?;
-    tracing::info!(listen = %listen, "norn-cell-rivet serving");
+    tracing::info!(listen = %listen, ?services, warning, "norn-cell-rivet serving");
     let routing = axum::serve(listener, app(router)).with_graceful_shutdown({
         let shutdown = shutdown.clone();
         async move { shutdown.cancelled().await }
