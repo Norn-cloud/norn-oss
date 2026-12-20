@@ -28,6 +28,13 @@ impl AcyclicRoles {
         if self.0.is_empty() {
             return Ok(());
         }
+        let mut edits = BTreeMap::new();
+        for (edge, add) in changes {
+            edits
+                .entry((&edge.source, edge.link.as_str()))
+                .or_insert_with(Vec::new)
+                .push((&edge.target, *add));
+        }
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
         let mut records = usize::try_from(limits.max_records).unwrap_or(usize::MAX);
         let mut bytes = limits.max_canonical_bytes;
@@ -74,19 +81,19 @@ impl AcyclicRoles {
                         .into_iter()
                         .map(|r| model.canonical(&r.key.target))
                         .collect();
-                    for (edge, add) in changes {
-                        if edge.source == node && edge.link == link {
+                    if let Some(changes) = edits.get(&(&node, link.as_str())) {
+                        for &(target, add) in changes {
                             match super::overlay_core::edge_delta(
                                 super::overlay_core::EdgePresence::from_live(
-                                    targets.contains(&edge.target),
+                                    targets.contains(target),
                                 ),
-                                super::overlay_core::EdgeMutation::from_add(*add),
+                                super::overlay_core::EdgeMutation::from_add(add),
                             ) {
                                 super::overlay_core::EdgeDelta::Insert => {
-                                    targets.insert(edge.target.clone());
+                                    targets.insert(target.clone());
                                 }
                                 super::overlay_core::EdgeDelta::Remove => {
-                                    targets.remove(&edge.target);
+                                    targets.remove(target);
                                 }
                                 super::overlay_core::EdgeDelta::Keep => {}
                             }

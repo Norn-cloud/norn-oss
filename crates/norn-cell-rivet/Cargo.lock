@@ -3306,6 +3306,7 @@ dependencies = [
  "norn-api",
  "norn-canonical",
  "norn-cell",
+ "rivet-envoy-protocol",
  "rivetkit",
  "serde",
  "serde_json",

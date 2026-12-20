@@ -27,6 +27,7 @@ struct FaultState {
     armed: Cell<Option<EngineFault>>,
     transactions: Cell<u32>,
     statements: Cell<u32>,
+    fired_statement: Cell<Option<u32>>,
     targeting: Cell<bool>,
     fired: Cell<bool>,
 }
@@ -36,6 +37,7 @@ impl FaultSwitch {
         self.0.armed.set(Some(fault));
         self.0.transactions.set(0);
         self.0.statements.set(0);
+        self.0.fired_statement.set(None);
         self.0.targeting.set(false);
         self.0.fired.set(false);
     }
@@ -48,6 +50,14 @@ impl FaultSwitch {
     #[must_use]
     pub fn fired(&self) -> bool {
         self.0.fired.get()
+    }
+    #[must_use]
+    pub fn targeted_statements(&self) -> u32 {
+        self.0.statements.get()
+    }
+    #[must_use]
+    pub fn fired_statement(&self) -> Option<u32> {
+        self.0.fired_statement.get()
     }
     #[must_use = "a fired commit fault must fail the commit"]
     pub fn take_commit_fault(&self) -> bool {
@@ -180,7 +190,10 @@ impl<S: SqlEngine> FaultEngine<S> {
         if idx == fault.at_statement {
             match fault.kind {
                 EngineFaultKind::DiskFull { max_pages } => self.apply_disk_full(max_pages)?,
-                EngineFaultKind::Crash | EngineFaultKind::Io => return Err(self.fire(fault.kind)),
+                EngineFaultKind::Crash | EngineFaultKind::Io => {
+                    st.fired_statement.set(Some(idx));
+                    return Err(self.fire(fault.kind));
+                }
                 EngineFaultKind::Commit => {}
             }
         }

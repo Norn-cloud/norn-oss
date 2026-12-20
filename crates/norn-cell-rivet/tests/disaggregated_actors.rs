@@ -7,6 +7,8 @@
     reason = "integration test helpers and assertions"
 )]
 
+#[path = "disaggregated_actors/history.rs"]
+mod history;
 mod signed;
 
 use std::collections::BTreeMap;
@@ -1136,11 +1138,28 @@ fn note_fixture(id: &str, role: &str) -> serde_json::Value {
             json!({"title": "alpha", "body": "ledger", "status": "active"}),
         ),
     };
+    note_projection(
+        id,
+        if id == "stale" { 2 } else { 1 },
+        withheld,
+        restricted_partial,
+        &values,
+    )
+}
+
+fn note_projection(
+    id: &str,
+    version: u64,
+    withheld: bool,
+    restricted_partial: bool,
+    values: &serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::json;
     json!({
         "objectType": "doc.Note",
         "id": id,
         "scope": "org_acme/prod",
-        "version": if id == "stale" { 2 } else { 1 },
+        "version": version,
         "withheld": withheld,
         "withheldProperties": if restricted_partial { vec!["body", "status"] } else { vec![] },
         "masked": if restricted_partial {
@@ -1153,6 +1172,13 @@ fn note_fixture(id: &str, role: &str) -> serde_json::Value {
 }
 
 async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
+    serve_cell(request, note_fixture).await
+}
+
+async fn serve_cell(
+    request: axum::extract::Request,
+    note: impl FnOnce(&str, &str) -> serde_json::Value,
+) -> axum::Json<serde_json::Value> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     use serde_json::json;
     let path = request.uri().path().to_owned();
@@ -1182,7 +1208,7 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         let claims: serde_json::Value =
             serde_json::from_slice(&B64.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
         let role = claims["norn"]["role"].as_str().unwrap();
-        return axum::Json(note_fixture(&id, role));
+        return axum::Json(note(&id, role));
     }
     let bytes = axum::body::to_bytes(request.into_body(), 65536)
         .await

@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 
 use norn_cell::cell_identity::CellId;
 use norn_cell::classification::{ClassificationLabel, ClassificationLevel};
@@ -13,11 +12,13 @@ use norn_cell::engine::{
     FaultSwitch, NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::{
-    ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
+    CellError, ClaimOutcome, HostStore, JournalMode, LedgerHead, Model, SqliteCell, StoreOptions,
 };
+use norn_ir::canonical::HashProfile;
 use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::timer_schedule::{TimerDeadline, effective_now, next_due};
-use norn_kernel::world::outbox_ledger::ReconciliationDecision;
+use norn_kernel::world::outbox_ledger::{
+    GenerationRecord, OutboxDigest, OutboxLedgerRefusal, ReconciliationDecision,
+};
 use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, Effect, FactKey, FactMutation, FactVersion,
     FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LogicalTime, Timer, TimerId,
@@ -30,19 +31,19 @@ use super::super::builders::install_input;
 use super::{Run, Sabotage, VoprResult, bump, eq, ok, req};
 
 type Host<S = NativeEngine> = SqliteCell<Value, String, String, S>;
-type Batch = CellCommit<Value, String, String>;
-type FaultedCell = Host<FaultEngine<NativeEngine>>;
+pub(super) type Batch = CellCommit<Value, String, String>;
+pub(super) type FaultedCell = Host<FaultEngine<NativeEngine>>;
 type Dump = BTreeMap<String, Vec<String>>;
 type Oracle = MemoryCell<Value, String, String>;
 
 const SCOPE: &str = "org_vopr/dev";
-const ACCOUNT: &str = "dst.Account";
+pub(super) const ACCOUNT: &str = "dst.Account";
 const IFC_OBJECT: &str = "ifc.Record";
 const ACCOUNT_DEFS_JSON: &str = r#"[{"name":"dst.Account","properties":[{"id":"id","type":{"kind":"text"}},{"id":"balance","type":{"kind":"integer"}},{"id":"secret","type":{"kind":"text"},"markings":["pii.secret"]}]}]"#;
 const IFC_DEFS_JSON: &str = r#"[{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}}]},{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret"]}]"#;
 const IFC_ARTS_JSON: &str = r#"[{"irVersion":"0.1","artifactId":"ifc.Record.entity","kind":"entity","namespace":"ifc","name":"ifc.Record.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.Record","properties":[{"id":"name","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["restricted.secret"],"constraints":{"nullable":true}}]}}},{"irVersion":"0.1","artifactId":"ifc.SecretRecord.entity","kind":"entity","namespace":"ifc","name":"ifc.SecretRecord.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","objectType":{"name":"ifc.SecretRecord","extends":"ifc.Record","properties":[],"markings":["restricted.secret"]}}},{"irVersion":"0.1","artifactId":"ifc.markings.entity","kind":"entity","namespace":"ifc","name":"ifc.markings.entity","version":"1.0.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"restricted.secret","label":"restricted.secret","severity":"critical","category":"restricted.secret","mask":{"kind":"redacted"}}]}}]"#;
 
-fn tmp(name: &str) -> VoprResult<(tempfile::TempDir, PathBuf)> {
+pub(super) fn tmp(name: &str) -> VoprResult<(tempfile::TempDir, PathBuf)> {
     let dir = ok(tempfile::tempdir())?;
     let path = dir.path().join(name);
     Ok((dir, path))
@@ -53,15 +54,19 @@ fn canon(raw: &str) -> VoprResult<String> {
         ok(RuntimeValue::from_json(val))?.canonical_json()
     )?))
 }
-fn account_defs() -> VoprResult<Vec<ObjectTypeDef>> {
+pub(super) fn account_defs() -> VoprResult<Vec<ObjectTypeDef>> {
     let mut defs: Vec<ObjectTypeDef> = ok(serde_json::from_str(ACCOUNT_DEFS_JSON))?;
     defs.push(crate::common::action_call_type());
     Ok(defs)
 }
-fn base_model() -> VoprResult<Model> {
+pub(super) fn base_model() -> VoprResult<Model> {
     ok(Model::from_definitions(&account_defs()?, &[]))
 }
-fn open_native(path: &Path, j: JournalMode, sync_full: bool) -> VoprResult<NativeEngine> {
+pub(super) fn open_native(
+    path: &Path,
+    j: JournalMode,
+    sync_full: bool,
+) -> VoprResult<NativeEngine> {
     let opts = StoreOptions {
         journal_mode: j,
         cache_pages: Some(8),
@@ -73,10 +78,31 @@ fn open_native(path: &Path, j: JournalMode, sync_full: bool) -> VoprResult<Nativ
         ok(NativeEngine::open_unsynced(path, opts))
     }
 }
+fn check_late_ack(cell: &Host) -> VoprResult {
+    eq(
+        "late outcome",
+        &ok(cell.owner().read().outbox_prior_outcomes())?,
+        &vec![("pay".to_owned(), vec![0])],
+    )?;
+    let ledger = ok(cell.owner().read().outbox_ledger("pay"))?.ok_or("missing outbox ledger")?;
+    let prior = ledger
+        .prior_generations()
+        .get(&0)
+        .and_then(GenerationRecord::outcome)
+        .ok_or("missing late outcome")?;
+    let expected = HashProfile::Norn1.hash_canonical_bytes(br#""late""#);
+    eq(
+        "prior result payload",
+        &Some(prior.outcome_digest),
+        &OutboxDigest::from_hex(&expected),
+    )?;
+    req("late success", prior.ok)
+}
+
 fn cmd_payload<T: Clone>(c: &Command<T>) -> T {
     c.payload.clone()
 }
-fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
+pub(super) fn open_cell<S: SqlEngine>(engine: S, model: Model) -> VoprResult<Host<S>> {
     let id = ok(CellId::try_from(
         "00000000000000000000000000000001".to_owned(),
     ))?;
@@ -93,7 +119,7 @@ fn snap<S: SqlEngine>(cell: &Host<S>) -> VoprResult<(Dump, LedgerHead)> {
         ok(cell.owner().verified_head())?,
     ))
 }
-fn acct_b(id: &str, ver: u64, bal: i64, secret: &str) -> VoprResult<Batch> {
+pub(super) fn acct_b(id: &str, ver: u64, bal: i64, secret: &str) -> VoprResult<Batch> {
     let values: BTreeMap<String, RuntimeValue> = ok(serde_json::from_value(
         json!({"id": id, "balance": bal, "secret": secret}),
     ))?;
@@ -166,22 +192,6 @@ fn auth(s: &HostStore, critical: bool) -> CallerAuthority {
     })
 }
 
-#[allow(
-    clippy::panic,
-    reason = "intentional panic to poison lock and verify isolation"
-)]
-fn poison_lock(lock: &RwLock<PathBuf>) -> bool {
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            if let Ok(_guard) = lock.write() {
-                panic!("poison");
-            }
-        })
-        .join()
-        .is_err()
-    })
-}
-
 impl Run<'_> {
     fn open_faulted(&self, p: &Path, f: &FaultSwitch, m: Model) -> VoprResult<FaultedCell> {
         open_cell(
@@ -197,33 +207,59 @@ impl Run<'_> {
         let mut oracle = Oracle::new(cmd_payload).with_types(account_defs()?);
         for id in ["left", "right"] {
             let b = acct_b(id, 0, 10, "seed")?;
-            ok(cell.commit(b.clone()))?;
-            ok(oracle.commit(b))?;
+            eq(
+                "receipt",
+                &ok(cell.commit(b.clone()))?,
+                &ok(oracle.commit(b))?,
+            )?;
             bump(&mut self.c.commits);
         }
         let before = snap(&cell)?;
         req(
             "conflict",
-            cell.commit(acct_b("left", 0, 99, "bad")?).is_err(),
+            matches!(
+                cell.commit(acct_b("left", 0, 99, "bad")?),
+                Err(norn_kernel::CommitError::Conflict { .. })
+            ),
         )?;
         eq("conflict snap", &snap(&cell)?, &before)?;
         bump(&mut self.c.conflicts);
+        let large = acct_b("left", 1, 50, &"f".repeat(65_536))?;
         faults.arm(EngineFault {
-            kind: EngineFaultKind::Io,
+            kind: EngineFaultKind::DiskFull { max_pages: 1 },
             transaction: 0,
-            at_statement: self.rng.pick(4),
+            at_statement: 0,
         });
-        let res = cell.commit(acct_b("left", 1, 50, "faulted")?);
-        let _fired = faults.disarm();
-        req("disk full", res.is_err())?;
+        let res = cell.commit(large);
+        req("SQLite full fault fired", faults.disarm())?;
+        req(
+            "disk full",
+            matches!(res, Err(norn_kernel::CommitError::Host(_))),
+        )?;
         bump(&mut self.c.disk_full_refusals);
-        if self.sab == Sabotage::SkipDiskFullRollbackCheck {
-            return Err("disk rb sabotage".to_owned());
+        if self.sab == Sabotage::LeakRefusedWrite {
+            ok(cell.commit(acct_b("left", 1, 50, "leak")?))?;
         }
-        eq("disk rb", &snap(&cell)?, &before)?;
-        cell = self.open_faulted(&path, &faults, model)?;
+        eq("disk rollback", &snap(&cell)?, &before)?;
+        drop(cell);
+        let mut cell = self.open_faulted(&path, &faults, model)?;
         bump(&mut self.c.reopens);
-        eq("reopen", &snap(&cell)?, &before)
+        eq("reopen", &snap(&cell)?, &before)?;
+        let retry = acct_b("left", 1, 50, "recovered")?;
+        eq(
+            "retry",
+            &ok(cell.commit(retry.clone()))?,
+            &ok(oracle.commit(retry))?,
+        )?;
+        for id in ["left", "right"] {
+            let key = FactKey::new(ACCOUNT, id);
+            eq(
+                "memory vs disk",
+                &ok(cell.load(&key))?,
+                &ok(oracle.load(&key))?,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn stormy_clocks(&mut self) -> VoprResult {
@@ -231,11 +267,13 @@ impl Run<'_> {
         let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         let base = u64::from(self.rng.pick(100)).saturating_add(10);
         cell.advance_to(LogicalTime::from_millis(base));
-        if self.sab == Sabotage::AllowBackwardsClock {
-            return Err("clock floor sabotage".to_owned());
+        let earlier = base.saturating_sub(5);
+        if self.sab == Sabotage::LoseClock {
+            drop(cell);
+            cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         }
-        cell.advance_to(LogicalTime::from_millis(base.saturating_sub(5)));
-        req("clock floor", cell.now().as_millis() >= base)?;
+        cell.advance_to(LogicalTime::from_millis(earlier));
+        eq("clock floor", &cell.now().as_millis(), &base)?;
         bump(&mut self.c.clock_jumps);
         let due_a = base.saturating_add(10);
         let due_b = base.saturating_add(5);
@@ -250,28 +288,20 @@ impl Run<'_> {
             effects: vec![sched("a", due_a), sched("b", due_b)],
             ..Batch::empty()
         }))?;
-        let eff_now = effective_now(base, due_b);
-        cell.advance_to(LogicalTime::from_millis(eff_now));
+        eq("not due", &ok(cell.clock())?, &None)?;
+        cell.advance_to(LogicalTime::from_millis(due_b));
         let due = ok(cell.clock())?.ok_or_else(|| "due timer".to_owned())?;
-        let want = next_due(
-            &[
-                TimerDeadline {
-                    id: "a",
-                    due: due_a,
-                },
-                TimerDeadline {
-                    id: "b",
-                    due: due_b,
-                },
-            ],
-            eff_now,
-            10,
-        )
-        .map(|t| t.id);
-        eq("next due", &Some(due.timer.id.0.as_str()), &want)
+        eq("next due", due.timer.id.0.as_str(), "b")
     }
 
     pub(super) fn hostile_outbox(&mut self) -> VoprResult {
+        for late_first in [true, false] {
+            self.ack_order(late_first)?;
+        }
+        Ok(())
+    }
+
+    fn ack_order(&mut self, late_first: bool) -> VoprResult {
         let (_dir, path) = tmp("outbox.sqlite")?;
         let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
         let c0 = cmd("pay", 0, "p0");
@@ -294,19 +324,71 @@ impl Run<'_> {
             effects: vec![Effect::Perform(c1.clone())],
             ..Batch::empty()
         }))?;
-        if self.sab == Sabotage::AcceptStaleGenerationAck {
-            return Err("stale ACK sabotage".to_owned());
-        }
-        let stale = ok(cell.complete_perform(&c0, "late".into()))?;
-        req("stale ACK", stale.is_none())?;
-        bump(&mut self.c.outbox_stale_acks);
-        req(
+        eq(
             "fresh claim g1",
-            matches!(ok(cell.claim_perform())?, ClaimOutcome::Fresh(_)),
+            &ok(cell.claim_perform())?,
+            &ClaimOutcome::Fresh(c1.clone()),
         )?;
+        drop(cell);
+        let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
+        eq(
+            "retry dispatch",
+            &ok(cell.claim_perform())?,
+            &ClaimOutcome::OutcomeUnknown(c1.clone()),
+        )?;
+        let routed = if self.sab == Sabotage::RetagStaleAck {
+            &c1
+        } else {
+            &c0
+        };
+        let mut replies = [(routed, "late", false), (&c1, "ok", true)];
+        if !late_first {
+            replies.reverse();
+        }
+        for (command, input, active) in replies {
+            eq(
+                if active { "active ACK" } else { "stale ACK" },
+                &ok(cell.complete_perform(command, input.into()))?.is_some(),
+                &active,
+            )?;
+        }
+        bump(&mut self.c.outbox_stale_acks);
+        let settled = ok(cell.owner().image())?;
+        eq(
+            "duplicate late ACK",
+            &ok(cell.complete_perform(&c0, "late".into()))?,
+            &None,
+        )?;
+        eq("late duplicate image", &ok(cell.owner().image())?, &settled)?;
+        eq(
+            "duplicate ACK",
+            &ok(cell.complete_perform(&c1, "ok".into()))?,
+            &None,
+        )?;
+        eq("duplicate ACK state", &ok(cell.owner().image())?, &settled)?;
+        let divergent = cell.complete_perform(&c1, "different".into());
         req(
-            "complete g1",
-            ok(cell.complete_perform(&c1, "ok".into()))?.is_some(),
+            &format!("conflicting ACK: {divergent:?}"),
+            matches!(divergent, Err(CellError::OutboxLedgerRefused {
+                command_id, generation: 1, refusal: OutboxLedgerRefusal::OutcomeDiverged,
+            }) if command_id == "pay"),
+        )?;
+        eq("rejected ACK state", &ok(cell.owner().image())?, &settled)?;
+        drop(cell);
+        let mut cell = open_cell(open_native(&path, self.j, self.sync_full)?, base_model()?)?;
+        eq("unique outcome", &ok(cell.executions())?, &1)?;
+        check_late_ack(&cell)?;
+        eq(
+            "recorded result",
+            &ok(cell.claim_perform())?,
+            &ClaimOutcome::Recorded {
+                command: c1.clone(),
+                performed: norn_kernel::Performed {
+                    command: c1.id,
+                    generation: c1.generation,
+                    input: "ok".into(),
+                },
+            },
         )
     }
 
@@ -403,17 +485,38 @@ impl Run<'_> {
     pub(super) fn check_poison_and_isolation(&mut self) -> VoprResult {
         let (_d1, p1) = tmp("a.sqlite")?;
         let (_d2, p2) = tmp("b.sqlite")?;
-        let lock = RwLock::new(p1);
-        req("poisoned", poison_lock(&lock) && lock.read().is_err())?;
-        if self.sab == Sabotage::SkipSiblingCellIsolation {
-            return Err("idle sabotage".to_owned());
-        }
+        let faults = FaultSwitch::default();
+        let mut victim = self.open_faulted(&p1, &faults, base_model()?)?;
         let mut sibling = open_cell(open_native(&p2, self.j, self.sync_full)?, base_model()?)?;
-        ok(sibling.commit(acct_b("sib", 0, 1, "ok")?))?;
+        ok(victim.commit(acct_b("shared", 0, 5, "a")?))?;
+        ok(sibling.commit(acct_b("shared", 0, 7, "b")?))?;
+        let victim_before = snap(&victim)?;
+        let sibling_before = snap(&sibling)?;
+        faults.arm(EngineFault {
+            kind: EngineFaultKind::Crash,
+            transaction: 0,
+            at_statement: u32::MAX,
+        });
+        let result = victim.commit(acct_b("shared", 1, 25, "lost")?);
         req(
-            "idle",
-            ok(sibling.owner().read().verify_ledger())?.commits == 1,
-        )
+            "victim interrupted",
+            faults.disarm() && matches!(result, Err(norn_kernel::CommitError::Host(_))),
+        )?;
+        req(
+            "crashed handle refused",
+            victim.load(&FactKey::new(ACCOUNT, "shared")).is_err(),
+        )?;
+        if self.sab == Sabotage::WriteSibling {
+            ok(sibling.commit(acct_b("shared", 1, 25, "lost")?))?;
+        }
+        eq("idle", &snap(&sibling)?, &sibling_before)?;
+        ok(sibling.commit(acct_b("shared", 1, 8, "live")?))?;
+        let sibling_after = snap(&sibling)?;
+        drop(victim);
+        let mut reopened = self.open_faulted(&p1, &faults, base_model()?)?;
+        eq("isolated rollback", &snap(&reopened)?, &victim_before)?;
+        ok(reopened.commit(acct_b("shared", 1, 6, "recovered")?))?;
+        eq("isolated recovery", &snap(&sibling)?, &sibling_after)
     }
 
     pub(super) fn native_callback_refinement(&mut self) -> VoprResult {
@@ -421,14 +524,30 @@ impl Run<'_> {
         let (_d2, p2) = tmp("callback.sqlite")?;
         let m = base_model()?;
         let mut nat = open_cell(open_native(&p1, self.j, self.sync_full)?, m.clone())?;
-        let callback_engine = CallbackEngine::new(CallbackStorageEmulator::new(open_native(
-            &p2,
-            self.j,
-            self.sync_full,
-        )?));
-        let mut callback = open_cell(callback_engine, m)?;
+        let faults = FaultSwitch::default();
+        let db = open_native(&p2, self.j, self.sync_full)?;
+        ok(db.admitted())?;
+        let storage = CallbackStorageEmulator::new(db).with_faults(faults.clone());
+        let engine = FaultEngine::new(CallbackEngine::new(storage), faults.clone());
+        let mut callback = open_cell(engine, m)?;
         for (i, bal) in [(0_u64, 10_i64), (1, 20), (2, 30)] {
             let b = acct_b("a", i, bal, "s")?;
+            if i == 1 {
+                let before = snap(&callback)?;
+                faults.arm(EngineFault {
+                    kind: EngineFaultKind::Commit,
+                    transaction: 0,
+                    at_statement: 0,
+                });
+                let refused = callback.commit(b.clone());
+                req("callback COMMIT fired", faults.disarm())?;
+                req(
+                    "callback COMMIT refused",
+                    matches!(refused, Err(norn_kernel::CommitError::Host(_))),
+                )?;
+                eq("callback rollback", &snap(&callback)?, &before)?;
+                bump(&mut self.c.callback_refusals);
+            }
             eq(
                 "native vs callback",
                 &ok(nat.commit(b.clone()))?.seq,

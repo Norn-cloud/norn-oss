@@ -850,6 +850,7 @@ where
             });
         }
         let access = effects::TargetGate {
+            model: crate::commit::CommitModel::new(catalog),
             gate,
             clearance: (policy, labels, clearance),
         };

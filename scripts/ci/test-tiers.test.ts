@@ -11,6 +11,7 @@ import {
 } from "../../tools/norn-ts/test/property.ts"
 import { SHARD_1_CRATES, workspacePackages } from "./affected.ts"
 import { Result } from "./lib/runtime.ts"
+import { completeRivetCampaign } from "./rivet.ts"
 import { activePackagesFromScope } from "./rust-nextest.ts"
 import {
   REPO,
@@ -23,6 +24,8 @@ import {
   scanWorkspaceTests,
   selectTsTestFiles,
   verifyInventoryAndParity,
+  verifySimulationInventory,
+  verifySimulationJob,
 } from "./test-tiers.ts"
 
 function evalNextestFilter(expr: string, tc: RustTestCase): boolean {
@@ -235,6 +238,102 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     )
   })
 
+  test("simulation selectors reject missing, duplicate, mistargeted or active sweep entries", () => {
+    const sweep = inventory.rustTests.find(t => t.fullName === "vopr::vopr_nightly_2000_seed_sweep")!
+    for (const name of ["memory_contention_256_histories", "vopr::memory_nightly_100000_histories", "vopr::replay_contention"]) {
+      const remaining = inventory.rustTests.filter(t => t.fullName !== name)
+      assert.ok(verifySimulationInventory(remaining).some(e => e.includes(name)))
+    }
+    const rest = inventory.rustTests.filter(t => t !== sweep)
+    assert.deepEqual(verifySimulationInventory(inventory.rustTests), [])
+    assert.equal(buildRustNextestFilter(inventory, "heavy", []), "none()")
+    assert.equal(buildRustNextestFilter({ ...inventory, rustTests: [sweep] }, "heavy"), "none()")
+    const mutations = [
+      [],
+      [sweep, sweep],
+      [{ ...sweep, ignored: false }],
+      [{ ...sweep, targetName: "other" }],
+      [{ ...sweep, fullName: `${sweep.fullName}_renamed` }],
+    ]
+    return Effect.runPromise(checkProperty("the exact ignored selector must resolve once", mutations, entries =>
+      Effect.sync(() => {
+        const errors = verifySimulationInventory([...rest, ...entries])
+        assert.equal(errors.length, 1)
+        assert.ok(errors[0]!.includes(sweep.fullName))
+      }),
+    ))
+  })
+
+  test("simulation workflow parity rejects silent passes and missing evidence", async () => {
+    for (const [file, job] of [["nightly", "deep-property-dst"], ["release", "heavy-verify"]] as const) {
+      const source = await Bun.file(REPO + "/.github/workflows/" + file + ".yml").text()
+      assert.deepEqual(verifySimulationJob(source, job), [])
+      const memorySetup = source.match(/id: memory\n[^\n]*\n +run: \|\n +set -euo pipefail/)?.[0]
+      assert.ok(memorySetup)
+      const mutations: [string, string][] = [
+        [memorySetup, memorySetup + "\n          exit 0"],
+        ["--no-tests fail", "--no-tests pass"],
+        ["--run-ignored only", "--run-ignored all"],
+        ["--success-output immediate", ""],
+        ["test(/^vopr::vopr_nightly_2000_seed_sweep$/)", "test(/vopr/)"],
+        ["test(/^vopr::memory_nightly_100000_histories$/)", "test(/memory/)"],
+        ["id: memory", "id: memory\n        continue-on-error: true"],
+        ['memory "$HEGEL_SEED"', 'vopr "$HEGEL_SEED"'],
+        ["scripts/ci/crash_recovery.py", "missing.py"],
+        ["steps.vopr.outcome != 'skipped'", "false"],
+        ["${{ runner.temp }}/simulation", "${{ runner.temp }}/other"],
+        ["id: vopr", "id: vopr\n        continue-on-error: true"],
+        ["set -euo pipefail\n          bun scripts/ci/test-tiers.ts", "set -eu\n          bun scripts/ci/test-tiers.ts"],
+        ['set -euo pipefail\n          mkdir -p "$RUNNER_TEMP/simulation"', 'set -eu\n          mkdir -p "$RUNNER_TEMP/simulation"'],
+      ]
+      if (file === "nightly") {
+        mutations.push(
+          ["7957704884121269101", "1"],
+          ["hegel-regression", "disabled"],
+          ["matrix.suite == 'vopr'", "${{ false }}"],
+          ["matrix.suite == 'memory'", "${{ false }}"],
+          ["vopr, memory, hegel-regression", "vopr, hegel-regression"],
+          ["vopr, memory, hegel-regression", "vopr, memory, memory, hegel-regression"],
+          ["matrix.suite != 'ts-heavy'", "matrix.suite != 'vopr'"],
+          ['exit "$status"', "exit 0"],
+          ["set -euo pipefail\n          {\n            status=0", "set -eu\n          {\n            status=0"],
+          ['historical "$HEGEL_SEED"', 'heavy "$HEGEL_SEED"'],
+          ["--no-tests fail --success-output immediate", "--no-tests fail"],
+        )
+      } else {
+        mutations.push(
+          ["steps.heavy.outcome != 'skipped'", "false"],
+          ["if: always()", "if: success()"],
+          ["startsWith(github.ref, 'refs/tags/') ||", "false ||"],
+          ["inputs.run_heavy_verification != false", "true"],
+        )
+      }
+      await Effect.runPromise(checkProperty("every broken selector or artifact step fails parity", mutations, ([before, after]) =>
+        Effect.sync(() => {
+          assert.ok(source.includes(before), before)
+          const errors = verifySimulationJob(source.replace(before, after), job)
+          assert.ok(errors.length > 0, before)
+        }),
+      ))
+    }
+  })
+
+  test("Rivet requires one matching report and all publication, page and frame outcomes", () => {
+    const plan = { seed: 1, histories: 2, frames: 256 }
+    const output = "test result: ok. 1 passed; 0 failed;"
+    const record = { seed: 1, pages: 12, publications: 12, accepted: 40, rejected: 216 }
+    const line = (override: Partial<typeof record> = {}) => "RIVET_COVERAGE " + JSON.stringify({ ...record, ...override })
+    assert.ok(completeRivetCampaign(plan, output, line()))
+    assert.equal(completeRivetCampaign(plan, output.replace("1 passed", "0 passed"), line()), false)
+    for (const bad of [
+      "", "RIVET_COVERAGE {", line() + "\n" + line(), line({ seed: 2 }), line({ pages: 11 }),
+      line({ publications: 0 }), line({ accepted: 0, rejected: 256 }), line({ rejected: 215 }),
+      line({ accepted: 256, rejected: 0 }),
+    ]) {
+      assert.equal(completeRivetCampaign(plan, output, bad), false)
+    }
+  })
+
   test("package-scoped filters preserve complement parity for shards and arbitrary package subsets", () => {
     const shard1 = inventory.rustPackages.filter(p => SHARD_1_CRATES.has(p))
     const shard2 = inventory.rustPackages.filter(p => !SHARD_1_CRATES.has(p))
@@ -358,6 +457,28 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
         )
       }),
     )
+  })
+
+  test("nested generic calls keep stateful helpers in the heavy tier at every depth", () => {
+    const source = [
+      "#[test] fn indirect() { through::<Vec<Option<u8>>>(); }",
+      "#[test] fn pointer() { let _ = drive::<u8>; let _ = drive::<Vec<u8>>; }",
+      "#[test] fn later() { let _ = drive::<u8>; drive::<fn() -> Vec<u8>> (); }",
+      "mod helpers { pub fn drive<T>() { run_cell_host::<T>(); } }",
+      "mod tests { #[test] fn drive() { super::helpers::drive::<u8>(); } }",
+      "fn through<T>() { middle::<Vec<T>>(); }",
+      "fn middle<T>() { drive::<Vec<T>>(); }",
+      "fn drive<T>() { run_cell_host::<T>(); }",
+      "#[test] fn direct() { drive::<Option<Vec<u8>>>(); }",
+      "#[test] fn plain() { test_drive::<Vec<u8>>(); drive::other(); }",
+    ].join("\n")
+    const entries = new Map(classifyRustSource(source).map(t => [t.name, t.reasons]))
+    assert.deepEqual(entries.get("indirect"), ["helper:through"])
+    assert.deepEqual(entries.get("pointer"), [])
+    assert.deepEqual(entries.get("later"), ["helper:drive"])
+    assert.deepEqual(entries.get("drive"), ["helper:drive"])
+    assert.deepEqual(entries.get("direct"), ["helper:drive"])
+    assert.deepEqual(entries.get("plain"), [])
   })
 
   test("heavy patterns and helpers calling them classify as heavy and stay out of PR fast tier", () => {

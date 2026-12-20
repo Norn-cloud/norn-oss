@@ -268,7 +268,7 @@ function findMatchingDelimiter(src: string, openIdx: number, openCh: string, clo
   let depth = 0
   for (let i = openIdx; i < src.length; i += 1) {
     if (src[i] === openCh) depth += 1
-    else if (src[i] === closeCh) {
+    else if (src[i] === closeCh && !(closeCh === ">" && src[i - 1] === "-")) {
       depth -= 1
       if (depth === 0) return i
     }
@@ -554,6 +554,16 @@ function detectDirectHeavyReasons(
   return [...new Set(reasons)]
 }
 
+function callsRustHelper(body: string, name: string): boolean {
+  const pattern = new RegExp(`\\b${name}\\s*(?:\\(|::\\s*<)`, "g")
+  for (const match of body.matchAll(pattern)) {
+    if (match[0].endsWith("(")) return true
+    const end = findMatchingDelimiter(body, match.index + match[0].length - 1, "<", ">")
+    if (end >= 0 && /^\s*\(/.test(body.slice(end + 1))) return true
+  }
+  return false
+}
+
 function classifyFileFunctions(
   parsed: ParsedRustFile,
   rawSrc: string,
@@ -564,46 +574,19 @@ function classifyFileFunctions(
     directReasons.set(fn, detectDirectHeavyReasons(fn, rawSrc, relFile))
   }
 
-  const heavyHelperNames = new Set<string>()
-  let changed = true
-  while (changed) {
-    changed = false
+  const visited = new Set<string>()
+  const pending = parsed.fns
+    .filter(fn => !fn.isTest && directReasons.get(fn)!.length > 0)
+    .map(fn => fn.name)
+  while (pending.length > 0) {
+    const helper = pending.pop()!
+    if (visited.has(helper)) continue
+    visited.add(helper)
     for (const fn of parsed.fns) {
+      if (!callsRustHelper(fn.body, helper)) continue
       const reasons = directReasons.get(fn)!
-      if (reasons.length > 0 && !fn.isTest && !heavyHelperNames.has(fn.name)) {
-        heavyHelperNames.add(fn.name)
-        changed = true
-      }
-    }
-    if (!changed) break
-    for (const fn of parsed.fns) {
-      const reasons = directReasons.get(fn)!
-      for (const helper of heavyHelperNames) {
-        if (helper === fn.name) continue
-        const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-        if (callRe.test(fn.body)) {
-          const tag = `helper:${helper}`
-          if (!reasons.includes(tag)) {
-            reasons.push(tag)
-            if (!fn.isTest && !heavyHelperNames.has(fn.name)) {
-              heavyHelperNames.add(fn.name)
-              changed = true
-            }
-          }
-        }
-      }
-    }
-  }
-
-  for (const fn of parsed.fns) {
-    if (!fn.isTest) continue
-    const reasons = directReasons.get(fn)!
-    for (const helper of heavyHelperNames) {
-      const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-      if (callRe.test(fn.body)) {
-        const tag = `helper:${helper}`
-        if (!reasons.includes(tag)) reasons.push(tag)
-      }
+      if (!fn.isTest && reasons.length === 0) pending.push(fn.name)
+      reasons.push(`helper:${helper}`)
     }
   }
 
@@ -957,8 +940,7 @@ export function scanWorkspaceTests(root: string = REPO): Effect.Effect<Workspace
             if (!fn.isTest) continue
             const reasons = [...(fnReasons.get(fn) ?? [])]
             for (const helper of targetHeavySupportHelpers) {
-              const callRe = new RegExp(`\\b${helper}\\s*(?:::<[^>]*>)?\\s*\\(`)
-              if (callRe.test(fn.body)) {
+              if (callsRustHelper(fn.body, helper)) {
                 const tag = `crate-helper:${helper}`
                 if (!reasons.includes(tag)) reasons.push(tag)
               }
@@ -1041,6 +1023,8 @@ export function buildRustNextestFilter(
     t => !t.ignored && (pkgFilter === null || pkgFilter.has(t.package)),
   )
 
+  if (tier === "heavy" && !inScope.some(t => t.bucket !== "fast")) return "none()"
+
   const totalByTarget = new Map<string, number>()
   for (const t of inScope) {
     const key = `${t.package}\0${t.targetKind}\0${t.targetName}`
@@ -1112,6 +1096,142 @@ export interface ParityReport {
   }
 }
 
+const simulationCases = [
+  ["transaction_history_regressions", "fast"],
+  ["memory_contention_256_histories", "fast"],
+  ["deleted_row_reads_refuse_link_mutations", "fast"],
+  ["acyclic_roles_use_the_committed_graph", "fast"],
+  ["inherited_roles_share_admission_checks", "fast"],
+  ["dropping_a_read_loses_four_of_eight_dependency_orders", "fast"],
+  ["cell_host::host_replay_and_independent_observables_regression", "fast"],
+  ["cell_host::historical_refusals_preserve_the_durable_image", "fast"],
+  ["cell_host::failed_claims_are_distinct_from_claims_with_a_lost_result", "fast"],
+  ["suites::recovery::either_commit_rejects_a_forged_event_at_both_validation_layers", "fast"],
+  ["suites::recovery::process_death::retry_after_reopen_matches_both_commit_outcomes", "fast"],
+  ["cell_host::sqlite_and_durable_object_hosts_refine_the_cell_model", "heavy"],
+  ["cell_host::faulted_hosts_refine_the_cell_model", "release-evidence-heavy"],
+  ["cell_host::rollback_and_result_mutants_violate_the_model", "heavy"],
+  ["cell_host::hegel_seed_replay_and_shrinking_match_executed_transitions", "heavy"],
+  ["vopr::history::plan::campaign_streams_have_disjoint_counter_ranges", "heavy"],
+  ["vopr::history::byte_histories_refine_durable_state", "heavy"],
+  ["vopr::history::every_transfer_statement_rolls_back_before_retry", "heavy"],
+  ["dpor_cell_interleavings::acyclic::every_three_node_dag_edit_agrees_with_a_topological_order", "heavy"],
+  ["dpor_cell_interleavings::acyclic::inherited_roles_and_new_nodes_match_the_topological_oracle_on_both_hosts", "heavy"],
+  ["vopr::planted_faults_are_detected_by_their_own_oracle", "heavy"],
+  ["dpor_cell_interleavings::equivalence::dpor_exhaustive_four_actor_multi_key_domain", "heavy"],
+  ["dpor_cell_interleavings::equivalence::dpor_exhaustive_asymmetric_multi_step_multi_key_domain", "heavy"],
+  ["dpor_cell_interleavings::oracle_defects::dpor_planted_acyclic_three_edge_cycle_defect_vs_graph_oracle", "heavy"],
+  ["vopr::vopr_nightly_2000_seed_sweep", "ignored"],
+  ["vopr::replay_history", "ignored"],
+  ["vopr::memory_nightly_100000_histories", "ignored"],
+  ["vopr::replay_contention", "ignored"],
+  ["cell_host::replay_host_history", "ignored"],
+  ["suites::recovery::process_death::sqlite_process_death_worker", "ignored"],
+] as const
+
+export function verifySimulationInventory(tests: readonly RustTestCase[]): readonly string[] {
+  const errors: string[] = []
+  for (const [fullName, expected] of simulationCases) {
+    const lib = fullName.startsWith("suites::")
+    const matches = tests.filter(t =>
+      t.package === "norn-cell" && t.fullName === fullName &&
+      t.targetKind === (lib ? "lib" : "test") && t.targetName === (lib ? "norn-cell" : "suites"),
+    )
+    const actual = matches.map(t => t.ignored ? "ignored" : t.bucket)
+    if (actual.length !== 1 || actual[0] !== expected) {
+      errors.push(`norn-cell ${fullName} expected one ${expected} test, found ${JSON.stringify(actual)}`)
+    }
+  }
+  return errors
+}
+
+export function verifySimulationJob(source: string, jobId: "deep-property-dst" | "heavy-verify"): readonly string[] {
+  const workflow: unknown = Bun.YAML.parse(source)
+  const job = isRecord(workflow) && isRecord(workflow.jobs) ? workflow.jobs[jobId] : undefined
+  if (!isRecord(job) || !Array.isArray(job.steps)) return [`missing simulation job ${jobId}`]
+  const errors: string[] = []
+  const nightly = jobId === "deep-property-dst"
+  const condition = nightly
+    ? "${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}"
+    : "${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && !inputs.rivet_only && inputs.run_heavy_verification != false) }}"
+  if (job.if !== condition || job["continue-on-error"]) {
+    errors.push(jobId + " must run on its required refs and propagate failures")
+  }
+  const steps = job.steps.filter(isRecord)
+  const check = (id: string, condition: string | undefined, commands: readonly string[]) => {
+    const matches = steps.filter(step => step.id === id)
+    const step = matches[0]
+    const run = typeof step?.run === "string"
+      ? step.run.replaceAll(/\\\r?\n[ \t]*/g, "").trim().split(/\r?\n/).map(line => line.trim())
+      : []
+    const expected = ["set -euo pipefail", ...commands]
+    if (matches.length !== 1 || !step || step.if !== condition || step["continue-on-error"] ||
+      run.length !== expected.length || !expected.every((command, index) => run[index] === command)) {
+      errors.push(jobId + " needs one active, fail-closed " + id + " step with retained evidence")
+    }
+    return step
+  }
+  const log = (id: string) => '| python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" ' + id + ' "$HEGEL_SEED"'
+  const nextest = "cargo nextest --profile ci run --locked --no-tests fail"
+  const flags = "--success-output immediate -p norn-cell --test suites"
+  const sweepCommand = (test: string, suite: string) =>
+    `${nextest} --run-ignored only ${flags} -E 'test(/^vopr::${test}$/)' 2>&1 ${log(suite)}`
+  const heavy = check("heavy", nightly ? "matrix.suite == 'deep-property-dst'" : undefined, [
+    "bun scripts/ci/test-tiers.ts verify-parity",
+    "bun scripts/ci/rust-nextest.ts all 2>&1 " + log("heavy"),
+  ])
+  const sweep = check("vopr", nightly ? "matrix.suite == 'vopr'" : "${{ !cancelled() && steps.heavy.outcome != 'skipped' }}", [
+    sweepCommand("vopr_nightly_2000_seed_sweep", "vopr"),
+  ])
+  const recovery = check("recovery", nightly
+    ? "${{ !cancelled() && matrix.suite == 'vopr' && steps.vopr.outcome != 'skipped' }}"
+    : "${{ !cancelled() && steps.vopr.outcome != 'skipped' }}", [
+    'mkdir -p "$RUNNER_TEMP/simulation"',
+    'python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"',
+  ])
+  const memory = check("memory", nightly
+    ? "matrix.suite == 'memory'"
+    : "${{ !cancelled() && steps.recovery.outcome != 'skipped' }}", [
+    sweepCommand("memory_nightly_100000_histories", "memory"),
+  ])
+  if (heavy && sweep && recovery && memory &&
+    !(steps.indexOf(heavy) < steps.indexOf(sweep) && steps.indexOf(sweep) < steps.indexOf(recovery) &&
+      steps.indexOf(recovery) < steps.indexOf(memory))) {
+    errors.push(jobId + " simulation steps must run in dependency order")
+  }
+  if (!isRecord(job.env) || job.env.NORN_TEST_TIER !== "heavy" ||
+    String(job.env.HEGEL_TEST_CASES) !== "2000" || job.env.HEGEL_SEED !== "${{ github.run_id }}") {
+    errors.push(jobId + " needs a per-run seed and 2,000 Hegel cases")
+  }
+  if (nightly) {
+    const matrix = isRecord(job.strategy) ? job.strategy.matrix : undefined
+    const suites = isRecord(matrix) ? matrix.suite : undefined
+    if (!Array.isArray(suites) || !["deep-property-dst", "vopr", "memory", "hegel-regression"].every(s => suites.filter(value => value === s).length === 1)) {
+      errors.push("nightly must schedule each heavy, VOPR, memory and historical regression job once")
+    }
+    const historical = check("historical", "matrix.suite == 'hegel-regression'", [
+      "{",
+      "status=0",
+      "for test in sqlite_and_durable_object_hosts_refine_the_cell_model faulted_hosts_refine_the_cell_model; do",
+      `${nextest} ${flags} -E "test(=cell_host::$test)" || status=1`,
+      "done",
+      'exit "$status"',
+      "} 2>&1 " + log("historical"),
+    ])
+    if (!isRecord(historical?.env) || historical.env.HEGEL_SEED !== "7957704884121269101") {
+      errors.push("nightly must retain the historical Hegel seed")
+    }
+  }
+  const upload = steps.find(step => typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@") &&
+    step.if === (nightly ? "always() && matrix.suite != 'ts-heavy'" : "always()") && isRecord(step.with) &&
+    step.with.path === "${{ runner.temp }}/simulation" && step.with["if-no-files-found"] === "error")
+  if (!upload || steps.slice(steps.indexOf(upload)).some(step =>
+    typeof step.id === "string" && ["heavy", "vopr", "historical", "recovery", "memory"].includes(step.id))) {
+    errors.push(jobId + " must upload simulation artifacts after all campaigns, including on failure")
+  }
+  return errors
+}
+
 export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonly string[], AppError> {
   return Effect.gen(function* () {
     const errors: string[] = []
@@ -1165,9 +1285,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!nightlyYml.includes("scripts/ci/sdk-tests.ts")) {
       errors.push("nightly.yml deep verification must execute heavy TS SDK suites")
     }
-    if (!nightlyYml.includes("vopr_nightly_2000_seed_sweep")) {
-      errors.push("nightly.yml must retain vopr_nightly_2000_seed_sweep")
-    }
+    errors.push(...verifySimulationJob(nightlyYml, "deep-property-dst"))
 
     if (!releaseYml.includes("heavy-verify:")) {
       errors.push("release.yml must define a heavy-verify job")
@@ -1187,9 +1305,7 @@ export function verifyWorkflowParity(root: string = REPO): Effect.Effect<readonl
     if (!releaseYml.includes("scripts/ci/sdk-tests.ts")) {
       errors.push("release.yml heavy-verify must run heavy TS SDK suites")
     }
-    if (!releaseYml.includes("vopr_nightly_2000_seed_sweep")) {
-      errors.push("release.yml heavy-verify must run vopr_nightly_2000_seed_sweep")
-    }
+    errors.push(...verifySimulationJob(releaseYml, "heavy-verify"))
     if (releaseYml.includes("oven-sh/setup-bun") && !releaseYml.includes("no-cache: true")) {
       errors.push("release.yml oven-sh/setup-bun must set no-cache: true for zizmor compliance")
     }
@@ -1227,6 +1343,7 @@ export function verifyInventoryAndParity(
       errors.push(`unwalked Rust test files detected: ${inv.unwalkedRustTestFiles.join(", ")}`)
     }
 
+    errors.push(...verifySimulationInventory(inv.rustTests))
     const activeRust = inv.rustTests.filter(t => !t.ignored)
     const fastOnly = activeRust.filter(t => t.bucket === "fast")
     const releaseHeavy = activeRust.filter(t => t.bucket === "release-evidence-heavy")

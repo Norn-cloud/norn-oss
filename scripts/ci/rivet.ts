@@ -15,7 +15,62 @@ import {
   writeStderr,
   writeStdout,
 } from "./lib/runtime.ts"
-import { defaultCargoTargetDir, ensureTool, runGate, withNativeCache } from "./task-env.ts"
+import { defaultCargoTargetDir, ensureTool, nativeCacheEnv, runGate, withNativeCache } from "./task-env.ts"
+import { parseTestProfile } from "./test-tiers.ts"
+
+interface Campaign {
+  readonly seed: number
+  readonly histories: number
+  readonly frames: number
+}
+
+export function completeRivetCampaign(plan: Campaign, stdout: string, stderr: string): boolean {
+  const marker = "RIVET_COVERAGE "
+  const reports = stderr.split(/\r?\n/).filter(line => line.startsWith(marker))
+  if (reports.length !== 1 || !/^test result: ok\. 1 passed; 0 failed;/m.test(stdout)) return false
+  let value: unknown
+  try {
+    value = JSON.parse(reports[0]!.slice(marker.length))
+  } catch {
+    return false
+  }
+  if (!value || typeof value !== "object") return false
+  const { seed, pages, publications, accepted, rejected } = value as Record<string, unknown>
+  return plan.histories > 0 && plan.frames >= 8 && seed === plan.seed &&
+    pages === plan.histories * 6 && publications === plan.histories * 6 &&
+    typeof accepted === "number" && Number.isSafeInteger(accepted) && accepted >= plan.frames / 8 &&
+    typeof rejected === "number" && Number.isSafeInteger(rejected) && rejected >= plan.frames / 2 &&
+    accepted + rejected === plan.frames
+}
+
+function runActorHistories(cwd: string, base: EnvMap): Effect.Effect<number, AppError> {
+  return Effect.gen(function* () {
+    const env = yield* nativeCacheEnv("rivet-test", { cwd, env: base })
+    const profile = yield* parseTestProfile(env.NORN_TEST_PROFILE)
+    const deep = ["staging", "nightly", "release"].includes(profile)
+    const seed = deep ? Number(env.GITHUB_RUN_ID ?? (env.GITHUB_ACTIONS ? NaN : 1)) : 1
+    if (!Number.isSafeInteger(seed) || seed < 1) {
+      yield* writeStderr("Invalid Rivet campaign seed\n")
+      return 1
+    }
+    const plan = { seed, histories: deep ? 128 : 2, frames: deep ? 100_000 : 256 }
+    const stdin = JSON.stringify(plan)
+    yield* writeStdout(`RIVET_CAMPAIGN ${stdin}\n`)
+    const result = yield* runAsyncCapture(
+      ["cargo", "test", "--locked", "--test", "disaggregated_actors", "--",
+        "--ignored", "--exact", "history::actor_histories", "--nocapture", "--test-threads=1"],
+      { cwd, env, stdin },
+    )
+    yield* writeStdout(result.stdout)
+    yield* writeStderr(result.stderr)
+    if (result.exitCode !== 0) return result.exitCode
+    if (!completeRivetCampaign(plan, result.stdout, result.stderr)) {
+      yield* writeStderr("Missing or incomplete Rivet campaign coverage\n")
+      return 1
+    }
+    return 0
+  })
+}
 
 export function runRivetChecks(): Effect.Effect<number, AppError> {
   return Effect.gen(function* () {
@@ -90,7 +145,7 @@ export function runRivetChecks(): Effect.Effect<number, AppError> {
                 if (code !== 0) return code
               }
             }
-            return 0
+            return yield* runActorHistories(rivetCwd, rivetEnv)
           }),
           Effect.ignore(removePath(rivetTarget)),
         )
