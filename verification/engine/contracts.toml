@@ -344,6 +344,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "external"]
 entries = ["GET /v1/objects/{type} CellAuthz Reads", "GET /v1/objects/{type}/{id} CellAuthz Reads", "POST /v1/objects/{type}/{id}:reveal CellAuthz Commits", "POST /v1/objects/{type}/{id}/reveal CellAuthz Commits"]
 
+[features.lineage]
+role = "Authorized reader of object history and sources"
+when = "Every revision used in the latest window, including any comparison baseline, has a matching receipt, clear evidence and current read and source permissions"
+success = "Return changes to current fields for up to 32 latest revisions, newest first, with truncation and any same-commit source declarations"
+forbid = "Accepting historical or other unsupported selectors, disclosing historical values or hidden history, or treating a reported source as independently proven"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "derived", "external"]
+entries = ["GET /v1/objects/{type}/{id}/lineage CellAuthz Reads", "sdk get_object_lineage"]
+
 [features.view]
 role = "Authorized view consumer"
 when = "The view is admitted and every required row and field is visible at one revision"
