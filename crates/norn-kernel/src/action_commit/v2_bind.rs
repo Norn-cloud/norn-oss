@@ -8,7 +8,7 @@ use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
-    ActionRoot, JsonValue, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
+    ActionRoot, JsonValue, LinkId, MarkingId, ObjectTypeName, PropertyId, RuntimeValue, SliceKey,
     SliceReadPolicy,
 };
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use super::super::types::{
 use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
 use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{
-    ClearanceStage, HostSnapshot, LabelRefusal, instantiate, occurrences,
+    ClearanceStage, HostSnapshot, LabelRefusal, check_link_edge_visible, instantiate, occurrences,
 };
 use super::rules::{
     ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
@@ -150,8 +150,7 @@ fn bind<H: CellHost + ?Sized>(
                     .and_then(|&at| bound.get(at))
                     .ok_or_else(|| invalid(&format!("ids.{from}")))?;
                 let target = ObjectTypeName(binding.object_type.as_str().to_owned());
-                link_cleared(host, source, &target, clearance)?;
-                read_target(host, &source.key, link, log)?.map(|key| key.key)
+                resolve_linked_target(host, source, (link, &target), log, clearance)?
             }
             None => None,
         };
@@ -576,8 +575,7 @@ fn bind_one<H: CellHost + ?Sized>(
                 .and_then(Option::as_ref)
                 .ok_or_else(|| invalid(&format!("ids.{from}")))?;
             let target = ObjectTypeName(binding.object_type.as_str().to_owned());
-            link_cleared(host, source, &target, clearance)?;
-            read_target(host, &source.key, link, log)?.map(|key| key.key)
+            resolve_linked_target(host, source, (link, &target), log, clearance)?
         }
         None => None,
     };
@@ -748,12 +746,12 @@ fn series_scope_values<H: CellHost + ?Sized>(
     Ok((proposed, scope_label, scope_paths))
 }
 
-pub(super) fn link_cleared<H: CellHost + ?Sized>(
+fn endpoint_label<H: CellHost + ?Sized>(
     host: &H,
     source: &Bound,
     target: &ObjectTypeName,
-    (policy, labels, clearance): Clearance<'_>,
-) -> Result<(), Refused<H::Error>> {
+    (policy, labels): (&V2Policy, &LabelCatalog),
+) -> Result<LabelSet, Refused<H::Error>> {
     let refused = |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal)));
     let mut label = labels.join(
         &policy.object_label(labels, &source.key.object_type),
@@ -772,14 +770,60 @@ pub(super) fn link_cleared<H: CellHost + ?Sized>(
             instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(refused)?;
         label = labels.join(&label, &occurrence);
     }
+    Ok(label)
+}
+
+fn resolve_linked_target<H: CellHost + ?Sized>(
+    host: &H,
+    source: &Bound,
+    (link, target): (&str, &ObjectTypeName),
+    log: &LinkLog,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<Option<String>, Refused<H::Error>> {
+    let label = endpoint_label(host, source, target, (policy, labels))?;
+    if !labels.flows_to(&label, clearance) {
+        return Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
+            stage: ClearanceStage::CommitPc,
+            label,
+            bound: clearance.clone(),
+        }))));
+    }
+    let Some(target_key) = read_target(host, &source.key, link, log)? else {
+        return Ok(None);
+    };
+    let edge = LinkKey::new(source.key.clone(), link, target_key.clone());
+    let path = ReadPath {
+        alias: source.name.clone(),
+        hops: vec![LinkId(link.to_owned())],
+        property: PropertyId(String::new()),
+    };
+    check_link_edge_visible(
+        host,
+        labels,
+        clearance,
+        &label,
+        (&edge, &path),
+        !policy.markings.is_empty(),
+    )
+    .map_err(|refusal| stopped(V2Stop::Labels(Box::new(refusal))))?;
+    Ok(Some(target_key.key))
+}
+
+pub(super) fn link_cleared<H: CellHost + ?Sized>(
+    host: &H,
+    source: &Bound,
+    target: &ObjectTypeName,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<(), Refused<H::Error>> {
+    let label = endpoint_label(host, source, target, (policy, labels))?;
     if labels.flows_to(&label, clearance) {
         return Ok(());
     }
-    Err(refused(LabelRefusal::Uncleared {
+    Err(stopped(V2Stop::Labels(Box::new(LabelRefusal::Uncleared {
         stage: ClearanceStage::CommitPc,
         label,
         bound: clearance.clone(),
-    }))
+    }))))
 }
 
 pub(super) fn read_target<H: CellHost + ?Sized>(

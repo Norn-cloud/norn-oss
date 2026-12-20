@@ -1,8 +1,4 @@
 mod acyclic;
-#[allow(
-    dead_code,
-    reason = "Verus-verified overlay core retained for nightly proofs"
-)]
 pub(crate) mod overlay_core;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -287,7 +283,8 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
         check_fact_version(&read.key, read.expected, view.version(&canonical))?;
     }
     let mut written = Vec::with_capacity(commit.writes.len());
-    let mut post_types: BTreeMap<FactKey, Option<ObjectTypeName>> = BTreeMap::new();
+    let mut post_puts: Vec<&ObjectTypeName> = Vec::with_capacity(commit.writes.len());
+    let mut post_rows: BTreeMap<FactKey, overlay_core::RowChange> = BTreeMap::new();
     let mut has_deletes = false;
     for write in &commit.writes {
         let canonical = model.canonical(&write.key);
@@ -311,16 +308,32 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
                     concrete,
                 });
             }
-            post_types.insert(canonical, Some(write.key.object_type.clone()));
         } else {
             check_fact_version(&write.key, write.expected, Ok(current))?;
             has_deletes = true;
-            post_types.insert(canonical, None);
         }
         let next = current.checked_next().ok_or(CommitError::Overflow)?;
+        let change = match write.mutation {
+            FactMutation::Put { .. } => {
+                let slot = post_puts.len();
+                post_puts.push(&write.key.object_type);
+                overlay_core::RowChange::Put {
+                    slot,
+                    version: next.0,
+                }
+            }
+            FactMutation::Delete => overlay_core::RowChange::Delete { version: next.0 },
+        };
+        post_rows.insert(canonical, change);
+        let version =
+            match overlay_core::resolve(&post_puts, Some(change)).ok_or(CommitError::Overflow)? {
+                overlay_core::RowSource::Put { version, .. }
+                | overlay_core::RowSource::Deleted { tombstone: version } => FactVersion(version),
+                overlay_core::RowSource::Before => return Err(CommitError::Overflow),
+            };
         written.push(WrittenVersion {
             key: write.key.clone(),
-            version: next,
+            version,
         });
     }
     let mut seen_links = BTreeSet::new();
@@ -415,7 +428,7 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
         }
     }
     if !commit.links.is_empty() || has_deletes {
-        check_link_cardinality(commit, model, view, &post_types)?;
+        check_link_cardinality(commit, model, view, &post_puts, &post_rows)?;
     }
     check_object_invariants(commit, model)?;
     Ok(CommitVersions { written, linked })
@@ -429,24 +442,26 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
     commit: &CellCommit<E, C, T>,
     model: CommitModel<'_, '_>,
     view: &V,
-    post_types: &BTreeMap<FactKey, Option<ObjectTypeName>>,
+    post_puts: &[&ObjectTypeName],
+    post_rows: &BTreeMap<FactKey, overlay_core::RowChange>,
 ) -> Result<(), CommitError<V::Error>> {
     let mut post_changes: Vec<(LinkKey, bool)> = Vec::with_capacity(commit.links.len());
-    let mut removed_links: BTreeSet<LinkKey> = BTreeSet::new();
     for link in &commit.links {
         let key = model.canonical_link(&link.key);
         let is_add = matches!(link.mutation, LinkMutation::Add { .. });
-        if !is_add {
-            removed_links.insert(key.clone());
-        }
         post_changes.push((key, is_add));
     }
     let resolve_type =
         |canonical: &FactKey| -> Result<Option<ObjectTypeName>, CommitError<V::Error>> {
-            if let Some(ty) = post_types.get(canonical) {
-                return Ok(ty.clone());
+            match overlay_core::resolve(post_puts, post_rows.get(canonical).copied())
+                .ok_or(CommitError::Overflow)?
+            {
+                overlay_core::RowSource::Put { row, .. } => Ok(Some(ObjectTypeName::clone(row))),
+                overlay_core::RowSource::Deleted { .. } => Ok(None),
+                overlay_core::RowSource::Before => {
+                    view.concrete(canonical).map_err(CommitError::Host)
+                }
             }
-            view.concrete(canonical).map_err(CommitError::Host)
         };
     let mut resolved_adds = Vec::new();
     for (link, (key, is_add)) in commit.links.iter().zip(&post_changes) {
@@ -489,11 +504,21 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
             .map_err(CommitError::Host)?
             .into_iter()
             .map(|existing| model.canonical_link(&existing))
-            .filter(|edge| !removed_links.contains(edge))
             .collect();
         for (edge, is_add) in &post_changes {
-            if *is_add && (edge.source == canonical || edge.target == canonical) {
-                live.insert(edge.clone());
+            if edge.source == canonical || edge.target == canonical {
+                match overlay_core::edge_delta(
+                    overlay_core::EdgePresence::from_live(live.contains(edge)),
+                    overlay_core::EdgeMutation::from_add(*is_add),
+                ) {
+                    overlay_core::EdgeDelta::Insert => {
+                        live.insert(edge.clone());
+                    }
+                    overlay_core::EdgeDelta::Remove => {
+                        live.remove(edge);
+                    }
+                    overlay_core::EdgeDelta::Keep => {}
+                }
             }
         }
         if let Some(dangling) = live.into_iter().next() {

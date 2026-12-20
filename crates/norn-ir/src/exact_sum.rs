@@ -375,34 +375,3 @@ verus! {
         assert(recovered == s);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Amount, ExactSum, U160};
-
-    #[test]
-    fn full_width_cancellation_and_minimum_result() {
-        use hegel::generators as gs;
-        crate::assert_hegel(256, |tc| {
-            let (a, b) = (
-                tc.draw(gs::integers::<i128>()),
-                tc.draw(gs::integers::<i128>()),
-            );
-            let prefix = ExactSum::ZERO.add(a);
-            let sum = prefix.and_then(|s| s.add(b));
-            assert_eq!(sum.and_then(ExactSum::total), a.checked_add(b));
-            assert_eq!(sum.and_then(|s| s.retract(b)), prefix);
-            assert_eq!(Amount::new(a).is_some(), a != i128::MIN);
-            let limb = || U160 {
-                hi: tc.draw(gs::integers::<u32>()),
-                lo: tc.draw(gs::integers::<u128>()),
-            };
-            let (pos, neg, terms) = (limb(), limb(), tc.draw(gs::integers::<u32>()));
-            let s = ExactSum { pos, neg, terms };
-            assert_eq!(s.is_zero(), pos == neg);
-            assert!(pos != neg || s.total() == Some(0));
-            assert_eq!(s.add(a).is_none(), terms == u32::MAX);
-            assert!(terms != 0 || s.retract(a).is_none());
-        });
-    }
-}

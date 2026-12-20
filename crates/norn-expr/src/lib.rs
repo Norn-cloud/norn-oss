@@ -1,19 +1,10 @@
 #![forbid(unsafe_code)]
 
-#[allow(
-    dead_code,
-    reason = "Verus-verified fuel_core retained at its manifest path until integration"
-)]
-pub mod fuel_core;
-
 pub mod temporal {
-    #[allow(
-        dead_code,
-        unreachable_pub,
-        reason = "Verus-verified allen_core retained at its manifest path until integration"
-    )]
+    mod allen;
     mod allen_core;
 
+    pub use allen::{AllenRelation, allen_relation, allen_relation_by};
     pub use norn_core::temporal::{
         NAMING_SERIES_TZDB_VERSION, NamingSeriesDate, TemporalError, canonical_timestamp,
         naming_series_date_at, resolve_next_local_day_start_millis,

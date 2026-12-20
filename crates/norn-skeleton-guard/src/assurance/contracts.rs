@@ -255,7 +255,11 @@ impl Contracts {
             if !self.layers.get(id).is_some_and(|new| {
                 layer.requires.is_subset(&new.requires)
                     && layer.laws.is_subset(&new.laws)
-                    && layer.units.is_subset(&new.units)
+                    && layer.units.iter().all(|unit| {
+                        new.units.contains(unit)
+                            || crate::soundness_guards::retired_duplicate_replacement(unit)
+                                .is_some_and(|canonical| new.units.contains(canonical))
+                    })
                     && layer.callers.iter().all(|(binding, sites)| {
                         new.callers.get(binding).is_some_and(|updated| {
                             updated.len() >= sites.len()

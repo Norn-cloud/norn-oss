@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
 use norn_cell::{CellError, HostStore, InstalledDefinitionInput, engine::SqlEngine};
+use norn_ir::artifact_governance::direct_artifact_write_allowed;
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -28,6 +29,7 @@ pub mod codes {
     pub const RESERVED_ARTIFACT: &str = "cell.reserved_artifact";
     pub const BASE_MISMATCH: &str = "cell.base_mismatch";
     pub const SCOPE_CONFLICT: &str = "cell.scope_conflict";
+    pub const DIRECT_WRITE_FORBIDDEN: &str = "cell.direct_write_forbidden";
 }
 
 #[derive(Debug, Clone)]
@@ -280,7 +282,39 @@ pub(crate) fn tenant_artifacts(
         refusal.diagnostics = malformed;
         return Err(refusal);
     }
-    let outside: Vec<RefusalDiagnostic> = tenant
+    let outside = check_tenant_scope(cell, &tenant);
+    if !outside.is_empty() {
+        return Err(refused(outside));
+    }
+    let mut governed = Vec::new();
+    for (index, artifact) in tenant.iter().enumerate() {
+        if !direct_artifact_write_allowed(&artifact.kind(), &artifact.lifecycle) {
+            governed.push(RefusalDiagnostic::error(
+                codes::DIRECT_WRITE_FORBIDDEN,
+                format!(
+                    "{} cannot be directly written in {:?} lifecycle",
+                    artifact.artifact_id, artifact.lifecycle
+                ),
+                format!("/artifacts/{index}/lifecycle"),
+            ));
+        }
+    }
+    if !governed.is_empty() {
+        return Err(refused(governed));
+    }
+    if tenant
+        .iter()
+        .any(|artifact| kernel_set::is_reserved(&artifact.artifact_id))
+    {
+        return Err(Refusal::host(
+            "a reserved artifact passed the submission check",
+        ));
+    }
+    Ok(tenant)
+}
+
+fn check_tenant_scope(cell: &CellScope, tenant: &[ArtifactEnvelope]) -> Vec<RefusalDiagnostic> {
+    tenant
         .iter()
         .enumerate()
         .filter(|(_, artifact)| {
@@ -296,19 +330,7 @@ pub(crate) fn tenant_artifacts(
                 format!("/artifacts/{index}/scope"),
             )
         })
-        .collect();
-    if !outside.is_empty() {
-        return Err(refused(outside));
-    }
-    if tenant
-        .iter()
-        .any(|artifact| kernel_set::is_reserved(&artifact.artifact_id))
-    {
-        return Err(Refusal::host(
-            "a reserved artifact passed the submission check",
-        ));
-    }
-    Ok(tenant)
+        .collect()
 }
 
 pub fn admit_submission(

@@ -21,7 +21,6 @@
     "crates/norn-core/src/scaled_alignment.rs",
     "crates/norn-core/src/scaled_policy.rs",
     "crates/norn-core/src/scaled_quotient.rs",
-    "crates/norn-expr/src/fuel_core.rs",
     "crates/norn-expr/src/temporal/allen_core.rs",
     "crates/norn-ir/src/artifact_governance.rs",
     "crates/norn-ir/src/exact_sum.rs",

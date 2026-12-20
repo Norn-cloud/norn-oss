@@ -180,11 +180,27 @@ pub(super) fn interval<'v>(values: &'v JsonObject, start: &str, end: &str) -> Op
     Some((start, values.get(end).filter(|value| !value.is_null())))
 }
 
+enum Endpoint<'v> {
+    Finite(&'v RuntimeValue),
+    Unbounded,
+}
+
+fn compare_endpoint(left: &Endpoint<'_>, right: &Endpoint<'_>) -> Option<Ordering> {
+    match (left, right) {
+        (Endpoint::Finite(a), Endpoint::Finite(b)) => order(a, b),
+        (Endpoint::Finite(_), Endpoint::Unbounded) => Some(Ordering::Less),
+        (Endpoint::Unbounded, Endpoint::Finite(_)) => Some(Ordering::Greater),
+        (Endpoint::Unbounded, Endpoint::Unbounded) => Some(Ordering::Equal),
+    }
+}
+
 pub(super) fn overlaps(a: Interval<'_>, b: Interval<'_>) -> bool {
-    let ends_before = |end: Option<&RuntimeValue>, start: &RuntimeValue| {
-        end.is_some_and(|end| matches!(order(end, start), Some(Ordering::Less | Ordering::Equal)))
-    };
-    !ends_before(a.1, b.0) && !ends_before(b.1, a.0)
+    let a_start = Endpoint::Finite(a.0);
+    let a_end = a.1.map_or(Endpoint::Unbounded, Endpoint::Finite);
+    let b_start = Endpoint::Finite(b.0);
+    let b_end = b.1.map_or(Endpoint::Unbounded, Endpoint::Finite);
+    norn_expr::temporal::allen_relation_by(&a_start, &a_end, &b_start, &b_end, compare_endpoint)
+        .is_none_or(norn_expr::temporal::AllenRelation::shares_instant)
 }
 
 pub(super) fn order(a: &RuntimeValue, b: &RuntimeValue) -> Option<Ordering> {
