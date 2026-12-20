@@ -510,6 +510,16 @@ fn bindings(
                 return Err(name_error(prop, name));
             }
             let object_type = object_ref(scope, registry, value)?;
+            if mode != BindingMode::Pin && registry.is_foreign_project_object(&object_type.0) {
+                return Err(CompileError::new(
+                    "NORN-V2-CLAIM",
+                    format!(
+                        "{} belongs to another module; import its module to consume or produce it",
+                        object_type.0
+                    ),
+                    prop,
+                ));
+            }
             if mode == BindingMode::Consume
                 && registry
                     .object(&object_type.0)
@@ -562,8 +572,18 @@ fn targets(
                 format!("{name:?} is not a consumes, pins or produces binding"),
             ));
         };
-        let decl = registry.object(&resource.object_type.0);
-        for (property, expr, at) in scope.entries(value)? {
+        let entries = scope.entries(value)?;
+        if !entries.is_empty() && registry.is_foreign_project_object(&resource.object_type.0) {
+            return Err(write_error(
+                prop,
+                format!(
+                    "{} belongs to another module; import its module to write to it",
+                    resource.object_type.0
+                ),
+            ));
+        }
+        let decl = registry.local_or_base_object(&resource.object_type.0);
+        for (property, expr, at) in entries {
             let mut target = Target {
                 binding: name.to_owned(),
                 object_type: resource.object_type.clone(),

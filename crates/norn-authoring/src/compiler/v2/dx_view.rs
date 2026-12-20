@@ -37,7 +37,7 @@ pub(super) fn view(
     let id = local_id(scope, domain, record.require("id")?)?;
     let from_node = record.require("from")?;
     let from = object_ref(scope, registry, from_node)?;
-    let object = registry.objects.get(&from.0).ok_or_else(|| {
+    let object = registry.local_object(&from.0).ok_or_else(|| {
         refused(
             from_node,
             format!(
