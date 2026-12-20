@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { join, relative } from "node:path"
 import {
-  type AppError, Effect, ScriptError, existsSync, readFileText,
+  type AppError, Effect, ScriptError, existsSync, isRegularFile, readFileText,
   repoRootFromScript, runMain, sha256File, statSync, writeLine,
 } from "../../../scripts/ci/lib/runtime.ts"
 
@@ -38,6 +38,18 @@ const SUFFIX_RULES: readonly (readonly [string, ReadonlySet<string>])[] = [
   [".registry-checker-proof", new Set(["open_foundational_proof", "open_gap"])],
 ]
 
+const COMMON_OBLIGATIONS = [
+  "closed-promotion", "semantic-only", "mapping-provenance", "projection-static-reproducibility",
+  "owl-semantic-equivalence", "shacl-differential-equivalence", "registry-checker-proof",
+]
+const REQUIRED_OBLIGATIONS = new Map([
+  ["norn.ontology-pack.company-commerce", [...COMMON_OBLIGATIONS, "registry-membership", "pinned-sources"].map(id => "ontology." + id)],
+  ["norn.ontology-pack.quantity-units", [
+    ...COMMON_OBLIGATIONS, "conservative-mapping", "qudt-pin", "ucum-reference-isolation",
+    "no-conversion-authority", "term-reference-resolution", "mapping-correctness-proof",
+  ].map(id => "quantity-ontology." + id)],
+])
+
 type JsonRecord = Record<string, unknown>
 interface BundleReport {
   readonly packId: string
@@ -53,7 +65,11 @@ const isRec = (v: unknown): v is JsonRecord => typeof v === "object" && v !== nu
 const rec = (v: unknown): JsonRecord => (isRec(v) ? v : {})
 const str = (v: unknown): string => (typeof v === "string" ? v : "")
 const isRemote = (p: string): boolean => p.startsWith("http://") || p.startsWith("https://")
-const isReviewer = (v: string): boolean => v.startsWith("principal.") || v.startsWith("user:")
+const isReviewer = (v: string): boolean => /^(?:principal\.|user:)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(v)
+
+function citedFile(root: string, path: string): boolean {
+  return !path.includes("\\") && path.split("/").every(p => p !== "" && p !== "." && p !== "..") && isRegularFile(join(root, path))
+}
 
 function loadJson(root: string, path: string): Effect.Effect<JsonRecord, AppError> {
   return Effect.gen(function* () {
@@ -122,7 +138,9 @@ export function checkOntologyVerification(
     yield* pin(join(root, toolLockRel), str(toolLock.sha256), "registry.toolLock")
 
     const bundlesRaw = records(registry.bundles, "registry.bundles")
-    fail(bundlesRaw.length === 0, "registry-v0.json: no bundles declared")
+    const packIds = new Set(bundlesRaw.map(b => str(b.packId)))
+    fail(packIds.has("") || packIds.size !== bundlesRaw.length, "registry-v0.json: missing or duplicate packId")
+    for (const id of REQUIRED_OBLIGATIONS.keys()) fail(!packIds.has(id), `registry-v0.json: missing bundle ${id}`)
     const reports: BundleReport[] = []
     let totalObligations = 0
 
@@ -155,8 +173,8 @@ export function checkOntologyVerification(
         yield* pin(join(dir, rel), sha, `${packId}.projectionContract.${label}`)
         fail(sha !== shas.get(regKey), `${packId}: projectionContract.${label} sha256 drifts from registry`)
       }
-      fail(!str(contract.reproductionChecker) || !existsSync(join(root, str(contract.reproductionChecker))), `${packId}: stale reproductionChecker`)
-      for (const f of ["checker", "fixture", "toolLock"] as const) fail(!str(diff[f]) || !existsSync(join(root, str(diff[f]))), `${packId}: stale semanticDifferential.${f}`)
+      fail(!citedFile(root, str(contract.reproductionChecker)), `${packId}: stale reproductionChecker`)
+      for (const f of ["checker", "fixture", "toolLock"] as const) fail(!citedFile(root, str(diff[f])), `${packId}: stale semanticDifferential.${f}`)
       fail(!fixturePaths.has(str(diff.fixture)), `${packId}: semanticDifferential.fixture not pinned in sharedFixtures`)
       fail(str(diff.toolLock) !== toolLockRel, `${packId}: semanticDifferential.toolLock drifts from registry.toolLock`)
 
@@ -185,14 +203,21 @@ export function checkOntologyVerification(
         `${packId}: identityMappings do not match pack terms and shapes 1-to-1`,
       )
       for (const [id, t] of terms) fail(str(t.semanticAuthority) !== "semantic_only", `${packId}: term ${id} is not semantic_only`)
-      for (const [id, s] of shapes) fail(s.closed !== true, `${packId}: shape ${id} is not closed`)
+      const shapeFields = new Map<string, readonly JsonRecord[]>()
+      for (const [id, s] of shapes) {
+        fail(s.closed !== true, `${packId}: shape ${id} is not closed`)
+        const fields = records(s.fields, `${packId}.shapes[${id}].fields`)
+        fail(fields.length === 0, `${packId}: shape ${id} has no fields`)
+        shapeFields.set(id, fields)
+      }
 
       let unreviewedMappings = 0
       const activeIris: string[] = []
       for (const m of mappingsArr) {
         const [mId, by, srcId] = [str(m.mappingId), str(m.reviewedBy), str(m.sourceId)]
         fail(by === "principal.synthetic-reviewer", `${packId}: mapping ${mId} must not use principal.synthetic-reviewer`)
-        if (by === "unreviewed" || !isReviewer(by)) unreviewedMappings++
+        if (by === "unreviewed") unreviewedMappings++
+        else fail(!isReviewer(by), `${packId}: invalid reviewer for ${mId}`)
         const src = sourcesById.get(srcId)
         fail(!src || str(src.importMode) === "study_only", `${packId}: mapping ${mId} cites unknown or study_only source ${srcId}`)
         if (m.supersededByMappingId === undefined || m.supersededByMappingId === null) activeIris.push(str(m.externalIri))
@@ -209,7 +234,7 @@ export function checkOntologyVerification(
       }
       if (packId === "norn.ontology-pack.company-commerce") {
         for (const [termId, iri] of REQUIRED_COMMERCE) fail(!terms.has(termId) || !shapes.has(termId) || !mappingsArr.some(m => m.termId === termId && m.externalIri === iri), `${packId}: missing required mapping ${termId} -> ${iri}`)
-        const li = records(shapes.get("norn.commerce.order")?.fields, `${packId}.order.fields`).find(f => f.fieldId === "lineItems")
+        const li = shapeFields.get("norn.commerce.order")?.find(f => f.fieldId === "lineItems")
         fail(!li || li.valueType !== "term_ref" || li.minCount !== 1 || li.maxCount !== 100 || li.targetTermId !== "norn.commerce.order-item", `${packId}: Order.lineItems must require 1..=100 OrderItem term_ref values`)
         for (const name of ["shopify-categories.toy-1.json", "shopify-attributes.toy-1.json"]) {
           const abs = join(dir, name)
@@ -236,17 +261,24 @@ export function checkOntologyVerification(
         fail(!vocab.has(status) || !ALLOWED_STATUSES.has(status), `${packId}/${obId}: invalid status ${status}`)
         statusCounts[status] = (statusCounts[status] ?? 0) + 1
         fail(classes.length === 0, `${packId}/${obId}: missing evidenceClasses`)
+        fail(FULL_CLAIMS.has(status) && (openGap || !classes.includes("runtime_enforcement") || !implementedBy.length || !evidence.length),
+          `${packId}/${obId}: executable claims require implementation and runtime evidence without an open gap`)
+        fail(status === "verified_mapping_arithmetic_and_runtime" && (!obId.endsWith(".mapping-provenance") || !classes.includes("checked_mapping_arithmetic")),
+          `${packId}/${obId}: verified mapping claims require checked mapping provenance`)
         for (const c of classes) { fail(!ALLOWED_CLASSES.has(c), `${packId}/${obId}: unknown evidenceClass ${c}`); evidenceClassCounts[c] = (evidenceClassCounts[c] ?? 0) + 1 }
         fail(RESIDUAL_REQUIRED.has(status) && !residual.trim(), `${packId}/${obId}: status ${status} requires residual`)
         for (const ref of [...implementedBy, ...evidence]) {
           if (ref.startsWith("norn_checker::")) fail(!exportedSymbols.has(ref.slice("norn_checker::".length)), `${packId}/${obId}: stale norn_checker symbol ${ref}`)
-          else fail(!existsSync(join(root, ref)), `${packId}/${obId}: stale or non-path evidence ref ${ref}`)
+          else fail(!citedFile(root, ref), `${packId}/${obId}: stale or non-path evidence ref ${ref}`)
         }
         fail(classes.includes("checked_mapping_arithmetic") && !implementedBy.includes("crates/norn-checker/src/ontology/mapping_core.rs"), `${packId}/${obId}: checked_mapping_arithmetic must cite mapping_core.rs`)
         fail(unreviewedMappings > 0 && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unreviewed proposal cannot claim ${status} without open_gap`)
         fail(unauthenticatedRemoteSources.length > 0 && (obId.endsWith(".pinned-sources") || obId.endsWith(".qudt-pin")) && (FULL_CLAIMS.has(status) || !openGap), `${packId}/${obId}: unauthenticated remote source pin cannot claim ${status} without open_gap`)
         for (const [suffix, allowed] of SUFFIX_RULES) fail(obId.endsWith(suffix) && (!allowed.has(status) || !openGap), `${packId}/${obId}: ${suffix} must be ${[...allowed].join("|")} with open_gap`)
         fail(implementedBy.includes("verification/ontology/scripts/validate-semantics.ts") && (!OPEN_OR_SAMPLED.has(status) || !classes.includes("sampled_semantics") || !openGap), `${packId}/${obId}: validate-semantics.ts only backs sampled_external_semantics or open_gap`)
+      }
+      for (const id of REQUIRED_OBLIGATIONS.get(packId) ?? []) {
+        fail(!seenIds.has(id), `${packId}: missing obligation ${id}`)
       }
       reports.push({ packId, lifecycle, obligationCount: obligations.length, unreviewedMappings, unauthenticatedRemoteSources, statusCounts, evidenceClassCounts })
     }

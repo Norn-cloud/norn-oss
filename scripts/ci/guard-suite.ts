@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path"
+import { checkOntologyVerification } from "../../verification/ontology/scripts/semantic-check.ts"
 import {
   type AppError,
   Effect,
@@ -522,6 +523,8 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
           return yield* Effect.fail(new ScriptError({ message: "guards: NORN_CI_BASE must be set in CI", exitCode: 1 }))
         }
         yield* checkFeaturePaths()
+        const ontology = yield* checkOntologyVerification(cwd)
+        yield* writeLine(`Checked evidence for ${ontology.totalObligations} ontology obligations across ${ontology.bundles.length} bundles`)
         const baseRef = env.NORN_CI_BASE || "origin/main"
         const baseRes = yield* runCapture(["git", "rev-parse", "--verify", `${baseRef}^{commit}`], { cwd, env })
         if (baseRes.exitCode !== 0) {

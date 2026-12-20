@@ -542,22 +542,22 @@ fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() ->
     let w1 = scoped_pack(&units, "norn.ontology-pack.w1", None, Some("w1"), None)?;
     let w2 = scoped_pack(&units, "norn.ontology-pack.w2", None, Some("w2"), None)?;
     let b1 = scoped_pack(&units, "norn.ontology-pack.b1", None, None, Some("b1"))?;
-    let o1_w1 = scoped_pack(
+    let org_workspace = scoped_pack(
         &units,
         "norn.ontology-pack.o1-w1",
         Some("o1"),
         Some("w1"),
         None,
     )?;
-    let o1_b1 = scoped_pack(
+    let org_unit = scoped_pack(
         &units,
         "norn.ontology-pack.o1-b1",
         Some("o1"),
         None,
         Some("b1"),
     )?;
-    let shared_w1 = scoped_pack(&units, "norn.ontology-pack.shared", None, Some("w1"), None)?;
-    let shared_b1 = scoped_pack(
+    let shared_units = scoped_pack(&units, "norn.ontology-pack.shared", None, Some("w1"), None)?;
+    let shared_commerce = scoped_pack(
         &commerce,
         "norn.ontology-pack.shared",
         None,
@@ -578,11 +578,23 @@ fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() ->
     check(from_ref(&w1), from_ref(&b1), "payload.terms");
     check(&[w1.clone(), b1.clone()], &[], "payload.terms");
     check(&[b1.clone(), w1.clone()], &[], "payload.terms");
-    check(from_ref(&o1_b1), from_ref(&o1_w1), "payload.terms");
-    check(&[o1_w1, o1_b1], &[], "payload.terms");
-    check(from_ref(&shared_b1), from_ref(&shared_w1), "payload.packId");
-    check(from_ref(&shared_w1), from_ref(&shared_b1), "payload.packId");
-    check(&[shared_w1, shared_b1], &[], "payload.packId");
+    check(
+        from_ref(&org_unit),
+        from_ref(&org_workspace),
+        "payload.terms",
+    );
+    check(&[org_workspace, org_unit], &[], "payload.terms");
+    check(
+        from_ref(&shared_commerce),
+        from_ref(&shared_units),
+        "payload.packId",
+    );
+    check(
+        from_ref(&shared_units),
+        from_ref(&shared_commerce),
+        "payload.packId",
+    );
+    check(&[shared_units, shared_commerce], &[], "payload.packId");
 
     let mut self_contained = commerce;
     let party = self_contained
@@ -604,7 +616,7 @@ fn independent_scope_restrictions_reject_joint_collisions_in_both_orderings() ->
             .iter()
             .any(|d| d.code == REGISTRY)
     );
-    assert!(check_artifact_set(from_ref(&w2), &ctx).is_empty());
+    assert_eq!(check_artifact_set(from_ref(&w2), &ctx), []);
 
     let global = site(None, None)?;
     let installed = [w1, b1];
@@ -635,14 +647,14 @@ fn disjoint_scopes_and_visible_references_are_preserved_under_overlap_checks() -
         Some("w1"),
         Some("b2"),
     )?;
-    let o1_w1 = scoped_pack(
+    let org_workspace = scoped_pack(
         &units,
         "norn.ontology-pack.o1-w1",
         Some("o1"),
         Some("w1"),
         None,
     )?;
-    let o2_b1 = scoped_pack(
+    let other_org = scoped_pack(
         &units,
         "norn.ontology-pack.o2-b1",
         Some("o2"),
@@ -662,7 +674,7 @@ fn disjoint_scopes_and_visible_references_are_preserved_under_overlap_checks() -
     assert_eq!(super::check_set(from_ref(&w1), from_ref(&w2)), []);
     assert_eq!(super::check_set(&[w1.clone(), w2.clone()], &[]), []);
     assert_eq!(super::check_set(&[w1_b1, w1_b2], &[]), []);
-    assert_eq!(super::check_set(&[o1_w1, o2_b1], &[]), []);
+    assert_eq!(super::check_set(&[org_workspace, other_org], &[]), []);
     assert_eq!(super::check_set(from_ref(&c_w1_b1), from_ref(&b1)), []);
     assert_eq!(super::check_set(from_ref(&c_w1), &[w1, w2]), []);
 
