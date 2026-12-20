@@ -12,11 +12,15 @@ fn actor_clearance<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
+    ceiling: Option<&BTreeSet<String>>,
 ) -> (ClassificationLabel, Vec<String>) {
     let mut clearance = ClassificationLabel::default();
     let mut reveals = Vec::new();
     for (id, marking) in catalog.iter() {
-        if id == marking.id.as_str() && host.reveals(actor, id) {
+        if id == marking.id.as_str()
+            && ceiling.is_none_or(|allowed| allowed.contains(id))
+            && host.reveals(actor, id)
+        {
             clearance = clearance.join(&ClassificationLabel::from_marking(marking));
             reveals.push(id.clone());
         }
@@ -58,6 +62,7 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
     store: &HostStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
+    ceiling: Option<&BTreeSet<String>>,
     records: &[&norn_cell::ObjectRecord],
 ) -> Result<Vec<Evidence>, Refusal> {
     let scope_key = host.scope().key();
@@ -67,7 +72,7 @@ pub(crate) fn disclosed_batch<E: SqlEngine>(
     if records.is_empty() {
         return Ok(Vec::new());
     }
-    let (clearance, reveals) = actor_clearance(host, actor, catalog);
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, ceiling);
     let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
     let checks = store
         .classified_for_read(&authority, &reveals, records)

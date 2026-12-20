@@ -24,6 +24,12 @@ A durable cell retains its original foundation on restart. Passing a different `
 
 A refused artifact set can block strict anchoring analysis. Resolve the original admission findings and check the whole project again. The absence of a completed anchoring report cannot establish that the graph is anchored.
 
+## Reading an installed view
+
+A view uses its explicit `access` policy or the domain default. The cell checks the source object and the selected policy on each request. The policy must grant the signed principal a read of that source. Reading a different object or holding a duty from another policy is insufficient. A grant on an action counts only where it produces a read rule for the source.
+
+Keep necessary reveal and declassification grants in the selected policy. For example, a cashier may use the ordinary till list while a supervisor reads a separate variance report on the same records. Check both roles against the list, exact lookup and aggregate. After changing a policy, repeat the reads under the new permissions. Existing hand-authored view IR without a named policy retains the cell's ordinary read and disclosure checks.
+
 ## Relationship checks
 
 For projects using `relationshipReachability` in `norn.json`, pin release checks to a CLI build that enforces the policy. Older builds can silently ignore this key. Before upgrading or rolling back, check a negative fixture with an isolated object in a configured namespace. Require exit code 1 and the missing typed path diagnostic. Run the check on the whole project so all declared references are available.
@@ -43,6 +49,33 @@ Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
 - [Commerce](../../fixtures/authoring_v2/commerce/commerce.ts): objects, ledgers, access.
 - [Late fee](../../tools/norn-ts/templates/agent-v2/accepted.ts): Core rule (`norn-core/1`).
 - [Domain examples](../../fixtures/authoring_v2/domain_examples): inferred inputs, guard revisions, schema upgrades.
+
+### Display names, scores and refusal messages
+
+Give an object a `title`, `description`, `titleProperty`, `summaryColumns` and `fields` where the default display would hide its meaning. On a view, use the names in `select`. Set `technical: true` for evidence keys and `hidden: true` to omit a field from normal presentation. These settings affect display only. Keep the marking and the read policy on every protected property. Titles and summaries use visible scalar fields.
+
+```ts
+export const byTeam = Norn.view(desk, {
+  id: "by_team", from: Review, groupBy: ["team"],
+  select: { team: row => row.team, score: Agg.avg("rating"), reviews: Agg.count() },
+  title: "Customer ratings", titleProperty: "team", summaryColumns: ["score", "reviews"],
+  fields: { score: { label: "Mean rating" } },
+})
+export const closed = Norn.refusal(desk, {
+  code: "closed", status: "conflict", message: "This review is already closed.",
+})
+export const reasons = Norn.lexicon(desk, {
+  id: "reasons",
+  entries: [{ target: { kind: "refusal", code: "desk.closed" },
+    label: { en: "This review is already closed.", ar: "هذه المراجعة مغلقة بالفعل." } }],
+})
+```
+
+`Agg.avg` accepts required integer and decimal properties. It divides the exact total by the number of admitted rows and rounds once, half to even, to at least six decimal places or the input precision if higher. An empty ungrouped average is null. A grouped result has one row per present group. Keep currency and unit columns beside the measure, including in summaries. For ratios, aggregate the operands first.
+
+A view with presentation or an average carries the stored monetary property's `currencySource` on direct and aggregate columns. Match that path to its projected field, which may have a different name. For a linked amount, project the currency through the same links. When grouping by an amount, group by and display its currency too unless the currency is fixed. Choose a title that can stand on its own. A quantity keeps its unit inside the result type and declares a dependency on the core unit catalog. Never infer units from a label or read additional values to format a result.
+
+Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
 
 ### Bounded list comparisons
 

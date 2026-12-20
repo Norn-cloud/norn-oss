@@ -26,11 +26,7 @@ pub mod fork_evidence;
 pub mod function_receipt;
 pub mod git_lake;
 mod history;
-#[allow(
-    dead_code,
-    reason = "Verus-verified history_selection retained for nightly proofs"
-)]
-mod history_selection;
+pub mod history_selection;
 pub mod host;
 mod identity;
 pub mod install_backfill;

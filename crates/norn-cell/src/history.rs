@@ -584,8 +584,13 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 found
             };
             let receipt = receipt.ok_or_else(unproven_snapshot)?;
-            if receipt.body.logical_time <= cutoff.recorded_at.as_millis()
-                && snapshot.lineage.iter().any(|n| n == object_type)
+            if snapshot.lineage.iter().any(|n| n == object_type)
+                && crate::history_selection::select_known_version(
+                    cutoff.recorded_at.as_millis(),
+                    None,
+                    version,
+                    receipt.body.logical_time,
+                ) == Some(version)
             {
                 let snapshot_sha256 = hash_json(&snapshot)?;
                 return Ok(HistoricalEvidence::Found(Box::new(FactVersionEvidence {

@@ -35,6 +35,7 @@ pub mod exact_sum;
 pub mod fact_change;
 pub mod function;
 pub mod i18n;
+mod i18n_core;
 pub mod identifier_limits;
 mod integer_text;
 pub mod jdm;
@@ -1003,13 +1004,6 @@ pub struct Diagnostic {
     pub artifact_id: Option<String>,
     pub path: Option<String>,
     pub remediation: Option<DiagnosticRemediation>,
-}
-
-#[cfg(test)]
-fn check_property<T>(domain: impl IntoIterator<Item = T>, law: impl FnMut(T)) {
-    let mut cases = domain.into_iter().peekable();
-    assert!(cases.peek().is_some(), "empty property domain");
-    cases.for_each(law);
 }
 
 #[cfg(test)]

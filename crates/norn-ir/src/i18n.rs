@@ -78,35 +78,7 @@ impl WidgetText {
 
 #[must_use]
 pub fn message_id(source: &str, context: Option<&str>) -> Option<String> {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
-    if source.contains('\0') || context.is_some_and(|context| context.contains('\0')) {
-        return None;
-    }
-    let bytes = context
-        .unwrap_or_default()
-        .bytes()
-        .chain(std::iter::once(0))
-        .chain(source.bytes());
-    let hash = bytes.fold(OFFSET, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
-    });
-    Some(format!("m{hash:016x}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::message_id;
-
-    #[test]
-    fn a_message_id_is_the_hash_of_its_text_and_context() {
-        crate::assert_hegel(64, |tc| {
-            let text = tc.draw(hegel::generators::from_regex("[^\\x00]{1,12}"));
-            assert_eq!(message_id(&text, Some("")), message_id(&text, None));
-            assert_ne!(message_id(&text, Some("context")), message_id(&text, None));
-            let nul = format!("{text}\0{text}");
-            assert_eq!(message_id(&nul, Some(&text)), None);
-            assert_eq!(message_id(&text, Some(&nul)), None);
-        });
-    }
+    let hash = crate::i18n_core::message_id_hash(source.as_bytes(), context.map(str::as_bytes))?;
+    let bytes = crate::i18n_core::format_message_id_bytes(hash);
+    String::from_utf8(bytes).ok()
 }

@@ -160,6 +160,21 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
     cur
 }
 
+fn check_floors(c: &CoverageCounters, min: u64) -> VoprResult {
+    for (name, got) in [
+        ("commits", c.commits),
+        ("reopens", c.reopens),
+        ("disk_full", c.disk_full_refusals),
+        ("conflicts", c.conflicts),
+        ("clock_jumps", c.clock_jumps),
+        ("disclosure", c.disclosure_refusals),
+        ("stale_acks", c.outbox_stale_acks),
+    ] {
+        req(&format!("{name} {got} < {min}"), got >= min)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
@@ -168,18 +183,28 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
         run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, false)
             .map_err(|e| format!("seed={seed:#x}: {e}"))
     })?;
-    for (name, got, min) in [
-        ("commits", c.commits, 8_u64),
-        ("reopens", c.reopens, 8),
-        ("disk_full", c.disk_full_refusals, 8),
-        ("conflicts", c.conflicts, 8),
-        ("clock_jumps", c.clock_jumps, 8),
-        ("disclosure", c.disclosure_refusals, 8),
-        ("stale_acks", c.outbox_stale_acks, 8),
-    ] {
-        req(&format!("{name} {got} < {min}"), got >= min)?;
+    check_floors(&c, 8)
+}
+
+#[test]
+#[ignore = "nightly 2,000-seed VOPR sweep with PRAGMA synchronous = FULL"]
+fn vopr_nightly_2000_seed_sweep() -> VoprResult {
+    let mut c = CoverageCounters::default();
+    for idx in 0_u64..2_000 {
+        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if let Err(err) = run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, true) {
+            let minimal = ddmin_steps(&ALL_STEPS, |cand| {
+                let mut probe = CoverageCounters::default();
+                run_oracle_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
+            });
+            let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
+            return Err(format!(
+                "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
+                 steps={ALL_STEPS:?} minimal_1_ddmin={minimal:?} error={err}"
+            ));
+        }
     }
-    Ok(())
+    check_floors(&c, 2_000)
 }
 
 #[hegel::test(cases(3))]

@@ -330,8 +330,27 @@ impl<'a> Prepared<'a> {
         let filter = view.filter.as_ref().map(cached_program).transpose()?;
         let mut computed: BTreeMap<usize, Arc<Program>> = BTreeMap::new();
         for (index, column) in view.select.iter().enumerate() {
-            if let ViewValue::Computed { rule } = &column.value {
-                computed.insert(index, cached_program(rule)?);
+            match &column.value {
+                ViewValue::Computed { rule } => {
+                    computed.insert(index, cached_program(rule)?);
+                }
+                ViewValue::Aggregate {
+                    fun: AggFn::Avg,
+                    path,
+                } => {
+                    if path.is_none() {
+                        return Err(mismatch(
+                            &column.name,
+                            "an average requires a stored property",
+                        ));
+                    }
+                    grouped::avg_target_scale(&column.ty, &column.name)?;
+                }
+                ViewValue::Field { .. }
+                | ViewValue::Aggregate {
+                    fun: AggFn::Count | AggFn::Sum | AggFn::Min | AggFn::Max,
+                    ..
+                } => {}
             }
         }
         let mut properties = BTreeSet::new();

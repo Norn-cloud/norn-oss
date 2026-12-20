@@ -22,8 +22,12 @@ VERUS_ADMISSION_FILES = (
     "crates/norn-skeleton-guard/src/proofs/results.rs",
     "crates/norn-skeleton-guard/src/proofs/surface.rs",
 )
+SPOCK_ADMISSION_FILES = (
+    "crates/norn-skeleton-guard/spock-obligations.json",
+    "crates/norn-skeleton-guard/src/proofs/spock_obligations.rs",
+)
 ADMISSION_FILES = {
-    "spock": tuple(sorted(SHARED_ADMISSION_FILES)),
+    "spock": tuple(sorted((*SHARED_ADMISSION_FILES, *SPOCK_ADMISSION_FILES))),
     "verus": tuple(sorted((*SHARED_ADMISSION_FILES, *VERUS_ADMISSION_FILES))),
 }
 

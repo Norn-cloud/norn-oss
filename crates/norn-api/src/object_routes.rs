@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod indexed_grid;
 pub mod lineage;
@@ -267,7 +267,7 @@ pub fn get_object_page<E: SqlEngine>(
         let exhausted = batch.len() < SCAN_BATCH;
         cursor = batch.last().map(|(row, _)| row.id.clone());
         let visible = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, &actor, visible, &mut snapshot)?;
+        let checked = held_marked_disclosed(host, access, &actor, None, visible, &mut snapshot)?;
         for observed in checked.rows {
             let (identity, values, markings) = match observed {
                 ObservedRow::Quarantined => {
@@ -404,13 +404,14 @@ pub(crate) fn held_marked_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
+    ceiling: Option<&BTreeSet<String>>,
     seen: Vec<(bool, ObjectRecord)>,
     start: &mut Option<(u64, Option<(u64, u64)>)>,
 ) -> Result<RowDisclosures, Refusal> {
     locked_store(host, access, start, |store, reader| {
         let records = seen.iter().map(|(_, row)| row).collect::<Vec<_>>();
         let catalog = host.marking_catalog(reader)?;
-        let evidence = disclosed_batch(host, store, actor, &catalog, &records)?;
+        let evidence = disclosed_batch(host, store, actor, &catalog, ceiling, &records)?;
         let pending = seen
             .into_iter()
             .map(|(values, row)| {
@@ -584,7 +585,7 @@ fn quarantine_count_within<E: SqlEngine>(
             let ended = batch.len() < SCAN_BATCH;
             after = batch.last().map(|(row, _)| row.id.clone());
             let seen = grid_visibility_cached(visibility_cache, batch);
-            let checked = held_marked_disclosed(host, access, actor, seen, start)?;
+            let checked = held_marked_disclosed(host, access, actor, None, seen, start)?;
             for observed in checked.rows {
                 if matches!(observed, ObservedRow::Quarantined) {
                     count = count.saturating_add(1);
@@ -662,7 +663,7 @@ fn scan_listed_where<E: SqlEngine>(
             cursor = Some(last.id.clone());
         }
         let seen = grid_visibility_cached(visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, start)?;
+        let checked = held_marked_disclosed(host, access, actor, None, seen, start)?;
         for observed in checked.rows {
             match observed {
                 ObservedRow::Quarantined => {}
@@ -913,6 +914,6 @@ pub(crate) fn observed_object<E: SqlEngine>(
     })?;
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     let seen = grid_visibility_cached(&mut visibility_cache, candidate.into_iter().collect());
-    let mut checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+    let mut checked = held_marked_disclosed(host, access, actor, None, seen, &mut start)?;
     Ok((checked.rows.pop().ok_or_else(not_found)?, checked.catalog))
 }

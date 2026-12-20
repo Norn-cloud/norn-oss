@@ -270,16 +270,24 @@ impl ClaimBinding {
     }
 }
 
-type RecordIdentity<'a> = crate::replay_decision::CallIdentity<
-    &'a String,
-    &'a FactKey,
-    &'a JsonObject,
-    (
-        &'a Option<String>,
-        &'a Option<TraceContext>,
-        &'a ClaimBinding,
-    ),
->;
+pub(super) fn trace_identity(
+    trace: Option<&TraceContext>,
+) -> Option<crate::replay_decision::TraceIdentity<'_>> {
+    trace.map(|trace| {
+        let TraceContext {
+            trace_id,
+            intent_ref,
+            session_digest,
+        } = trace;
+        crate::replay_decision::TraceIdentity {
+            trace_id: trace_id.as_str(),
+            intent_ref: intent_ref.as_deref(),
+            session_digest: session_digest
+                .as_ref()
+                .map(norn_ir::function::Digest::as_str),
+        }
+    })
+}
 
 impl ActionCallRecord {
     #[must_use]
@@ -313,37 +321,30 @@ impl ActionCallRecord {
         self.attribution.rule_binding.as_deref()
     }
 
-    pub(super) fn binds_same_call(&self, other: &Self) -> bool {
-        crate::replay_decision::same_call(&self.call_identity(), &other.call_identity())
-    }
-
-    const fn call_identity(&self) -> RecordIdentity<'_> {
+    pub(super) fn call_identity(&self) -> crate::replay_decision::CallIdentity<'_> {
         crate::replay_decision::CallIdentity {
-            action: &self.action_id,
-            object: &self.object,
-            input: &self.input,
-            actor: &self.actor,
-            rule_binding: (
-                &self.attribution.rule_binding,
-                &self.trace,
-                &self.claim_binding,
-            ),
+            action: self.action_id.as_str(),
+            object_type: self.object.object_type.as_str(),
+            object_key: self.object.key.as_str(),
+            actor: self.actor.as_str(),
+            rule_binding: self.attribution.rule_binding.as_deref(),
+            trace: trace_identity(self.trace.as_ref()),
+            claim_binding: self
+                .claim_binding
+                .digest()
+                .map(norn_ir::function::Digest::as_str),
         }
     }
 
-    pub(super) fn binds_same_generated_call(
-        &self,
-        action_id: &str,
-        object_type: &ObjectTypeName,
-        input: &JsonObject,
-        actor: &str,
-        trace: Option<&TraceContext>,
-    ) -> bool {
-        self.action_id == action_id
-            && self.object.object_type == *object_type
-            && self.input == *input
-            && self.actor == actor
-            && self.trace.as_ref() == trace
+    pub(super) fn generated_call(&self) -> crate::replay_decision::GeneratedCall<'_> {
+        crate::replay_decision::GeneratedCall {
+            effect_kind: self.effect_kind(),
+            action: self.action_id.as_str(),
+            object_type: self.object.object_type.as_str(),
+            object_key: self.object.key.as_str(),
+            actor: self.actor.as_str(),
+            trace: trace_identity(self.trace.as_ref()),
+        }
     }
 }
 
@@ -418,11 +419,5 @@ impl<X> ActionRefusal<X> {
 impl<X> From<DecisionRefusal<X>> for ActionRefusal<X> {
     fn from(refusal: DecisionRefusal<X>) -> Self {
         Self::Decision(refusal)
-    }
-}
-
-impl crate::replay_decision::RecordedCall for ActionCallRecord {
-    fn same_call(&self, call: &Self) -> bool {
-        self.binds_same_call(call)
     }
 }

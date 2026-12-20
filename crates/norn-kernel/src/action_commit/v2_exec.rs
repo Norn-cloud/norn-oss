@@ -1123,11 +1123,11 @@ fn domain<X>(
     subject: String,
     values: BTreeMap<String, RuntimeValue>,
 ) -> Refused<X> {
-    let category = declared
-        .iter()
-        .find(|refusal| refusal.code == code)
-        .map_or(RefusalCategory::Precondition, |refusal| refusal.category);
-    let mut refusal = Refusal::new(code, category, format!("{code} refused the action"));
+    let decl = declared.iter().find(|refusal| refusal.code == code);
+    let category = decl.map_or(RefusalCategory::Precondition, |refusal| refusal.category);
+    let authored = decl.and_then(|refusal| refusal.message.as_deref());
+    let summary = authored.map_or_else(|| format!("{code} refused the action"), str::to_owned);
+    let mut refusal = Refusal::new(code, category, summary).with_authored_message(authored);
     refusal.reason = Some(RefusalReason {
         law: law.to_owned(),
         subject,

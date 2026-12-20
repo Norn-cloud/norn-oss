@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 )]
 pub enum LabelTarget {
     #[doc = " An object type or interface, by qualified name (`sales.Invoice`)."]
-    ObjectType { object_type: String },
+    ObjectType {
+        object_type: String,
+    },
     #[doc = " A property of an object type or interface."]
     Property {
         object_type: String,
@@ -28,17 +30,29 @@ pub enum LabelTarget {
         value: String,
     },
     #[doc = " An action, by `actionId`."]
-    Action { action_id: String },
+    Action {
+        action_id: String,
+    },
     #[doc = " A rule, by `ruleId`."]
-    Rule { rule_id: String },
+    Rule {
+        rule_id: String,
+    },
     #[doc = " A law, by `id`."]
-    Law { law_id: String },
+    Law {
+        law_id: String,
+    },
     #[doc = " A page of a widget UX contract."]
-    Page { widget_id: String, page_id: String },
+    Page {
+        widget_id: String,
+        page_id: String,
+    },
     #[doc = " A UI string declared inline in this catalog."]
     UiString {
         namespace: String,
         content_hash: String,
+    },
+    Refusal {
+        code: String,
     },
 }
 
@@ -58,6 +72,7 @@ impl LabelTarget {
             } => format!("enumValue:{object_type}.{property}={value}"),
             Self::Action { action_id } => format!("action:{action_id}"),
             Self::Rule { rule_id } => format!("rule:{rule_id}"),
+            Self::Refusal { code } => format!("refusal:{code}"),
             Self::Law { law_id } => format!("law:{law_id}"),
             Self::Page { widget_id, page_id } => format!("page:{widget_id}/{page_id}"),
             Self::UiString {

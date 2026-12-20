@@ -18,6 +18,16 @@ pub struct DimensionPath {
     pub property: PropertyId,
 }
 
+impl DimensionPath {
+    #[must_use]
+    pub fn prefixed(&self, hops: &[LinkId]) -> Self {
+        Self {
+            links: hops.iter().chain(&self.links).cloned().collect(),
+            property: self.property.clone(),
+        }
+    }
+}
+
 crate::members::ir_types! {
     #[doc = " A `MetricFlow` definition carried by the OSI DBT extension."]
     #[doc = " Norn-specific policy is isolated in `x-norn`."]

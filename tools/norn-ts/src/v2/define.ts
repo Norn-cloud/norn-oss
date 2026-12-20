@@ -2,6 +2,7 @@ import { Record as Dict } from "effect"
 import { type CalendarDate, type Consumption, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
+import { presentation, type Presentation } from "./presentation.ts"
 
 export type InterfaceName = ObjectTypeName
 
@@ -116,7 +117,7 @@ export interface Catalog<Props> {
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
-/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`. */
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -135,6 +136,7 @@ export interface ObjectDef<
   readonly extends: ObjectRef | null
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
   readonly catalog?: Catalog<Props>
+  readonly presentation?: Presentation
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Rows
 }
@@ -144,6 +146,9 @@ type BaseProps<B> = Bound<B> extends ObjectDef<string, infer Props> ? Props : No
 type BaseLinks<B> = Bound<B> extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
 type BaseState<B> = Bound<B> extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
 type Merged<Base, Own> = Omit<Base, keyof Own> & Own
+type DisplayKeys<Props, State> = ({
+  [K in keyof Props]: Props[K] extends LinkSpec<unknown> ? never : K
+}[keyof Props] & string) | ([State] extends [never] ? never : "status")
 
 export interface ObjectBindings {
   readonly [name: ObjectTypeName]: ObjectDef
@@ -196,11 +201,12 @@ type WriteFields<D> =
     ? Writable<Props> & Relinkable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
-/** Required fields: `kind`, `code`, `status`, `payload`. */
+/** Required fields: `kind`, `code`, `status`, `payload`. Optional fields: `message`. */
 export interface RefusalDef<Code extends string = string, Payload extends ValueSpecs = ValueSpecs> {
   readonly kind: "refusal"
   readonly code: Code
   readonly status: RefusalCategory
+  readonly message?: string
   readonly payload: Payload
 }
 
@@ -556,7 +562,7 @@ export const Define = {
     const Rows extends Collections = NoSpecs,
   >(
     domain: DomainDef<NS>,
-    spec: {
+    spec: Presentation<NoInfer<DisplayKeys<Merged<BaseProps<Base>, Props>, State>>> & {
       readonly name: Name
       readonly extends?: Base
       readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
@@ -581,6 +587,7 @@ export const Define = {
     const { ref, base } = inheritance(spec)
     return {
       kind: "object",
+      ...presentation(spec),
       objectType: `${domain.namespace}.${spec.name}`,
       implements: spec.implements ?? base?.implements ?? mint<readonly [InterfaceName]>([]),
       consumption: spec.consumption ?? base?.consumption ?? "unrestricted",
@@ -597,11 +604,12 @@ export const Define = {
   },
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
     domain: DomainDef<NS>,
-    spec: { readonly code: Code; readonly status?: RefusalCategory; readonly payload?: Payload },
+    spec: { readonly code: Code; readonly status?: RefusalCategory; readonly message?: string; readonly payload?: Payload },
   ): RefusalDef<`${NS}.${Code}`, Payload> => ({
     kind: "refusal",
     code: `${domain.namespace}.${spec.code}`,
     status: spec.status ?? "precondition",
+    ...(spec.message === undefined ? {} : { message: spec.message }),
     payload: spec.payload ?? none<Payload>(),
   }),
   action: <

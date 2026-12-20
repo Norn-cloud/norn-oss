@@ -11,7 +11,7 @@ use crate::cell_host::{
 };
 use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
-use crate::refusal::RefusalCategory;
+use crate::refusal::{Refusal, RefusalCategory};
 
 use super::super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
 use super::super::receipt::ActionReferenceReads;
@@ -211,15 +211,20 @@ fn replay_for_caller<X>(
             }),
             "object.not_found" => Err(ActionRefusal::TargetNotFound),
             other => {
-                let category = refusals
-                    .iter()
-                    .find(|refusal| refusal.code == other)
-                    .map_or(RefusalCategory::Precondition, |refusal| refusal.category);
-                Err(typed(
+                let decl = refusals.iter().find(|refusal| refusal.code == other);
+                let category =
+                    decl.map_or(RefusalCategory::Precondition, |refusal| refusal.category);
+                let authored = decl.and_then(|refusal| refusal.message.as_deref());
+                let refusal = Refusal::new(
                     other,
                     category,
                     "the recorded confidential call was refused",
-                ))
+                )
+                .with_authored_message(authored);
+                Err(ActionRefusal::V2Domain {
+                    category,
+                    refusal: Box::new(refusal),
+                })
             }
         };
     }
@@ -576,6 +581,69 @@ mod tests {
                 Ok(ActionOutcome::Replayed { .. })
             ));
         }
+        check_recorded_message(record, &alpha)
+    }
+
+    fn check_recorded_message(
+        record: ActionCallRecord,
+        alpha: &BTreeSet<String>,
+    ) -> serde_json::Result<()> {
+        let declared: Vec<super::RefusalDecl> = serde_json::from_value(serde_json::json!([
+            {
+                "code": "demo.denied",
+                "category": "precondition",
+                "message": "Available funds are insufficient for this transfer."
+            }
+        ]))?;
+        let cleared = replay_for_caller::<()>(
+            ActionOutcome::Replayed {
+                record: record.clone(),
+            },
+            OutcomeClearance::Cleared,
+            alpha,
+            Some(alpha),
+            &declared,
+        );
+        assert!(matches!(
+            cleared,
+            Err(ActionRefusal::V2Domain { refusal, .. })
+                if refusal.code == "demo.denied"
+                    && refusal.authored_message.as_deref()
+                        == Some("Available funds are insufficient for this transfer.")
+                    && refusal.reason.is_none()
+        ));
+        let uncleared = replay_for_caller::<()>(
+            ActionOutcome::Replayed {
+                record: record.clone(),
+            },
+            OutcomeClearance::Uncleared,
+            alpha,
+            Some(alpha),
+            &declared,
+        );
+        assert!(matches!(uncleared, Ok(ActionOutcome::Replayed { .. })));
+        let hidden_decl: Vec<super::RefusalDecl> = serde_json::from_value(serde_json::json!([
+            {
+                "code": "demo.denied",
+                "category": "visibility",
+                "message": "Hidden copy must not leak."
+            }
+        ]))?;
+        let hidden = replay_for_caller::<()>(
+            ActionOutcome::Replayed { record },
+            OutcomeClearance::Cleared,
+            alpha,
+            Some(alpha),
+            &hidden_decl,
+        );
+        assert!(matches!(
+            hidden,
+            Err(ActionRefusal::V2Domain { refusal, .. })
+                if refusal.code == "demo.denied"
+                    && refusal.message == crate::refusal::NOT_FOUND_MESSAGE
+                    && refusal.authored_message.is_none()
+                    && refusal.reason.is_none()
+        ));
         Ok(())
     }
 }

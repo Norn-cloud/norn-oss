@@ -501,3 +501,42 @@ fn plural_to_map(forms: &PluralForms) -> BTreeMap<String, String> {
     }
     map
 }
+
+#[cfg(test)]
+mod refusal_labels {
+    use super::resolve_from_canonical_set;
+    use serde_json::json;
+
+    #[test]
+    fn refusal_labels_share_the_installed_lexicon_and_its_locale_fallback() -> Result<(), String> {
+        let layer = |rank: &str, label: serde_json::Value| {
+            json!({
+                "kind":"labels","artifactId":format!("billing.{rank}.labels"),"version":"1.0.0",
+                "payload":{"labelsVersion":"0.1","extensions":{"norn.v2/1.0.0":{"layer":rank}},
+                "entries":[{"target":{"kind":"refusal","code":"billing.closed"},"label":label}]}
+            })
+        };
+        let installed = json!([
+            layer("tenant", json!({"ar":"مغلق"})),
+            layer("base", json!({"ar":"تم","en":"Closed"}))
+        ])
+        .to_string();
+        for (locale, expected) in [
+            ("en-GB", Some("Closed")),
+            ("ar-EG", Some("مغلق")),
+            ("de", None),
+        ] {
+            let catalog =
+                resolve_from_canonical_set(4, &installed, locale).map_err(|error| error.message)?;
+            assert_eq!(
+                catalog
+                    .entries
+                    .get("refusal:billing.closed")
+                    .map(|entry| entry.label.as_str()),
+                expected
+            );
+            assert!(catalog.ui_strings.is_empty());
+        }
+        Ok(())
+    }
+}
