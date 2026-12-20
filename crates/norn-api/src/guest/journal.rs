@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Authority, Credential, GuestActivity, GuestApproval, GuestBinding, GuestChange, GuestScope,
     GuestSelection, GuestSubmission,
-    admission::{Person, Revision},
+    admission::{GrantVersion, Person},
     denied, seconds, stale, valid_id, valid_subject,
 };
 use crate::{CellRuntime, refusal::Refusal};
@@ -33,8 +33,8 @@ pub(super) struct Grant {
 }
 
 impl GuestBinding {
-    fn revision(&self) -> Revision<'_> {
-        Revision {
+    fn version(&self) -> GrantVersion<'_> {
+        GrantVersion {
             grant: &self.grant_id,
             generation: self.generation,
             revision: self.revision,
@@ -349,8 +349,8 @@ impl Journal {
     pub(super) fn resolve(&self, credential: &Credential, now: u64) -> Result<&Grant, Refusal> {
         let (current, binding) = self.named(credential).ok_or_else(denied)?;
         if !crate::guest::admission::current_grant(
-            current.binding.revision(),
-            binding.revision(),
+            current.binding.version(),
+            binding.version(),
             current.issued_at,
             credential.issued_at,
             now,

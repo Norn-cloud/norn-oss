@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use norn_cell::{ObjectRecord, engine::SqlEngine};
 use norn_ir::{
     IrVersion01, ObjectTypeName, RuntimeValue,
@@ -58,9 +60,9 @@ impl ObjectAccess for EvidenceAccess<'_> {
                 object_type: object_type.to_owned(),
                 id: row.map_or(object_type, |r| &r.id).to_owned(),
                 scope: scope.authz_key(),
-                attributes: row.map_or_else(Default::default, |r| row_attributes(&r.values)),
+                attributes: row.map_or_else(BTreeMap::new, |r| row_attributes(&r.values)),
             },
-            Default::default(),
+            BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedRead),
         );
         request
@@ -82,7 +84,7 @@ fn person_entitlement(grant: &Grant, object_type: &str, scope: &CellScope) -> En
             },
             target_type: ObjectTypeName(object_type.to_owned()),
             actions: vec![READ_ACTION.into()],
-            scope_attributes: Default::default(),
+            scope_attributes: BTreeMap::new(),
             condition: EntitlementCondition::None,
             source: EntitlementSource {
                 system: "norn.guest".into(),
@@ -165,7 +167,7 @@ pub(super) fn project<E: SqlEngine>(
         return Err(denied());
     }
     let projected = row.values.as_ref().ok_or_else(denied)?;
-    let mut values = std::collections::BTreeMap::new();
+    let mut values = BTreeMap::new();
     let mut masked = Vec::new();
     for field in fields {
         let value = projected.get(field).ok_or_else(denied)?;

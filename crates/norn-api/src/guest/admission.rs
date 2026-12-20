@@ -28,7 +28,7 @@ pub(crate) struct Session<'a> {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) struct Revision<'a> {
+pub(crate) struct GrantVersion<'a> {
     pub(crate) grant: &'a str,
     pub(crate) generation: u64,
     pub(crate) revision: u64,
@@ -94,8 +94,8 @@ pub(crate) fn permits(s: Session<'_>, channel: Channel) -> bool {
     ),
 ))]
 pub(crate) fn current_grant(
-    current: Revision<'_>,
-    presented: Revision<'_>,
+    current: GrantVersion<'_>,
+    presented: GrantVersion<'_>,
     issued: u64,
     token_issued: u64,
     now: u64,

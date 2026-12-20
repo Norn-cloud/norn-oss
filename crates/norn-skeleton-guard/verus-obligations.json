@@ -1,6 +1,6 @@
 {
   "crates/norn-api/src/guest/admission.rs": {
-    "@specification": "6c9a6f7ae445e47fd08815c55b927d129183f3f44378e99fdc352d65db8d7106",
+    "@specification": "de6c51e2f42382e665f81e28fe88bd1996df21a264fd6bdcf085b80c3bcd4026",
     "current_grant": "result => ensures\n    result == (\n        current.grant@ == presented.grant@\n        && current.generation > 0 && current.generation == presented.generation\n        && current.revision > 0 && current.revision == presented.revision\n        && !revoked && issued <= token_issued && token_issued <= now && now < expires\n    ),",
     "independent": "result => ensures\n    result == (\n        guest.issuer@ == customer.issuer@\n        && guest.subject@ != customer.subject@\n        && guest.local@ != customer.local@\n    ),",
     "live_at": "result => ensures\n    result == (\n        now_ms >= start_ms && now_ms >= floor_ms\n        && now_ms / 1000 < token_expires && now_ms / 1000 < grant_expires\n    ),",
