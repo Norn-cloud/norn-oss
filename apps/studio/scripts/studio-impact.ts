@@ -30,14 +30,60 @@ export type ImpactRuntime = {
   trial:(compiled:Compilation,receipt:string,roles:string[],run:(send:Send)=>Promise<void>)=>Promise<void>
 }
 
-export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation) {
-  const capabilities=(project:Blueprint,policy:FinancePolicyReader)=>project.objects.flatMap(object=>{
-    const actions=objectActions(object,policy)
-    const readers=object.kind==="records" ? recordAccess(object).read.roles : Object.values(object.bindings)
-    return [...readers.map(role=>({role,capability:"read "+object.source})),
-      ...actions.flatMap(action=>action.roles.map(role=>({role,capability:action.id})))]
-  })
-  return compareCapabilities(capabilities(live,current),capabilities(project,installedFinance(project,JSON.parse(compiled.artifacts))))
+function roleViews(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"]) {
+  if (!pages.some(page=>page.widgets?.length)) return []
+  const objects=new Map(project.objects.map(object=>[object.source,object]))
+  const roles=new Set(project.objects.filter(object=>object.kind!=="records").flatMap(object=>Object.values(object.bindings)))
+  const result:{role:string;capability:string}[]=[]
+  for (const role of roles) {
+    const sources=new Set(project.objects.filter(object=>Object.values(object.bindings).includes(role)).map(object=>object.source))
+    const ids=new Set<string>()
+    for (const app of project.apps) {
+      if (!sources.has(app.source)) continue
+      ids.add(app.id)
+      const object=objects.get(app.source)
+      if (!object) continue
+      for (const surface of app.surfaces ?? []) {
+        if (!surface.role || (Object.hasOwn(object.bindings,surface.role) && object.bindings[surface.role]===role))
+          ids.add(surface.id)
+      }
+    }
+    const views=new Set<string>()
+    const checked=new Set<string>()
+    for (const page of pages) {
+      const widgets=page.widgets
+      if (!ids.has(page.id) || !widgets?.length) continue
+      const [source=""]=page.source.split(".")
+      const object=objects.get(source)
+      if (!object || object.kind==="records" || !sources.has(source)) continue
+      const reader=policy(object)
+      for (const {view} of widgets) {
+        if (views.has(view)) continue
+        const key=page.source+"\0"+view
+        if (checked.has(key)) continue
+        checked.add(key)
+        if (reader.canReadView(page.source,view,[role])) views.add(view)
+      }
+    }
+    for (const view of views) result.push({role,capability:"view "+view})
+  }
+  return result
+}
+
+export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation,priorPages:Installation["pages"]=[]) {
+  const capabilities=(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"])=>[
+    ...project.objects.flatMap(object=>{
+      const actions=objectActions(object,policy)
+      const readers=object.kind==="records" ? recordAccess(object).read.roles : Object.values(object.bindings)
+      return [...readers.map(role=>({role,capability:"read "+object.source})),
+        ...actions.flatMap(action=>action.roles.map(role=>({role,capability:action.id})))]
+    }),
+    ...roleViews(project,policy,pages),
+  ]
+  return compareCapabilities(
+    capabilities(live,current,priorPages),
+    capabilities(project,installedFinance(project,JSON.parse(compiled.artifacts)),compiled.pages),
+  )
 }
 
 function jobs(live:LiveVersion, project:Blueprint, actor:string) {
