@@ -383,7 +383,7 @@ fn find_first_token_in_range(
 ) -> Option<(usize, usize)> {
     let mut scanner = get_scanner_for_source_file(source_file, from);
     loop {
-        let kind = scanner.scan();
+        let kind = scanner.token();
         let tok_start = scanner.token_start();
         let tok_end = scanner.token_end();
         if kind == Kind::EndOfFile || tok_start >= to {
@@ -395,14 +395,13 @@ fn find_first_token_in_range(
                 usize::try_from(tok_end).ok()?,
             ));
         }
+        scanner.scan();
     }
 }
 
 fn next_token_after(source_file: P<SourceFile>, pos: u32) -> (Kind, bool) {
-    let mut scanner = get_scanner_for_source_file(source_file, pos);
-    let kind = scanner.scan();
-    let has_line_break = scanner.has_preceding_line_break();
-    (kind, has_line_break)
+    let scanner = get_scanner_for_source_file(source_file, pos);
+    (scanner.token(), scanner.has_preceding_line_break())
 }
 
 fn is_asi_hazard_token(kind: Kind) -> bool {
@@ -589,7 +588,7 @@ fn format_control_flow_keyword(
 ) {
     let start_pos = get_token_pos_of_node(node, source_file, false);
     let mut scanner = get_scanner_for_source_file(source_file, start_pos);
-    let kw = scanner.scan();
+    let kw = scanner.token();
     let kw_end = scanner.token_end();
     if kw != Kind::EndOfFile {
         let next = scanner.scan();
