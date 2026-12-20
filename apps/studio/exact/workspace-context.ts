@@ -266,29 +266,41 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       const { option, context } = entry
       if (contexts.has(option.key)) throw Error("Ambiguous workspace")
       contexts.set(option.key, context)
-      option.active = selected?.selectionKey === option.key && !!context
+      option.active = selected?.selectionKey === option.key && !!context && context === selected.context
       items.push(option)
     }
-    if (selected && !contexts.get(selected.selectionKey)) invalidate(actor, "WORKSPACE_UNAVAILABLE")
+    if (selected) {
+      const fresh = contexts.get(selected.selectionKey)
+      if (!fresh) invalidate(actor, "WORKSPACE_UNAVAILABLE")
+      else if (fresh !== selected.context) invalidate(actor, "WORKSPACE_CHANGED")
+    }
     return { direct: true as const, actor, contexts, items }
   }
 
   async function directory(pin: string): Promise<OrganizationDirectory> {
-    const { direct, items } = await discover(pin)
-    if (direct && !fence) {
-      const profile = await accountProfile(capture())
-      if (profile.pin !== pin) throw Error("Session changed")
-      if (!selected) {
-        const matches = items.filter(item => item.id === JSON.parse(pin)[1] && item.environment === profile.environment &&
-          (!profile.accessMode || profile.accessMode === item.accessMode) && item.status === "available")
-        if (matches.length === 1) matches[0]!.active = true
+    try {
+      const { direct, items } = await discover(pin)
+      if (direct && !fence) {
+        const profile = await accountProfile(capture())
+        if (profile.pin !== pin) throw Error("Session changed")
+        if (!selected) {
+          const matches = items.filter(item => item.id === JSON.parse(pin)[1] && item.environment === profile.environment &&
+            (!profile.accessMode || profile.accessMode === item.accessMode) && item.status === "available")
+          if (matches.length === 1) matches[0]!.active = true
+        }
       }
+      const current = items.find(item => item.active)
+      return { direct, items, selectedKey: current?.key ?? "", currentName: current?.name ?? "",
+        currentInitials: current?.initials ?? "", currentLogo: current?.logo ?? "", currentTone: current?.tone ?? "",
+        currentContext: current?.contextNote ?? "", currentMode: current?.accessMode ?? "", currentStatus: current?.status ?? "",
+        notice: fence ? reasons[fence.reason] : "" }
+    } catch (error) {
+      if (fence) {
+        return { direct: true, items: [], selectedKey: "", currentName: "", currentInitials: "", currentLogo: "",
+          currentTone: "neutral", currentContext: "", currentMode: "", currentStatus: "", notice: reasons[fence.reason] }
+      }
+      throw error
     }
-    const current = items.find(item => item.active)
-    return { direct, items, selectedKey: current?.key ?? "", currentName: current?.name ?? "",
-      currentInitials: current?.initials ?? "", currentLogo: current?.logo ?? "", currentTone: current?.tone ?? "",
-      currentContext: current?.contextNote ?? "", currentMode: current?.accessMode ?? "", currentStatus: current?.status ?? "",
-      notice: fence ? reasons[fence.reason] : "" }
   }
 
   async function select(pin: string, key: string, byId = false) {

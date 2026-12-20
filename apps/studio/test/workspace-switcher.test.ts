@@ -463,3 +463,56 @@ test("window-persisted nonsecret selection marker restores B, fences on revoke o
     await expect(studioIdentity(offlineBroken.capture(), "", origin)).rejects.toThrow()
   }
 })
+
+test("active-session discovery evicts on revocation or context change without evicting on unchanged or offline reads", async () => {
+  let modeState: "ok" | "revoked" | "rotated" | "offline" = "ok"
+  const send: Send = async (path, init) => {
+    const headers = new Headers(init.headers)
+    if (path === discovery) {
+      if (modeState === "offline") return new Response("Unavailable", { status: 503 })
+      return Response.json({
+        contextVersion: 1,
+        workspaces: [
+          first,
+          modeState === "revoked" ? { ...second, status: "revoked", context: undefined }
+            : modeState === "rotated" ? { ...second, context: "v1.private.second.v2" }
+            : second,
+        ],
+      })
+    }
+    if (path === "/api/me") {
+      const ctx = headers.get(header)
+      if (!ctx) return Response.json({ user, organization: { id: "one", name: first.name, role: "Owner" }, environmentId: "dev", sessionBinding: { revision: "a".repeat(64), authMethod: "password" } })
+      if (ctx === second.context && modeState === "ok")
+        return Response.json({ user, organization: { id: "two", name: second.name, role: "Owner" }, environmentId: "dev", workspaceContext: ctx, accessMode: "member", sessionBinding: { revision: "b".repeat(64), authMethod: "password" } })
+      return Response.json({ code: "WORKSPACE_ACCESS_DENIED" }, { status: 403 })
+    }
+    return new Response("Not found", { status: 404 })
+  }
+
+  const tab = createWorkspaceTab(send, origin, undefined)
+  const initial = await tab.directory(pin("one"))
+  const bKey = initial.items.find(i => i.id === "two")!.key
+  await tab.select(pin("one"), bKey)
+  expect(await tab.directory(pin("two"))).toMatchObject({ selectedKey: bKey, notice: "" })
+  expect(tab.recovery()).toBeUndefined()
+
+  modeState = "offline"
+  await expect(tab.directory(pin("two"))).rejects.toThrow("Workspace directory unavailable")
+  expect(tab.recovery()).toBeUndefined()
+
+  modeState = "rotated"
+  const rotated = await tab.directory(pin("two"))
+  expect(rotated.selectedKey).toBe("")
+  expect(rotated.notice).not.toBe("")
+  expect(tab.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
+
+  modeState = "ok"
+  const tabRevoke = createWorkspaceTab(send, origin, undefined)
+  await tabRevoke.select(pin("one"), bKey)
+  modeState = "revoked"
+  const revoked = await tabRevoke.directory(pin("two"))
+  expect(revoked.selectedKey).toBe("")
+  expect(revoked.notice).not.toBe("")
+  expect(tabRevoke.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_UNAVAILABLE" })
+})
