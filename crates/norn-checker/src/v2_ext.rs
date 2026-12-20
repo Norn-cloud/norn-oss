@@ -7,6 +7,8 @@ pub mod coverage;
 mod endorsements;
 pub use endorsements::{ActionEndorsement, action_endorsements};
 mod flow_text;
+mod fuel;
+pub use fuel::rule_fuel_risks;
 pub(crate) mod intent;
 pub mod law_flow;
 mod obligations;
@@ -62,7 +64,6 @@ type ProgramScope<'a> = (
     Option<&'a LabelSet>,
 );
 
-const BUDGET: u64 = 1_000_000;
 pub(crate) const EXT: &str = "/extensions/norn.v2~11.0.0";
 pub(crate) const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
 
@@ -1180,7 +1181,7 @@ fn env(slice: &[norn_ir::SliceDeclaration]) -> CoreEnv {
 fn snapshot_env(names: impl Iterator<Item = String>) -> CoreEnv {
     CoreEnv {
         aliases: names.map(|name| (name, ReadSource::Snapshot)).collect(),
-        budget: BUDGET,
+        budget: norn_core::fuel::V2_RULE_FUEL,
     }
 }
 

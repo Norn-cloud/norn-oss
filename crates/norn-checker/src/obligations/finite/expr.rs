@@ -18,7 +18,6 @@ const MAX_OUTPUT_BYTES: usize = 4096;
 const MAX_CUMULATIVE_BYTES: usize = 16_384;
 const MAX_CUMULATIVE_TOKENS: usize = 1024;
 const MAX_LITERAL_BYTES: usize = 64;
-const CORE_BUDGET: u64 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValueType {
@@ -143,7 +142,7 @@ fn admit_program(
 ) -> Result<AdmittedCore, String> {
     let env = CoreEnv {
         aliases: BTreeMap::from([(alias.to_owned(), source)]),
-        budget: CORE_BUDGET,
+        budget: norn_core::fuel::V2_RULE_FUEL,
     };
     let admitted = admit_core(program.clone(), &env)
         .map_err(|error| format!("invalid Core expression: {error}"))?;

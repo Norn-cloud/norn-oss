@@ -499,8 +499,10 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
         "lawHonestySummary": summaries.review.law_honesty,
         "gradesSummary": summaries.review.grades,
     });
-    if let (Some(map), Some(bindings)) = (out.as_object_mut(), report.get("bindingObligations")) {
-        map.insert("bindingObligations".into(), bindings.clone());
+    for key in ["bindingObligations", "ruleFuelRisks"] {
+        if let (Some(map), Some(value)) = (out.as_object_mut(), report.get(key)) {
+            map.insert(key.into(), value.clone());
+        }
     }
     if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.admission.anchoring) {
         map.insert("anchoringSummary".to_owned(), anchoring.clone());
@@ -777,6 +779,24 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
             lines.push(format!("  no_fix: {no_fix}"));
         }
     }
+    for risk in report
+        .get("ruleFuelRisks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(id), Some(rule), Some(pointer), Some(bound), Some(budget)) = (
+            str_field(risk, "artifactId"),
+            str_field(risk, "ruleId"),
+            str_field(risk, "pointer"),
+            risk.get("costBound").and_then(Value::as_u64),
+            risk.get("budget").and_then(Value::as_u64),
+        ) {
+            lines.push(format!(
+                "fuel unproved for {id} {rule} at {pointer} (upper bound {bound}, per-rule limit {budget})"
+            ));
+        }
+    }
     lines.extend(summary_lines(summaries));
     lines.join("\n")
 }
@@ -786,6 +806,77 @@ mod tests {
     use super::CheckFormat;
     use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
+
+    #[test]
+    fn rule_budget_warnings_include_actions_and_invariants_without_refusing_possible_inputs() {
+        crate::test_support::assert_hegel(1, |_tc| {
+            let ws = crate::test_support::TempWorkspace::new("rule-budget")?;
+            ws.write(
+                "norn.json",
+                &json!({
+                    "format": "norn-project/1", "name": "meter", "sources": ["src"],
+                    "scope": {"orgId": "local", "environmentId": "dev"},
+                    "foundation": true, "strictAnchoring": true,
+                })
+                .to_string(),
+            )?;
+            let source = include_str!("../tests/fixtures/v2/list_fuel.ts");
+            let check = |model: &str| {
+                ws.write("src/meter.ts", model)?;
+                let checked =
+                    crate::run_check_args_confined(&crate::CheckArgs::default(), ws.path());
+                assert_eq!(checked.exit_code, 0, "{checked:?}");
+                Ok::<_, Box<dyn std::error::Error>>(checked.stdout)
+            };
+            let raw = check(source)?;
+            let report: Value = serde_json::from_str(&raw)?;
+            let risks = report["ruleFuelRisks"]
+                .as_array()
+                .ok_or("missing rule budget warnings")?;
+            assert_eq!(risks.len(), 2);
+            let text = super::render_with(&raw, CheckFormat::Text, None, None);
+            let compact: Value =
+                serde_json::from_str(&super::render_with(&raw, CheckFormat::Compact, None, None))?;
+            assert_eq!(compact["ruleFuelRisks"], report["ruleFuelRisks"]);
+            assert_eq!(compact["receiptSha256"], report["receiptSha256"]);
+            for (artifact, action, id, pointer) in [
+                (
+                    "meter.Series.entity",
+                    None,
+                    "meter.series.distinct",
+                    "/payload/objectType/invariants/0/rule",
+                ),
+                (
+                    "meter.record.action",
+                    Some("meter.record"),
+                    "meter.record.refuse.duplicate",
+                    "/payload/extensions/norn.v2~11.0.0/action/preconditions/0/rule",
+                ),
+            ] {
+                let risk = risks
+                    .iter()
+                    .find(|r| r["artifactId"] == artifact)
+                    .ok_or("missing artifact")?;
+                assert_eq!(risk["actionId"], json!(action));
+                assert_eq!(risk["ruleId"], id);
+                assert_eq!(risk["pointer"], pointer);
+                assert_eq!(risk["budget"], 10_000);
+                assert_eq!(risk["status"], "unproved");
+                assert!(risk["traps"].is_array());
+                assert!(risk["escapesOutput"].is_boolean());
+                assert!(
+                    risk["costBound"]
+                        .as_u64()
+                        .is_some_and(|n| (10_001..=1_000_000).contains(&n))
+                );
+                assert!(text.contains(&format!("fuel unproved for {artifact} {id} at {pointer}")));
+            }
+            let small: Value =
+                serde_json::from_str(&check(&source.replace("maxLen: 100", "maxLen: 3"))?)?;
+            assert!(small.get("ruleFuelRisks").is_none());
+            Ok(())
+        });
+    }
 
     #[test]
     fn grades_sidecar_rendering_reflects_refusal_counts_and_receipt() {

@@ -81,6 +81,10 @@ impl ProgramFacts {
         self.escapes_output
     }
 
+    pub(crate) const fn totality_report(&self) -> &TotalityReport {
+        &self.totality
+    }
+
     #[must_use]
     pub const fn admitted(&self) -> &AdmittedCore {
         &self.admitted

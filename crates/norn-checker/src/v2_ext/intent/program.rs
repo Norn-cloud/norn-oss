@@ -11,7 +11,7 @@ pub(super) type Row = BTreeMap<String, Cell>;
 pub(super) type Shape = BTreeMap<String, CoreType>;
 pub(super) type Result<T> = std::result::Result<T, String>;
 pub(super) const ROW_LIMIT: usize = 256;
-pub(super) const V2_RULE_FUEL: u64 = 10_000;
+pub(super) use norn_core::fuel::V2_RULE_FUEL;
 pub(super) type Analysis<T> = std::result::Result<T, Incomplete>;
 
 #[derive(Debug)]
