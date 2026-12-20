@@ -4,6 +4,7 @@ use crate::v2::claims::ACTION_V2_VERSION;
 use crate::{ActionEffectProgram, JsonValue};
 
 pub const V2_EXTENSION_SLOT: &str = "norn.v2/1.0.0";
+pub const SYSTEM_PREFIX: &str = "__norn_";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReceiptRole {

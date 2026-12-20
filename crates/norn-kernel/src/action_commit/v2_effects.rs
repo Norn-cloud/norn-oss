@@ -41,7 +41,7 @@ use super::{Bound, Refused, invalid, stopped, typed, unwired};
 
 use clauses::Transfer;
 
-const SYSTEM_PREFIX: &str = "__norn_";
+use norn_ir::v2::ingress::SYSTEM_PREFIX;
 const ACTOR_ID: &str = "__norn_actor_id";
 const NOW: &str = "__norn_now";
 const TODAY: &str = "__norn_today";

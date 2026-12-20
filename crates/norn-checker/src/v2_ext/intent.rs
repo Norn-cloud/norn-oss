@@ -35,7 +35,7 @@ fn object_parents(payload: &Value) -> impl Iterator<Item = &str> {
 
 struct Writer<'a> {
     artifact: &'a str,
-    action: &'a Value,
+    extension: &'a Value,
     creates: bool,
     updates: bool,
 }

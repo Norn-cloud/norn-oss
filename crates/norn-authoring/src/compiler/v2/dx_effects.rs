@@ -17,7 +17,7 @@ use super::model::{CommandDecl, LedgerDecl, ReceiptDecl, TimerDecl, WriteDecl};
 use super::syntax::{Record, Scope, is_core_identifier, is_member_id};
 use crate::compiler::types::CompileError;
 
-pub(super) const RESERVED: &str = "__norn_";
+pub(super) use norn_ir::v2::ingress::SYSTEM_PREFIX as RESERVED;
 pub(super) fn is_ctx_member(name: &str) -> bool {
     matches!(name, "input" | "actor" | "now" | "today")
 }

@@ -185,7 +185,9 @@ struct Action {
 }
 
 impl Action {
-    fn load(name: &str, action: &Value) -> Result<Self> {
+    fn load(name: &str, extension: &Value) -> Result<Self> {
+        limited(extension, &["action", "refusals"])?;
+        let action = at(extension, "/action");
         limited(
             action,
             &[
@@ -223,13 +225,23 @@ impl Action {
             .transpose()
             .map_err(|why| why.to_string())?
             .unwrap_or_default();
+        if let Some(key) = inputs
+            .keys()
+            .find(|k| k.starts_with(norn_ir::v2::ingress::SYSTEM_PREFIX))
+        {
+            return Err(format!("reserved system input {key}"));
+        }
         let load = |entry| Program::load(at(entry, "/rule"), &binding.name, name, &inputs);
         let refusals = array(at(action, "/preconditions"))
             .iter()
-            .map(load)
+            .map(|guard| {
+                limited(guard, &["refusal", "rule"])?;
+                load(guard)
+            })
             .collect::<Result<_>>()?;
         let mut writes = BTreeMap::new();
         for write in array(at(action, "/writes")) {
+            limited(write, &["binding", "objectType", "property", "rule"])?;
             let field = at(write, "/property")
                 .as_str()
                 .ok_or("unnamed assignment")?;
@@ -270,7 +282,7 @@ impl Model {
         writer: &Writer<'_>,
         fuel: &mut TurnFuel,
     ) -> Analysis<()> {
-        let action = Action::load(name, writer.action)?;
+        let action = Action::load(name, writer.extension)?;
         let inputs = rows(&action.inputs)?;
         let origins: Vec<Option<usize>> = if action.binding.mode == BindingMode::Produce {
             if let Some(field) = self

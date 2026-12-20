@@ -204,7 +204,8 @@ impl<'a> Graph<'a> {
     }
 
     fn action(&mut self, artifact: &'a ArtifactEnvelope, payload: &'a Value, candidate: bool) {
-        let action = at(at(payload, EXT), "/action");
+        let extension = at(payload, EXT);
+        let action = at(extension, "/action");
         let id = string(action, "/contract/actionId")
             .or_else(|| string(payload, "/actionId"))
             .unwrap_or(&artifact.artifact_id);
@@ -259,7 +260,7 @@ impl<'a> Graph<'a> {
                     }
                 }
                 let writer = Writer {
-                    action,
+                    extension,
                     artifact: &artifact.artifact_id,
                     creates,
                     updates: updates || !creates,

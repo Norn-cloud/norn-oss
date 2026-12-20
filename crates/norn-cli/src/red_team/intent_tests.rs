@@ -401,6 +401,52 @@ fn legacy_effects_cannot_hide_behind_an_omitted_write_set() -> Result<()> {
 }
 
 #[test]
+fn the_row_model_requires_all_executable_action_clauses() -> Result<()> {
+    let source: Vec<Value> = serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+    for case in ["makerChecker", "noOverlap", "payload", "__norn_injected"] {
+        let mut definitions = source.clone();
+        let id = if case == "payload" {
+            "book.post"
+        } else {
+            "book.create"
+        };
+        let writer = definitions
+            .iter_mut()
+            .find(|a| a["payload"]["actionId"] == id)
+            .ok_or("missing writer")?;
+        let ext = &mut writer["payload"]["extensions"]["norn.v2/1.0.0"];
+        match case {
+            "makerChecker" => ext[case] = json!([{"binding":"voucher","requesterField":"debit"}]),
+            "noOverlap" => {
+                ext[case] =
+                    json!([{"binding":"voucher","partition":[],"start":"debit","end":"credit"}])
+            }
+            "payload" => {
+                let guard = &mut ext["action"]["preconditions"][0];
+                guard[case] = json!({"previous":guard["rule"]});
+            }
+            _ => {
+                let inputs = &mut ext["action"]["inputSchema"];
+                inputs[case] = inputs["amount"].clone();
+            }
+        }
+        let raw = serde_json::to_string(&definitions)?;
+        let summary = super::obligation_summary(&raw, &context());
+        let row = &summary["intent"]["objects"][0];
+        assert_eq!(row["status"], "unknown", "{case}: {row}");
+        assert_eq!(row["modelDigests"], json!({}), "{case}");
+        assert!(row["analysis"].get("witness").is_none());
+        let reason = row["analysis"]["reason"]
+            .as_str()
+            .ok_or("missing analysis gap")?;
+        assert!(reason.contains(case) && reason.contains(id), "{reason}");
+        let (_, admitted) = check_with_red_team(&raw, &context())?;
+        assert!(!admitted, "{case} must leave the required law open");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_contract_binding_owns_receipt_and_property_writes() -> Result<()> {
     for case in [
         "receipt",
