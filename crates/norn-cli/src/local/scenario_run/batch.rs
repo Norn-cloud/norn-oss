@@ -122,7 +122,7 @@ fn run_cases(
                 })
         };
         *case.result = Some(run_started_scenario(scenario, boot, || {
-            progress.step_done()
+            progress.step_done();
         }));
     }
 }
