@@ -369,7 +369,7 @@ where
     let mut commit = build_refusal_commit::<H>(ctx, &record);
     lineage::fence(&mut commit, ctx.snapshot, ctx.bound, ctx.log);
     let written_keys: BTreeSet<&FactKey> = commit.writes.iter().map(|w| &w.key).collect();
-    admitted.drop_written_pin_fences(&written_keys);
+    admitted.drop_written_pin_fences(catalog, &written_keys);
     bind_refusal_intent::<H>(call, ctx, &commit, &admitted, capture)?;
     let (filtered_summary, targets) =
         filtered_lineage(ctx.decl, ctx.bound, ctx.summary, &written_keys);

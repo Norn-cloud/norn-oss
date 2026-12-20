@@ -27,6 +27,8 @@ use serde::Deserialize;
 use crate::cell_host::{
     CellHost, FactKey, FactVersion, JsonObject, LinkKey, LinkReadTarget, LinkWrite,
 };
+use crate::commit::CommitModel;
+use crate::decision_commit::TypeCatalog;
 use crate::refusal::RefusalCategory;
 
 use super::super::{
@@ -895,7 +897,7 @@ pub(super) fn liveness_path(binding: &str) -> ReadPath {
 pub(super) fn summarize<H: CellHost + ?Sized>(
     call: &ActionCall<'_>,
     decl: &ActionDecl,
-    (catalog, outcome): (&LabelCatalog, Option<&LabelSet>),
+    (types, catalog, outcome): (&TypeCatalog<'_>, &LabelCatalog, Option<&LabelSet>),
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard],
@@ -1026,12 +1028,16 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     let public = || LabelExpr::Static {
         label: LabelSet::default(),
     };
+    let model = CommitModel::new(types);
     let liveness = claim_commit_pc(public(), delta, |claim: &ClaimRef| {
         bound
             .iter()
-            .find(|row| row.key.object_type == claim.object_type && row.key.key == claim.object_id)
-            .map(|row| liveness_path(&row.name))
-            .filter(|path| rows.contains_key(path))
+            .find_map(|row| {
+                let canonical = model.canonical(&row.key);
+                (canonical.object_type == claim.object_type && canonical.key == claim.object_id)
+                    .then(|| liveness_path(&row.name))
+                    .filter(|path| rows.contains_key(path))
+            })
             .map_or_else(public, |path| LabelExpr::RowMarkings { path })
     });
     implicit.push(ImplicitRead {

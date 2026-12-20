@@ -142,6 +142,42 @@ fn assert_responses_bit_identical(lhs: &SearchResponse, rhs: &SearchResponse, la
     }
 }
 
+fn bind_doc(
+    visibility: &mut VisibilitySet,
+    segment_idx: usize,
+    doc: &SearchDocument,
+    restricted: &BTreeSet<String>,
+) {
+    let stored = StoredDocFields {
+        doc_id: doc.doc_id,
+        text_fields: doc.text_fields.clone(),
+        filter_fields: doc.filter_fields.clone(),
+    };
+    let values: BTreeMap<String, norn_ir::RuntimeValue> = doc
+        .text_fields
+        .iter()
+        .chain(doc.filter_fields.iter())
+        .map(|(name, value)| (name.clone(), norn_ir::RuntimeValue::String(value.clone())))
+        .collect();
+    visibility.bind_projection(
+        (doc.object_type.clone(), doc.object_id.clone()),
+        (segment_idx, doc.doc_id),
+        doc.version,
+        &stored,
+        &values,
+        restricted,
+    );
+}
+
+fn bind_segment_docs(segment_idx: usize, docs: &[SearchDocument]) -> VisibilitySet {
+    let mut visibility = VisibilitySet::empty();
+    let empty = BTreeSet::new();
+    for doc in docs {
+        bind_doc(&mut visibility, segment_idx, doc, &empty);
+    }
+    visibility
+}
+
 fn authorized_fixture_docs() -> Vec<SearchDocument> {
     vec![
         make_doc(DocSpec {
@@ -419,11 +455,10 @@ fn partial_field_visibility_is_noninterfering_across_search_modes() {
         let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&sparse_docs, config).await;
         let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&changed_docs, config).await;
 
-        let mut visibility = VisibilitySet::from_pairs([
-            ("Report".to_owned(), "partial".to_owned()),
-            ("Report".to_owned(), "complete".to_owned()),
-        ]);
-        visibility.set_allowed_fields("Report", "partial", BTreeSet::from(["title".to_owned()]));
+        let mut visibility = VisibilitySet::empty();
+        let partial_restricted = BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
+        bind_doc(&mut visibility, 0, &sparse_docs[0], &partial_restricted);
+        bind_doc(&mut visibility, 0, &sparse_docs[1], &BTreeSet::new());
 
         let queries = partial_search_queries();
         for (index, query) in queries.iter().enumerate() {
@@ -605,18 +640,12 @@ fn governed_binding_enforces_exact_version_location_and_raw_semantics() {
     }
 
     let raw = VisibilitySet::from_pairs([key]);
-    let raw_latest = resolve(&[&seg0, &seg1], &raw, &bm25_query);
-    let raw_doc = raw_latest.by_location.get(&(1, 5)).expect("raw latest");
-    assert_eq!((raw_doc.version, raw_doc.doc_len), (2, 6));
-    let raw_older = resolve(&[&seg0], &raw, &bm25_query);
-    assert_eq!(
-        raw_older
-            .by_location
-            .get(&(0, 2))
-            .expect("raw older")
-            .version,
-        1
-    );
+    assert!(resolve(&[&seg0, &seg1], &raw, &bm25_query).is_empty());
+    assert!(resolve(&[&seg0], &raw, &bm25_query).is_empty());
+    let mut unbound = exact;
+    unbound.allow_doc("Report", "doc-1");
+    assert!(resolve(&[&seg0, &seg1], &unbound, &trigram_query).is_empty());
+    assert!(resolve(&[&seg0, &seg1], &unbound, &bm25_query).is_empty());
 }
 
 #[test]
@@ -633,14 +662,9 @@ fn hidden_document_non_interference_across_all_modes() {
         let (_mem_a, store_a, loaded_a) = publish_single_segment_store(&auth_docs, config).await;
         let (_mem_b, store_b, loaded_b) = publish_single_segment_store(&mixed_docs, config).await;
 
-        let mut visibility = VisibilitySet::from_pairs(
-            auth_docs
-                .iter()
-                .map(|doc| (doc.object_type.clone(), doc.object_id.clone())),
-        );
-        let mut title_only = BTreeSet::new();
-        title_only.insert("title".to_owned());
-        visibility.set_allowed_fields("Invoice", "inv-01", title_only);
+        let mut visibility = bind_segment_docs(0, &auth_docs);
+        let inv01_restricted = BTreeSet::from(["secret_note".to_owned(), "status".to_owned()]);
+        bind_doc(&mut visibility, 0, &auth_docs[0], &inv01_restricted);
 
         for (label, query) in non_interference_queries() {
             let res_a = store_a
@@ -682,8 +706,7 @@ fn build_wand_parity_docs() -> (Vec<SearchDocument>, VisibilitySet, SegmentBuild
             format!("apollo {filler} mission")
         };
         let id = format!("doc-{doc_id:02}");
-        visibility.allow_doc("Report", id.clone());
-        docs.push(make_doc(DocSpec {
+        let doc = make_doc(DocSpec {
             doc_id,
             object_type: "Report",
             object_id: &id,
@@ -693,7 +716,9 @@ fn build_wand_parity_docs() -> (Vec<SearchDocument>, VisibilitySet, SegmentBuild
             secret_note: "",
             status: "published",
             embedding: vec![1.0, 0.0, 0.0, 0.0],
-        }));
+        });
+        bind_doc(&mut visibility, 0, &doc, &BTreeSet::new());
+        docs.push(doc);
     }
     let config = SegmentBuildConfig {
         posting_block_size: 4,
@@ -910,11 +935,11 @@ async fn publish_two_segment_fixture(
         .advance_manifest(None, &manifest)
         .await
         .expect("publish manifest");
-    let visibility = VisibilitySet::from_pairs([
-        ("Doc".to_owned(), "d1".to_owned()),
-        ("Doc".to_owned(), "d2".to_owned()),
-        ("Doc".to_owned(), "d3".to_owned()),
-    ]);
+    let mut visibility = VisibilitySet::empty();
+    let empty = BTreeSet::new();
+    bind_doc(&mut visibility, 0, &seg1_docs[1], &empty);
+    bind_doc(&mut visibility, 1, &seg2_docs[0], &empty);
+    bind_doc(&mut visibility, 1, &seg2_docs[1], &empty);
     (loaded, visibility)
 }
 
@@ -980,10 +1005,7 @@ fn revocation_on_warm_cache_drops_doc_and_recomputes_corpus_scores() {
         let (_mem, store, loaded) =
             publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
 
-        let mut visibility = VisibilitySet::from_pairs(
-            docs.iter()
-                .map(|doc| (doc.object_type.clone(), doc.object_id.clone())),
-        );
+        let mut visibility = bind_segment_docs(0, &docs);
         let query = SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: Some("quantum alpha".to_owned()),
@@ -1067,8 +1089,19 @@ fn compaction_drops_tombstones_and_cas_conflict_fails_closed() {
             "purged tombstones cleared after compaction"
         );
 
-        let post = store
+        let stale_post = store
             .query_hybrid(&gen2.manifest, &visibility, &query)
+            .await
+            .expect("stale gen1 visibility query");
+        assert_eq!(
+            stale_post.total_hits, 0,
+            "stale gen1 segment bindings must fail closed after compaction"
+        );
+
+        let (_, seg2_docs) = two_segment_docs();
+        let compacted_visibility = bind_segment_docs(0, &seg2_docs);
+        let post = store
+            .query_hybrid(&gen2.manifest, &compacted_visibility, &query)
             .await
             .expect("post-compaction query");
         assert_responses_bit_identical(&pre, &post, "compaction_parity");
@@ -1115,10 +1148,7 @@ fn corrupt_posting_block_fails_closed_with_digest_mismatch() {
             .expect("overwrite with corrupted block");
 
         let reader = new_store(&mem, "org-test/search", None);
-        let visibility = VisibilitySet::from_pairs(
-            docs.iter()
-                .map(|doc| (doc.object_type.clone(), doc.object_id.clone())),
-        );
+        let visibility = bind_segment_docs(0, &docs);
         let query = SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: Some("quantum".to_owned()),
@@ -1149,7 +1179,7 @@ fn vector_dimension_mismatch_fails_closed() {
         let docs = authorized_fixture_docs();
         let (_mem, store, loaded) =
             publish_single_segment_store(&docs, SegmentBuildConfig::default()).await;
-        let visibility = VisibilitySet::from_pairs([("Invoice".to_owned(), "inv-01".to_owned())]);
+        let visibility = bind_segment_docs(0, &docs[..1]);
         let bad_query = SearchQuery {
             mode: SearchMode::Vector,
             text: None,
@@ -1253,7 +1283,7 @@ fn path_traversal_cross_prefix_and_frontier_regression_are_rejected() {
         let mut cross_prefix_manifest = loaded.manifest.clone();
         cross_prefix_manifest.segments[0].object_path =
             "other-tenant/segments/seg-01.nsg2".to_owned();
-        let visibility = VisibilitySet::from_pairs([("Invoice".to_owned(), "inv-01".to_owned())]);
+        let visibility = bind_segment_docs(0, &docs);
         let query = SearchQuery {
             mode: SearchMode::Bm25Wand,
             text: Some("alpha".to_owned()),

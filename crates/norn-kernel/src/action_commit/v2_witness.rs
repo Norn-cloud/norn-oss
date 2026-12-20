@@ -74,13 +74,22 @@ impl V2Admitted {
         &self.contract_digest
     }
 
-    pub(super) fn drop_written_pin_fences(&mut self, written_keys: &BTreeSet<&FactKey>) {
+    pub(super) fn drop_written_pin_fences(
+        &mut self,
+        catalog: &crate::TypeCatalog<'_>,
+        written_keys: &BTreeSet<&FactKey>,
+    ) {
+        let model = crate::CommitModel::new(catalog);
+        let written: BTreeSet<FactKey> = written_keys
+            .iter()
+            .map(|key| model.canonical(key))
+            .collect();
         self.fences.retain(|fence| {
             fence.mode != BindingMode::Pin
-                || !written_keys.contains(&FactKey::new(
+                || !written.contains(&model.canonical(&FactKey::new(
                     fence.claim.object_type.as_str(),
                     fence.claim.object_id.clone(),
-                ))
+                )))
         });
     }
 }
