@@ -26,7 +26,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_REQUIRED: [&str; 4] = ["namespace", "version", "scope", "access"];
 const DOMAIN_MEMBERS: [&str; 5] = ["namespace", "version", "scope", "access", "timezone"];
-const OBJECT_MEMBERS: [&str; 19] = [
+const OBJECT_MEMBERS: [&str; 20] = [
+    "countEligibility",
     "title",
     "description",
     "titleProperty",
@@ -415,6 +416,10 @@ fn object(
     let distinct_from = distinct_from(scope, record.get("distinctFrom"), true)?;
     let mut decl = ObjectDecl {
         name: ObjectTypeName(type_name.clone()),
+        count_eligibility: record
+            .get("countEligibility")
+            .map(|node| super::dx_count::eligibility(scope, node))
+            .transpose()?,
         implements,
         consumption,
         properties: BTreeMap::new(),
