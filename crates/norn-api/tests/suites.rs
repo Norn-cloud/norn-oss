@@ -49,6 +49,8 @@ mod hosted_read;
 mod query_support;
 
 mod catalog_counts;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod foundation_upgrade;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;

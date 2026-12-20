@@ -36,6 +36,16 @@ paths are retained for comparison. Their proposed external correspondences
 supply no authority for a type assertion. The business objects, interfaces
 and laws in both packs remain in the foundation.
 
+Existing cells keep their installed foundation and original receipts on
+reopen. An ordinary app plan can still use the installed business types.
+A new ontology pack in scope of a retained, unreviewed crosswalk fails
+registry validation. Changing the startup bundle cannot migrate that base
+or ratify its mappings.
+
+A mapping ID is unique within its pack. Both `map.*` and `mapping.*` IDs
+occur in the registry. Each dot-separated component must be nonempty and
+contain only ASCII letters, digits, hyphens or underscores.
+
 Regenerate accepted mappings from their typed sources after review. Include
 the pinned upstream evidence and reviewer, and a ratifier for an exact match.
 Run normal artifact admission on the resulting registry. Changing an ID or a

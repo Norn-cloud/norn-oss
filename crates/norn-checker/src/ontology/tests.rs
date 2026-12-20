@@ -47,6 +47,15 @@ fn the_foundation_carries_reviewed_terms_and_quarantines_proposals() -> TestResu
         ),
     ] {
         let proposal: ArtifactEnvelope = serde_json::from_str(raw)?;
+        let dependent = super::check_set(
+            std::slice::from_ref(&measures),
+            std::slice::from_ref(&proposal),
+        );
+        assert!(
+            dependent
+                .iter()
+                .any(|d| d.code == REGISTRY && d.message.contains("invalid base ontology"))
+        );
         let diagnostics = validate_ontology_pack(&proposal.payload.to_json_value())
             .err()
             .ok_or("proposed crosswalk became a reviewed mapping")?;
@@ -152,7 +161,23 @@ fn checked_registry_resolves_only_active_members_and_closed_instances() -> TestR
 #[test]
 fn mapping_and_promotion_rules_are_not_advisory() -> TestResult {
     let [commerce, units] = fixtures()?;
+    let mut renamed = units.get("payload").ok_or("unit terms")?.clone();
+    *renamed
+        .pointer_mut("/mappings/0/mappingId")
+        .ok_or("unit mapping")? = json!("map.units.local-identity");
+    validate_ontology_pack(&serde_json::from_value(renamed)?).map_err(|why| format!("{why:?}"))?;
     for (doc, path, wrong) in [
+        (&commerce, "/mappings/0/mappingId", json!("mapping..empty")),
+        (&commerce, "/mappings/0/mappingId", json!("")),
+        (&commerce, "/mappings/0/mappingId", json!("unchanged id")),
+        (
+            &commerce,
+            "/mappings/0/mappingId",
+            commerce
+                .pointer("/payload/mappings/1/mappingId")
+                .ok_or("duplicate mapping")?
+                .clone(),
+        ),
         (&commerce, "/mappings/0/confidenceBasisPoints", json!(10001)),
         (&commerce, "/mappings/0/confidenceBasisPoints", json!(-1)),
         (&commerce, "/mappings/0/reviewedBy", json!("unreviewed")),
