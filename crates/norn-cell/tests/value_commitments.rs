@@ -108,13 +108,32 @@ fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
     };
     assert!(after_del.snapshot().values.is_none());
 
+    let mut body = store
+        .read()
+        .receipt_at(1)
+        .expect("read")
+        .expect("first")
+        .body;
+    let digest = body
+        .written
+        .first_mut()
+        .expect("written")
+        .snapshot_sha256
+        .as_mut()
+        .expect("commitment");
+    let other = if digest.starts_with('0') { "1" } else { "0" };
+    digest.replace_range(..1, other);
+    let tampered = serde_json::to_string(&body).expect("valid receipt body");
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw");
-    raw.execute(
-        "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.written[0].valueHash', '0000') WHERE commit_seq = 1",
-        [],
-    )
-    .expect("tamper");
+    assert_eq!(
+        raw.execute(
+            "UPDATE _norn_receipt SET receipt = ?1 WHERE commit_seq = 1",
+            [tampered],
+        )
+        .expect("tamper"),
+        1,
+    );
     drop(raw);
     assert!(matches!(
         HostStore::open(&path, model(), StoreOptions::default()),

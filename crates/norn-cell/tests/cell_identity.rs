@@ -10,7 +10,7 @@ use norn_cell::cell_identity::CellId;
 use norn_cell::engine::NativeEngine;
 use norn_cell::export::Exporter;
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{CellError, CommitBatch, HostStore, Model, RestoreError, StoreOptions};
+use norn_cell::{CellError, HostStore, Model, RestoreError, StoreOptions};
 use std::collections::BTreeMap;
 
 fn id(v: &str) -> CellId {
@@ -41,12 +41,14 @@ fn history_is_bound_to_one_identity(tc: TestCase) {
             .expect("src");
             store.bind("scope", "org_demo/dev").expect("scope");
             store
-                .commit(&CommitBatch {
-                    scope: "org_demo/dev".into(),
-                    ..CommitBatch::default()
-                })
+                .commit(&super::builders::writes_batch(
+                    "org_demo/dev",
+                    1,
+                    Vec::new(),
+                ))
                 .expect("c");
             let rec = store.export_record(1).expect("r").expect("rec");
+            assert_eq!(rec.receipt.body.world, norn_cell::MAIN_WORLD);
             let mut exp = Exporter::local(&dir.path().join("exp")).expect("exp");
             exp.append(&rec).await.expect("app");
             let target = dir.path().join("restored.sqlite");
@@ -84,6 +86,7 @@ fn history_is_bound_to_one_identity(tc: TestCase) {
                 .await,
                 Err(RestoreError::IdentityMismatch)
             ));
+            assert!(!target.exists());
             bindings.insert("cell_id".into(), String::from(source.clone()));
             HostStore::restore_from(
                 &mut exp,
