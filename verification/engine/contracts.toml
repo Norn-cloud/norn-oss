@@ -447,6 +447,14 @@ entries = [
   "POST /v1/guest/proposals CellAuthz Commits",
   "POST /v1/guest/proposals:review CellAuthz Reads",
   "POST /v1/guest/proposals:publish CellAuthz Commits",
+  "sdk guest_access",
+  "sdk read_guest_evidence",
+  "sdk change_guest_grants",
+  "sdk guest_audit",
+  "sdk preflight_guest_proposal",
+  "sdk submit_guest_proposal",
+  "sdk review_guest_proposal",
+  "sdk publish_guest_proposal",
 ]
 
 [features.observation]
