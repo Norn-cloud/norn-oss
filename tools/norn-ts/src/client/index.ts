@@ -9,6 +9,7 @@ import {
   type Masked,
   type MaskedField,
   type Refusal,
+  type RefusalCategory,
   type RunProof,
   type Settlement,
   type SubmitResult,
@@ -19,7 +20,7 @@ import { NornRequestError, type CapacitySelection, type NornTransport, type Obje
 import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
 import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
-import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, exactMember, field, isRecord, maskMode } from "./wire.ts"
+import { type ObjectEnvelope, type QueryTotal, clientRefusal, decodeEnvelope, decodePage, exactMember, field, isRecord, maskMode, refusalCategory } from "./wire.ts"
 
 export type CoreTypeJson =
   | { readonly kind: "bool" | "currency" | "instant" | "date" | "duration" | "json-ext" }
@@ -38,6 +39,7 @@ export type FieldSchema = CoreTypeJson | { readonly kind: "link" | "links"; read
 
 const MAX_ID_BYTES = 256
 const DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.(\d+))?$/u
+const INT = /^-?(?:0|[1-9]\d*)$/u
 const DATE = /^\d{4}-\d{2}-\d{2}$/u
 const encoder = new TextEncoder()
 
@@ -123,7 +125,12 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
 
 function readMember(schema: FieldSchema, parent: object, key: string, value: unknown): unknown {
   const ty = schema.kind === "option" ? schema.inner : schema
-  return ty.kind === "decimal" || ty.kind === "quantity" ? exactMember(parent, key, value) : value
+  if (ty.kind === "decimal" || ty.kind === "quantity") return exactMember(parent, key, value)
+  if (ty.kind === "int" && typeof value === "number") {
+    const token = exactMember(parent, key, value)
+    if (typeof token === "string" && (!INT.test(token) || !Number.isSafeInteger(value) || BigInt(token) !== BigInt(value))) return token
+  }
+  return value
 }
 
 function decodeEach(schema: FieldSchema, values: ReadonlyArray<unknown>, pointer: string): Decoded<unknown> {
@@ -254,7 +261,26 @@ export interface ActionMeta {
   readonly requiredConfirmation?: RequiredConfirmation
 }
 
-/** Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`. Optional fields: `reviewSubject`. */
+export type ProjectedRefusal<Refused extends { readonly code: string }> =
+  Refused extends { readonly code: infer Code extends string; readonly payload: infer Payload }
+    ? {
+        readonly code: Code
+        readonly category: RefusalCategory
+        readonly message: string
+        readonly retryable: boolean
+        readonly payload: Payload | null
+      }
+    : Refused extends { readonly code: infer Code extends string }
+      ? {
+          readonly code: Code
+          readonly category: RefusalCategory
+          readonly message: string
+          readonly retryable: boolean
+          readonly payload: string extends Code ? unknown : null
+        }
+      : never
+
+/** Required fields: `ids`, `input`, `refusals`, `consumption`, `requiredConfirmation`, `refusalCodes`, `encode`, `refused`, `projectRefusal`. Optional fields: `reviewSubject`. */
 export interface ActionCaller<Id extends string, In, Out, Refused extends { readonly code: string } = { readonly code: string }> extends ActionRef<Id, In, Out> {
   readonly ids: Readonly<Record<string, string>>
   readonly input: Readonly<Record<string, FieldSchema>>
@@ -265,6 +291,7 @@ export interface ActionCaller<Id extends string, In, Out, Refused extends { read
   readonly refusalCodes: ReadonlyArray<string>
   readonly encode: (call: In) => Decoded<unknown>
   readonly refused: (refusal: Refusal) => Refused | null
+  readonly projectRefusal: (refusal: Refusal) => ProjectedRefusal<Refused> | null
 }
 
 export const actionCaller = <In, Out, const Id extends string = string, Refused extends { readonly code: string } = never>(
@@ -275,6 +302,24 @@ export const actionCaller = <In, Out, const Id extends string = string, Refused 
   meta: ActionMeta = {},
 ): ActionCaller<Id, In, Out, Refused> => {
   const idFields: Readonly<Record<string, FieldSchema>> = Object.fromEntries(Object.entries(ids).map(([name, target]) => [name, { kind: "link", target }]))
+  const refusalSchemas = new Map(Object.entries(refusals))
+  const decodeDeclared = (refusal: Refusal): { readonly code: string; readonly category: RefusalCategory; readonly message: string; readonly retryable: boolean; readonly payload: unknown; readonly hasPayload: boolean } | null => {
+    const schema = refusalSchemas.get(refusal.code)
+    const category = refusalCategory(refusal.category)
+    if (schema === undefined || refusal.format !== "norn/refusal@2" || category === null || typeof refusal.retryable !== "boolean" || typeof refusal.message !== "string" || refusal.message.trim().length === 0) {
+      return null
+    }
+    const hasPayload = Object.keys(schema).length > 0
+    if (refusal.reason === null) {
+      return { code: refusal.code, category, message: refusal.message, retryable: refusal.retryable, payload: null, hasPayload }
+    }
+    if (!isRecord(refusal.reason) || !isRecord(refusal.reason.values)) return null
+    if (!hasPayload) {
+      return { code: refusal.code, category, message: refusal.message, retryable: refusal.retryable, payload: null, hasPayload: false }
+    }
+    const decoded = decodeRecord(schema, refusal.reason.values, "/reason/values")
+    return decoded.ok ? { code: refusal.code, category, message: refusal.message, retryable: refusal.retryable, payload: decoded.value, hasPayload: true } : null
+  }
   return {
     actionId,
     ids,
@@ -293,11 +338,21 @@ export const actionCaller = <In, Out, const Id extends string = string, Refused 
       return pass({ actionId, ids: decodedIds.value, input: decodedInput.value })
     },
     refused: (refusal) => {
-      const payload = new Map(Object.entries(refusals)).get(refusal.code)
-      if (payload === undefined) return null
-      if (Object.keys(payload).length === 0) return mint<Refused>({ code: refusal.code })
-      const decoded = decodeRecord(payload, refusal.reason?.values ?? {}, "/reason/values")
-      return decoded.ok ? mint<Refused>({ code: refusal.code, payload: decoded.value }) : null
+      const matched = decodeDeclared(refusal)
+      if (matched === null) return null
+      if (!matched.hasPayload) return mint<Refused>({ code: matched.code })
+      return matched.payload === null ? null : mint<Refused>({ code: matched.code, payload: matched.payload })
+    },
+    projectRefusal: (refusal) => {
+      const matched = decodeDeclared(refusal)
+      if (matched === null) return null
+      return mint<ProjectedRefusal<Refused>>({
+        code: matched.code,
+        category: matched.category,
+        message: matched.message,
+        retryable: matched.retryable,
+        payload: matched.payload,
+      })
     },
   }
 }
@@ -908,7 +963,7 @@ export { createHttpTransport, NornRequestError } from "./http.ts"
 export type { FetchLike, HttpTransportOptions, LiveSource, NornTransport, ObjectQueryWire } from "./http.ts"
 export { clientRefusal, decodeEnvelope, decodePage, decodePending, decodeReceipt, decodeRefusal } from "./wire.ts"
 export type { ActionReceipt, EnvelopePage, ObjectEnvelope, QueryTotal } from "./wire.ts"
-export type { MaskMode, Masked, MaskedField, PendingDecision, Refusal, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
+export type { MaskMode, Masked, MaskedField, PendingDecision, Refusal, RefusalCategory, SubmitOptions, SubmitResult } from "../v2/hooks.ts"
 export { isMasked, maskedValue, revealed } from "../v2/hooks.ts"
 export type { Consumption }
 export type { CalendarDate, Decimal, ObjectId }

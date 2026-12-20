@@ -145,6 +145,24 @@ export const Score = Norn.view(desk,{id:"score",from:Ticket,select:{average:Agg.
       { name: "Consumed binding of an incompatible object type remains rejected on link writes.", source: 'export const wrongConsumed = Norn.action(rec, { id: "wrong_consumed", consumes: { token: Token }, produces: { revision_link: Link }, decide: ctx => ({ write: { revision_link: { next: ctx.token } } }) })' },
     ],
   },
+  {
+    prelude: [
+      `import { actionCaller, type Refusal } from ${at("src/client/index.ts")}`,
+      'type Refused = { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } } | { readonly code: "treasury.shift_closed" }',
+      'const reconcile = actionCaller<{ readonly ids: Readonly<Record<string, never>>; readonly input: Readonly<Record<string, never>> }, unknown, "treasury.reconcile_count", Refused>("treasury.reconcile_count", {}, {}, { "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } }, "treasury.shift_closed": {} })',
+      'declare const raw: Refusal',
+      'export const strict = reconcile.refused(raw)',
+      'export const projected = reconcile.projectRefusal(raw)',
+      'export const strictBand: "exact" | "major" | null = strict && strict.code === "treasury.variance_out_of_band" ? strict.payload.band : null',
+      'export const projectedBand: "exact" | "major" | null = projected && projected.code === "treasury.variance_out_of_band" && projected.payload !== null ? projected.payload.band : null',
+    ].join("\n"),
+    cases: [
+      control,
+      { name: "Projected refusal payload requires a null check before reading fields.", source: 'export const uncheckedBand: "exact" | "major" | null = projected && projected.code === "treasury.variance_out_of_band" ? projected.payload.band : null' },
+      { name: "Projected refusal codes narrow to declared codes.", source: 'export const unknownCode = projected !== null && projected.code === "treasury.unknown"' },
+      { name: "No-payload projected refusals keep payload typed as null.", source: 'export const closedPayload: { readonly band: "exact" | "major" } | null = projected && projected.code === "treasury.shift_closed" ? (projected.payload as { readonly band: "exact" | "major" }) : null' },
+    ],
+  },
 ]
 
 test("every rejected wire shape and template call is a compile error located in its own line", () => Effect.runPromise(checkContract(

@@ -1,6 +1,6 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
-import { capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
+import { capacitySchedules, type CapacityGoal, type RowCount, viewQuery, type FetchLike, type Masked, NornRequestError, acceptReview, actionCaller, confirmedFacts, historyFor, createHttpTransport, createNornClient, decodeField, decodeRefusal, isMasked, objectDecoder, objectIdOf, parseDecimal, reviewEvidence } from "../src/client/index.ts"
 import type { Decimal, ObjectId } from "../src/v2/brand.ts"
 import { currencies } from "../src/client/currencies.ts"
 import { registryCurrencies } from "./registry-currencies.ts"
@@ -427,4 +427,439 @@ test("capacity plans re-read governed evidence and preflight only the selected i
   await new Promise<void>(resolve => { setTimeout(resolve, 0) })
   interrupted()
   assert.equal(feed.sent.length, 1)
+})
+
+test("native refusal envelopes preserve >2^53 decimals and user-facing copy across HTTP endpoints", async () => {
+  const amount = { kind: "decimal", scale: 2, lo: "-10000000000000000.00", hi: "9007199254740993.01" } as const
+  const limitAmount = { kind: "decimal", scale: 2, lo: "-100.00", hi: "100.00" } as const
+  type ExactRefused =
+    | {
+        readonly code: "treasury.variance_out_of_band"
+        readonly payload: {
+          readonly band: "exact" | "major"
+          readonly variance: Decimal
+          readonly limit: Decimal | null
+          readonly items: ReadonlyArray<{ readonly cost: Decimal }>
+          readonly count: number
+          readonly label: string
+        }
+      }
+    | { readonly code: "treasury.shift_closed" }
+    | { readonly code: "treasury.optional_note"; readonly payload: { readonly note: string | null } }
+  const reconcileExact = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count", ExactRefused>(
+    "treasury.reconcile_count",
+    { count: "treasury.CashCount" },
+    { counted: { kind: "decimal", scale: 2, lo: "0", hi: "100.00" } },
+    {
+      "treasury.variance_out_of_band": {
+        band: { kind: "enum", values: ["exact", "major"] },
+        variance: amount,
+        limit: { kind: "option", inner: { kind: "quantity", amount: limitAmount } },
+        items: { kind: "list", maxLen: 2, elem: { kind: "record", members: { cost: amount } } },
+        count: { kind: "int", lo: 0, hi: "9223372036854775807" },
+        label: { kind: "text", maxBytes: 16 },
+      },
+      "treasury.shift_closed": {},
+      "treasury.optional_note": { note: { kind: "option", inner: { kind: "text", maxBytes: 40 } } },
+    },
+  )
+  const copy = "Variance exceeds the allowed threshold for this shift."
+  const refusalJson = (valuesJson: string) =>
+    `{"format":"norn/refusal@2","retryable":true,"reason":{"law":"treasury.reconcile_count.refuse.variance_out_of_band","subject":"treasury.CashShift/shift-1","values":${valuesJson}},"code":"treasury.variance_out_of_band","category":"precondition","message":${JSON.stringify(copy)},"explanation":${JSON.stringify(copy)}}`
+  const envelopeJson = (valuesJson: string) => `{"ok":false,"refusal":${refusalJson(valuesJson)}}`
+  const validValues = '{"band":"major","variance":9007199254740993.01,"limit":-2.20,"items":[{"cost":0.07},{"cost":9007199254740993.01}],"count":2,"label":"ok"}'
+  const decimal = (raw: string): Decimal => {
+    const parsed = parseDecimal(raw)
+    if (parsed === null) assert.fail("bad decimal")
+    return parsed
+  }
+  const expectedPayload = {
+    band: "major" as const,
+    variance: decimal("9007199254740993.01"),
+    limit: decimal("-2.20"),
+    items: [{ cost: decimal("0.07") }, { cost: decimal("9007199254740993.01") }],
+    count: 2,
+    label: "ok",
+  }
+  const responses = [
+    new Response(envelopeJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+    new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } }),
+    new Response(envelopeJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+    new Response(envelopeJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+    new Response(refusalJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+    new Response(envelopeJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+    new Response(refusalJson(validValues), { status: 422, headers: { "content-type": "application/json" } }),
+  ]
+  let idx = 0
+  const transport = createHttpTransport({
+    baseUrl: "https://host.test",
+    orgId: "o",
+    environmentId: "e",
+    fetch: () => Effect.runPromise(Effect.sync(() => responses[idx++] ?? new Response("null", { status: 500 }))),
+  })
+  const client = createNornClient(transport, { newIdempotencyKey: () => "exact-key" })
+  const checkDenied = await client.check(reconcileExact, call("1.00"))
+  assert(!checkDenied.canRun)
+  assert.equal(checkDenied.refusal.message, copy)
+  assert.equal(checkDenied.refusal.category, "precondition")
+  assert.equal(checkDenied.refusal.retryable, true)
+  assert.deepEqual(reconcileExact.refused(checkDenied.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  assert.deepEqual(reconcileExact.projectRefusal(checkDenied.refusal), {
+    code: "treasury.variance_out_of_band",
+    category: "precondition",
+    message: copy,
+    retryable: true,
+    payload: expectedPayload,
+  })
+  const granted = await client.check(reconcileExact, call("1.00"))
+  assert(granted.canRun)
+  const submitDenied = await granted.submit(call("1.00"), granted.proof)
+  assert(!submitDenied.ok && submitDenied.status === "refused")
+  assert.deepEqual(reconcileExact.refused(submitDenied.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  assert.deepEqual(reconcileExact.projectRefusal(submitDenied.refusal), {
+    code: "treasury.variance_out_of_band",
+    category: "precondition",
+    message: copy,
+    retryable: true,
+    payload: expectedPayload,
+  })
+  assert.equal(client.useNornAction(reconcileExact, call("1.00")).canRun, false)
+  const replayDenied = await granted.submit(call("1.00"), granted.proof)
+  assert(!replayDenied.ok && replayDenied.refusal.code === "norn.preflight.stale")
+  const capacityDenied = await transport.applyCapacity?.(
+    reconcileExact.actionId,
+    { actionId: reconcileExact.actionId, ids: { count: "c1" }, input: { counted: "1.00" } },
+    { idempotencyKey: "cap-1" },
+    { viewId: "slots", goal: {}, certificateId: "pin", index: 0 },
+  )
+  assert(capacityDenied && !capacityDenied.ok)
+  assert.deepEqual(reconcileExact.refused(capacityDenied.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  let loadError: unknown = null
+  try {
+    await transport.load("treasury.CashCount", "c1")
+  } catch (error) {
+    loadError = error
+  }
+  assert(loadError instanceof NornRequestError)
+  assert.deepEqual(reconcileExact.refused(loadError.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  const reviewed = await reviewEvidence(transport, { actionId: reconcileExact.actionId, reviewSubject: "treasury.Scan" }, "scan-1", 1, 1)
+  assert(!reviewed.ok && "refusal" in reviewed)
+  assert.deepEqual(reconcileExact.refused(reviewed.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+  type Row = { period: number; visitors: RowCount<"demo.Admission"> }
+  const view = viewQuery<Row>("demo.attendance", {
+    visitors: { kind: "int", rowType: "demo.Admission", lo: 0, hi: 100 },
+    period: { kind: "int", lo: 0, hi: 9999 },
+  }, 20, 20)()
+  const goal: CapacityGoal<Row> = {
+    count: "visitors", population: "demo.Admission", period: "period", through: 5, historyBlocks: 5, horizon: 1,
+    maxMae: 1, minCoverageBps: 9000, capacityPerUnit: 10, unitCost: 1, changeCost: 0, maxCost: 3,
+    current: [0], committed: [null], alternatives: [[0]],
+  }
+  const planned = await client.planCapacity(view, goal)
+  assert(!planned.ok)
+  assert.deepEqual(reconcileExact.refused(planned.refusal), { code: "treasury.variance_out_of_band", payload: expectedPayload })
+
+  const badPrecision = [
+    validValues.replace("9007199254740993.01", "9007199254740993.02"),
+    validValues.replace('"count":2', '"count":9007199254740993'),
+    validValues.replace('"count":2', '"count":9007199254740991.01'),
+    validValues.replace('"label":"ok"', '"label":9007199254740993.01'),
+  ]
+  for (const payloadValues of badPrecision) {
+    const rawTransport = createHttpTransport({
+      baseUrl: "https://host.test",
+      orgId: "o",
+      environmentId: "e",
+      fetch: () => Effect.runPromise(Effect.sync(() => new Response(envelopeJson(payloadValues), { status: 422 }))),
+    })
+    const res = await rawTransport.preflight(reconcileExact.actionId, {})
+    assert(!res.ok)
+    assert.equal(res.refusal.code, "treasury.variance_out_of_band")
+    assert.equal(res.refusal.message, copy)
+    assert.equal(reconcileExact.refused(res.refusal), null)
+    assert.equal(reconcileExact.projectRefusal(res.refusal), null)
+  }
+
+  const lossy = await host([[422, JSON.parse(envelopeJson(validValues))]]).transport.preflight(reconcileExact.actionId, {})
+  assert(!lossy.ok)
+  assert.equal(lossy.refusal.code, "treasury.variance_out_of_band")
+  assert.equal(reconcileExact.refused(lossy.refusal), null)
+  assert.equal(reconcileExact.projectRefusal(lossy.refusal), null)
+})
+
+test("refusal projection distinguishes withheld reason from missing fields, unknown codes, and untrusted bodies", async () => {
+  type RefusalUnion =
+    | { readonly code: "treasury.variance_out_of_band"; readonly payload: { readonly band: "exact" | "major" } }
+    | { readonly code: "treasury.optional_note"; readonly payload: { readonly note: string | null } }
+    | { readonly code: "treasury.shift_closed" }
+  const action = actionCaller<ReconcileCall, unknown, "treasury.reconcile_count", RefusalUnion>(
+    "treasury.reconcile_count",
+    { count: "treasury.CashCount" },
+    { counted: { kind: "decimal", scale: 2, lo: "0", hi: "100.00" } },
+    {
+      "treasury.variance_out_of_band": { band: { kind: "enum", values: ["exact", "major"] } },
+      "treasury.optional_note": { note: { kind: "option", inner: { kind: "text", maxBytes: 40 } } },
+      "treasury.shift_closed": {},
+    },
+  )
+  const copy = "Variance exceeds the allowed threshold for this shift."
+  const unproven = "diagnostic detail is unavailable under the caller's disclosure authority"
+  const sendRaw = async (status: number, bodyText: string) => {
+    const transport = createHttpTransport({
+      baseUrl: "https://host.test",
+      orgId: "o",
+      environmentId: "e",
+      fetch: () => Effect.runPromise(Effect.sync(() => new Response(bodyText, { status }))),
+    })
+    return transport.preflight(action.actionId, {})
+  }
+
+  const withheld = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: null,
+        code: "treasury.variance_out_of_band",
+        category: "precondition",
+        message: copy,
+        explanation: unproven,
+      },
+    }),
+  )
+  assert(!withheld.ok)
+  assert.equal(withheld.refusal.code, "treasury.variance_out_of_band")
+  assert.equal(withheld.refusal.message, copy)
+  assert.equal(withheld.refusal.explanation, unproven)
+  assert.equal(withheld.refusal.category, "precondition")
+  assert.equal(withheld.refusal.retryable, false)
+  assert.equal(withheld.refusal.reason, null)
+  assert.equal(action.refused(withheld.refusal), null)
+  assert.deepEqual(action.projectRefusal(withheld.refusal), {
+    code: "treasury.variance_out_of_band",
+    category: "precondition",
+    message: copy,
+    retryable: false,
+    payload: null,
+  })
+
+  const hidden = await sendRaw(
+    404,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: null,
+        code: "treasury.variance_out_of_band",
+        category: "visibility",
+        message: "not found",
+        explanation: unproven,
+      },
+    }),
+  )
+  assert(!hidden.ok)
+  assert.equal(action.refused(hidden.refusal), null)
+  assert.deepEqual(action.projectRefusal(hidden.refusal), {
+    code: "treasury.variance_out_of_band",
+    category: "visibility",
+    message: "not found",
+    retryable: false,
+    payload: null,
+  })
+
+  const optionalWithheld = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: true,
+        reason: null,
+        code: "treasury.optional_note",
+        category: "conflict",
+        message: "Review required.",
+        explanation: unproven,
+      },
+    }),
+  )
+  assert(!optionalWithheld.ok)
+  assert.equal(action.refused(optionalWithheld.refusal), null)
+  assert.deepEqual(action.projectRefusal(optionalWithheld.refusal), {
+    code: "treasury.optional_note",
+    category: "conflict",
+    message: "Review required.",
+    retryable: true,
+    payload: null,
+  })
+
+  const optionalDisclosed = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: { law: "treasury.law", subject: "s1", values: {} },
+        code: "treasury.optional_note",
+        category: "precondition",
+        message: "Review required.",
+        explanation: "Review required.",
+      },
+    }),
+  )
+  assert(!optionalDisclosed.ok)
+  assert.deepEqual(action.refused(optionalDisclosed.refusal), { code: "treasury.optional_note", payload: { note: null } })
+  assert.deepEqual(action.projectRefusal(optionalDisclosed.refusal), {
+    code: "treasury.optional_note",
+    category: "precondition",
+    message: "Review required.",
+    retryable: false,
+    payload: { note: null },
+  })
+
+  const closedWithheld = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: null,
+        code: "treasury.shift_closed",
+        category: "precondition",
+        message: "This shift is already closed.",
+        explanation: unproven,
+      },
+    }),
+  )
+  assert(!closedWithheld.ok)
+  assert.deepEqual(action.refused(closedWithheld.refusal), { code: "treasury.shift_closed" })
+  assert.deepEqual(action.projectRefusal(closedWithheld.refusal), {
+    code: "treasury.shift_closed",
+    category: "precondition",
+    message: "This shift is already closed.",
+    retryable: false,
+    payload: null,
+  })
+
+  const missingField = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: { law: "treasury.law", subject: "s1", values: {} },
+        code: "treasury.variance_out_of_band",
+        category: "precondition",
+        message: copy,
+        explanation: copy,
+      },
+    }),
+  )
+  assert(!missingField.ok)
+  assert.equal(missingField.refusal.message, copy)
+  assert.equal(action.refused(missingField.refusal), null)
+  assert.equal(action.projectRefusal(missingField.refusal), null)
+
+  const malformedValue = await sendRaw(
+    422,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: { law: "treasury.law", subject: "s1", values: { band: "unexpected" } },
+        code: "treasury.variance_out_of_band",
+        category: "precondition",
+        message: copy,
+        explanation: copy,
+      },
+    }),
+  )
+  assert(!malformedValue.ok)
+  assert.equal(action.refused(malformedValue.refusal), null)
+  assert.equal(action.projectRefusal(malformedValue.refusal), null)
+
+  const unknownCode = await sendRaw(
+    403,
+    JSON.stringify({
+      ok: false,
+      refusal: {
+        format: "norn/refusal@2",
+        retryable: false,
+        reason: null,
+        code: "authz.denied",
+        category: "permission",
+        message: "the action is not permitted",
+        explanation: unproven,
+      },
+    }),
+  )
+  assert(!unknownCode.ok)
+  assert.equal(unknownCode.refusal.code, "authz.denied")
+  assert.equal(unknownCode.refusal.message, "the action is not permitted")
+  assert.equal(unknownCode.refusal.category, "permission")
+  assert.equal(unknownCode.refusal.retryable, false)
+  assert.equal(action.refused(unknownCode.refusal), null)
+  assert.equal(action.projectRefusal(unknownCode.refusal), null)
+
+  const untrustedBodies = [
+    "<html>502 Bad Gateway</html>",
+    "",
+    "null",
+    "[]",
+    JSON.stringify({ ok: true }),
+    JSON.stringify({ ok: false, refusal: null, code: "treasury.variance_out_of_band" }),
+    JSON.stringify({ ok: false, refusal: "bad", code: "treasury.variance_out_of_band" }),
+    JSON.stringify({ ok: false, refusal: { format: "other/1", code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: null, retryable: false } }),
+    JSON.stringify({ ok: false, refusal: { code: "   ", category: "precondition", message: copy } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "made_up", message: copy } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", retryable: "yes", message: copy } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: 123 } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: "corrupt" } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: {} } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, reason: { law: "l", subject: "s", values: "bad" } } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, payload: "bad" } }),
+    JSON.stringify({ ok: false, refusal: { code: "treasury.variance_out_of_band", category: "precondition", message: copy, diagnostics: "bad" } }),
+  ]
+  for (const body of untrustedBodies) {
+    const verdict = await sendRaw(422, body)
+    assert(!verdict.ok)
+    assert.equal(verdict.refusal.code, "transport.malformed_refusal")
+    assert.equal(verdict.refusal.category, "internal")
+    assert.equal(verdict.refusal.retryable, false)
+    assert.equal(verdict.refusal.reason, null)
+    assert.equal(action.refused(verdict.refusal), null)
+    assert.equal(action.projectRefusal(verdict.refusal), null)
+  }
+
+  const non2xxGrant = await createHttpTransport({
+    baseUrl: "https://host.test",
+    orgId: "o",
+    environmentId: "e",
+    fetch: () => Effect.runPromise(Effect.sync(() => new Response('{"ok":true,"receiptHash":"h1","output":{}}', { status: 422 }))),
+  }).submit(action.actionId, { ids: { count: "c1" }, input: { counted: "1.00" } }, { idempotencyKey: "k1" })
+  assert(!non2xxGrant.ok && non2xxGrant.status === "refused" && non2xxGrant.refusal.code === "transport.malformed_refusal")
+
+  const okWithRefusal = await sendRaw(
+    200,
+    JSON.stringify({ ok: true, refusal: { format: "norn/refusal@2", retryable: false, reason: null, code: "treasury.shift_closed", category: "precondition", message: "Closed.", explanation: "Closed." } }),
+  )
+  assert(!okWithRefusal.ok)
+  assert.deepEqual(action.projectRefusal(okWithRefusal.refusal), {
+    code: "treasury.shift_closed",
+    category: "precondition",
+    message: "Closed.",
+    retryable: false,
+    payload: null,
+  })
+
+  const blankMessage = decodeRefusal({ code: "treasury.shift_closed", category: "precondition", message: "   ", reason: null })
+  assert.equal(blankMessage.message, "treasury.shift_closed")
+  assert.equal(action.refused({ ...withheld.refusal, format: "other/1" as "norn/refusal@2" }), null)
+  assert.equal(action.projectRefusal({ ...withheld.refusal, message: "   " }), null)
 })

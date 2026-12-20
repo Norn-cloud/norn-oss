@@ -76,6 +76,8 @@ const pendingBody = decoded(PendingBody)
 
 export const maskMode = (value: unknown): MaskMode | null => mode(value)
 
+export const refusalCategory = (value: unknown): RefusalCategory | null => category(value)
+
 export const clientRefusal = (code: string, message: string, category: RefusalCategory = "precondition", retryable = true): Refusal => ({
   format: "norn/refusal@2",
   retryable,
@@ -86,16 +88,28 @@ export const clientRefusal = (code: string, message: string, category: RefusalCa
   explanation: message,
 })
 
-function decodeReason(raw: unknown, code: string): RefusalReason | null {
+const malformedRefusal = (): Refusal =>
+  clientRefusal("transport.malformed_refusal", "the server answered with a body that is not a norn/refusal@2 document", "internal", false)
+
+type DecodedReason = { readonly ok: true; readonly value: RefusalReason | null } | { readonly ok: false }
+
+function decodeReason(raw: unknown, code: string): DecodedReason {
   const reason = field(raw, "reason")
-  const values = field(reason, "values")
-  if (isRecord(values)) {
+  if (reason !== undefined && reason !== null) {
+    if (!isRecord(reason)) return { ok: false }
+    const values = field(reason, "values")
+    const law = field(reason, "law")
+    const subject = field(reason, "subject")
+    if (!isRecord(values) || (law !== undefined && typeof law !== "string") || (subject !== undefined && typeof subject !== "string")) {
+      return { ok: false }
+    }
     const pin = field(reason, "pin")
-    const base = { law: text(field(reason, "law"), code), subject: text(field(reason, "subject"), ""), values }
-    return pin === undefined || pin === null ? base : { ...base, pin }
+    const base: RefusalReason = { law: law ?? code, subject: subject ?? "", values }
+    return { ok: true, value: pin === undefined || pin === null ? base : { ...base, pin } }
   }
   const payload = field(raw, "payload")
-  return isRecord(payload) ? { law: code, subject: "", values: payload } : null
+  if (payload === undefined || payload === null) return { ok: true, value: null }
+  return isRecord(payload) ? { ok: true, value: { law: code, subject: "", values: payload } } : { ok: false }
 }
 
 function decodeDiagnostics(raw: unknown): ReadonlyArray<RefusalDiagnostic> | null {
@@ -109,21 +123,36 @@ function decodeDiagnostics(raw: unknown): ReadonlyArray<RefusalDiagnostic> | nul
 }
 
 export function decodeRefusal(raw: unknown): Refusal {
+  if (!isRecord(raw)) return malformedRefusal()
+  const format = field(raw, "format")
+  if (format !== undefined && format !== "norn/refusal@2") return malformedRefusal()
   const code = field(raw, "code")
-  if (typeof code !== "string" || code.length === 0) {
-    return clientRefusal("transport.malformed_refusal", "the server answered with a body that is not a norn/refusal@2 document", "internal", false)
-  }
-  const message = text(field(raw, "message"), code)
+  if (typeof code !== "string" || code.trim().length === 0 || code !== code.trim()) return malformedRefusal()
+  const rawCategory = field(raw, "category")
+  const decodedCategory = rawCategory === undefined ? "internal" : category(rawCategory)
+  if (decodedCategory === null) return malformedRefusal()
+  const rawRetryable = field(raw, "retryable")
+  if (rawRetryable !== undefined && typeof rawRetryable !== "boolean") return malformedRefusal()
+  const rawMessage = field(raw, "message")
+  if (rawMessage !== undefined && typeof rawMessage !== "string") return malformedRefusal()
+  const rawExplanation = field(raw, "explanation")
+  if (rawExplanation !== undefined && typeof rawExplanation !== "string") return malformedRefusal()
+  const reason = decodeReason(raw, code)
+  if (!reason.ok) return malformedRefusal()
+  const message = rawMessage !== undefined && rawMessage.trim().length > 0 ? rawMessage : code
+  const explanation = rawExplanation !== undefined && rawExplanation.trim().length > 0 ? rawExplanation : message
   const refusal: Refusal = {
     format: "norn/refusal@2",
-    retryable: field(raw, "retryable") === true,
-    reason: decodeReason(raw, code),
+    retryable: rawRetryable === true,
+    reason: reason.value,
     code,
-    category: category(field(raw, "category")) ?? "internal",
+    category: decodedCategory,
     message,
-    explanation: text(field(raw, "explanation"), message),
+    explanation,
   }
-  const diagnostics = decodeDiagnostics(field(raw, "diagnostics"))
+  const rawDiagnostics = field(raw, "diagnostics")
+  if (rawDiagnostics !== undefined && rawDiagnostics !== null && !Array.isArray(rawDiagnostics)) return malformedRefusal()
+  const diagnostics = decodeDiagnostics(rawDiagnostics)
   return diagnostics === null ? refusal : { ...refusal, diagnostics }
 }
 
