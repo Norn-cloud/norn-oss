@@ -11,7 +11,7 @@ use super::v2_exec::effects::{settings, today, today_in};
 use super::v2_exec::values::present;
 use norn_core::persisted::core;
 
-const FUEL_BUDGET: u64 = 10_000;
+use norn_core::fuel::V2_RULE_FUEL as FUEL_BUDGET;
 
 pub type RowRead<'r> = dyn FnMut(&ReadPath) -> Result<Option<RuntimeValue>, String> + 'r;
 
