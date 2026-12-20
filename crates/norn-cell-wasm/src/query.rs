@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::claims::ClaimRef;
-use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
+use norn_ir::v2::label::LabelSet;
+use norn_ir::{MarkingId, ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::FactKey;
 use serde::{Deserialize, Serialize};
 
-use crate::decide::Principal;
 use crate::defs::Definitions;
 use crate::snapshot::{Row, SnapshotHost};
 use crate::values::wire_typed;
@@ -64,19 +65,25 @@ pub struct Patch {
 pub(crate) fn answer(
     defs: &Definitions,
     host: &SnapshotHost,
-    principal: &Principal,
+    clearance: &[MarkingId],
     scope_key: &str,
     version: u64,
     query: &Query,
 ) -> Answer {
-    let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
+    let Ok(clearance_label) = defs.catalog.label(clearance) else {
+        return Answer {
+            scope_key: scope_key.to_owned(),
+            version,
+            rows: Vec::new(),
+        };
+    };
     let limit = query.limit.unwrap_or(usize::MAX);
     let mut rows = Vec::new();
     let mut push = |row: &Row| {
         if rows.len() >= limit {
             return false;
         }
-        if let Some(mut shown) = visible(defs, row, &clearance)
+        if let Some(mut shown) = visible(defs, row, &clearance_label)
             && matches(&shown, &query.filter)
         {
             if let Some(select) = &query.select {
@@ -114,13 +121,34 @@ fn matches(row: &QueryRow, filter: &RuntimeObject) -> bool {
         .all(|(name, want)| row.values.get(name).unwrap_or(&RuntimeValue::Null) == want)
 }
 
-fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<&str>) -> Option<QueryRow> {
-    let cleared = |marked: &BTreeSet<String>| marked.iter().all(|m| clearance.contains(m.as_str()));
-    let runtime_cleared = |property: &str| row.markings.get(property).is_some_and(cleared);
+fn markings_flow<I>(catalog: &LabelCatalog, markings: I, clearance: &LabelSet) -> bool
+where
+    I: IntoIterator<Item = MarkingId>,
+{
+    let ids: Vec<MarkingId> = markings.into_iter().collect();
+    catalog
+        .label(&ids)
+        .is_ok_and(|required| catalog.flows_to(&required, clearance))
+}
+
+fn visible(defs: &Definitions, row: &Row, clearance: &LabelSet) -> Option<QueryRow> {
+    let runtime_cleared = |property: &str| {
+        row.markings.get(property).is_some_and(|marked| {
+            markings_flow(
+                &defs.catalog,
+                marked.iter().cloned().map(MarkingId),
+                clearance,
+            )
+        })
+    };
     let static_cleared = |property: &str| {
         defs.properties
             .get(&(row.object_type.clone(), property.to_owned()))
-            .is_none_or(|ids| ids.iter().all(|id| clearance.contains(id.0.as_str())))
+            .is_none_or(|ids| {
+                defs.catalog
+                    .label(ids)
+                    .is_ok_and(|required| defs.catalog.flows_to(&required, clearance))
+            })
     };
     let values = row.values.as_ref().filter(|_| runtime_cleared(""))?;
     let values = values
@@ -142,19 +170,25 @@ fn visible(defs: &Definitions, row: &Row, clearance: &BTreeSet<&str>) -> Option<
     })
 }
 
-fn row_is_cleared(row: &Row, clearance: &BTreeSet<&str>) -> bool {
-    row.markings
-        .get("")
-        .is_some_and(|marked| marked.iter().all(|m| clearance.contains(m.as_str())))
+fn row_is_cleared(defs: &Definitions, row: &Row, clearance: &LabelSet) -> bool {
+    row.markings.get("").is_some_and(|marked| {
+        markings_flow(
+            &defs.catalog,
+            marked.iter().cloned().map(MarkingId),
+            clearance,
+        )
+    })
 }
 
 pub(crate) fn apply_overlay(
     defs: &Definitions,
-    principal: &Principal,
+    clearance: &[MarkingId],
     host: &mut SnapshotHost,
     patches: Vec<Patch>,
 ) {
-    let clearance: BTreeSet<&str> = principal.clearance.iter().map(|m| m.0.as_str()).collect();
+    let Ok(clearance_label) = defs.catalog.label(clearance) else {
+        return;
+    };
     for patch in patches {
         let fact_key = FactKey {
             object_type: patch.object_type.clone(),
@@ -164,7 +198,7 @@ pub(crate) fn apply_overlay(
         let patch_key = patch.key;
         let Some(row) = host.entry_mut_cow(
             fact_key,
-            |existing| row_is_cleared(existing, &clearance),
+            |existing| row_is_cleared(defs, existing, &clearance_label),
             || Row {
                 object_type: patch_type.clone(),
                 key: patch_key,
@@ -180,7 +214,15 @@ pub(crate) fn apply_overlay(
                 continue;
             }
             let had_value = row.values.as_ref().is_some_and(|v| v.contains_key(&name));
-            if !row.markings.contains_key(&name) {
+            if let Some(existing_markings) = row.markings.get(&name) {
+                if !markings_flow(
+                    &defs.catalog,
+                    existing_markings.iter().cloned().map(MarkingId),
+                    &clearance_label,
+                ) {
+                    continue;
+                }
+            } else {
                 let key = (patch.object_type.clone(), name.clone());
                 if had_value || !defs.types.contains_key(&key) {
                     continue;
@@ -188,6 +230,13 @@ pub(crate) fn apply_overlay(
                 let declared = defs.properties.get(&key).map_or_else(BTreeSet::new, |ids| {
                     ids.iter().map(|marking| marking.0.clone()).collect()
                 });
+                if !markings_flow(
+                    &defs.catalog,
+                    declared.iter().cloned().map(MarkingId),
+                    &clearance_label,
+                ) {
+                    continue;
+                }
                 row.markings.insert(name.clone(), declared);
             }
             row.values

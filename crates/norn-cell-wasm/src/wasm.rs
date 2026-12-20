@@ -13,6 +13,19 @@ impl Cell {
         self.0.query_json(query_json).map_err(JsError::from)
     }
 
+    #[wasm_bindgen(js_name = queryWithToken)]
+    pub fn query_with_token(
+        &self,
+        query_json: &str,
+        token_json: &str,
+        now_ms: u64,
+    ) -> Result<String, JsError> {
+        let token = (!token_json.is_empty()).then_some(token_json);
+        self.0
+            .query_with_token_json(query_json, token, now_ms)
+            .map_err(JsError::from)
+    }
+
     #[allow(
         clippy::needless_pass_by_value,
         reason = "wasm-bindgen passes an optional string by value"

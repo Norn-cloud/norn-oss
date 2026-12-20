@@ -13,6 +13,7 @@ mod values;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
@@ -20,8 +21,8 @@ use std::rc::Rc;
 use norn_ir::v2::claims::ClaimRef;
 
 pub use authz::{
-    Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, ObjectRef,
-    REFRESH, TokenGate, authority, hex,
+    Authorize, AuthzKeys, CAPABILITY_FORMAT, Capability, CapabilityToken, Decision, NonceRegistry,
+    ObjectRef, REFRESH, TokenGate, authority, hex,
 };
 #[cfg(any(feature = "conformance", not(target_arch = "wasm32")))]
 pub use conformance::conformance_json;
@@ -62,6 +63,7 @@ pub struct LocalCell {
     defs: Rc<Definitions>,
     principal: Principal,
     consumed: BTreeSet<ClaimRef>,
+    nonces: RefCell<NonceRegistry>,
     now_ms: u64,
     scope_key: String,
     version: u64,
@@ -85,6 +87,7 @@ impl LocalCell {
             defs: Rc::new(defs),
             principal: snapshot.principal,
             consumed: snapshot.consumed,
+            nonces: RefCell::new(NonceRegistry::new()),
             now_ms: snapshot.now_ms,
             scope_key: snapshot.scope_key,
             version: snapshot.version,
@@ -113,10 +116,25 @@ impl LocalCell {
 
     #[must_use]
     pub fn query(&self, query: &Query) -> Answer {
+        self.query_with_token(query, None, self.now_ms)
+    }
+
+    #[must_use]
+    pub fn query_with_token(
+        &self,
+        query: &Query,
+        token: Option<&CapabilityToken>,
+        now_ms: u64,
+    ) -> Answer {
+        let now_ms = now_ms.max(self.now_ms);
+        let nonces = self.nonces.borrow();
+        let clearance = token.map_or_default(|tok| {
+            authz::verified_query_clearance(&self.defs, &self.principal, tok, now_ms, &nonces)
+        });
         query::answer(
             &self.defs,
             &self.host,
-            &self.principal,
+            &clearance,
             &self.scope_key,
             self.version,
             query,
@@ -128,16 +146,48 @@ impl LocalCell {
         encode_json("answer", &self.query(&query))
     }
 
+    pub fn query_with_token_json(
+        &self,
+        query: &str,
+        token: Option<&str>,
+        now_ms: u64,
+    ) -> Result<String, CellError> {
+        let query: Query = parse_json("query", query)?;
+        let token: Option<CapabilityToken> = token
+            .map(|text| parse_json("capability token", text))
+            .transpose()?;
+        encode_json(
+            "answer",
+            &self.query_with_token(&query, token.as_ref(), now_ms),
+        )
+    }
+
     #[must_use]
     pub fn fork(&self, overlay: Overlay) -> Self {
+        self.fork_with_token(overlay, None, self.now_ms)
+    }
+
+    #[must_use]
+    pub fn fork_with_token(
+        &self,
+        overlay: Overlay,
+        token: Option<&CapabilityToken>,
+        now_ms: u64,
+    ) -> Self {
+        let now_ms = now_ms.max(self.now_ms);
+        let nonces = self.nonces.borrow().clone();
+        let clearance = token.map_or_default(|tok| {
+            authz::verified_query_clearance(&self.defs, &self.principal, tok, now_ms, &nonces)
+        });
         let mut host = self.host.clone();
-        query::apply_overlay(&self.defs, &self.principal, &mut host, overlay.rows);
+        query::apply_overlay(&self.defs, &clearance, &mut host, overlay.rows);
         let mut consumed = self.consumed.clone();
         consumed.extend(overlay.consumed);
         Self {
             defs: Rc::clone(&self.defs),
             principal: self.principal.clone(),
             consumed,
+            nonces: RefCell::new(nonces),
             now_ms: overlay.now_ms.unwrap_or(self.now_ms),
             scope_key: self.scope_key.clone(),
             version: self.version,
@@ -153,6 +203,39 @@ impl LocalCell {
         Ok(self.fork(overlay))
     }
 
+    pub fn consume_nonce(&mut self, nonce: &str) {
+        self.nonces.borrow_mut().consume(nonce.to_owned());
+    }
+
+    #[must_use]
+    pub fn decide(
+        &mut self,
+        msg: &ActionMsg,
+        token: Option<&CapabilityToken>,
+        now_ms: u64,
+    ) -> Decided {
+        let now_ms = now_ms.max(self.now_ms);
+        let decided = {
+            let nonces = self.nonces.borrow();
+            let gate = TokenGate::with_nonces(token, now_ms, &nonces);
+            let ctx = Ctx {
+                defs: &self.defs,
+                host: &self.host,
+                principal: &self.principal,
+                consumed: &self.consumed,
+                now_ms,
+                authz: &gate,
+            };
+            decide(&ctx, msg)
+        };
+        if decided.commit.is_some()
+            && let Some(tok) = token
+        {
+            self.nonces.borrow_mut().consume(tok.claims.nonce.clone());
+        }
+        decided
+    }
+
     #[must_use]
     pub fn preflight(
         &self,
@@ -161,16 +244,43 @@ impl LocalCell {
         now_ms: u64,
     ) -> Preflight {
         let now_ms = now_ms.max(self.now_ms);
-        let gate = TokenGate { token, now_ms };
-        let ctx = Ctx {
-            defs: &self.defs,
-            host: &self.host,
-            principal: &self.principal,
-            consumed: &self.consumed,
-            now_ms,
-            authz: &gate,
+        let preflight = {
+            let nonces = self.nonces.borrow();
+            let gate = TokenGate::with_nonces(token, now_ms, &nonces);
+            let ctx = Ctx {
+                defs: &self.defs,
+                host: &self.host,
+                principal: &self.principal,
+                consumed: &self.consumed,
+                now_ms,
+                authz: &gate,
+            };
+            decide(&ctx, msg).preflight
         };
-        decide(&ctx, msg).preflight
+        if let Some(tok) = token {
+            let authorized = {
+                let nonces = self.nonces.borrow();
+                preflight
+                    .refusal
+                    .as_ref()
+                    .is_none_or(|refusal| !refusal.code.starts_with("authz."))
+                    && authz::token_is_authorized_for_binding(
+                        &self.defs,
+                        &self.principal,
+                        tok,
+                        now_ms,
+                        &nonces,
+                    )
+            };
+            if authorized {
+                self.nonces.borrow_mut().bind(
+                    tok.claims.nonce.clone(),
+                    msg.action_id.clone(),
+                    msg.idempotency_key.clone(),
+                );
+            }
+        }
+        preflight
     }
 
     pub fn preflight_json(
