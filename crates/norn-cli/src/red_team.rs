@@ -485,15 +485,19 @@ mod tests {
         Ok(())
     }
 
+    fn count_fixture_context() -> String {
+        format!(
+            r#"{{"base":{}}}"#,
+            crate::authoring::base_packs::foundation_artifacts_json()
+        )
+    }
+
     fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
         let artifacts = match fixture_envelopes("count_recording.ts", src) {
             Ok(artifacts) => artifacts,
             Err(error) => return Ok((error.to_string(), false)),
         };
-        let base: Vec<norn_ir::ArtifactEnvelope> =
-            serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
-                .map_err(|error| error.to_string())?;
-        let context = serde_json::json!({"base": base}).to_string();
+        let context = count_fixture_context();
         let artifacts =
             crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
         let (report, admitted) = check_with_red_team(&artifacts, &context)?;
@@ -956,42 +960,63 @@ mod tests {
         Ok(())
     }
 
+    fn check_eligibility_documents(
+        context: &str,
+        docs: &[serde_json::Value],
+        reason: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::Value;
+
+        let mut candidates: Vec<_> = docs.iter().collect();
+        for _ in 0..2 {
+            let input = serde_json::to_string(&candidates)?;
+            let report: Value = serde_json::from_str(&norn_checker_wasm::check_artifact_set_json(
+                &input, context,
+            )?)?;
+            let findings = report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(Value::as_array)
+                .ok_or("missing admission diagnostics")?;
+            assert_eq!(
+                report.get("admitted").and_then(Value::as_bool),
+                Some(reason.is_none()),
+                "expected {reason:?}: {findings:?}"
+            );
+            if let Some(expected) = reason {
+                assert!(
+                    findings
+                        .iter()
+                        .any(|finding| finding.get("code").and_then(Value::as_str)
+                            == Some("v2.core.admit")
+                            && finding
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .is_some_and(|message| message.contains(expected))),
+                    "missing {expected}: {findings:?}"
+                );
+            } else {
+                assert!(findings.is_empty(), "{findings:?}");
+            }
+            candidates.reverse();
+        }
+        Ok(())
+    }
+
     #[test]
     fn count_eligibility_checks_the_effective_entity_and_its_identity_in_both_orders()
     -> Result<(), Box<dyn std::error::Error>> {
-        use norn_checker::v2_ext;
-        use norn_ir::ArtifactEnvelope;
         const OWNER: &str = "authority.Authorization";
         const SUBJECT: &str = "survey.Visit";
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts")
             .replace(", note: row => row.governance_note", "");
-        let base: Vec<ArtifactEnvelope> =
-            serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())?;
+        let context = count_fixture_context();
         let encoded = fixture_envelopes("count_eligibility.ts", &source)?;
-        let stripped = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(
-            &encoded,
-            &json!({"base":base}).to_string(),
-        )?;
+        let stripped =
+            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&encoded, &context)?;
         let docs: Vec<serde_json::Value> = serde_json::from_str(&stripped)?;
-        let check =
-            |set: &[serde_json::Value],
-             reason: Option<&str>|
-             -> Result<(), Box<dyn std::error::Error>> {
-                let mut candidates: Vec<ArtifactEnvelope> = serde_json::from_value(json!(set))?;
-                for _ in 0..2 {
-                    let findings = v2_ext::check(&candidates, &base);
-                    match reason {
-                        Some(expected) => assert!(
-                            findings.iter().any(|d| d.code == v2_ext::codes::CORE_ADMIT
-                                && d.message.contains(expected)),
-                            "missing {expected}: {findings:?}"
-                        ),
-                        None => assert!(findings.is_empty(), "{findings:?}"),
-                    }
-                    candidates.reverse();
-                }
-                Ok(())
-            };
+        let check = |set: &[serde_json::Value], reason: Option<&str>| {
+            check_eligibility_documents(&context, set, reason)
+        };
         check(&docs, None)?;
         for (ty, fields) in [
             (
