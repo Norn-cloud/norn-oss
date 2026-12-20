@@ -1,8 +1,7 @@
 use super::{
-    ACCESS, APP, AUDIT, Fixture, GRANTS, PackInput, TempWorkspace, Test, approve, binding,
-    boot_err, now_secs,
+    ACCESS, APP, AUDIT, Fixture, GRANTS, TempWorkspace, Test, approve, binding, compiled_artifact,
+    now_secs,
 };
-use crate::local::load_boot_packs;
 use serde_json::{Value, json};
 
 const PREFLIGHT: &str = "/v1/guest/proposals:preflight";
@@ -15,22 +14,8 @@ fn scope() -> Value {
 }
 
 fn compiled(dir: &TempWorkspace, source: &str) -> Test<Value> {
-    let source = PackInput::Source(dir.write("guest_review.ts", source)?);
-    let packs = load_boot_packs(
-        "org_demo",
-        "staging",
-        &["foundation".into()],
-        Some(&source),
-        None,
-    )
-    .map_err(boot_err)?;
-    for artifact in packs.app_artifacts {
-        let wire: Value = serde_json::from_str(artifact.get())?;
-        if wire.get("artifactId") == Some(&json!("archive.Record.entity")) {
-            return Ok(json!({"proposalId":"order-1","artifactJson":artifact.get()}));
-        }
-    }
-    Err("compiled view missing".into())
+    let artifact = compiled_artifact(dir, source, "archive.Record.entity")?;
+    Ok(json!({"proposalId":"order-1","artifactJson":artifact}))
 }
 
 fn draft(dir: &TempWorkspace) -> Test<Value> {

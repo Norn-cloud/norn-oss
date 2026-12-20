@@ -30,9 +30,12 @@ pub(crate) enum Authority {
 }
 
 pub(crate) fn commit_refusal(error: &norn_cell::CellError) -> Option<crate::refusal::Refusal> {
-    match error {
-        norn_cell::CellError::ComputeRefused("guest.expired") => Some(denied()),
-        norn_cell::CellError::ComputeRefused("guest.stale") => Some(stale()),
+    let norn_cell::CellError::ComputeRefused(code) = error else {
+        return None;
+    };
+    match *code {
+        "guest.expired" => Some(denied()),
+        "guest.stale" => Some(stale()),
         _ => None,
     }
 }

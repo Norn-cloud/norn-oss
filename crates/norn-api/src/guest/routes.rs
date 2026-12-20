@@ -312,9 +312,10 @@ fn change<E: SqlEngine>(
         seconds(request.now_ms),
         &scope.environment_id,
     )?;
-    let mut expires = match &change {
-        GuestChange::Renew { grant, .. } => request.journal.selected(grant)?.approval.expires_at,
-        _ => u64::MAX,
+    let mut expires = if let GuestChange::Renew { grant, .. } = &change {
+        request.journal.selected(grant)?.approval.expires_at
+    } else {
+        u64::MAX
     };
     for grant in grants.iter().filter(|grant| !grant.revoked) {
         expires = expires.min(grant.approval.expires_at);

@@ -16,6 +16,25 @@ const READ: &str = "/v1/guest/evidence";
 const GRANTS: &str = "/v1/guest/grants";
 const AUDIT: &str = "/v1/guest/audit?grantId=review-1";
 
+fn compiled_artifact(dir: &TempWorkspace, source: &str, id: &str) -> Test<String> {
+    let source = PackInput::Source(dir.write("guest_review.ts", source)?);
+    let packs = crate::local::load_boot_packs(
+        "org_demo",
+        "staging",
+        &["foundation".into()],
+        Some(&source),
+        None,
+    )
+    .map_err(boot_err)?;
+    for artifact in packs.app_artifacts {
+        let wire: Value = serde_json::from_str(artifact.get())?;
+        if wire.get("artifactId").and_then(Value::as_str) == Some(id) {
+            return Ok(artifact.get().to_owned());
+        }
+    }
+    Err(format!("compiled artifact missing: {id}").into())
+}
+
 fn evidence() -> Value {
     json!({"kind":"evidence","objectType":"archive.Record","objectId":"entry-1","version":1,"fields":["reference"]})
 }
@@ -179,6 +198,13 @@ fn signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member() -> Test {
         f.call(&owner, GRANTS, Some(&invalid), 403)?;
         invalid = approve(&scope, until);
     }
+    let mut restricted = owner.clone();
+    restricted["norn"]["domainRoles"] = json!([]);
+    f.call(&restricted, GRANTS, Some(&approve(&scope, until)), 403)?;
+    let mut stale = scope.clone();
+    stale["version"] = json!(2);
+    f.call(&owner, GRANTS, Some(&approve(&stale, until)), 403)?;
+    f.call(&owner, GRANTS, Some(&approve(&scope, now_secs())), 403)?;
     let mut member = owner.clone();
     member["norn"]["role"] = json!("member");
     f.call(&member, GRANTS, Some(&approve(&scope, until)), 403)?;
@@ -254,8 +280,13 @@ fn a_named_field_retains_its_mask_and_the_guest_has_no_reveal_action() -> Test {
         "property":"note","purpose":"review","expectedVersion":1,
         "idempotencyKey":"customer-reveal-1"
     });
-    let customer = f.call(&f.customer(), path, Some(&reveal), 200)?;
-    assert_eq!(customer["value"], "never-disclose");
+    let mut employee = f.customer();
+    employee["sub"] = guest["sub"].clone();
+    employee["norn"]["role"] = json!("member");
+    employee["norn"]["accountablePerson"] = json!("visitor");
+    f.call(&employee, READ, Some(&scope), 403)?;
+    let disclosed = f.call(&employee, path, Some(&reveal), 200)?;
+    assert_eq!(disclosed["value"], "never-disclose");
     drop(f);
     let reopened = Fixture::open(&dir, "org_demo", "staging", false)?;
     let retry = reopened.request(&guest, path, Some(&reveal));
@@ -263,6 +294,18 @@ fn a_named_field_retains_its_mask_and_the_guest_has_no_reveal_action() -> Test {
     assert_eq!(response.status, 403);
     assert!(!response.body.contains("never-disclose"));
     assert_eq!(reopened.call(&guest, READ, Some(&scope), 200)?, body);
+    let source = APP.replace(r#""guest_evidence", "#, "");
+    let policy: Value =
+        serde_json::from_str(&compiled_artifact(&dir, &source, "archive.desk.policy")?)?;
+    let change = json!({"expectedVersion":2, "artifacts":[policy]});
+    let apply = "/v1/cell/definitions:apply";
+    reopened.call(&guest, apply, Some(&change), 403)?;
+    reopened.call(&reopened.customer(), apply, Some(&change), 200)?;
+    reopened.call(&guest, ACCESS, None, 403)?;
+    reopened.call(&guest, READ, Some(&scope), 403)?;
+    let audit = reopened.call(&reopened.customer(), AUDIT, None, 200)?;
+    assert_eq!(audit["revoked"], false);
+    assert_eq!(audit["activities"][0]["operation"], "refused");
     Ok(())
 }
 
@@ -285,9 +328,18 @@ fn signed_guest_envelope_refuses_mixed_authority_services_and_untrusted_contexts
         wrong["norn"][field] = value;
         f.call(&wrong, ACCESS, None, 401)?;
     }
-    let mut wrong = guest.clone();
-    wrong["iss"] = json!("https://untrusted.test");
-    f.call(&wrong, ACCESS, None, 401)?;
+    let now = now_secs();
+    for (field, value) in [
+        ("iss", json!("https://untrusted.test")),
+        ("aud", json!("other-audience")),
+        ("iat", json!(now.saturating_add(20))),
+        ("nbf", json!(now.saturating_add(20))),
+        ("exp", json!(now)),
+    ] {
+        let mut wrong = guest.clone();
+        wrong[field] = value;
+        f.call(&wrong, ACCESS, None, 401)?;
+    }
     let mut other = guest.clone();
     other["sub"] = json!("other-subject");
     f.call(&other, ACCESS, None, 403)?;
@@ -316,11 +368,34 @@ fn same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart() -> Test
     let old = a.grant(&scope, until)?;
     let peer = b.grant(&scope, until)?;
     b.call(&old, READ, Some(&scope), 401)?;
+    let approve_another = |id: &str, engagement: &str| -> Test<Value> {
+        let mut change = approve(&scope, until);
+        change["approval"]["grantId"] = json!(id);
+        change["approval"]["subject"] = json!(format!("subject-{id}"));
+        change["approval"]["personId"] = json!(format!("person-{id}"));
+        change["approval"]["engagementId"] = json!(engagement);
+        let receipt = a.call(&a.customer(), GRANTS, Some(&change), 200)?;
+        let mut token = a.guest(receipt["grants"][0].clone());
+        token["sub"] = change["approval"]["subject"].clone();
+        a.call(&token, ACCESS, None, 200)?;
+        Ok(token)
+    };
+    let second = approve_another("review-3", "december")?;
+    let separate = approve_another("review-4", "january")?;
     let bulk =
         json!({"operation":"revokeEngagement","firmId":"reviewers","engagementId":"december"});
     let revoked = a.call(&a.customer(), GRANTS, Some(&bulk), 200)?;
     assert_eq!(revoked["orgId"], "org_demo");
-    assert_eq!(revoked["grants"], json!([binding(1, 2)]));
+    assert_eq!(revoked["environmentId"], "staging");
+    assert_eq!(
+        revoked["grants"],
+        json!([binding(1, 2), {
+            "grantId":"review-3","generation":1,"revision":2
+        }])
+    );
+    a.call(&a.customer(), GRANTS, Some(&bulk), 409)?;
+    a.call(&second, ACCESS, None, 403)?;
+    a.call(&separate, ACCESS, None, 200)?;
     a.call(&old, READ, Some(&scope), 403)?;
     assert_eq!(
         b.call(&peer, READ, Some(&scope), 200)?["values"]["reference"],
@@ -329,6 +404,8 @@ fn same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart() -> Test
     drop(a);
     let a = Fixture::open(&dir, "org_demo", "staging", false)?;
     a.call(&old, ACCESS, None, 403)?;
+    a.call(&second, ACCESS, None, 403)?;
+    a.call(&separate, ACCESS, None, 200)?;
     let reissue = json!({"operation":"reissue","grant":binding(1,2),"expiresAt":until});
     a.call(&a.customer(), GRANTS, Some(&reissue), 200)?;
     a.call(&old, READ, Some(&scope), 403)?;
