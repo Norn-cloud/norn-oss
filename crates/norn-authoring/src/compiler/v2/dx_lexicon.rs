@@ -366,6 +366,17 @@ fn parse_target(scope: &Scope, node: P<Node>) -> Result<LabelTarget, CompileErro
                 content_hash: norn_canonical::nfc(scope.string(rec.require("contentHash")?)?),
             })
         }
+        "refusal" => {
+            let rec = scope.record(node, &["kind", "code"], &["kind", "code"])?;
+            let code_node = rec.require("code")?;
+            let code = scope.string(code_node)?;
+            if !is_dotted_id(code, 2) {
+                return Err(name_error(code_node, code));
+            }
+            Ok(LabelTarget::Refusal {
+                code: code.to_owned(),
+            })
+        }
         other => Err(CompileError::new(
             "NORN-V2-LITERAL",
             format!("unknown label target kind {other:?}"),

@@ -257,7 +257,20 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     let Ok(mut cell) = host.cell() else {
         return Some(refused(&internal()));
     };
-    Some(hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes()))
+    Some(
+        hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes(), || {
+            may_disclose(host, &subject, action)
+        }),
+    )
+}
+
+fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {
+    host.authorizer
+        .disclose_refusal_detail(&crate::authz::RefusalDetailRequest {
+            scope: host.scope(),
+            actor,
+            action_id,
+        })
 }
 
 fn key_readable<E: SqlEngine>(
@@ -356,14 +369,19 @@ impl SharedV2Pack {
                 namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
                 definitions.push(json!({ "kind": "action", "payload": action }));
             }
-            for refusal in extension
-                .get("refusals")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(code) = refusal.get("code").and_then(Value::as_str) {
-                    refusals.insert(code.to_owned(), refusal.clone());
+            if let Some(raw_refusals) = extension.get("refusals") {
+                let items = raw_refusals
+                    .as_array()
+                    .ok_or_else(|| "refusals must be an array".to_owned())?;
+                for refusal in items {
+                    let code = refusal
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "refusal declaration is missing code".to_owned())?;
+                    if refusals.get(code).is_some_and(|&prior| prior != refusal) {
+                        return Err(format!("conflicting refusal declarations for {code}"));
+                    }
+                    refusals.insert(code, refusal);
                 }
             }
         }
@@ -875,7 +893,18 @@ impl HostedCell {
         path: &str,
         body: &[u8],
     ) -> (StatusCode, Value) {
-        response::as_value(self.dispatch_json(cell, caller, path, body))
+        response::as_value(self.dispatch_json(cell, caller, path, body, || false))
+    }
+
+    fn project_error(&self, error: RefusalV2, detail: bool) -> crate::refusal::Refusal {
+        let authored = self
+            .shared
+            .defs
+            .refusals
+            .get(&error.code)
+            .filter(|decl| error.reason.is_some() && error.category == decl.category)
+            .and_then(|decl| decl.message.as_deref());
+        project_action_error(error, authored, detail)
     }
 
     fn dispatch_json<S: SqlEngine>(
@@ -884,6 +913,7 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         path: &str,
         body: &[u8],
+        reveal_detail: impl FnOnce() -> bool,
     ) -> (StatusCode, String) {
         let Some((action_id, verb)) = path
             .strip_prefix(ROUTE_PREFIX)
@@ -931,11 +961,11 @@ impl HostedCell {
             },
             "preflight" => match self.preflight(cell, caller, &msg) {
                 None => response::preflight(),
-                Some(error) => response::denied(status(&error), &error),
+                Some(error) => denied_action(&self.project_error(error, reveal_detail())),
             },
             "" => match self.commit(cell, caller, &msg) {
                 Ok(done) => response::committed(&done.output, &done.receipt_hash),
-                Err(error) => response::denied(status(&error), &error),
+                Err(error) => denied_action(&self.project_error(*error, reveal_detail())),
             },
             _ => refused(&refusal(
                 "route.not_found",
@@ -1012,6 +1042,30 @@ fn status(refusal: &RefusalV2) -> StatusCode {
         RefusalCategory::Limit => StatusCode::PAYLOAD_TOO_LARGE,
         RefusalCategory::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+fn project_action_error(
+    error: RefusalV2,
+    authored: Option<&str>,
+    detail: bool,
+) -> crate::refusal::Refusal {
+    let unavailable = status(&error) == StatusCode::SERVICE_UNAVAILABLE;
+    let mut source = norn_kernel::Refusal::new(&error.code, error.category, error.explanation)
+        .with_authored_message(authored);
+    source.retryable = error.retryable;
+    source.reason = error.reason;
+    let mut response = crate::refusal::Refusal::from_kernel(source, detail);
+    if unavailable {
+        response.status = StatusCode::SERVICE_UNAVAILABLE.as_u16();
+    }
+    response
+}
+
+fn denied_action(error: &crate::refusal::Refusal) -> (StatusCode, String) {
+    response::denied(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        error,
+    )
 }
 
 fn refused(refusal: &RefusalV2) -> (StatusCode, String) {

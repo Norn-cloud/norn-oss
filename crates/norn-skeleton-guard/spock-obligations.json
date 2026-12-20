@@ -1,0 +1,95 @@
+{
+  "spock:prove:approval": {
+    "model": "approval",
+    "obligation_statements": {
+      "State::current": "93615a0ec69bcfa071a3508cab6622f9a089218bf22ba75bf13851d252292e8b",
+      "State::independent": "2ec5859d4ec5c0a093e06a067ff3dda356318ad8a743165fa50b4ff438482878",
+      "State::retry_frame": "930ea6e5aa6e4b064f241da6928fee883b913a2f616fc99fe4b67af86306efd5",
+      "State::stale": "311d284921ebc5f34dc3e5c4a2ef709cb260790ee5be549adbd21b2faed8d861"
+    },
+    "specification_sha256": "ee604d20aed60b068815b905508988c744a7096c3c99a6889ed57f1e572eb661"
+  },
+  "spock:prove:commitment": {
+    "model": "transfer",
+    "obligation_statements": {
+      "State::coherent": "31090e1b6d42370388e4337b6adb59e96119adb3a17bad3640172f06d0aeefc7",
+      "State::conservation": "fcd9b4df425503a013074d32f809e332f33d9d67c4420de762396917b436b96e",
+      "State::drained": "d159087e31bf09b1e909a3e76688d144550aff29ea2b0f4839a3f96b62acb0c9",
+      "State::fenced": "38b7817e748e29ab3f9619bf7fb1d109057b87a27a6c5b580d80e236e08c0d1a"
+    },
+    "specification_sha256": "e950bb8366e7c474d9ce7d5d16b4873ba2fa693723efa69f07c9a8d8a9e8acee"
+  },
+  "spock:prove:handoff": {
+    "model": "handoff",
+    "obligation_statements": {
+      "State::coherent": "4740a5fcf02369c799c80ecfb8eec8c1a05174e671a17015ae536209484d22b4",
+      "State::no_loss": "8f22063ce83af0cdae15b92985e1fc9221049fee9547b8c8b9d999059c02bfd4",
+      "State::no_split": "64ba438380d21566920874f452d8b4c31787e4ab98f0564beeff65664c53d063",
+      "State::once": "66c897fa0523e2f12e7b9c260a7b751c37ed68f09414cb489c4fe7d16720709f",
+      "State::ordered": "964db1d809d7110f3bd2f630a92f7898364c73d22bbd15c63e452511495ce73d"
+    },
+    "specification_sha256": "dfa46e5b27e77b5c19c3b90698562b57f53c298a5bf28fa333830136c28d4cbc"
+  },
+  "spock:prove:outbox": {
+    "model": "outbox",
+    "obligation_statements": {
+      "State::clean_slots": "29005f0639c2174469d895429007bb353490e08c1cdabeeb132124a8940555c8",
+      "State::dispatch": "0b87cbfbbffdd5b22f934e2efdd54ef92351f0d62ee6495ed04927e8cc39f70b",
+      "State::reissue": "f4c150fe94daea333440a64bb983097e7bf7d8dad1fc28ada6f73d0a5b1d612f",
+      "State::stable": "b3e108bcf319c3583ce208a7540ea1385760dda134176d1028abe4db9502f6de"
+    },
+    "specification_sha256": "9225ab4e7751894cad76368d0565b80b202825f818010f0348cafb727b9414cd"
+  },
+  "spock:prove:overlay": {
+    "model": "overlay",
+    "obligation_statements": {
+      "State::isolated": "addd2d588f9011a9ae6c66400f5017f11bcddf9d16672906f4bf4d9ed54c5684",
+      "State::own_writes": "bf915664b807a96ac418a5d8365cc21046628fac0a383d6193b50f9d64cffcbe",
+      "State::selectors": "eb64faf154a9f7ccaa6f36bcc2950db4190c57648d75af0571d246d53c20beb3"
+    },
+    "specification_sha256": "576056a3a8bc628fc4a7e9ffde4d2753fe1b60d971076e64ee65bdc3dadfc426"
+  },
+  "spock:prove:quantity-ledger": {
+    "model": "quantity",
+    "obligation_statements": {
+      "State::conserved": "57a49ff45bc2f02215419177784edc1a956108ecd4e6534ecfa1fd77c41894a6",
+      "State::expiry": "cbcdb71010052adbc2cb36da98eafe7aca2852a1595a658f7887a450cea79bd0",
+      "State::funded": "02fa6d1e3bb4633c54547cae2907bdbcd784603c1e64d958cea57710a3f2d8bb",
+      "State::monotonic": "6f5b1258cf856be33aa9469da37dcb1c62cc0f98869c10f1d10a9db4f5b4a7ba",
+      "State::partial": "d9d48f83275e50c07ccaec74a81210ea35d76d5686a0db73eae92ff1c103f10b",
+      "State::remainders": "569cd1a0c5e2f977b55b26b369c163395d60e39fb1b483cf1010ba9ed4e0d461",
+      "State::transparent": "96ac50f8b7812fba93c4d990fafb7a9b46040865b39b1da4289645266de1f45c",
+      "State::versions": "09d4389423ca6452da9fc2d25fe5b468da6a7134d239e7a3073b37fd2c4b9bb4"
+    },
+    "specification_sha256": "5f32c2d342a7dccf68f00de0484f8be2a0ff0189c23d5e5a8a8eb56de3e68d89"
+  },
+  "spock:prove:reconciliation": {
+    "model": "reconcile",
+    "obligation_statements": {
+      "State::admissible": "30a237894d8caa43c3bc72e75fa7395094c9ffb4c4fc26efe761420e15ba8af6",
+      "State::reviewed_change": "6e638a7e2b137921c768ef7d73603a91449b6cc8695d97c4e659164005ee6a0b",
+      "State::valid_review": "650bb27654aeb81061e2f8467ea5de211a33cc86ffd830d418f8cb579b082d57"
+    },
+    "specification_sha256": "65b27332c83dd0c26bd77aff8427465debfc82d1764c254379dcdc7998ff7567"
+  },
+  "spock:prove:timers": {
+    "model": "timers",
+    "obligation_statements": {
+      "State::clock_order": "978a17a4eaa1d0b2455b7acbf16b3ab208cc5be3774e2b8a6c7bfaa279ba20a6",
+      "State::monotonic": "8f89bfb180584892248d12ef53fea995e2af8e23f8cbb5bac173e70169b735f2",
+      "State::once": "fbfef59bc64231b72641d2d0b0b1550fe061bc0e6a546af913f01aea4e797691",
+      "State::ordered": "57f1b2a8e13f682518cbf20343748de64b5e666cbe4df1e16c8d45d93dea42c8",
+      "State::pending_only": "8816e7751a81da543b8481cb137496cb82f2cfb95f2332ca42646fb3fd66e212",
+      "State::refused": "c07feb7950bcb54d66b9bd146fe0d25a5ba0987649e8de9acd31e3023b9b3196"
+    },
+    "specification_sha256": "41c232488b3dd7988de18f2317bc255fd117c0131c84939d1886e8184aba44ce"
+  },
+  "spock:prove:visibility": {
+    "model": "visibility",
+    "obligation_statements": {
+      "State::indistinguishable": "2a5ed13adc9231ecd7ff58a4bbb482d36c8ab84c874e96bca5eb8940bc84ea6f",
+      "State::preserved": "6edfc50948d379ba35127cc1523842e39a662632c87c50dceb1a7c3c2f0fdc02"
+    },
+    "specification_sha256": "f10576b0ff995fcc3e1a12ed4454668b97b4e242dbffaca0a496ce2d4c5308ef"
+  }
+}

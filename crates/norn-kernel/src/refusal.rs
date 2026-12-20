@@ -53,6 +53,8 @@ pub struct Refusal {
     pub category: RefusalCategory,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RefusalReason>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub retryable: bool,
@@ -84,9 +86,29 @@ impl Refusal {
             code: code.to_owned(),
             category,
             message,
+            authored_message: None,
             reason: None,
             retryable: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_authored_message(mut self, message: Option<&str>) -> Self {
+        match self.category {
+            RefusalCategory::Visibility | RefusalCategory::Internal => {
+                self.authored_message = None;
+            }
+            RefusalCategory::Permission
+            | RefusalCategory::Precondition
+            | RefusalCategory::Conflict
+            | RefusalCategory::Invalid
+            | RefusalCategory::Limit => {
+                self.authored_message = message
+                    .filter(|text| norn_ir::v2::refusal::is_valid_refusal_message(text))
+                    .map(str::to_owned);
+            }
+        }
+        self
     }
 }
 
@@ -359,5 +381,35 @@ impl<R: Refusable + fmt::Display> Refusable for StepError<R> {
 impl Refusable for IngressLimitExceeded {
     fn refusal(&self) -> Refusal {
         Refusal::new("ingress.limit_exceeded", RefusalCategory::Limit, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INTERNAL_MESSAGE, NOT_FOUND_MESSAGE, Refusal, RefusalCategory};
+
+    #[test]
+    fn authored_message_respects_protected_categories_and_omits_when_absent() {
+        let plain = Refusal::new(
+            "desk.closed",
+            RefusalCategory::Conflict,
+            "This ticket is already closed.",
+        )
+        .with_authored_message(Some("This ticket is already closed."));
+        assert_eq!(
+            plain.authored_message.as_deref(),
+            Some("This ticket is already closed.")
+        );
+        let invalid = Refusal::new("desk.closed", RefusalCategory::Conflict, "fallback")
+            .with_authored_message(Some("bad {interp}"));
+        assert_eq!(invalid.authored_message, None);
+        let hidden = Refusal::new("desk.secret", RefusalCategory::Visibility, "secret")
+            .with_authored_message(Some("Secret record exists."));
+        assert_eq!(hidden.message, NOT_FOUND_MESSAGE);
+        assert_eq!(hidden.authored_message, None);
+        let internal = Refusal::new("desk.crash", RefusalCategory::Internal, "secret")
+            .with_authored_message(Some("Internal failure detail."));
+        assert_eq!(internal.message, INTERNAL_MESSAGE);
+        assert_eq!(internal.authored_message, None);
     }
 }
