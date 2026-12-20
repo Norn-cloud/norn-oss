@@ -211,7 +211,10 @@ fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        let rule: RulePayloadV3 = decode(value)?;
+        Self::direct(decode(value)?, alias, object, inputs)
+    }
+
+    fn direct(rule: RulePayloadV3, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
         if rule.slice.len() > 1
             || rule.slice.iter().any(|entry| {
                 entry.name != alias
@@ -286,6 +289,32 @@ impl Program {
         expected: &CoreType,
     ) -> Result<Self> {
         Self::load(value, alias, object, inputs)?.in_row(row, expected)
+    }
+
+    pub(super) fn for_write(
+        value: &Value,
+        alias: &str,
+        object: &str,
+        inputs: &Shape,
+        row: &Shape,
+        target: &CoreType,
+    ) -> Result<Self> {
+        let mut rule: RulePayloadV3 = decode(value)?;
+        let stored = rule.output.clone();
+        let raw = proposal_output(&mut rule, target);
+        let mut site = Self::direct(rule, alias, object, inputs)?.in_row(row, &raw)?;
+        site.output = stored;
+        Ok(site)
+    }
+
+    pub(super) fn needs_output_check(&self) -> Result<bool> {
+        let raw = self.range();
+        let target = if matches!(raw, Abs::Opt { .. }) {
+            &self.output
+        } else {
+            self.output.non_optional()
+        };
+        Ok(!within(raw, &Abs::of(target)?))
     }
 
     pub(super) fn for_proposal(
@@ -485,7 +514,9 @@ impl Program {
         };
         fuel.charge(used).map_err(|_err| FUEL_ERROR)?;
         match report.exit {
-            EvalExit::Value(cell) => Ok(cell),
+            EvalExit::Value(cell) => Abs::rule_output(&self.output, cell).ok_or_else(|| {
+                format!("{} returned a value outside its declared output", self.id).into()
+            }),
             EvalExit::Trap(_) => Err("a Core evaluation traps on a declared case".into()),
             EvalExit::OutOfFuel if limit < core.budget() => Err(FUEL_ERROR.into()),
             EvalExit::OutOfFuel => Err(Incomplete {

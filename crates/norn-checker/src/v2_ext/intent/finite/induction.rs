@@ -1,3 +1,5 @@
+mod text;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
@@ -36,12 +38,13 @@ pub(super) fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
 
 pub(super) fn certify(
     law: &str,
-    core: &norn_core::AdmittedCore,
+    core: norn_core::AdmittedCore,
     writer_set_digest: [u8; 32],
     arithmetic_scale: u32,
     steps: u64,
     fuel: &mut TurnFuel,
 ) -> Result<Value> {
+    let (core, observations) = text::abstract_text(core)?;
     let site = LawSite {
         law_id: law.to_owned(),
         program_digest: *core.digest(),
@@ -55,7 +58,7 @@ pub(super) fn certify(
         steps,
         ..CertBudget::default()
     };
-    let certificates = match prove_core_program_metered(core, &context, &budget, fuel) {
+    let certificates = match prove_core_program_metered(&core, &context, &budget, fuel) {
         CoreProofOutcome::Proved { certificates } => certificates,
         CoreProofOutcome::Refuted { .. } => {
             return Err(format!(
@@ -68,7 +71,9 @@ pub(super) fn certify(
         .ok_or("missing or mismatched writer certificate")?;
     let digest = exact_commitment(b"norn.row-certificate/1", &[&proof.certificate_ref()])
         .map_err(|why| why.to_string())?;
-    Ok(json!({"certificate":digest,"branches":proof.certificates().len()}))
+    Ok(
+        json!({"certificate":digest,"branches":proof.certificates().len(),"textObservations":observations}),
+    )
 }
 
 pub(super) fn analyze(
@@ -99,7 +104,7 @@ pub(super) fn analyze(
                 .map_err(|why| format!("{name}: {why}"))?;
             let proof = certify(
                 law,
-                &condition,
+                condition,
                 writer_set_digest,
                 projection.scale,
                 CERT_STEPS,

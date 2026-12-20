@@ -296,7 +296,18 @@ fn legacy_refinement(field: &Value, ty: &CoreType) -> bool {
                     matches!(ty, CoreType::Option { .. }),
                 )
         }
-        _ => false,
+        CoreType::Bool
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
     }
 }
 
@@ -583,21 +594,18 @@ impl Action {
             return Err("need a single direct constructor or update".to_owned());
         }
         let inputs = input_shape(action)?;
-        let load = |entry, expected: &CoreType| {
-            Program::for_row(
-                at(entry, "/rule"),
-                &binding.name,
-                name,
-                &inputs,
-                shape,
-                expected,
-            )
-        };
         let refusals = array(at(action, "/preconditions"))
             .iter()
             .map(|guard| {
                 limited(guard, &["refusal", "rule"])?;
-                load(guard, &CoreType::Bool)
+                Program::for_row(
+                    at(guard, "/rule"),
+                    &binding.name,
+                    name,
+                    &inputs,
+                    shape,
+                    &CoreType::Bool,
+                )
             })
             .collect::<Result<_>>()?;
         let mut writes = BTreeMap::new();
@@ -615,7 +623,15 @@ impl Action {
             let target = shape
                 .get(field)
                 .ok_or_else(|| format!("unknown assignment target {field}"))?;
-            writes.insert(field.to_owned(), load(write, target)?);
+            let program = Program::for_write(
+                at(write, "/rule"),
+                &binding.name,
+                name,
+                &inputs,
+                shape,
+                target,
+            )?;
+            writes.insert(field.to_owned(), program);
         }
         Ok(Self {
             binding: binding.clone(),

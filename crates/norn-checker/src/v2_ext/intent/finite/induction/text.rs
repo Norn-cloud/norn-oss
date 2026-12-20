@@ -39,7 +39,7 @@ impl Abstraction {
             return Ok((canonical, param));
         }
         if self.observations.len() >= MAX_OBSERVATIONS {
-            return Err("too many text observations in proposal".into());
+            return Err("too many text observations in writer condition".into());
         }
         let param = params
             .push(Param {
@@ -82,7 +82,7 @@ impl Abstraction {
             if let CoreType::Text { max_bytes } = &term.ty
                 && self.text.insert(term.id, (canonical, *max_bytes)).is_some()
             {
-                return Err("duplicate text binding in proposal".into());
+                return Err("duplicate text binding in writer condition".into());
             }
         }
         Ok(())

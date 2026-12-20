@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 
 use super::{Result, check, context, fixture_envelopes};
 
+mod optional;
+
 const BASE_GUARD: &str = "Norn.refuseIf(ctx.input.amount > ctx.row.limit, overLimit)";
 
 const RAISE_WRITER: &str = r#"export const raise = Norn.action(cap, {

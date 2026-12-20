@@ -1,6 +1,5 @@
 mod aliases;
 mod refusals;
-mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -271,9 +270,7 @@ impl<'a> Context<'a> {
         let projected = projection::Projection::new(&row, &proposal, projection::Scope::Proposal)?;
         projection::check_size(&projected.inputs)?;
         let core = proposal_condition(&row, target, &projected)?;
-        let (core, observations) = text::abstract_text(core)?;
-        let mut proof =
-            induction::certify(law, &core, self.bindings, projected.scale, STEPS, fuel)?;
+        let mut proof = induction::certify(law, core, self.bindings, projected.scale, STEPS, fuel)?;
         if let Some(data) = proof.as_object_mut() {
             data.insert(
                 "checkedFields".to_owned(),
@@ -288,7 +285,6 @@ impl<'a> Context<'a> {
                 .flat_map(Program::peer_reads)
                 .collect::<BTreeSet<_>>();
             data.insert("peerReads".to_owned(), json!(peers));
-            data.insert("textObservations".to_owned(), json!(observations));
             data.insert("omittedRefusals".to_owned(), json!(omitted));
             data.insert("weakenedRefusals".to_owned(), json!(weakened));
             data.insert(

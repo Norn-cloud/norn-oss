@@ -29,8 +29,14 @@ pub(super) fn model(
     }
     for action in actions.values() {
         check_size(&action.inputs)?;
-        for program in action.refusals.iter().chain(action.writes.values()) {
-            program.total_program()?;
+        for guard in &action.refusals {
+            guard.total_program()?;
+        }
+        for (field, rule) in &action.writes {
+            rule.total_program()?;
+            if rule.needs_output_check()? {
+                keys.insert(field);
+            }
         }
     }
     loop {
@@ -89,7 +95,6 @@ pub(super) enum Scope {
 }
 
 pub(super) struct Projection<'a> {
-    pub(super) scope: Scope,
     pub(super) creates: bool,
     pub(super) inputs: Shape,
     pub(super) refusals: Vec<(usize, &'a Program)>,
@@ -116,9 +121,9 @@ impl<'a> Projection<'a> {
             let mut used = Shape::new();
             guard.include_inputs(&mut used)?;
             if scope == Scope::Row
-                && used
-                    .values()
-                    .any(|ty| matches!(ty, CoreType::Option { .. }))
+                && used.iter().any(|(key, ty)| {
+                    matches!(ty, CoreType::Option { .. }) && !inputs.contains_key(key)
+                })
             {
                 continue;
             }
@@ -132,7 +137,6 @@ impl<'a> Projection<'a> {
             }
         }
         Ok(Self {
-            scope,
             creates: action.binding.mode == BindingMode::Produce,
             inputs,
             refusals,

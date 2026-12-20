@@ -58,7 +58,6 @@ struct Bindings<'a> {
 
 #[derive(Default)]
 struct Formula {
-    proposal: bool,
     bounds: Vec<ValueId>,
     params: IdxVec<ParamId, Param>,
     allocated: u32,
@@ -107,7 +106,7 @@ impl Formula {
         let mut slots = Slots::new();
         for (key, ty) in fields {
             let value = if let CoreType::Option { inner } = ty {
-                if !self.proposal || !exact_type(inner) {
+                if !exact_type(inner) {
                     return Err("unsupported optional writer field".into());
                 }
                 Operand::Optional {
@@ -162,9 +161,7 @@ impl Formula {
                     .ok_or("unknown parameter")?;
                 let slot = bindings.input.get(&key.name).ok_or("missing proof input")?;
                 slot.substitute(&term.ty)?
-            } else if self.proposal
-                && let Some(value) = self.option_op(term, &mapped, &mut lets)?
-            {
+            } else if let Some(value) = self.option_op(term, &mapped, &mut lets)? {
                 value
             } else {
                 if !exact_type(&term.ty) {
@@ -281,27 +278,28 @@ impl Formula {
 
     fn assignment(&mut self, rule: &Program, value: Operand, target: &CoreType) -> Result<Slot> {
         let mut range = rule.range().clone();
-        if self.proposal {
-            if let (CoreType::Option { .. }, Operand::Scalar(payload)) = (target, value) {
-                let present = self.bind(
-                    CoreType::Bool,
-                    Op::Const {
-                        value: Literal::Bool(true),
-                    },
-                )?;
-                return Ok(Slot {
-                    value: Operand::Optional { present, payload },
-                    range: Abs::Opt {
-                        may_none: false,
-                        inner: Box::new(range),
-                    },
-                });
+        if let (CoreType::Option { inner }, Operand::Scalar(payload)) = (target, value) {
+            if !crate::ifc::v2::admission::within(&range, &Abs::of(inner)?) {
+                return Err("optional assignment does not fit its payload type".into());
             }
-            let declared = Abs::of(target)?;
-            if !crate::ifc::v2::admission::within(&range, &declared) {
-                self.check_assignment(value.scalar()?, target)?;
-                range = declared;
-            }
+            let present = self.bind(
+                CoreType::Bool,
+                Op::Const {
+                    value: Literal::Bool(true),
+                },
+            )?;
+            return Ok(Slot {
+                value: Operand::Optional { present, payload },
+                range: Abs::Opt {
+                    may_none: false,
+                    inner: Box::new(range),
+                },
+            });
+        }
+        let declared = Abs::of(target)?;
+        if !crate::ifc::v2::admission::within(&range, &declared) {
+            self.check_assignment(value.scalar()?, target)?;
+            range = declared;
         }
         Ok(Slot { value, range })
     }
@@ -377,10 +375,7 @@ fn build<'a>(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    let mut formula = Formula {
-        proposal: action.scope == super::projection::Scope::Proposal,
-        ..Formula::default()
-    };
+    let mut formula = Formula::default();
     let mut hypotheses = Vec::new();
     let empty = Slots::new();
     let before = if action.creates {

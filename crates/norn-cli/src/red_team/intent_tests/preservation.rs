@@ -163,6 +163,100 @@ pub(super) fn assert_no_proof_policy_grant(source: &str) -> Result<()> {
     check_grades(source, LAWS.len())
 }
 
+fn check_local_grade(source: &str, law: &str, model_digest: &str) -> Result<()> {
+    let ctx = context();
+    let raw = fixture_envelopes("book.ts", source)?;
+    let candidates = crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&raw, &ctx)?;
+    let proofs: Vec<Value> = serde_json::from_str(&honesty(&candidates, &ctx)?)?;
+    let [proof] = proofs.as_slice() else {
+        return Err("expected one law honesty entry".into());
+    };
+    assert_eq!(s(proof, "/lawId"), Some(law));
+    assert_eq!(s(proof, "/proof"), Some("structural"));
+    let evidence = s(proof, "/evidenceDigest").ok_or("missing evidence digest")?;
+    assert!(!evidence.is_empty());
+    assert_ne!(evidence, model_digest);
+    let report: Value = serde_json::from_str(&grades(&candidates, &ctx)?)?;
+    let items = report
+        .pointer("/grades")
+        .and_then(Value::as_array)
+        .ok_or("missing grades")?;
+    let [grade] = items.as_slice() else {
+        return Err("expected one grade entry".into());
+    };
+    assert_eq!(s(grade, "/member"), Some(law));
+    assert_eq!(s(grade, "/grade"), Some("local"));
+    assert_eq!(s(grade, "/evidenceKind"), Some("checked-proof"));
+    assert_eq!(s(grade, "/evidenceDigest"), Some(evidence));
+    assert_eq!(s(grade, "/modelDigest"), Some(model_digest));
+    assert_eq!(grade.get("meetsProofPolicy"), Some(&json!(false)));
+    Ok(())
+}
+
+pub(super) fn check_proved_row(
+    source: &str,
+    subject: &str,
+    law: &str,
+    writers: &[&str],
+    with_text: bool,
+) -> Result<String> {
+    let report = check(source, true)?;
+    assert_eq!(
+        report.pointer("/obligations/intent/records"),
+        Some(&json!([]))
+    );
+    let row = find(
+        &report,
+        "/obligations/intent/objects",
+        "/objectType",
+        subject,
+    )?;
+    assert_eq!(s(row, "/status"), Some("checked-proof"), "{row}");
+    assert_eq!(row.get("laws"), Some(&json!([law])));
+    assert_eq!(row.get("writers"), Some(&json!(writers)));
+    assert!(row.get("preservation").is_none(), "{row}");
+    let digests = row
+        .get("modelDigests")
+        .and_then(Value::as_object)
+        .ok_or("missing model digests")?;
+    assert_eq!(digests.len(), 1);
+    let digest = digests
+        .get(law)
+        .and_then(Value::as_str)
+        .ok_or("missing law digest")?;
+    assert!(digest.starts_with("sha256:"));
+    let analysis = row.get("analysis").ok_or("missing analysis")?;
+    assert_eq!(s(analysis, "/method"), Some("affine-induction"));
+    assert_eq!(
+        analysis.get("witnessedWriters").and_then(Value::as_u64),
+        Some(u64::try_from(writers.len())?)
+    );
+    let certs = analysis
+        .get("writerCertificates")
+        .and_then(Value::as_object)
+        .ok_or("missing writer certificates")?;
+    assert!(certs.keys().map(String::as_str).eq(writers.iter().copied()));
+    for &writer in writers {
+        let cert = certs
+            .get(writer)
+            .and_then(|map| map.get(law))
+            .ok_or("missing law certificate")?;
+        assert!(s(cert, "/certificate").is_some_and(|id| id.starts_with("sha256:")));
+        assert!(
+            cert.get("branches")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+        );
+        let observations = cert
+            .get("textObservations")
+            .and_then(Value::as_u64)
+            .ok_or("missing text observation count")?;
+        assert_eq!(observations > 0, with_text, "{writer}: {cert}");
+    }
+    check_local_grade(source, law, digest)?;
+    Ok(digest.to_owned())
+}
+
 pub(super) fn check_grades(source: &str, count: usize) -> Result<()> {
     let ctx = context();
     let raw = fixture_envelopes("inv.ts", source)?;

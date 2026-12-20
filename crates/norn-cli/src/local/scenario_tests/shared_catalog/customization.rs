@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{CATALOG_TS, TempWorkspace, call, get, run_catalog, seed_steps};
 use crate::red_team::intent_tests::check_entry;
-use crate::{CheckArgs, run_check_args};
+use crate::{CheckArgs, run_check_args_with_boundary};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -57,7 +57,7 @@ fn check_report(source: &str) -> Result<Value> {
     args.artifact_input.foundation.foundation = true;
     args.scope.org = Some("org_demo".into());
     args.scope.env = Some("dev".into());
-    let out = run_check_args(&args);
+    let out = run_check_args_with_boundary(&args, None, Some(args.output_format())).output;
     assert_eq!(out.exit_code, 0, "{} {}", out.stdout, out.stderr);
     Ok(serde_json::from_str(&out.stdout)?)
 }
