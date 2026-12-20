@@ -14,18 +14,22 @@ mod contracts;
 mod obligations;
 mod pins;
 mod results;
+mod spock_obligations;
 mod surface;
 mod tools;
 mod units;
 
 pub(crate) use contracts::parse_contracts;
 pub(crate) use pins::{GUARD, check};
+pub(crate) use spock_obligations::parse_spock_obligations;
 pub use surface::specification_digests;
 use tools::Resolved;
 pub(crate) use units::enrolled_protocol;
 use units::{Tool, Unit};
 
 pub(crate) const PINNED_CONTRACTS: &str = "crates/norn-skeleton-guard/verus-obligations.json";
+pub(crate) const PINNED_SPOCK_OBLIGATIONS: &str =
+    "crates/norn-skeleton-guard/spock-obligations.json";
 const SCHEMA: u32 = 1;
 
 #[derive(Clone, Copy, Default)]

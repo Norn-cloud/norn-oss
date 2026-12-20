@@ -1,4 +1,5 @@
 import Composition
+import Inputs
 import CashFlow
 import CashWork
 
@@ -97,3 +98,16 @@ theorem exact_release_identifies_balance (p : Policy) (d : Disk) (amount : Nat)
     split <;> exact iff_of_false (by decide) different
 
 end Norn.Assurance.Cash
+
+namespace Norn.Assurance
+
+def treasuryStep (s t : String) : Prop := ∃ action, (s, action, t) ∈ Treasury.edges
+
+theorem treasury_declared_reachability :
+    HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
+      (fun s => s ∈ Treasury.terminal) := by
+  have first : treasuryStep "open" "counting" := ⟨"begin_count", by decide⟩
+  have last : treasuryStep "counting" "closed" := ⟨"reconcile_count", by decide⟩
+  exact ⟨"open", "closed", by decide, by decide, .tail (.single first) last⟩
+
+end Norn.Assurance

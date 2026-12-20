@@ -13,7 +13,8 @@
   "models": [
     {
       "path": "models/commit-admission.spock",
-      "test": "commit_admission_quint_traces",
+      "test": null,
+      "driverStatus": "uncompiled",
       "invariants": [
         "atomicity",
         "receipts_once",
@@ -38,7 +39,8 @@
     },
     {
       "path": "models/quantity-ledger.spock",
-      "test": "quantity_v2_quint_traces",
+      "test": null,
+      "driverStatus": "uncompiled",
       "invariants": [
         "conserved",
         "funded",
@@ -76,7 +78,8 @@
       "backend": "spock-0.18.0",
       "replay": "node verification/kernel-v2/projection.mjs spock",
       "historicalTraceSource": "44aae7333525485c3368537ba97913aedca87051:verification/kernel-v2/models/projection-trust.qnt",
-      "test": "projection_trust_quint_traces",
+      "test": null,
+      "driverStatus": "uncompiled",
       "invariants": [
         "packed",
         "verified_fold",
@@ -100,7 +103,7 @@
     }
   ],
   "modelReplayCorrespondence": {
-    "scope": "Nightly runs compare generated and targeted traces with kernel and SQLite observations. Admission, quantity and projection share retained histories with SQLite replay. These are sampled checks, not a proof of Rust refinement.",
+    "scope": "Nightly conformance replays generated and targeted traces against the compiled Rust drivers for timers, overlay and outbox. Drivers for approval, visibility/migration and historical kernel_quint replay (admission, quantity, projection) are not currently compiled. These are sampled checks, not a proof of Rust refinement.",
     "sha256": {
       "verification/kernel-v2/admission.mjs": "3625dcd8136a2a37aa32ed5c5d9592e15134f3febd8c6659b2225c7126d11fb3",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad",
@@ -115,13 +118,13 @@
       "formal/spock/backup.spock": "613edd0e4537acafc6c06a06b245e76355681983b64a6da81dc7ed61310dcc63",
       "verification/kernel-v2/models/quantity-ledger.spock": "df426cdce5dbb2c7ba145174c5840a93f93603c835f04f785319974ab620430a",
       "verification/kernel-v2/quantity.mjs": "8b9ebe9f5e655d1e26e4590c43e0fc74c0c6aed9f6f6223479fcf8eec85851a9",
-      "verification/kernel-v2/replay.mjs": "92d016435b6ddbe35481741b761cb47434889a4fa0ab6d59a4e61ac21f5f7e9a",
+      "verification/kernel-v2/replay.mjs": "c8c7d268eef94aea78ad3a4ce5edc96500e41f51efda6f4f3846c6362addea9e",
       "verification/kernel-v2/models/outbox.spock": "6151aee6959e7da41fb6facd083eabdf97ff9587a1635dd327a226013545a74b",
-      "verification/kernel-v2/models/visibility.spock": "f6e552471339c942ce59d7bc33f9ad0285c4034bb9674fd8beb47657c427c7b2",
+      "verification/kernel-v2/models/visibility.spock": "8e2c4b344483f84bfdbfbb7b5a271437b0d66f10113dd539bdb996f204f73f57",
       "verification/kernel-v2/models/approval.spock": "6373db897acc296de062137b768c4f4cdcad56095fb4830acb2ce3667a262d24",
       "verification/kernel-v2/models/overlay.spock": "26efdaece3bc47424541ac4e504ab467047b2ba030c12190c802afed9a8482a1",
       "verification/kernel-v2/models/timers.spock": "bdc105f2978407a887f3c0898003a7adefd58dc4be780226a18729de5647859e",
-      "verification/kernel-v2/conformance.mjs": "a14621e26d47dc9679d7ff2617aab5d4c92a49c5b273c3fbc637f789fd6d2441",
+      "verification/kernel-v2/conformance.mjs": "3eb8fed96514ef0f84c90dd5c1bd40ec08c1496a63c33b7a26e6e1f57fa1c07e",
       "verification/kernel-v2/drivers/approval.rs": "f49f63dbd541423ccdf9be9f6379a146f63a2ab009baa85e2f8e920bd60b08c0",
       "verification/kernel-v2/drivers/migration.rs": "74b4c8c88f581c80b9acb03313c4b45b4a3ab89d1a880d556c0cd6d74a99bc5f",
       "verification/kernel-v2/drivers/outbox.rs": "e8ba720673b0d4fdd895f644153f6dc5eb72ea10e48d41e7e998a8f342855775",
@@ -157,12 +160,12 @@
     "correspondence": {
       "decision": "49 parked pairs from two valid people, absence, empty, padded, non-NFC and bidi identities. Check independent_accountable_people, validation and retained_person_matches before collapsing independent grants to one state. Only retry invokes commit_action.",
       "retry": "Reconstruct the parked sales order with prepare_action_intent. Retry unchanged or rewrite identical values at a new fact version. The latter must return ApprovedIntentChanged with unchanged ledger length before a distinct fresh digest commits. Expected clean frontier is 49 parked + one granted + one executed + one renewed.",
-      "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. The kernel_trace driver trace_approval replays the model actions through the production commit path."
+      "controls": "In approval.spock, self_approval must violate independent and stale_approval must violate current. verification/kernel-v2/drivers/approval.rs is retained as an uncompiled driver reference and is not currently linked into a test binary."
     },
     "limits": "Kernel projection only. The test composes the identity helper with commit admission and simulates grant storage and renewal. It trusts fixture reconstruction, host authentication, digest construction and Spock trace replay. It does not establish hosted command binding, definition epochs, request-token authority or clock handling. Retain typeOk_holds and noStaleApprovedExecution_holds.",
     "commandIdentity": "Finite hosted command ID control. Vary definition, gate revision, action, action digest, retry key, requester and input independently over two values each, with three catalog pin states and three trace states. Require identical retries and 1152 distinct IDs from command_id and call_command_id. This checks command construction only. It does not prove collision freedom, the host authorization path or freshness across retries.",
     "commandReplay": "cargo test --locked -p norn-api --features native --lib approvals::tests::a_parked_call_reads_back_its_exact_input_or_none -- --exact",
-    "nativeReplay": "RUSTFLAGS='--cfg kernel_trace' cargo test --locked -p norn-kernel --test suites action_commit::approval_trace::trace_approval -- --exact",
+    "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/action_commit/approval.rs": "2780393b58b45743ee78057ff5676904389aa2624bf605a682a62cff7b9a524f",
       "crates/norn-api/tests/fixtures/parked-approval.json": "eb969281693b0574faf8416283667a1dc0c3ef59c9167c11648115359560fd5e",
@@ -287,7 +290,7 @@
     "safety": "always(invariant), all three models; bounded safety checked through invariants",
     "expiryProgress": "Checked on the finite gross reservation schedule with advancing time and weakly fair fresh scheduled expiry."
   },
-  "conformanceCommand": "cargo test --locked --offline -p norn-cell --lib suites::kernel_quint:: -- --nocapture",
+  "conformanceCommand": "RUSTFLAGS='--cfg kernel_trace' node verification/kernel-v2/conformance.mjs spock",
   "residuals": [
     "Finite models and sampled traces are not unbounded Rust refinement.",
     "No OS/fs durability, host scheduler fairness, external delivery, authorization noninterference, or i128 overflow theorem.",
