@@ -640,6 +640,24 @@ fn assert_action_and_failed_upgrade(
         ],
         [409, 409]
     );
+    let mut reviewed: Value = serde_json::from_str(&bad_plan).map_err(|e| e.to_string())?;
+    reviewed["impactContext"] = json!("c".repeat(64));
+    let refused = s.call(
+        cell,
+        "POST",
+        "/v1/cell/definitions:plan",
+        &actors.admin,
+        &reviewed.to_string(),
+    );
+    assert_eq!(refused.status, 409);
+    let response: Value = serde_json::from_str(&refused.body).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        response["code"].as_str(),
+        Some("defs.live_data_refused" | "defs.migration_refused")
+    ));
+    assert!(response.get("checkedObjects").is_none());
+    assert!(response["diagnostics"].as_array().is_none_or(Vec::is_empty));
+    assert!(!refused.body.contains(secret_text));
     Ok((seed, committed))
 }
 
@@ -816,6 +834,16 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
             s.call(&cell, "POST", apply, &actors.viewer, &reviewed)
                 .status,
             403
+        );
+        assert_eq!(
+            s.call_scoped(&cell, Q_OTHER, ("POST", apply), &actors.admin, &reviewed)
+                .status,
+            403
+        );
+        assert_eq!(
+            s.call(&cell, "POST", apply, &as_("op2", "admin"), &reviewed)
+                .status,
+            409
         );
         assert_eq!(
             s.json(&cell, "POST", apply, &actors.admin, &reviewed)?["outcome"],

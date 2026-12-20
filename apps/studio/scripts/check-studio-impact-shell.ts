@@ -22,11 +22,17 @@ async function check() {
       return panel
     }
     await alex.run("apps","+records","create",{title:"Holiday hours",id:app,objectKey:app,workflow:"simple",firstField:"Special hours",space:"Stores"})
+    await alex.run("roles","+","save",{label:"Reviewer",key:"reviewer"},app)
     await alex.run("people","+","save",{user:"alex",duty},app)
     await alex.run("data","field/name","save",{column:"regular"},app)
     await alex.run("data","?","save-sample",{csv},app)
     await alex.run("data","outbound","save",{destination:"locations",out_name:"specialHours"},app)
+    const transferEdit=async (author:typeof alex)=>{
+      await author.run("roles","role:reviewer","save",{edit:"yes"},app)
+      await author.run("roles","role:editor","save",{edit:"no"},app)
+    }
     if (Bun.argv.includes("--expect-unsupported")) {
+      await transferEdit(alex)
       await assert.rejects(review(alex),/snapshot-bound/)
       const panel=await alex.get("releases","@",app)
       assert.equal(panel.review,"")
@@ -63,9 +69,10 @@ async function check() {
     const returned=await login(host,"alex")
     assert.equal((await returned.get("releases","@",app)).release,"Release 2")
     assert.equal((await returned.get("data","field/name",app)).fields.find(field=>field.key==="column")?.value,"holiday")
-    await returned.run("roles","role:editor","save",{edit:"no"},app)
+    await transferEdit(returned)
     const policy=await review(returned)
     assert.match(group(policy,"Roles losing capabilities"),/company_hours_editor.*edit/)
+    assert.match(group(policy,"Roles gaining capabilities"),/company_hours_reviewer.*edit/)
     await returned.submit(policy,"publish")
     assert.equal((await returned.queue("",app)).all,1)
     console.log("Signed release review covered a new mapping, withheld inputs, stale data, restart and policy-only publication")

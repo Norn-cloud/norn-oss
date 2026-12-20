@@ -79,7 +79,8 @@ async function isolated<T>(project:Blueprint,run:(cell:SignedCell)=>Promise<T>) 
   } finally { await rm(home,{recursive:true,force:true}) }
 }
 
-async function simulateRelease(proposal:ImpactPatch) {
+async function simulateRelease(proposal:ImpactPatch,recheck:()=>Promise<void>) {
+  await recheck()
   assert.deepEqual(proposal,{destination:"locations/north",updateMask:["specialHours"],patch:{specialHours:"10:00-14:00"}})
   await withSignedCell({...scope,project:join(import.meta.dir,"impact-example")},async adapter=>{
     const publish=sender(adapter,member(["listing_publisher"]))
@@ -89,7 +90,8 @@ async function simulateRelease(proposal:ImpactPatch) {
     const seed=await installedAction(publish,"listings.seed",ids,{code:ids.location},"seed-north")
     assert.equal(seed.kind,"committed")
     const original=await read()
-    const release=(send:Send,previous:number)=>{
+    const release=async (send:Send,previous:number)=>{
+      await recheck()
       const input={previous,hours:proposal.patch.specialHours!}
       const key=hash([scope,proposal,previous])
       return installedAction(send,"listings.patch",ids,input,key)
@@ -126,11 +128,12 @@ async function preview() {
     assert.equal(seed.kind,"committed")
     const data=async ()=>Promise.all(["company_calendar.Record","company_hours.Record","company_hours.StepEvent"].map(type=>records(user,type)))
     const initial=await data()
-    const reviewed=process.argv.includes("--reviewed")
+    const release=process.argv.includes("--release")
+    const reviewed=release || process.argv.includes("--reviewed")
     const review={artifacts:JSON.parse(compiled.artifacts),expectedVersion:catalog.version,
       ...(reviewed && {impactContext:hash([target,actor,live.digest,candidate])})}
     const request=await owner("/v1/cell/definitions:plan",{method:"POST",body:JSON.stringify(review)})
-    if (!request.ok) throw Error(await request.text())
+    if (!request.ok) throw Error("The runtime refused the requested review. No patch was released.")
     const plan=await request.json() as DefinitionsPlan
     assert.equal(plan.receiptSha256,compiled.receipt)
     if (reviewed) {
@@ -180,8 +183,14 @@ async function preview() {
     assert.equal(proposals.length,1)
     if (reviewed) {
       const body=JSON.stringify({...review,expectedSnapshot:plan.impactSnapshot})
-      const last=await owner("/v1/cell/definitions:plan",{method:"POST",body})
-      assert.deepEqual(await last.json(),plan)
+      const recheck=async ()=>{
+        const fresh=await owner("/v1/cell/definitions:plan",{method:"POST",body})
+        if (!fresh.ok) throw Error("The reviewed source is no longer available.")
+        assert.deepEqual(await fresh.json(),plan)
+        assert.deepEqual(await data(),initial)
+      }
+      if (release) await simulateRelease(proposals[0]!,recheck)
+      await recheck()
       const edit=await installedAction(user,"company_calendar.edit",{record:"central",event:"central-2"},
         {previous:1,name:"09:00-17:00",minutes:480,holiday:"10:00-18:00",holiday_minutes:480},"change-central")
       assert.equal(edit.kind,"committed")
@@ -194,12 +203,11 @@ async function preview() {
       const stale=await owner("/v1/cell/definitions:apply",{method:"POST",body})
       assert.equal(stale.status,409)
       assert.equal((await stale.json() as {code:string}).code,"defs.stale")
+      await assert.rejects(recheck(),/reviewed source/)
       assert.deepEqual(await (await owner("/v1/definitions",{})).json(),catalog)
       console.log("The cell refused a change after the final review despite equal counts and minutes")
     }
-    return proposals[0]!
   })
 }
 
-const proposal=await preview()
-if (process.argv.includes("--release")) await simulateRelease(proposal)
+await preview()
