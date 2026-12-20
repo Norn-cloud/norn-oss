@@ -209,3 +209,104 @@ fn signed_counts_need_current_eligibility_without_grant_read_access() -> Test {
     assert_eq!(first, second);
     Ok(())
 }
+
+fn ordinary_authority() -> Test<String> {
+    let extract = |start: &str, end: &str| -> Test<&'static str> {
+        let (_, tail) = MODEL
+            .split_once(start)
+            .ok_or("start of authority declaration")?;
+        Ok(tail
+            .split_once(end)
+            .ok_or("end of authority declaration")?
+            .0)
+    };
+    let domain = extract("export const authority =", "const drawerCode =")?;
+    let fields = extract("export const Authorization =", "  countEligibility: {")?;
+    let refusal = extract(
+        "export const invalidAuthority =",
+        "export const registerDrawer =",
+    )?;
+    let actions = extract("export const grantAuthority =", "export const openVisit =")?;
+    let roles = extract("export const mandates =", "export const desk =")?;
+    let writer = actions
+        .replace("principal: Authorization.properties.principal,", "principal: Authorization.properties.principal, issued_by: Authorization.properties.issued_by,")
+        .replace("ctx.input.principal === ctx.actor.id ||","E.len(E.trim(ctx.input.issued_by)) === 0 ||")
+        .replace("issued_by: ctx.actor.id,", "issued_by: ctx.input.issued_by,");
+    assert!(writer.contains("issued_by: ctx.input.issued_by,"));
+    Ok(format!(
+        "import {{ E, Norn, T }} from \"@norn/authoring/v2\"\n\
+        export const authority ={domain}export const Authorization ={fields}}})\n\n\
+        export const invalidAuthority ={refusal}export const grantAuthority ={writer}export const mandates ={roles}"
+    ))
+}
+
+fn reject_upgrade(dir: &TempWorkspace, source: &str) -> Test {
+    let Err(error) = SignedCell::open(dir, Some(source)) else {
+        return Err("populated grants cannot be automatically trusted".into());
+    };
+    let message = error.to_string();
+    assert!(message.contains("defs.migration_refused"), "{message}");
+    assert!(message.contains("countEligibility"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn old_grant_text_cannot_attest_an_issuer_on_upgrade() -> Test {
+    let dir = TempWorkspace::new("count-adopt")?;
+    let old = ordinary_authority()?;
+    let cell = SignedCell::open(&dir, Some(&old))?;
+    let path = "/v2/actions/authority.grant_authority";
+    let mut receipts = Vec::new();
+    for (id, person, issuer) in [
+        ("own", "user:counter", "user:issuer"),
+        ("other", "user:another", "user:arbitrary"),
+    ] {
+        let body = json!({"ids":{"auth":id},"idempotencyKey":id,"input":{
+            "principal":person,"issued_by":issuer,"company":"co","branch":"east","role":"cashier",
+            "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":"legacy"
+        }})
+        .to_string();
+        let reply = cell.call("issuer", &["registrar"], path, &body, 200)?;
+        receipts.push((
+            body,
+            reply.get("receiptHash").ok_or("legacy receipt")?.clone(),
+        ));
+    }
+    protected(&cell, "legacy")?;
+    drop(cell);
+    reject_upgrade(&dir, MODEL)?;
+    let cell = SignedCell::open(&dir, Some(&old))?;
+    protected(&cell, "legacy")?;
+    for (body, receipt) in receipts {
+        let retry = cell.call("issuer", &["registrar"], path, &body, 200)?;
+        assert_eq!(retry.get("receiptHash"), Some(&receipt));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_issuer_policy_needs_an_empty_type_but_allows_unrelated_upgrades() -> Test {
+    let dir = TempWorkspace::new("count-policy")?;
+    drop(SignedCell::open(&dir, Some(&ordinary_authority()?))?);
+    let cell = SignedCell::open(&dir, Some(MODEL))?;
+    seed(&cell, "active")?;
+    let body = count(BEGIN, "own");
+    let begun = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    let receipt = begun.get("receiptHash").ok_or("begin receipt")?;
+    drop(cell);
+    let changed = MODEL.replace("branchRoles: [\"cashier\"]", "branchRoles: [\"workshop\"]");
+    assert_ne!(changed, MODEL);
+    reject_upgrade(&dir, &changed)?;
+    let update = format!(
+        "{MODEL}\nexport const companies = Norn.view(authority, {{
+        id: \"companies\", from: Authorization, select: {{ company: a => a.company }},
+        orderBy: [{{ column: \"company\" }}], limit: {{ default: 10, max: 10 }},
+    }})\n"
+    );
+    let cell = SignedCell::open(&dir, Some(&update))?;
+    let retry = cell.call(USER, ROLE, BEGIN, &body, 200)?;
+    assert_eq!(retry.get("receiptHash"), Some(receipt));
+    cell.call(USER, ROLE, RECORD, &count(RECORD, "own"), 200)?;
+    protected(&cell, "active")?;
+    Ok(())
+}
