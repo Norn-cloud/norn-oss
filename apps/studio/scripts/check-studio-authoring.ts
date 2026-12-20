@@ -69,6 +69,7 @@ const workspaces = [{
   name:"Test company",id:"company",environmentId:"dev",practice:false,sourcePaths:{},
   studio:{members,authors:["alex","jo"],publishers:["alex"],managers:["alex","jo"]},
 }]
+const travelReason = "A trip request and an expense claim can share a reference but require independent reviews."
 const scope = "?orgId=company&environmentId=dev"
 const panelUrl = (app: string,section: string,item: string) => "/api/studio?" + new URLSearchParams({app,section,item})
 
@@ -149,6 +150,10 @@ async function setup(host: Host) {
   await alex.submit(first,"create",{title:"Expenses"})
   await assert.rejects(alex.submit(first,"create",{title:"Stale"}),/access changed/)
   assert.equal((await jo.get("apps")).apps.length,0)
+  await jo.run("apps","+records","create",{title:"Expenses"})
+  await jo.run("apps","+records","create",{title:"Travel"})
+  await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
+  await jo.run("releases","@","discard",{discard:"confirm"})
   await jo.run("apps","+records","create",{title:"Private",workflow:"simple",firstField:"Supplier"})
   const simple=await jo.get("page","@","private")
   assert.equal(simple.layouts[0]?.initial,"active")
@@ -345,11 +350,22 @@ async function setup(host: Host) {
   assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("Permission denied"))
   const design=(await alex.get("transfer","export")).fields.find(f=>f.key==="exportText")!.value
   for (const privateKey of ["scenario","examples","sampleCsv","surfaces","assignments","expense-review","Approve nine","Test only"]) assert(!design.includes(privateKey))
-  const copy={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const travel={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const copy={...travel,separateFrom:"company_expenses",separationReason:travelReason}
+  const unrelated=(await jo.get("transfer","export","private")).fields.find(field=>field.key==="exportText")!.value
+  await assert.rejects(alex.run("transfer","import","import",{...copy,importText:unrelated}),/record type that matches/)
+  await alex.run("transfer","import","run",{...travel,importText:unrelated})
+  await assert.rejects(alex.run("transfer","import","import",travel),/matches Expenses/)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,separationReason:""}),/Explain why/)
   await assert.rejects(alex.run("transfer","import","import",{...copy,importText:"{}"}),/app file envelope is invalid/)
-  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned duties")))
+  const transferPreview=await alex.run("transfer","import","run",copy)
+  assert(transferPreview.lines.some(line=>line.includes("Unassigned duties")))
+  assert(transferPreview.lines.includes("company_travel.Record stays separate from company_expenses.Record · "+copy.separationReason))
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("transfer","import","import",copy)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,title:"Other",id:"other"}),/also matches Travel/)
+  const reexport=(await alex.get("transfer","export","travel")).fields.find(field=>field.key==="exportText")!.value
+  assert(!reexport.includes(travelReason) && !reexport.includes("company_expenses"))
   assert(!(await alex.get("grants","@","travel")).fields.some(field=>field.key.includes("company_travel_") && field.value==="yes"))
   await alex.run("people","+","save",{user:"sam",duty:"company_travel_editor"},"travel")
   await alex.run("people","+","save",{user:"kim",duty:"company_travel_reviewer"},"travel")
@@ -593,10 +609,15 @@ async function setup(host: Host) {
   assert.equal(large.metrics.find(m => m.id === "view:large")?.value,"1")
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []
-  assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
-  assert.match(history[0]?.value ?? "",/kim · Pending → Approved/)
-  assert.match(history[2]?.value ?? "",/kim · Pending → Draft/)
-  assert.match(history.at(-1)?.value ?? "",/sam · Draft/)
+  assert.deepEqual(history.map(({label,by,value}) => [label,by,value]),[
+    ["Approve","kim","Pending → Approved"],
+    ["Submit for review","sam","Draft → Pending"],
+    ["Return","kim","Pending → Draft"],
+    ["Submit for review","sam","Draft → Pending"],
+    ["Edited","sam","Draft"],
+    ["Created","sam","Draft"],
+  ])
+  for (const entry of history) assert.match(entry.at,/^\d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC$/)
   const protectedEndpoint = "/api/host/v1/cell/definitions:apply" + scope
   const revision = (await sam.me()).revision
   const headers = {...sam.pin,"x-norn-revision":revision}
@@ -660,7 +681,7 @@ async function setup(host: Host) {
   assert.equal((await checkOrders()).ready,1)
   assert(!(await pat.me()).roles.includes("company_expenses_reviewer"))
   assert((await pat.me()).roles.includes("company_expenses_editor"))
-  return receipt
+  return {receipt,history}
 }
 
 export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway) {
@@ -687,7 +708,7 @@ export async function checkStudioAuthoring(shared = false) {
       await assert.rejects(first.submit(panel,"create",{title:"Expired"}),/409/)
       assert.equal((await first.send("/api/demo/actors/alex",{method:"POST",body:"{}"})).status,404)
     }
-    const receipt = await setup(host)
+    const {receipt,history} = await setup(host)
     await host.close()
     host = undefined
     const db = new Database(join(home,"cells/company/studio.sqlite"))
@@ -699,11 +720,13 @@ export async function checkStudioAuthoring(shared = false) {
     const pat = await login(host,"pat")
     const recovered = await pat.queue("E-3")
     assert.equal(recovered.all,2)
-    assert.equal(recovered.detail[0]?.history.length,6)
+    assert.deepEqual(recovered.detail[0]?.history,history)
     assert.equal(recovered.detail[0]?.title,"Coach")
     assert.equal(recovered.blocks[0]?.value,"35")
     const alex = await login(host,"alex")
     assert.equal((await alex.get("releases")).release,"Release 3")
+    const travel=await alex.get("source","Record","object/company_travel")
+    assert(travel.notes.some(line=>line.includes("company_expenses.Record") && line.includes(travelReason)))
     const exported = (await alex.get("transfer","export")).fields.find(field=>field.key==="exportText")!.value
     const reuse = {id:"expenses",title:"New project",space:"People",importText:exported}
     await alex.run("apps","expenses","remove")
@@ -731,7 +754,7 @@ export async function checkStudioAuthoring(shared = false) {
       assert.equal(grants.find(field=>field.key===JSON.stringify([user,duty]))?.value,"yes")
     assert.equal(grants.find(field=>field.key===JSON.stringify(["sam","company_expenses_editor"]))?.value,"no")
     await returned.release()
-    assert.equal((await restoredEditor.queue("E-3")).detail[0]?.history.length,6)
+    assert.deepEqual((await restoredEditor.queue("E-3")).detail[0]?.history,history)
     assert.equal((await restoredEditor.queue("E-3")).detail[0]?.title,"Coach")
     console.log(shared ? "Simulated account" : "Sample workspace","· Studio authoring · 3 apps · 5 releases · isolated test, address protection and recovery ·",receipt)
   } finally {

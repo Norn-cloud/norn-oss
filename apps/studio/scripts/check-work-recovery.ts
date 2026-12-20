@@ -55,7 +55,7 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert.equal(requested.detail[0]?.intake,"Import statement")
   assert.equal(requested.detail[0]?.initials,"BF")
   assert.deepEqual(requested.detail[0]?.progress.map(p => p.state),["done","done","current","upcoming","upcoming"])
-  assert.deepEqual(requested.detail[0]?.highlights.map(h => h.value),["$48,200","$0"])
+  assert.deepEqual(requested.detail[0]?.highlights.map(h => h.value),["$48,200.00","$0.00"])
   assert(requested.rows.every(row => !("history" in row || "highlights" in row || "progress" in row)))
   assert((await inbox(reviewer,reviewPin))?.rows.some(row => row.id === order && row.next === "Import statement"))
   const large = sampleCredit.replace("DEP-8841","ENTRY-2045").replace("20000.00","20001.00")
@@ -80,13 +80,14 @@ export async function checkWorkRecovery(collector: Send, reviewer: Send) {
   assert.equal((await record(reviewer,reviewPin,csv(sampleCredit.replace("DEP-8841","OTHER-2045")))).created,1)
   assert.equal((await execute(reviewer,reviewPin,"Match ")).status,"confirmed")
   const current = (await read(collector,pin)).detail[0]
-  assert(current?.facts.find(f => f.label === "Matched credit")?.value.includes("OTHER-2045"))
+  assert.equal(current?.facts.find(f => f.label === "Matched credit")?.value,"$20,000.00")
+  assert.equal(current?.facts.find(f => f.label === "Statement reference")?.value,"OTHER-2045")
   const summary = current?.evidence[0]
   assert.equal(summary?.kind,"summary")
   assert.equal(summary.original,"")
   assert(!summary.fields.some(f => f.linked))
   const selected = summary.readings.find(f => f.label === "Matched credit")
   assert.equal(selected?.record,"Statement · v1")
-  assert.equal(selected?.value,"$20,000 · OTHER-2045 · 2026-01-06")
+  assert.equal(selected?.value,"$20,000.00")
   process.stdout.write("Signed import recovery passed for partial delivery, confirmed receipt after read loss, versioned evidence, correction and rematching after a decline.\n")
 }

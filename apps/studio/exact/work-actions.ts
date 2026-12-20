@@ -3,9 +3,9 @@ import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { installedAction, preflightAction } from "./installed.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkItem, WorkList } from "./work-items.ts"
+import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, recordInitials } from "./work-items.ts"
+import { digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
@@ -16,24 +16,35 @@ function response(status: string, message: string, receipt = "", proof = "", aft
   return { status, message, receipt, proof, after }
 }
 
-function refused(code: string, adapter?: WorkAdapter) {
-  const explanation = adapter?.refusalMessage?.(code)
-  if (explanation) return response("refused", explanation)
-  if (code.startsWith("authz.") || code.endsWith("permission_denied") || code.endsWith("self_review") ||
-      code.endsWith("cashier_cannot_reconcile"))
-    return response("denied", "This step needs a different authorized person. Refresh to see who can act.")
-  if (code.endsWith("proposal_expired"))
-    return response("stale", "The approval request expired. Review the current credit and request a new decision.")
-  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch" || code.endsWith("credit_not_current") ||
-      code.endsWith("stale_count") || code.endsWith("already_decided") || code.endsWith("not_approved"))
+type Refused = { code: string; message: string; explanation: string }
+
+function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
+  const domain = adapter?.refusalMessage?.(code)
+  if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
+  if (code.startsWith("authz.") || code.endsWith("permission_denied"))
+    return response("denied", "This step needs a different authorized person. The record shows who can act.")
+  if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
-  if (code.endsWith("not_assigned_cashier")) return response("denied", "Only the assigned cashier can submit this count.")
-  if (code.endsWith("missing_reference")) return response("invalid", "A required reference is missing. Check the source and try again.")
-  return response("refused", "The current record does not permit that change. Refresh and check the evidence.")
+  const server = [message, explanation].filter(Boolean).join(" ")
+  return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
+const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
+const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
+const signedOut = () => response("expired", "Couldn’t confirm your session. Reload the workspace; you may need to sign in again.")
+const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
+
+function interrupted(error: unknown) {
+  const message = error instanceof Error ? error.message : ""
+  if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
+  if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
+  if (message === "Session expired") return signedOut()
+  if (error instanceof TypeError) return offline()
+  if (changed.test(message)) return stale()
+  return response("failed", "Something went wrong before anything was submitted. Refresh and try again.")
+}
 
 export async function identity(work: Workspace, command: Command) {
   const { org, env, actor } = work.active
@@ -77,7 +88,9 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   }))
 }
 
-const facts = (values: Fact[]) => values.map(({ label, value }, i) => ({ id: String(i), label, value }))
+const facts = (values: Fact[]) => values.map(({ id, label, value }, i) => ({ id: id ?? String(i), label, value }))
+const events = (values: WorkEvent[]) => values.map(({ label, value, amount, by, at }, i) =>
+  ({ id: String(i), label, value, amount: amount ?? "", by: by ?? "", at: at ?? "" }))
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return ""
@@ -105,7 +118,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   try {
     const {rows,incomplete} = await work.timeline(values.reference)
     if (!rows.length) return [...selected.history,{label:"No recorded steps",value:"History starts with the next change."}]
-    const events:Fact[] = []
+    const steps:WorkEvent[] = []
     let expected = Number(values.revision)
     for (const {values:entry} of rows.slice(0,40)) {
       if (entry.record_ref !== values.reference || entry.revision !== expected ||
@@ -114,13 +127,12 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      events.push({label:entry.step_label,value:entry.actor_id.replace(/^user:/,"") + " · " +
-        path + " · " + entry.occurred_at.slice(0,16).replace("T"," ") + " UTC"})
+      steps.push({label:entry.step_label,value:path,by:entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
       expected--
     }
-    if (incomplete || rows.length > 40 || expected > 0) events.push({label:"Earlier changes",value:
+    if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
       "Showing recorded steps from revision " + (expected + 1) + "."})
-    return events
+    return steps
   } catch { return [unavailable] }
 }
 
@@ -132,37 +144,48 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string) {
   const snapshot = await currentWork(send,adapters,pin)
-  const entries = []
   const lists = new Map<string,WorkList>()
-  const sources = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  for (const {id,title,accent,size} of snapshot.pages) {
-    const design = snapshot.designs.find(d => d.id === id)
-    if (design && design.id !== design.sourceId) continue
+  const apps = snapshot.pages.flatMap(page => {
+    const design = snapshot.designs.find(d => d.id === page.id)
+    return design && design.id !== design.sourceId ? [] : [{page,design}]
+  })
+  const leader = (index: number) => {
+    const source = apps[index]!.design?.source
+    return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
+  }
+  const open = async (id: string) => {
+    const work = await openWork(send,adapters,id,pin,{snapshot})
+    return {work,list:await work.adapter.load(work.context)}
+  }
+  const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
+  const loaded = await Promise.all(apps.map(async ({page:{id,title,accent,size},design},index) => {
     const space = design?.space ?? "Finance"
+    const failed = {entry:{...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0}}
+    const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
-      const work = await openWork(send,adapters,id,pin,{snapshot})
-      const cached = design ? sources.get(design.source) : undefined
-      if (cached) {
-        lists.set(id,cached)
-        if (design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
-        if (!design?.feed?.inbox) continue
-        entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:cached.rows.length})
-        continue
+      if (shared && !shared.work.incomplete) {
+        const work = await openWork(send,adapters,id,pin,{snapshot})
+        const destination = !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")
+        return {id,list:shared.list,destination,...(design?.feed?.inbox ? {entry:
+          {...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows:[],waiting:0,all:shared.list.rows.length}} : {})}
       }
-      const list = await work.adapter.load(work.context)
-      if (!work.incomplete && design) sources.set(design.source,list)
-      if (!work.incomplete && design?.kind === "records" && list.records) {
-        lists.set(id,list)
-        if (design.feed?.inbox && permit(work,work.adapter.namespace + ".create","import")) destinations.add(id)
-      }
+      const own = leading[index] ? await leading[index] : await open(id)
+      if (!own) return failed
+      const {work,list} = own
+      const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work))
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
-      entries.push({...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length})
-    } catch {
-      entries.push({...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0})
-    }
+      return {id,...(records ? {list} : {}),
+        destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
+        entry:{...noSource,id,title,accent,space,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
+    } catch { return failed }
+  }))
+  const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
+  for (const item of loaded) {
+    if ("list" in item && item.list) lists.set(item.id,item.list)
+    if ("destination" in item && item.destination) destinations.add(item.id)
   }
   for (const target of entries) {
     if (!destinations.has(target.id)) continue
@@ -234,8 +257,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     detail: selected ? [{ ...summary(selected,work,true),
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
-      highlights:(selected.highlights ?? []).map(({id,label,value},i) => ({id:String(i),fact:id,label,value})),
-      evidence: comparison(selected.facts), history: facts(history) }] : [],
+      highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
+      evidence: comparison(selected.facts), history: events(history) }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -290,14 +313,10 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code, work.adapter)
+    if (result.kind === "unknown") return unchecked()
+    if (result.kind === "refused") return refused(result, work.adapter)
     return response("ready", offer.consequence, "", proof)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ""
-    if (message.startsWith("Enter a ")) return response("invalid", message)
-    return stale()
-  }
+  } catch (error) { return interrupted(error) }
 }
 
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -313,34 +332,47 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     }
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
-    if (result.kind === "unknown") return uncertain()
-    if (result.kind === "refused") return refused(result.code, work.adapter)
+    if (result.kind === "unknown") return started ? uncertain() : unchecked()
+    if (result.kind === "refused") return refused(result, work.adapter)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return response("updating", "A receipt arrived. Refresh to confirm the new record.", result.receipt)
+      return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
+        "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
       result.receipt, "", binding.after)
-  } catch { return started ? uncertain() : stale() }
+  } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
   id: string, key: string, expected: string) {
+  let answered = 0
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)
     if (!field || work.incomplete || expected !== await stamp(work,list,row)) throw new StaleSelection()
-    const receipt = await revealField(work,field)
+    const request: Send = async (path, init) => {
+      const answer = await work.request(path,init)
+      if (path.endsWith("/reveal")) answered = answer.status
+      return answer
+    }
+    const receipt = await revealField({ ...work, request },field)
     return response("confirmed", "Access recorded. The value is available for this review.", receipt, "", "record")
   } catch (error) {
     hideProtected()
-    return error instanceof StaleSelection
-      ? response("stale", "The record changed. Select it again to review the current values.", "", "", "queue")
-      : response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
+    const message = error instanceof Error ? error.message : ""
+    const toQueue = (result: ReturnType<typeof response>) => ({ ...result, after: "queue" })
+    if (error instanceof StaleSelection || changed.test(message))
+      return response("stale", "The record changed. Select it again to review the current values.", "", "", "queue")
+    if (message === "Session expired") return toQueue(signedOut())
+    if (answered === 401 || answered === 403)
+      return response("denied", "The value is protected. Check your access and select the record again.", "", "", "queue")
+    if (error instanceof TypeError) return toQueue(offline())
+    return response("denied", "Couldn’t open the protected value, so it stays hidden. Select the record and try again.", "", "", "queue")
   }
 }

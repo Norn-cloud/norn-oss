@@ -5,6 +5,7 @@ import { IncompletePurchase, purchasingRead, purchasingSummary, scopedPath } fro
 import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
+import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
@@ -86,6 +87,24 @@ function display(value: unknown, c: Column, exact: string | undefined) {
   throw Error("Unsupported view value")
 }
 
+const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|category|priority|severity)$/
+
+function currencyColumn(c: Column, columns: Column[]) {
+  const source = c.kind === "decimal" ? c.schema.currencySource : undefined
+  if (!record(source) || typeof source.property !== "string" || (Array.isArray(source.links) && source.links.length)) return undefined
+  return columns.find(other => other.source.kind === "field" && other.source.field === source.property &&
+    (other.kind === "currency" || other.kind === "text" || other.kind === "enum"))?.name
+}
+
+function shown(value: string, c: Column, currency: string | undefined) {
+  if (c.kind === "bool") return formatBoolean(value === "true")
+  if (c.kind === "int" || c.kind === "quantity") return formatNumber(value)
+  if (c.kind === "decimal") return currency ? formatMoney(value, currency) : formatNumber(value)
+  if (c.kind === "date") return formatDate(value)
+  if (c.kind === "instant") return formatInstant(value)
+  return c.kind === "enum" || (c.kind === "text" && labelled.test(c.name)) ? humanize(value) : value
+}
+
 function projection(text: string, view: View) {
   const { document: doc, numbers } = readDocument<unknown>(text, "live")
   if (!record(doc) || doc.viewId !== view.id || doc.limit !== view.limit ||
@@ -93,13 +112,19 @@ function projection(text: string, view: View) {
       !Array.isArray(doc.rows) || doc.rows.length > view.limit) throw Error("Invalid view response")
   const markings = labels(doc.fieldMarkings, view.columns)
   const purposes = labels(doc.revealPurposes, view.columns)
+  const currencies = new Map(view.columns.map(c => [c.name, currencyColumn(c, view.columns)]))
   const rows = doc.rows.map((row: unknown, i) => {
     if (!record(row) || Object.keys(row).length !== view.columns.length) throw Error("Invalid view row")
-    const fields = view.columns.map(c => {
+    const raw = view.columns.map(c => {
       if (!Object.hasOwn(row, c.name)) throw Error("Missing view field")
       const number = numbers.get("/rows/" + i + "/" + member(c.name))
       return { id: c.name, label: viewLabel(c.name), type: c.kind, source: c.source, ...display(row[c.name], c, number),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
+    })
+    const fields = raw.map((field, index) => {
+      const bound = currencies.get(field.id)
+      const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
+      return { ...field, display: field.missing ? "" : shown(field.value, view.columns[index]!, code) }
     })
     return { id: String(i), fields }
   })

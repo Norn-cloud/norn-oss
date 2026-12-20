@@ -217,8 +217,6 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
     const manifest=JSON.parse(await readFile(join(project,"norn.json"),"utf8"))
     await mkdir(installed)
     await cp(join(project,"packs"),join(installed,"packs"),{recursive:true})
-    const lock=join(project,"norn-packs.lock.json")
-    if (existsSync(lock)) await cp(lock,join(installed,"norn-packs.lock.json"))
     const selected={...manifest,sources:["packs/app-leave/src"]}
     await writeFile(file,JSON.stringify(selected))
     const launcher=join(installed,"packs/app-leave/start.sh")
@@ -238,6 +236,8 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
     const select=()=>first.profile().then(identity=>studioView(first.work,identity.appPin,"","apps",""))
     const available=async ()=>(await select()).rows.filter(row=>row.tag==="Pack").map(row=>row.id)
     assert.deepEqual(await available(),["+leave"])
+    const lock=join(project,"norn-packs.lock.json")
+    if (existsSync(lock)) await cp(lock,join(installed,"norn-packs.lock.json"))
     await writeFile(file,JSON.stringify(manifest))
     assert.deepEqual(await available(),["+leave"])
     await host.close()
@@ -256,8 +256,16 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
     assert.equal(identity.workPin,(await sam.profile()).workPin)
     const page=await loadQueue(worker.work,adapters,"time-off",identity.workPin,"","",0,"all")
     assert.equal(page.all,0)
-    await sam.act("","create-record",{reference:"bad",name:"Sam",days:"0"},"Choose at least one day","time-off")
-    await sam.act("","create-record",{reference:"L-1",name:"Sam",days:"3"},"","time-off")
+    const durationOnlyLeave="sha256:cc65c52f231e4f43e02b5263300fa71e3da733ec32e77f55e3c7a241a0c45461"
+    const revision=existsSync(lock) ? JSON.parse(await readFile(lock,"utf8")).packs["app-leave"]?.treeSha256 : undefined
+    const builtIn=project===join(import.meta.dir,"..") && !existsSync(lock)
+    const dates:Record<string,string>=builtIn || revision===durationOnlyLeave ? {} : {start_date:"2026-03-02",end_date:"2026-03-04"}
+    const fields=page.offers.find(offer=>offer.id==="create-record")?.inputs
+    assert.deepEqual(fields?.map(field=>field.key),["reference","name",...Object.keys(dates),"days"])
+    assert(fields?.every(field=>field.required))
+    assert.deepEqual(fields.filter(field=>field.kind==="date").map(field=>field.key),Object.keys(dates))
+    await sam.act("","create-record",{reference:"bad",name:"Sam",...dates,days:"0"},"Choose at least one day","time-off")
+    await sam.act("","create-record",{reference:"L-1",name:"Sam",...dates,days:"3"},"","time-off")
     await sam.act("L-1","submit",{},"","time-off")
     const review=workspace(host,"kim")
     const inbox=await loadInbox(review.work,adapters,(await review.profile()).workPin)
