@@ -20,13 +20,14 @@ export const WorkBindingSchema = Schema.Struct({
 })
 const pageFields = {
   id:Text,title:Text,accent:Schema.Literals(["indigo","amber","emerald","violet"]),
-  source:Text,definition:Digest,
+  source:Text,
 }
 const Widgets=Schema.Array(ViewWidgetSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24))
-export const ViewPageSchema = Schema.Struct({ ...pageFields,widgets:Widgets })
+export const ViewLayoutSchema = Schema.Struct({ ...pageFields,widgets:Widgets })
+export const ViewPageSchema = Schema.Struct({ ...ViewLayoutSchema.fields,definition:Digest })
 export type ViewPage = Mutable<typeof ViewPageSchema.Type>
 export const WorkPageSchema = Schema.Struct({
-  ...pageFields,widgets:Schema.optionalKey(Widgets),
+  ...pageFields,definition:Digest,widgets:Schema.optionalKey(Widgets),
   size:Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:1,maximum:24})),
   bindings:Schema.Array(WorkBindingSchema).check(Schema.isMinLength(1),Schema.isMaxLength(24)),
 })

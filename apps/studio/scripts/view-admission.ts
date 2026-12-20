@@ -3,7 +3,7 @@ import { installedView } from "./view-access.ts"
 import { Norn } from "@norn/authoring/v2"
 import { type ViewPage } from "../exact/studio-boundary.ts"
 import type { ViewWidget } from "../exact/view-widgets.ts"
-import { validateViewPage, type WorkPage } from "../exact/work-pages.ts"
+import { validateViewLayout, validateViewPage, type WorkPage } from "../exact/work-pages.ts"
 import { pageDeclaration } from "./page-source.ts"
 import { admitDefinition, hash, type load } from "./screen-admission.ts"
 import { viewExports, widgetCall } from "./view-page-source.ts"
@@ -79,12 +79,15 @@ export function admitWidgetLayout(dir:string,owner:Owner,plan:WorkPage|ViewPage,
   return {projection,receipt:result.receipt,policy:result.policy,laws:result.laws}
 }
 
-export function admitViewPage(dir:string,owner:Source & {id:string},domain:string,code:string,
-  artifacts:Artifacts,definition:string) {
+export function viewLayout(owner:Source & {id:string},domain:string,code:string) {
   const {id,title,accent,blocks,imports}=boundPage(code,domain,owner.namespace,owner.source,owner.file)
   const objectType=`${owner.namespace}.${owner.source}` as const
   const widgets=blocks.map(block=>widgetCall(block,imports))
   const page=Norn.page({id,title,accent,source:{kind:"object",objectType},view:widgets})
-  const projection=validateViewPage({id,title,accent,source:page.source,widgets,definition},owner)
-  return admitWidgetLayout(dir,owner,projection,artifacts)
+  return validateViewLayout({id,title,accent,source:page.source,widgets},owner)
+}
+
+export function admitViewPage(dir:string,owner:Source & {id:string},domain:string,code:string,
+  artifacts:Artifacts,definition:string) {
+  return admitWidgetLayout(dir,owner,{...viewLayout(owner,domain,code),definition},artifacts)
 }

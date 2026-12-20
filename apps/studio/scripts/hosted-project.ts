@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as Schema from "effect/Schema"
 import { uiPack } from "./screen-admission.ts"
+import { installedReports } from "./installed-reports.ts"
 import { studioPacks } from "./studio-packs.ts"
 import { catalogManifest, checkPackProject, checkViewProject, packIds, packPath, viewPackIds } from "./work-sources.ts"
 
@@ -24,8 +25,8 @@ export function copyCatalog(project:string,snapshot:string,binary:string) {
   const copy={recursive:true,errorOnExist:true,force:false}
   for (const id of viewPackIds(source)) cpSync(checkViewProject(source,id),join(snapshot,"packs",id),copy)
   for (const id of packIds(source)) cpSync(checkPackProject(source,id),packPath(dir,id),copy)
-  for (const id of viewPackIds(dir)) checkViewProject(dir,id)
-  studioPacks(dir)
+  const apps=studioPacks(dir).flatMap(pack=>pack.apps.flatMap(app=>[app,...(app.surfaces ?? [])]))
+  installedReports(dir)?.checkWork(apps)
   checkProject(snapshot,binary)
 }
 

@@ -36,12 +36,20 @@ export const WorkModuleManifestSchema = Schema.Struct({
 })
 export type WorkModuleManifest = Mutable<typeof WorkModuleManifestSchema.Type>
 
+const Stem=Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,62}$/))
+export const ReportPagesSchema=Schema.Array(Schema.Struct({
+    id:Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/)),
+    source:Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Z][a-zA-Z0-9_]{0,63}$/)),
+    file:Stem,screen:Stem,
+  })).check(Schema.isMinLength(1),Schema.isMaxLength(24))
+
 export const StudioPackManifestSchema = Schema.Struct({
   format:Schema.Literal("norn-studio-pack/1"),
   summary:Schema.String,
   object:CompanyObjectSchema,
   apps:Schema.Array(AppProjectionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(12)),
   module:Schema.optional(WorkModuleManifestSchema),
+  reports:Schema.optionalKey(ReportPagesSchema),
 })
 
 export type WorkModule = {
@@ -108,8 +116,20 @@ const viewPack=/^[a-z][a-z0-9-]{0,51}$/
 function reportIds(dir:string,manifest:typeof project.Type,installed?:unknown) {
   const bases=new Set(manifest.basePacks)
   const ids=new Set<string>()
-  const add=(id:string,target:string)=>{
-    if (viewPack.test(id) && target==="packs/"+id && !bases.has(target) && !bases.has(target+"/src")) ids.add(id)
+  const add=(id:string,target:string,locked=false)=>{
+    if (bases.has(target) || bases.has(target+"/src")) return
+    if (!target.split("/").every(part=>/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(part)))
+      throw Error("Install Studio packs inside this project at packs/<id>.")
+    const folder=resolve(dir,"..",target)
+    const file=resolve(folder,"studio.json")
+    if (!lstatSync(file,{throwIfNoEntry:false})) return
+    projectDir(folder)
+    const spec:unknown=JSON.parse(projectFile(file))
+    if (typeof spec!=="object" || !spec || !("format" in spec) || spec.format!=="norn-studio-views/1") return
+    if (!viewPack.test(id) || target!=="packs/"+id) throw Error("Install Studio report packs at packs/<id>.")
+    if (locked && !lstatSync(resolve(folder,"norn.json"),{throwIfNoEntry:false}))
+      throw Error("Declare src in norn.json inside the installed report pack.")
+    ids.add(id)
   }
   for(const path of manifest.sources) {
     const id=/^packs\/([^/]+)\/src$/.exec(path)?.[1]
@@ -117,16 +137,9 @@ function reportIds(dir:string,manifest:typeof project.Type,installed?:unknown) {
   }
   if (installed!==undefined) {
     const {packs}=Schema.decodeUnknownSync(lock)(installed)
-    for (const [id,entry] of Object.entries(packs)) if (entry.packKind==="source-v2") add(id,entry.target)
+    for (const [id,entry] of Object.entries(packs)) if (entry.packKind==="source-v2") add(id,entry.target,true)
   }
-  return [...ids].sort().filter(id=>{
-    const folder=resolve(dir,"../packs",id)
-    if (!lstatSync(folder,{throwIfNoEntry:false})) return false
-    const file=resolve(projectDir(folder),"studio.json")
-    if (!lstatSync(file,{throwIfNoEntry:false})) return false
-    const spec:unknown=JSON.parse(projectFile(file))
-    return typeof spec==="object" && !!spec && "format" in spec && spec.format==="norn-studio-views/1"
-  })
+  return [...ids].sort()
 }
 
 export function viewPackIds(dir:string) {
@@ -210,6 +223,8 @@ function inspectPack(dir:string,id:string,root:string,report:boolean) {
     }
   }
   inspect(path,"")
+  if (report && ![...files].some(file=>file.startsWith("exact/")))
+    throw Error("Choose a typed report screen in exact/.")
   if (!files.has("studio.json") || ![...files].some(file=>file.startsWith("src/")))
     throw Error("App packs need a Studio projection and typed Norn source.")
   return path

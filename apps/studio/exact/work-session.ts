@@ -9,7 +9,7 @@ import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
 import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
-import { validatePage } from "./work-pages.ts"
+import { validatePage, validateViewPage } from "./work-pages.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -110,7 +110,19 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     if (adapter.roles.some(role => roles.includes(role))) pages.push(page)
     ids.add(adapter.id)
   }
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages, assignees, designs, installed }
+  if ((me.viewPages!==undefined && (!Array.isArray(me.viewPages) || me.viewPages.length>24)) ||
+    (me.viewPagesUnavailable!==undefined && (me.viewPagesUnavailable!==true || me.viewPages!==undefined)))
+    throw Error("Invalid report catalog")
+  const viewPages=[]
+  for (const raw of me.viewPages ?? []) {
+    const page=validateViewPage(raw)
+    if (ids.has(page.id)) throw Error("Duplicate report page")
+    ids.add(page.id)
+    viewPages.push(page)
+  }
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
+    viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed }
+
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {

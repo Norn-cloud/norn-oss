@@ -1,6 +1,6 @@
 import type { Command, WorkAdapter } from "./work-items.ts"
 
-import { ViewPageSchema, type ViewPage, WorkPageSchema, boundCommandSchema, type WorkPage, type WorkScope, type WorkDestination } from "./studio-boundary.ts"
+import { ViewLayoutSchema, ViewPageSchema, type ViewPage, WorkPageSchema, boundCommandSchema, type WorkPage, type WorkScope, type WorkDestination } from "./studio-boundary.ts"
 import { decodeStrict } from "./studio-schema.ts"
 export type { WorkPage, WorkScope, WorkDestination, WorkBinding } from "./studio-boundary.ts"
 
@@ -16,7 +16,9 @@ export function interaction(action: string, scope: WorkScope, after: WorkDestina
   return { kind: "interaction", action, scope, after } as const
 }
 
-function validateIdentity(page: WorkPage | ViewPage, expected: Pick<WorkAdapter, "id" | "namespace">) {
+type PageOwner=Pick<WorkAdapter,"id"|"namespace">
+
+function validateIdentity(page: Omit<WorkPage,"definition"> | Omit<ViewPage,"definition">, expected: PageOwner) {
   if (page.id !== expected.id || !/^[a-z][a-z0-9-]{0,39}$/.test(page.id) ||
       !page.title.trim() || page.title.length > 64 ||
       /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(page.title) ||
@@ -26,9 +28,16 @@ function validateIdentity(page: WorkPage | ViewPage, expected: Pick<WorkAdapter,
     throw Error("Widget outside the installed domain")
 }
 
-export function validateViewPage(raw: unknown, expected: Pick<WorkAdapter,"id"|"namespace">): ViewPage {
-  const page=decodeStrict(ViewPageSchema,raw)
+export function validateViewLayout(raw: unknown, expected: PageOwner) {
+  const page=decodeStrict(ViewLayoutSchema,raw)
   validateIdentity(page,expected)
+  return page
+}
+
+export function validateViewPage(raw: unknown, expected?: PageOwner): ViewPage {
+  const page=decodeStrict(ViewPageSchema,raw)
+  if (!/^[a-z][a-z0-9_]{0,63}\.[A-Z][A-Za-z0-9_]{0,63}$/.test(page.source)) throw Error("Invalid report source")
+  validateIdentity(page,expected ?? {id:page.id,namespace:page.source.split(".")[0]!})
   return page
 }
 
