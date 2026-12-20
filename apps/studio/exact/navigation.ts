@@ -34,6 +34,26 @@ export function navigation(...applets: Applet[]) {
   return { pins, pages }
 }
 
+export type StudioAccess = { pin: string; pages: readonly string[] }
+
+export function studioModule(expected: string, access: StudioAccess | null, ...apps: Applet[]) {
+  const valid = typeof expected === "string" && expected.trim() !== "" && access?.pin === expected &&
+    Array.isArray(access.pages) && access.pages.every(id => typeof id === "string" && id.trim() !== "")
+  const allowed = new Set(valid ? access.pages : [])
+  const visible = apps.flatMap((app): Applet[] => {
+    const [first, ...others] = app.pages.filter(page => allowed.has(page.id))
+    if (!first) return []
+    if (others.length + 1 === app.pages.length) return [app]
+    return [{id:app.id, label:app.label, icon:app.icon, tone:app.tone, pages:[first,...others]}]
+  })
+  const menu = navigation(...visible)
+  return {
+    ...menu,
+    space: menu.pages.length ? choice("Studio","layers","violet","Studio","studio") : null,
+    home: menu.pages[0]?.id ?? "",
+  }
+}
+
 export type ShellSpace = {
   id:string; title:string; label:string; short:string; icon:string; tone:string
   apps:readonly {
