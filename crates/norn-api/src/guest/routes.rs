@@ -6,13 +6,16 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     Authority, Credential, GuestAccess, GuestAudit, GuestChange, GuestConfirmation, GuestEvidence,
-    GuestScope, Journal, denied, evidence,
+    GuestPreflight, GuestReceipt, GuestReview, GuestScope, Journal,
+    admission::{Channel, Session},
+    denied, evidence,
     journal::{Customer, Event, Grant},
     proposals, seconds,
 };
 use crate::{
     CellRuntime, HttpRequest, HttpResponse, LocalActor,
     authz::{AccessRequest, Operation},
+    cell_definitions::DefinitionsApplied,
     policy::with_actor,
     principal::TokenVerifier,
     refusal::Refusal,
@@ -78,7 +81,49 @@ pub(super) fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Refusal> {
     serde_json::from_str(body).map_err(|_error| invalid())
 }
 
-fn encode(document: &impl Serialize) -> Result<HttpResponse, Refusal> {
+trait Reply: Serialize {
+    const CHANNEL: Channel;
+}
+
+impl Reply for GuestAccess {
+    const CHANNEL: Channel = Channel::Guest;
+}
+
+impl Reply for GuestEvidence {
+    const CHANNEL: Channel = Channel::Guest;
+}
+
+impl Reply for GuestPreflight {
+    const CHANNEL: Channel = Channel::Proposal;
+}
+
+impl Reply for GuestReceipt {
+    const CHANNEL: Channel = Channel::Proposal;
+}
+
+impl Reply for GuestConfirmation {
+    const CHANNEL: Channel = Channel::Management;
+}
+
+impl Reply for GuestAudit {
+    const CHANNEL: Channel = Channel::Management;
+}
+
+impl Reply for GuestReview {
+    const CHANNEL: Channel = Channel::Publication;
+}
+
+impl Reply for DefinitionsApplied {
+    const CHANNEL: Channel = Channel::Publication;
+}
+
+fn encode<E: SqlEngine, R: Reply>(
+    request: &Request<'_, E>,
+    document: &R,
+) -> Result<HttpResponse, Refusal> {
+    if !crate::guest::admission::permits(request.session(), R::CHANNEL) {
+        return Err(denied());
+    }
     let body = serde_json::to_string(document).map_err(Refusal::host)?;
     Ok(HttpResponse::json(200, body))
 }
@@ -94,11 +139,41 @@ pub(super) struct Request<'a, E: SqlEngine> {
 }
 
 impl<E: SqlEngine> Request<'_, E> {
+    pub(super) fn session(&self) -> Session<'_> {
+        let (guest, administrator) = match &self.identity.authority {
+            Authority::Guest(binding) => (binding.generation > 0 && binding.revision > 0, false),
+            Authority::Customer(principal) => (
+                false,
+                principal.accountable_person.is_some()
+                    && principal
+                        .roles
+                        .iter()
+                        .any(|role| matches!(role.as_str(), "admin" | "owner")),
+            ),
+        };
+        let scope = self.runtime.scope();
+        Session {
+            org: &scope.org_id,
+            environment: &scope.environment_id,
+            requested_org: self.query.org_id.as_deref(),
+            requested_environment: self.query.environment_id.as_deref(),
+            guest,
+            administrator,
+            issued_at: self.identity.issued_at,
+            now: seconds(self.now_ms),
+            expires_at: self.identity.expires_at,
+        }
+    }
+
     pub(super) fn live(&self, before: u64) -> bool {
         (self.clock)().is_some_and(|ms| {
-            ms >= self.now_ms
-                && ms >= self.runtime.clock_ms()
-                && seconds(ms) < self.identity.expires_at.min(before)
+            crate::guest::admission::live_at(
+                ms,
+                self.now_ms,
+                self.runtime.clock_ms(),
+                self.identity.expires_at,
+                before,
+            )
         })
     }
 
@@ -185,6 +260,9 @@ fn access<E: SqlEngine>(request: &Request<'_, E>) -> Result<GuestAccess, Refusal
     (status = 403, description = "Guest access unavailable", body = Refusal),
     (status = 409, description = "Cell changed", body = Refusal)))]
 fn read<E: SqlEngine>(request: &Request<'_, E>, body: &str) -> Result<GuestEvidence, Refusal> {
+    if !crate::guest::admission::permits(request.session(), Channel::Guest) {
+        return Err(denied());
+    }
     let scope: GuestScope = decode(body)?;
     let (named, binding) = request
         .journal
@@ -222,6 +300,9 @@ fn change<E: SqlEngine>(
     request: &Request<'_, E>,
     body: &str,
 ) -> Result<GuestConfirmation, Refusal> {
+    if !crate::guest::admission::permits(request.session(), Channel::Management) {
+        return Err(denied());
+    }
     let (customer, actor) = request.customer()?;
     let change: GuestChange = decode(body)?;
     let scope = request.runtime.scope();
@@ -339,19 +420,30 @@ fn serve<E: SqlEngine>(
         clock,
     };
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/v1/guest/access") => encode(&access(&request)?),
-        ("GET", "/v1/guest/audit") => {
-            encode(&audit(&request, grant_id.as_deref().ok_or_else(invalid)?)?)
-        }
-        ("POST", "/v1/guest/grants") => encode(&change(&request, &req.body)?),
-        ("POST", "/v1/guest/evidence") => encode(&read(&request, &req.body)?),
+        ("GET", "/v1/guest/access") => encode(&request, &access(&request)?),
+        ("GET", "/v1/guest/audit") => encode(
+            &request,
+            &audit(&request, grant_id.as_deref().ok_or_else(invalid)?)?,
+        ),
+        ("POST", "/v1/guest/grants") => encode(&request, &change(&request, &req.body)?),
+        ("POST", "/v1/guest/evidence") => encode(&request, &read(&request, &req.body)?),
         ("POST", "/v1/guest/proposals:preflight") => {
-            encode(&proposals::preflight(&request, &req.body)?)
+            encode(&request, &proposals::preflight(&request, &req.body)?)
         }
-        ("POST", "/v1/guest/proposals") => encode(&proposals::submit(&request, &req.body)?),
-        ("POST", "/v1/guest/proposals:review") => encode(&proposals::review(&request, &req.body)?),
+        ("POST", "/v1/guest/proposals") => {
+            encode(&request, &proposals::submit(&request, &req.body)?)
+        }
+        ("POST", "/v1/guest/proposals:review") => {
+            encode(&request, &proposals::review(&request, &req.body)?)
+        }
         ("POST", "/v1/guest/proposals:publish") => {
-            encode(&proposals::publish(&request, &req.body)?)
+            if !crate::guest::admission::permits(request.session(), Channel::Publication) {
+                return Err(denied());
+            }
+            encode(
+                &request,
+                &crate::guest::proposals::publish(&request, &req.body)?,
+            )
         }
         _ => Err(denied()),
     }

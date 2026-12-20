@@ -291,6 +291,9 @@ pub(super) fn submit<E: SqlEngine>(
     body: &str,
 ) -> Result<GuestReceipt, Refusal> {
     let grant = request.guest()?;
+    if !crate::guest::admission::permits(request.session(), super::admission::Channel::Proposal) {
+        return Err(denied());
+    }
     let submission: GuestSubmission = decode(body)?;
     let selection = validate(request, grant, &submission.draft)?.selection;
     if let Some(prior) = request.journal.proposal(&selection) {
@@ -342,6 +345,9 @@ struct Change<'a> {
 
 impl Review {
     fn definitions(&self, expected: Option<&str>) -> Result<String, Refusal> {
+        if !crate::guest::admission::independent(self.grant.person(), self.customer.person()) {
+            return Err(denied());
+        }
         let context = domain_hash_hex(
             b"norn.guest.publish/1",
             &(&self.candidate.selection, &self.customer),
@@ -365,10 +371,7 @@ fn reviewed<E: SqlEngine>(
 ) -> Result<Review, Refusal> {
     let (customer, actor) = request.customer()?;
     let grant = request.journal.selected(&selection.grant)?;
-    if !grant.live(seconds(request.now_ms))
-        || !grant.independent(&customer)
-        || grant.sponsor.issuer != customer.issuer
-    {
+    if !grant.live(seconds(request.now_ms)) || !grant.independent(&customer) {
         return Err(denied());
     }
     authorize_customer_view(request, &grant, &actor)?;

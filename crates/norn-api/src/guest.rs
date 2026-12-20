@@ -1,3 +1,4 @@
+mod admission;
 mod contract;
 mod evidence;
 mod journal;

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Authority, Credential, GuestActivity, GuestApproval, GuestBinding, GuestChange, GuestScope,
-    GuestSelection, GuestSubmission, denied, seconds, stale, valid_id, valid_subject,
+    GuestSelection, GuestSubmission,
+    admission::{Person, Revision},
+    denied, seconds, stale, valid_id, valid_subject,
 };
 use crate::{CellRuntime, refusal::Refusal};
 
@@ -30,14 +32,41 @@ pub(super) struct Grant {
     pub revoked: bool,
 }
 
+impl GuestBinding {
+    fn revision(&self) -> Revision<'_> {
+        Revision {
+            grant: &self.grant_id,
+            generation: self.generation,
+            revision: self.revision,
+        }
+    }
+}
+
+impl Customer {
+    pub(super) fn person(&self) -> Person<'_> {
+        Person {
+            issuer: &self.issuer,
+            subject: &self.subject,
+            local: &self.person_id,
+        }
+    }
+}
+
 impl Grant {
+    pub(super) fn person(&self) -> Person<'_> {
+        Person {
+            issuer: &self.sponsor.issuer,
+            subject: &self.approval.subject,
+            local: &self.approval.person_id,
+        }
+    }
+
     pub(super) fn live(&self, now: u64) -> bool {
         !self.revoked && now >= self.issued_at && now < self.approval.expires_at
     }
 
     pub(super) fn independent(&self, customer: &Customer) -> bool {
-        self.approval.person_id != customer.person_id
-            && (self.sponsor.issuer != customer.issuer || self.approval.subject != customer.subject)
+        crate::guest::admission::independent(self.person(), customer.person())
     }
 }
 
@@ -319,10 +348,15 @@ impl Journal {
 
     pub(super) fn resolve(&self, credential: &Credential, now: u64) -> Result<&Grant, Refusal> {
         let (current, binding) = self.named(credential).ok_or_else(denied)?;
-        if current.binding != *binding
-            || !current.live(now)
-            || credential.issued_at < current.issued_at
-        {
+        if !crate::guest::admission::current_grant(
+            current.binding.revision(),
+            binding.revision(),
+            current.issued_at,
+            credential.issued_at,
+            now,
+            current.approval.expires_at,
+            current.revoked,
+        ) {
             return Err(denied());
         }
         Ok(current)

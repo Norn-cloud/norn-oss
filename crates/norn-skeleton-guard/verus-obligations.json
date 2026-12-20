@@ -1,4 +1,12 @@
 {
+  "crates/norn-api/src/guest/admission.rs": {
+    "@specification": "6c9a6f7ae445e47fd08815c55b927d129183f3f44378e99fdc352d65db8d7106",
+    "current_grant": "result => ensures\n    result == (\n        current.grant@ == presented.grant@\n        && current.generation > 0 && current.generation == presented.generation\n        && current.revision > 0 && current.revision == presented.revision\n        && !revoked && issued <= token_issued && token_issued <= now && now < expires\n    ),",
+    "independent": "result => ensures\n    result == (\n        guest.issuer@ == customer.issuer@\n        && guest.subject@ != customer.subject@\n        && guest.local@ != customer.local@\n    ),",
+    "live_at": "result => ensures\n    result == (\n        now_ms >= start_ms && now_ms >= floor_ms\n        && now_ms / 1000 < token_expires && now_ms / 1000 < grant_expires\n    ),",
+    "permits": "result => ensures\n    result == session_permits(s, channel),",
+    "proof:guest_cannot_manage_or_publish": "proof fn guest_cannot_manage_or_publish(s: Session)\n        ensures\n            session_permits(s, Channel::Guest) ==>\n                !session_permits(s, Channel::Management) && !session_permits(s, Channel::Publication),\n            session_permits(s, Channel::Proposal) ==> session_permits(s, Channel::Guest),\n            session_permits(s, Channel::Publication) ==> session_permits(s, Channel::Management),"
+  },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",
     "apply_mask": "result => ensures\n    result == apply_mask_spec(policy, value, value_is_null, has_pseudonym_key),",
