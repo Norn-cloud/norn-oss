@@ -4,7 +4,7 @@ use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ConsumptionMode, DecimalLiteral, InterfaceName, Invariant, LinkCardinality, MarkingId,
-    ObjectTypeName, PropertyAdditivity, PropertyId, PropertyType, PropertyTypeDef, Rounding,
+    ObjectTypeName, PropertyId, PropertyType, PropertyTypeDef, Rounding,
 };
 use serde::Serialize;
 use serde_json::Value;
