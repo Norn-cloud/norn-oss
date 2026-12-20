@@ -117,12 +117,13 @@ fn restored_pending_commands_are_fenced_once_in_both_formats() {
 async fn check_legacy_restore(
     dir: &std::path::Path,
     store: &HostStore,
-    expected: &BTreeMap<String, Vec<String>>,
+    mut expected: BTreeMap<String, Vec<String>>,
     fenced_commands: usize,
 ) {
     let legacy_export_path = dir.join("legacy-export");
     let mut legacy_exporter = Exporter::local(&legacy_export_path).expect("legacy exporter");
     let mut legacy_head = ExportManifest::default();
+    let mut records = Vec::new();
     for seq in 1..=store.export_commit_count().expect("count") {
         let mut record = store.export_record(seq).expect("record").expect("present");
         record.store_format = "norn.cell.store/8".to_owned();
@@ -131,6 +132,7 @@ async fn check_legacy_restore(
             .append(&record)
             .await
             .expect("legacy append");
+        records.push(record);
     }
     assert_eq!(legacy_head.store_format, "norn.cell.store/8");
     let legacy_dst = dir.join("legacy-restored.sqlite");
@@ -149,10 +151,27 @@ async fn check_legacy_restore(
     let legacy_restored =
         HostStore::open(&legacy_dst, model(), StoreOptions::default()).expect("legacy open");
     assert_eq!(legacy_report.fenced_commands, fenced_commands);
-    assert_eq!(
-        &legacy_restored.read().dump().expect("legacy state"),
-        expected
-    );
+    assert_eq!(legacy_report.manifest, legacy_head);
+    let mut actual = legacy_restored.read().dump().expect("legacy state");
+    for image in [&mut expected, &mut actual] {
+        let journal = image.remove("_norn_export_journal").expect("journal");
+        assert_eq!(journal.len(), records.len());
+    }
+    for record in records {
+        let seq = record.receipt.body.commit_seq;
+        assert_eq!(
+            legacy_restored.export_record(seq).expect("legacy record"),
+            Some(record)
+        );
+    }
+    let contexts = expected.get_mut("_norn_export_context").expect("contexts");
+    assert_eq!(contexts.len(), 1);
+    let mut context: serde_json::Value =
+        serde_json::from_str(&contexts[0]).expect("source context");
+    assert_eq!(context[1], "norn.cell.store/9");
+    context[1] = json!("norn.cell.store/8");
+    contexts[0] = context.to_string();
+    assert_eq!(actual, expected);
 }
 
 fn check_restore(count: u64) {
@@ -201,7 +220,7 @@ fn check_restore(count: u64) {
             store.read().verify_ledger().expect("sh")
         );
 
-        check_legacy_restore(dir.path(), &store, &expected, report.fenced_commands).await;
+        check_legacy_restore(dir.path(), &store, expected, report.fenced_commands).await;
 
         let err = super::common::restore_with_source_identity(
             &mut exporter,
