@@ -8,6 +8,7 @@ import { WorkPageSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict, type Mutable } from "../exact/studio-schema.ts"
 import { hash } from "./screen-admission.ts"
 import { admitWorkPage } from "./work-admission.ts"
+import type { ViewWidget } from "../exact/view-widgets.ts"
 import type { WorkAdapter } from "../exact/work-items.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 
@@ -38,7 +39,13 @@ type Preview = {
   page: WorkPage
   changes: string[]
   actions: string[]
-  impact: { title: { before: string; after: string }; queueSize: { before: number; after: number }; accent: { before: string; after: string }; destinations: { action: string; before: string; after: string }[] }
+  impact: {
+    title: { before: string; after: string }
+    queueSize: { before: number; after: number }
+    accent: { before: string; after: string }
+    widgets: { before: ViewWidget[]; after: ViewWidget[] }
+    destinations: { action: string; before: string; after: string }[]
+  }
 }
 type RollbackPreview = {
   targetRevision: string
@@ -53,6 +60,7 @@ type ReleaseResult = { revision: string; hash: string; page?: WorkPage; pages: W
 
 const versionLimit = 2147483647
 const digestPattern = /^[a-f0-9]{64}$/
+const receiptPattern = /^sha256:[a-f0-9]{64}$/
 const asRevision = (value: number | string) => {
   const parsed = typeof value === "number" ? value : Number(value)
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > versionLimit) throw Error("Invalid release revision")
@@ -63,6 +71,18 @@ const inside = (parent: string, child: string) => {
   return path === "" || (!path.startsWith(".." + sep) && path !== ".." && !isAbsolute(path))
 }
 
+function admit(appDir: string, adapter: WorkAdapter, code: string) {
+  const result = admitWorkPage(appDir, adapter, code)
+  if (!receiptPattern.test(result.receipt)) throw Error("Invalid page admission receipt")
+  if (result.projection.widgets?.length) {
+    if (!result.widgetReceipt || !receiptPattern.test(result.widgetReceipt))
+      throw Error("Missing widget admission receipt")
+  } else if (result.widgetReceipt !== undefined) {
+    throw Error("Unexpected widget admission receipt")
+  }
+  return result
+}
+
 function immutableBindings(page: WorkPage) {
   return page.bindings.map(({ action, scope, ids, roles, inputs }) => ({ action, scope, ids, roles, inputs }))
 }
@@ -71,11 +91,13 @@ function comparePage(before: WorkPage, after: WorkPage) {
   if (before.id !== after.id || before.source !== after.source || before.definition !== after.definition ||
       !digestPattern.test(after.definition) || !isDeepStrictEqual(immutableBindings(before),immutableBindings(after)))
     throw Error("Definitions and action bindings are fixed for this release")
+  const beforeWidgets = structuredClone(before.widgets ?? [])
+  const afterWidgets = structuredClone(after.widgets ?? [])
   const changes = [
     ...(before.title === after.title ? [] : ["title"]),
     ...(before.accent === after.accent ? [] : ["accent"]),
     ...(before.size === after.size ? [] : ["queueSize"]),
-    ...(isDeepStrictEqual(before.widgets,after.widgets) ? [] : ["widgets"]),
+    ...(isDeepStrictEqual(beforeWidgets, afterWidgets) ? [] : ["widgets"]),
     ...(before.bindings.every((binding, i) => binding.after === after.bindings[i]?.after) ? [] : ["destinations"]),
   ]
   const destinations = before.bindings.flatMap((binding, i) => {
@@ -89,6 +111,7 @@ function comparePage(before: WorkPage, after: WorkPage) {
       title: { before: before.title, after: after.title },
       queueSize: { before: before.size, after: after.size },
       accent: { before: before.accent, after: after.accent },
+      widgets: { before: beforeWidgets, after: afterWidgets },
       destinations,
     },
   }
@@ -139,7 +162,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       if (!isDeepStrictEqual(Object.keys(set).sort(),ids)) throw Error("Installed applications changed")
       for (const id of ids) {
         const entry = set[id]!
-        const current = admitWorkPage(appDir,byId.get(id)!,entry.source).projection
+        const current = admit(appDir,byId.get(id)!,entry.source).projection
         if (!isDeepStrictEqual(current,entry.page)) throw Error("Published page dependencies changed")
       }
       return set
@@ -155,7 +178,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
       for (const id of ids) {
         const adapter = byId.get(id)!
         const code = requireSource(screenPath(appDir,id), id)
-        pages[id] = { source: code, page: admitWorkPage(appDir, adapter, code).projection }
+        pages[id] = { source: code, page: admit(appDir, adapter, code).projection }
       }
       const generationHash = hash(pages)
       const previewDigest = hash({ operation: "install", generationHash, revision: 1 })
@@ -186,7 +209,7 @@ export function openReleases(home: string, dir: string, adapters: readonly WorkA
     function candidate(id: string, source: string, before: WorkPage) {
       const adapter = byId.get(id)
       if (!adapter || typeof source !== "string" || Buffer.byteLength(source) > 16384) throw Error("Unknown application or oversized source")
-      const admitted = admitWorkPage(appDir, adapter, source).projection
+      const admitted = admit(appDir, adapter, source).projection
       const comparison = comparePage(before, admitted)
       return { admitted, comparison }
     }

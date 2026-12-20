@@ -46,12 +46,40 @@ export function isBareServiceOrigin(value: unknown): value is string {
 }
 
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const Receipt = Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/))
 const PageRelease = Schema.Struct({
   id:Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/)),
   definition:Digest,
   content:Digest,
-  receipt:Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+  receipt:Receipt,
+  widgetReceipt:Schema.optionalKey(Receipt),
 })
+export type PageRelease = Mutable<typeof PageRelease.Type>
+
+type AdmittedPage = {
+  projection: { definition: string; widgets?: readonly unknown[] | undefined }
+  receipt: string
+  widgetReceipt?: string | undefined
+}
+
+export function pageRelease(id: string, admitted: AdmittedPage, content: string): PageRelease {
+  const hasWidgets = Boolean(admitted.projection.widgets?.length)
+  if (hasWidgets && !admitted.widgetReceipt)
+    throw Error("Missing widget receipt for packaged page " + id)
+  if (!hasWidgets && admitted.widgetReceipt !== undefined)
+    throw Error("Unexpected widget receipt for packaged page " + id)
+  try {
+    return decodeStrict(PageRelease, {
+      id,
+      definition: admitted.projection.definition,
+      content,
+      receipt: admitted.receipt,
+      ...(admitted.widgetReceipt !== undefined ? { widgetReceipt: admitted.widgetReceipt } : {}),
+    })
+  } catch {
+    throw Error("Invalid packaged page release metadata " + id)
+  }
+}
 const ReleasePath = Schema.String.check(Schema.isMaxLength(512))
 const Hashes = Schema.Record(ReleasePath,Digest).check(
   Schema.makeFilter<Record<string,string>>(value=>Object.keys(value).length <= 512))
