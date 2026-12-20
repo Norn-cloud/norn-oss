@@ -136,7 +136,7 @@ pub(super) fn unmarked<'a>(
         .keys
         .iter()
         .flat_map(|key| &key.components)
-        .map(|id| id.as_str());
+        .map(norn_ir::PropertyId::as_str);
     let unique = array(at(object, "/unique"))
         .iter()
         .flat_map(array)
