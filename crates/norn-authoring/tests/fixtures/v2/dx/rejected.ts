@@ -61,4 +61,11 @@ export const lateRate = Norn.setting(shop, {
   effectiveFrom: "2026-12-01",
 })
 
+export const outOfRangeRate = Norn.setting(shop, {
+  key: "out_of_range_rate",
+  type: T.decimal({ scale: 4, lo: "0", hi: "1.0000" }),
+  value: "1.0001",
+  effectiveFrom: "2026-12-01",
+})
+
 export const clerk = Norn.access(shop, { id: "clerk", roles: ["clerk"] })
