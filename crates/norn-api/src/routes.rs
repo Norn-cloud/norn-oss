@@ -446,10 +446,9 @@ mod tests {
             let val = |a: &norn_ir::ArtifactEnvelope| {
                 RuntimeValue::from_json(serde_json::to_value(a).unwrap()).unwrap()
             };
-            let (base, cands): (Vec<_>, Vec<_>) = arts.iter().cloned().partition(|a| {
+            let (base, mut cands): (Vec<_>, Vec<_>) = arts.into_iter().partition(|a| {
                 a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std.")
             });
-            let cv: Vec<_> = cands.iter().map(val).collect();
             let bv: Vec<_> = base.iter().map(val).collect();
             let (reg, lim) = (BTreeSet::new(), ResourceLimitProfile::norn_limits_v1());
             let ctx = EntityArtifactSetContext {
@@ -457,13 +456,52 @@ mod tests {
                 base: &base,
                 tenant: None,
             };
-            let rs = ReceiptSources::new(&cv, &bv).unwrap();
-            let chk = check_artifact_set_with_receipt(&rs, &ctx, &lim).unwrap();
+            let check = |candidates: &[norn_ir::ArtifactEnvelope]| {
+                let cv: Vec<_> = candidates.iter().map(val).collect();
+                let rs = ReceiptSources::new(&cv, &bv).unwrap();
+                check_artifact_set_with_receipt(&rs, &ctx, &lim).unwrap()
+            };
+            let archived = check(&cands);
+            assert!(!archived.receipt.admitted);
+            let rejected: BTreeSet<_> = archived
+                .diagnostics
+                .iter()
+                .filter(|d| d.is_error())
+                .map(|d| {
+                    assert_eq!(d.code.as_str(), "ontology_pack.validation.invalid_payload");
+                    d.artifact_id.as_deref().unwrap()
+                })
+                .collect();
+            assert_eq!(
+                rejected,
+                BTreeSet::from([
+                    "norn.ontology-pack.canon",
+                    "norn.ontology-pack.erpnext",
+                    "norn.ontology-pack.shopify",
+                ])
+            );
+            cands.retain(|a| {
+                let norn_ir::ArtifactPayload::BusinessPack(pack) = &a.payload else {
+                    return true;
+                };
+                !rejected.contains(a.artifact_id.as_str())
+                    && !["fromPack", "toPack"].iter().any(|&endpoint| {
+                        pack.0
+                            .get(endpoint)
+                            .and_then(norn_ir::JsonValue::as_object)
+                            .and_then(|p| p.get("packId"))
+                            .and_then(norn_ir::JsonValue::as_str)
+                            .is_some_and(|id| rejected.contains(id))
+                    })
+            });
+            assert_eq!((base.len(), cands.len()), (47, 24));
+            let chk = check(&cands);
             assert!(chk.receipt.admitted, "{:?}", chk.diagnostics);
             let raw = chk.receipt.canonical_json().unwrap();
             Self {
-                artifacts: arts
+                artifacts: base
                     .iter()
+                    .chain(&cands)
                     .map(|a| serde_json::to_value(a).unwrap())
                     .collect(),
                 base_ids: base.iter().map(|a| a.artifact_id.clone()).collect(),
