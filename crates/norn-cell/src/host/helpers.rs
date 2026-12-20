@@ -355,6 +355,7 @@ fn is_host_bookkeeping_event(event: &norn_ir::RuntimeValue) -> bool {
         event.get("type").and_then(norn_ir::RuntimeValue::as_str),
         Some(
             ACTION_TIMER_REFUSED_EVENT_TYPE
+                | crate::store::guest::EVENT
                 | "definitions.installed"
                 | "definitions.readmitted"
                 | "quantity.transition"

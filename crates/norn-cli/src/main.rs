@@ -18,6 +18,8 @@ mod mcp_tools;
 mod osi_cmd;
 mod pack_lock;
 mod red_team;
+#[cfg(test)]
+mod structural_duplicates_tests;
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

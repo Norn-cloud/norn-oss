@@ -19,6 +19,7 @@ fault-injection = []
 
 [dependencies]
 norn-cell = { path = "../norn-cell", default-features = false }
+norn-checker = { path = "../norn-checker" }
 norn-core = { path = "../norn-core" }
 norn-ir = { path = "../norn-ir" }
 transparency-sha2 = { package = "sha2", version = "0.11", default-features = false }
@@ -34,7 +35,6 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std"] }
 [dev-dependencies]
 hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 tempfile = "3.27.0"
-norn-checker = { path = "../norn-checker" }
 norn-kernel = { path = "../norn-kernel" }
 norn-testkit = { path = "../norn-testkit" }
 norn-cell = { path = "../norn-cell", features = ["native", "fault-injection", "counters"] }

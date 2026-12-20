@@ -319,18 +319,18 @@ fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
     admitted: &AdmittedSet,
-) -> Vec<RefusalDiagnostic> {
-    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
-    let retained: Vec<_> = after_artifacts
+) -> Result<Vec<RefusalDiagnostic>, Refusal> {
+    let installed =
+        kernel_set::resolved_base_ids(&admitted.receipt, after_artifacts).map_err(Refusal::host)?;
+    let (base, project): (Vec<_>, Vec<_>) = after_artifacts
         .iter()
-        .filter(|a| !submitted.contains(&a.artifact_id))
         .cloned()
-        .collect();
+        .partition(|artifact| installed.contains(&artifact.artifact_id));
     let verification =
-        kernel_set::scope_reports(tenant, &retained, &std::collections::BTreeSet::new());
+        kernel_set::scope_reports(&project, &base, &std::collections::BTreeSet::new());
     let mut diagnostics = crate::provision::placed(&admitted.diagnostics, tenant);
     diagnostics.extend(kernel_set::verification_advice(verification));
-    diagnostics
+    Ok(diagnostics)
 }
 
 fn candidate<E: SqlEngine>(
@@ -395,7 +395,7 @@ fn prepare_change<E: SqlEngine>(
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
-        admission_diagnostics(tenant, &after_artifacts, &admitted)
+        admission_diagnostics(tenant, &after_artifacts, &admitted)?
     } else {
         Vec::new()
     };
@@ -586,7 +586,7 @@ pub fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
-    apply_definitions_internal(host, scope, actor, body, now_ms, true)
+    apply_definitions_internal(host, scope, actor, body, now_ms, None)
 }
 
 pub(crate) fn apply_definitions_internal<E: SqlEngine>(
@@ -595,29 +595,45 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
     now_ms: u64,
-    include_advisory: bool,
+    publication: Option<crate::guest::Publication<'_>>,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
     let (candidate, guard) = candidate(
         host,
         actor,
         body,
-        review::Mode::Apply { include_advisory },
+        review::Mode::Apply {
+            include_advisory: true,
+        },
         now_ms,
     )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
         active,
         mut plan,
-        input,
+        mut input,
         model,
         disclosure_catalog,
     } = candidate;
+    let mut snapshot = guard
+        .snapshot
+        .as_ref()
+        .map(norn_cell::store::guest::DefinitionReview::from);
+    if let Some(publication) = publication {
+        if plan.unchanged {
+            return Err(stale_snapshot());
+        }
+        let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
+        snapshot = Some(review);
+        input.diff = serde_json::json!({"guestPublication":{
+            "scope": host.scope().key(), "data":event
+        }});
+    }
     let change = DefinitionInstall {
         model: &model,
         input,
         disclosure_catalog: disclosure_catalog.as_ref(),
-        snapshot: guard.snapshot.as_ref(),
+        snapshot,
     };
     let installed = change
         .install_if_changed(host, &active, guard.expected_version, &plan, now_ms)
@@ -649,7 +665,7 @@ struct DefinitionInstall<'a> {
     model: &'a Model,
     input: InstalledDefinitionInput,
     disclosure_catalog: Option<&'a norn_checker::EffectiveCatalog>,
-    snapshot: Option<&'a norn_cell::store::DefinitionSnapshot>,
+    snapshot: Option<norn_cell::store::guest::DefinitionReview<'a>>,
 }
 
 impl DefinitionInstall<'_> {
@@ -687,9 +703,148 @@ impl DefinitionInstall<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_body_size;
+    use super::{AdmittedSet, ArtifactEnvelope, admission_diagnostics, check_body_size};
     use crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES;
     use http::StatusCode;
+    use serde_json::json;
+
+    #[test]
+    fn incremental_plan_distinguishes_installed_tenant_objects_from_the_receipted_base() {
+        let make = |name: &str, waivers: serde_json::Value| -> ArtifactEnvelope {
+            serde_json::from_value(json!({
+                "irVersion":"0.1","artifactId":format!("demo.{name}.entity"),"kind":"entity","name":name,"namespace":"demo",
+                "scope":{"orgId":"org_demo","environmentId":"dev"},"version":"1.0.0","lifecycle":"draft",
+                "provenance":{"source":"authoring_sdk"},"dependencies":[],
+                "payload":{"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),"distinctFrom":waivers,
+                    "properties":[{"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}]
+                }}
+            })).expect("entity")
+        };
+        let prior = make(
+            "Prior",
+            json!([{"target":"demo.New","reason":"Independently governed"}]),
+        );
+        let submitted = make("New", json!([]));
+        let after = [prior, submitted.clone()];
+        let admit = |base: serde_json::Value| {
+            let admitted = AdmittedSet {
+                canonical_set: String::new(),
+                diagnostics: vec![],
+                model: norn_cell::Model::from_definitions(&[], &[]).expect("empty model"),
+                receipt: json!({"artifactSet":{"base":base}}).to_string(),
+                receipt_sha256: String::new(),
+            };
+            admission_diagnostics(std::slice::from_ref(&submitted), &after, &admitted)
+        };
+        for invalid in [
+            json!(null),
+            json!([{}]),
+            json!([{"artifactId":42}]),
+            json!([{"artifactId":" "}]),
+            json!([{"artifactId":"demo.Missing.entity"}]),
+            json!([{"artifactId":"demo.Prior.entity"},{"artifactId":"demo.Prior.entity"}]),
+        ] {
+            assert!(admit(invalid).is_err());
+        }
+        let compare = |base| {
+            admit(base)
+                .expect("analyzable install")
+                .into_iter()
+                .filter_map(|row| row.witness)
+                .find(|witness| witness["check"] == "nonTrivialDuplicates")
+        };
+        assert_eq!(compare(json!([])), None);
+        let finding =
+            compare(json!([{"artifactId":"demo.Prior.entity"}])).expect("cannot use base waiver");
+        assert_eq!(finding["findings"][0]["kind"], "base_duplicate");
+        assert_eq!(finding["findings"][0]["leftId"], "demo.New");
+        assert_eq!(finding["findings"][0]["rightId"], "demo.Prior");
+    }
+
+    #[test]
+    fn retained_base_must_resolve_before_submission_can_replace_an_id() {
+        use crate::kernel_set::{KernelRefusal, admit_over, base_ids, resolved_base_ids};
+        let raw = json!({
+            "irVersion":"0.1","artifactId":"demo.Prior.entity","kind":"entity","name":"Prior","namespace":"demo",
+            "scope":{"orgId":"org_demo","environmentId":"dev"},"version":"1.0.0","lifecycle":"draft",
+            "provenance":{"source":"authoring_sdk"},"dependencies":[],
+            "payload":{"entityVersion":"2.0","objectType":{"name":"demo.Prior"}}
+        });
+        let prior: ArtifactEnvelope = serde_json::from_value(raw.clone()).expect("entity");
+        let retained = json!([raw]).to_string();
+        let receipt =
+            json!({"artifactSet":{"base":[{"artifactId":"demo.Prior.entity"}]}}).to_string();
+        let empty = json!({"artifactSet":{"base":[]}}).to_string();
+        let copy = std::slice::from_ref(&prior);
+        assert!(base_ids(Some("{}")).is_err());
+        assert!(
+            resolved_base_ids(&empty, copy)
+                .expect("explicitly empty base")
+                .is_empty()
+        );
+        assert!(
+            resolved_base_ids(&receipt, copy)
+                .expect("resolved base")
+                .contains("demo.Prior.entity")
+        );
+        assert!(resolved_base_ids(&receipt, &[prior.clone(), prior.clone()]).is_err());
+        for (set, record) in [
+            (retained.as_str(), None),
+            (&retained, Some("{}")),
+            ("[]", Some(receipt.as_str())),
+        ] {
+            assert!(matches!(
+                admit_over(set, record, copy),
+                Err(KernelRefusal::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn plan_keeps_incomplete_analysis_and_unexplained_waivers_visible() {
+        for errors in [json!([]), json!(["missing entity"])] {
+            let report =
+                json!({"checks":{"structural":{"status":"unavailable","decodeErrors":errors}}});
+            let findings = crate::kernel_set::verification_advice(vec![report]);
+            assert_eq!(findings.len(), 1);
+            let advice = findings.first().and_then(|row| row.witness.as_ref());
+            assert_eq!(
+                advice
+                    .and_then(|row| row.get("engine"))
+                    .and_then(serde_json::Value::as_str),
+                Some("structural")
+            );
+        }
+        let cases = [
+            json!({"waived":false}),
+            json!({"waived":true}),
+            json!({"waived":true,"waiverReason":"  "}),
+            json!({"waived":true,"waiverReason":42}),
+            json!({"waived":true,"waiverReason":"Separate retention boundary"}),
+        ];
+        let report = json!({"scope":{"orgId":"example"},"checks":{
+            "anchoring":{"status":"unavailable","error":"missing entity","findings":[]},
+            "structural":{"status":"complete","nonTrivialDuplicates":cases}
+        }});
+        let witnesses: Vec<_> = crate::kernel_set::verification_advice(vec![report])
+            .into_iter()
+            .filter_map(|row| row.witness)
+            .collect();
+        assert_eq!(witnesses.len(), 2);
+        let ancestry = witnesses
+            .iter()
+            .find(|row| row["engine"] == "anchoring")
+            .expect("anchoring warning");
+        assert_eq!(ancestry["check"], "unavailable");
+        let duplicates = witnesses
+            .iter()
+            .find(|row| row["engine"] == "structural")
+            .expect("reuse warning");
+        assert_eq!(
+            duplicates["findings"].as_array().map(Vec::as_slice),
+            cases.get(..4)
+        );
+    }
 
     #[test]
     fn definitions_change_body_bound_includes_the_limit_only() {

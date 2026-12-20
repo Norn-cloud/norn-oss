@@ -143,6 +143,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
+    pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
 fn echo_payload(cmd: &Command<RuntimeObject>) -> RuntimeObject {
@@ -411,6 +412,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
+            guests: std::sync::Mutex::default(),
         })
     }
 
@@ -556,11 +558,21 @@ impl<E: SqlEngine> CellRuntime<E> {
         actor: Option<&LocalActor>,
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
+        self.apply_reviewed_definitions(scope, actor, body, None)
+    }
+
+    pub(crate) fn apply_reviewed_definitions(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+        publication: Option<crate::guest::Publication<'_>>,
+    ) -> Result<DefinitionsApplied, Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let now_ms = self.clock_ms();
         let applied = with_actor(actor, || {
-            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, true)
+            apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
         Ok(applied)

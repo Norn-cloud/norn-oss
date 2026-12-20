@@ -1,3 +1,5 @@
+pub(crate) mod structural;
+
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -21,7 +23,7 @@ impl From<&crate::CheckArgs> for CheckPolicy {
             (CheckRule::StrictAnchoring, args.strict_anchoring),
             (
                 CheckRule::StructuralDuplicates,
-                args.artifact_input.forbid_structural_duplicates,
+                args.artifact_input.forbid_structural_duplicates || args.strict_anchoring,
             ),
         ];
         Self(
@@ -87,7 +89,7 @@ impl CheckPolicy {
                 for rule in &self.0 {
                     output = match rule {
                         CheckRule::StrictAnchoring => enforce_strict_anchoring(output),
-                        CheckRule::StructuralDuplicates => enforce_structural_duplicates(output),
+                        CheckRule::StructuralDuplicates => structural::enforce(output),
                     };
                 }
                 Ok::<_, String>((output.stdout, output.exit_code == 0))
@@ -199,7 +201,7 @@ fn attach_scope_checks(
         object.insert("cardinality".into(), report);
     }
     for scope in verification {
-        for name in ["structural", "anchoring", "ontologyLint"] {
+        for name in ["anchoring", "ontologyLint"] {
             if let Some(report) = scope.get("checks").and_then(|checks| checks.get(name)) {
                 let total = object.entry(name).or_insert(Value::Null);
                 if name == "anchoring"
@@ -213,6 +215,9 @@ fn attach_scope_checks(
                 }
             }
         }
+    }
+    if let Some(report) = structural::merge(verification) {
+        object.insert("structural".into(), report);
     }
     Ok(())
 }
@@ -257,6 +262,8 @@ pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
             .and_then(Value::as_array_mut)
         {
             list.extend(added);
+        } else if diagnostics.is_null() {
+            *diagnostics = Value::Array(added);
         }
     }
 }
@@ -348,88 +355,6 @@ fn anchoring_unavailable(reason: &str) -> Value {
         "artifactId": Value::Null,
         "message": format!("strict anchoring analysis failed closed: {reason}"),
     })
-}
-
-fn structural_duplicate_diagnostic(item: &Value) -> Value {
-    let kind = item
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("candidate_exact");
-    let left_id = item
-        .get("leftId")
-        .and_then(Value::as_str)
-        .unwrap_or("<unknown>");
-    let right_id = item
-        .get("rightId")
-        .and_then(Value::as_str)
-        .unwrap_or("<unknown>");
-    let similarity_bps = item
-        .get("similarityBps")
-        .and_then(Value::as_u64)
-        .unwrap_or(10_000);
-    let message = if kind == "base_duplicate" {
-        format!(
-            "non-trivial structural duplicate ({kind}, {similarity_bps} bps): `{left_id}` duplicates --base Object `{right_id}`"
-        )
-    } else {
-        format!(
-            "non-trivial structural duplicate ({kind}, {similarity_bps} bps): `{left_id}` duplicates `{right_id}`"
-        )
-    };
-    let remediation = format!(
-        "Consolidate `{left_id}` and `{right_id}` (or reuse/extend `{right_id}`), or add an auditable waiver `distinctFrom: [{{ target: \"{right_id}\", reason: \"<why intentionally separate>\" }}]` on `{left_id}`"
-    );
-    serde_json::json!({
-        "severity": "error",
-        "code": "NORN-STRUCTURAL-DUPLICATE",
-        "artifactId": left_id,
-        "message": message,
-        "fix": remediation,
-        "remediation": remediation,
-    })
-}
-
-fn enforce_structural_duplicates(mut output: CommandOutput) -> CommandOutput {
-    if output.stdout.is_empty() {
-        return output;
-    }
-    let Ok(mut report) = serde_json::from_str::<Value>(&output.stdout) else {
-        return output;
-    };
-    let Some(structural) = report.get("structural").cloned() else {
-        return output;
-    };
-    let added: Vec<Value> =
-        if structural.get("status").and_then(Value::as_str) == Some("unavailable") {
-            let reason = structural
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("structural analysis unavailable");
-            vec![serde_json::json!({
-                "severity": "error",
-                "code": "NORN-STRUCTURAL-DUPLICATE",
-                "artifactId": Value::Null,
-                "message": format!("strict structural duplicate check failed closed: {reason}"),
-            })]
-        } else {
-            structural
-                .get("nonTrivialDuplicates")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice)
-                .iter()
-                .filter(|item| item.get("waived").and_then(Value::as_bool) != Some(true))
-                .map(structural_duplicate_diagnostic)
-                .collect()
-        };
-    if added.is_empty() {
-        return output;
-    }
-    refuse_report(&mut report, added);
-    if let Ok(encoded) = serde_json::to_string(&report) {
-        output.stdout = encoded;
-        output.exit_code = 1;
-    }
-    output
 }
 
 #[cfg(test)]

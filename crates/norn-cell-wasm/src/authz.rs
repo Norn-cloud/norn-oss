@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::MarkingId;
 use norn_ir::canonical::canonical_json_of;
 use norn_kernel::{ActionCallRecord, RefusalCategory};
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,7 @@ const MISSING: &str = "authz.token_missing";
 const INVALID: &str = "authz.token_invalid";
 const MISMATCH: &str = "authz.token_mismatch";
 const EXPIRED: &str = "authz.token_expired";
+const REPLAYED: &str = "authz.token_replayed";
 pub const REFRESH: &str = "Refresh permissions.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +40,8 @@ pub struct Capability {
     pub actor: String,
     pub kind: String,
     pub roles: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clearance: Vec<MarkingId>,
     pub action_id: String,
     pub object: Option<ObjectRef>,
     pub scope: BTreeMap<String, String>,
@@ -116,6 +121,45 @@ impl Capability {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NonceRegistry {
+    consumed: BTreeSet<String>,
+    bound: BTreeMap<String, (String, String)>,
+}
+
+impl NonceRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_consumed(&self, nonce: &str) -> bool {
+        self.consumed.contains(nonce)
+    }
+
+    #[must_use]
+    pub fn allows(&self, nonce: &str, action_id: &str, turn: &str) -> bool {
+        if self.consumed.contains(nonce) {
+            return false;
+        }
+        self.bound
+            .get(nonce)
+            .is_none_or(|(bound_action, bound_turn)| {
+                bound_action == action_id && bound_turn == turn
+            })
+    }
+
+    pub fn bind(&mut self, nonce: String, action_id: String, turn: String) {
+        self.bound.entry(nonce).or_insert((action_id, turn));
+    }
+
+    pub fn consume(&mut self, nonce: String) {
+        self.bound.remove(&nonce);
+        self.consumed.insert(nonce);
+    }
+}
+
 pub trait Authorize {
     fn authorize(
         &self,
@@ -124,11 +168,41 @@ pub trait Authorize {
         principal: &Principal,
         call: &ActionCallRecord,
     ) -> Result<(), String>;
+
+    fn effective_clearance(&self, defs: &Definitions, principal: &Principal) -> Vec<MarkingId> {
+        let _ = defs;
+        principal.clearance.clone()
+    }
 }
 
 pub struct TokenGate<'a> {
     pub token: Option<&'a CapabilityToken>,
     pub now_ms: u64,
+    pub nonces: Option<&'a NonceRegistry>,
+}
+
+impl<'a> TokenGate<'a> {
+    #[must_use]
+    pub const fn new(token: Option<&'a CapabilityToken>, now_ms: u64) -> Self {
+        Self {
+            token,
+            now_ms,
+            nonces: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_nonces(
+        token: Option<&'a CapabilityToken>,
+        now_ms: u64,
+        nonces: &'a NonceRegistry,
+    ) -> Self {
+        Self {
+            token,
+            now_ms,
+            nonces: Some(nonces),
+        }
+    }
 }
 
 impl Authorize for TokenGate<'_> {
@@ -142,6 +216,9 @@ impl Authorize for TokenGate<'_> {
         let token = self.token.ok_or(MISSING)?;
         verify(&defs.authz, token).ok_or(INVALID)?;
         let claims = &token.claims;
+        if claims.nonce.trim().is_empty() {
+            return Err(INVALID.to_owned());
+        }
         let matches = claims.actor == principal.subject
             && claims.kind == principal.kind
             && roles_match(&claims.roles, &principal.roles)
@@ -158,11 +235,115 @@ impl Authorize for TokenGate<'_> {
         if self.now_ms.max(claims.issued_ms) >= claims.expires_ms {
             return Err(EXPIRED.to_owned());
         }
+        if let Some(nonces) = self.nonces
+            && !nonces.allows(&claims.nonce, &call.action_id, &call.turn)
+        {
+            return Err(REPLAYED.to_owned());
+        }
         match claims.decision {
             Decision::Allow => Ok(()),
             Decision::Deny => Err(DENIED.to_owned()),
         }
     }
+
+    fn effective_clearance(&self, defs: &Definitions, principal: &Principal) -> Vec<MarkingId> {
+        let Some(token) = self.token else {
+            return Vec::new();
+        };
+        let Some(claims) = verify_identity(defs, principal, token, self.now_ms, self.nonces) else {
+            return Vec::new();
+        };
+        bound_clearance(&defs.catalog, &principal.clearance, &claims.clearance)
+    }
+}
+
+fn verify_identity<'a>(
+    defs: &Definitions,
+    principal: &Principal,
+    token: &'a CapabilityToken,
+    now_ms: u64,
+    nonces: Option<&NonceRegistry>,
+) -> Option<&'a Capability> {
+    verify(&defs.authz, token)?;
+    let claims = &token.claims;
+    if claims.nonce.trim().is_empty() {
+        return None;
+    }
+    let policy_matches = defs
+        .actions
+        .get(&claims.action_id)
+        .and_then(|action| defs.authz.policies.get(&action.def.access))
+        == Some(&claims.policy_hash);
+    let matches = claims.actor == principal.subject
+        && claims.kind == principal.kind
+        && roles_match(&claims.roles, &principal.roles)
+        && claims.scope == defs.scope
+        && policy_matches
+        && now_ms.max(claims.issued_ms) < claims.expires_ms
+        && nonces.is_none_or(|seen| !seen.is_consumed(&claims.nonce));
+    matches.then_some(claims)
+}
+
+pub(crate) fn verified_query_clearance(
+    defs: &Definitions,
+    principal: &Principal,
+    token: &CapabilityToken,
+    now_ms: u64,
+    nonces: &NonceRegistry,
+) -> Vec<MarkingId> {
+    let Some(claims) = verify_identity(defs, principal, token, now_ms, Some(nonces)) else {
+        return Vec::new();
+    };
+    if claims.decision != Decision::Allow {
+        return Vec::new();
+    }
+    bound_clearance(&defs.catalog, &principal.clearance, &claims.clearance)
+}
+
+pub(crate) fn token_is_authorized_for_binding(
+    defs: &Definitions,
+    principal: &Principal,
+    token: &CapabilityToken,
+    now_ms: u64,
+    nonces: &NonceRegistry,
+) -> bool {
+    verify_identity(defs, principal, token, now_ms, Some(nonces))
+        .is_some_and(|claims| claims.decision == Decision::Allow)
+}
+
+pub(crate) fn bound_clearance(
+    catalog: &LabelCatalog,
+    principal: &[MarkingId],
+    token: &[MarkingId],
+) -> Vec<MarkingId> {
+    let Ok(token_label) = catalog.label(token) else {
+        return Vec::new();
+    };
+    let principal_known: Vec<&MarkingId> = principal
+        .iter()
+        .filter(|id| catalog.label([*id]).is_ok())
+        .collect();
+    let Ok(principal_label) = catalog.label(principal_known.iter().copied()) else {
+        return Vec::new();
+    };
+    let mut bounded = BTreeSet::new();
+    for id in principal_known {
+        if catalog
+            .label([id])
+            .is_ok_and(|label| catalog.flows_to(&label, &token_label))
+        {
+            bounded.insert(id.clone());
+        }
+    }
+    for id in token {
+        if catalog
+            .label([id])
+            .is_ok_and(|label| catalog.flows_to(&label, &principal_label))
+        {
+            bounded.insert(id.clone());
+        }
+    }
+    bounded.into_iter().collect()
 }
 
 fn is_claimed_role(claimed: &BTreeSet<String>, role: &str) -> bool {
@@ -243,6 +424,7 @@ pub(crate) fn token_refusal(code: &str) -> Option<RefusalV2> {
             "the permission token is no longer matches the actor, roles, action, object, scope or policy"
         }
         EXPIRED => "the permission token has expired",
+        REPLAYED => "the permission token's nonce has already been used",
         _ => return None,
     };
     Some(refusal_v2(
