@@ -99,6 +99,17 @@ pub(crate) const fn select_known_version(
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() <==> (chain@.len() > 0 && chain@.last()@ == requested@),
+    result.is_some() ==> result.unwrap()@ == chain@[0]@,
+))]
+pub(crate) fn storage_root<'a>(requested: &str, chain: &'a [String]) -> Option<&'a str> {
+    if chain.last()?.as_str() != requested {
+        return None;
+    }
+    Some(chain.first()?.as_str())
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == match raw {
         None => Some(0u64),

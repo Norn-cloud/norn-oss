@@ -33,6 +33,7 @@
     "crates/norn-kernel/src/action_commit/v2_replay_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/commit_versions.rs",
+    "crates/norn-kernel/src/counter_identity.rs",
     "crates/norn-kernel/src/limits_core.rs",
     "crates/norn-kernel/src/quantity/amount_core.rs",
     "crates/norn-kernel/src/quantity/resolution_core.rs",

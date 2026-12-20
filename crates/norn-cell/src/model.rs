@@ -205,19 +205,17 @@ fn canonical_setting_artifacts(
     )
 }
 
-fn type_chains(defs: &BTreeMap<String, &ObjectTypeDef>) -> BTreeMap<String, Vec<String>> {
-    defs.iter()
-        .map(|(name, &def)| {
-            let (mut chain, mut cur) = (vec![name.clone()], def);
-            while let Some(parent) = &cur.extends {
-                chain.push(parent.as_str().to_owned());
-                match defs.get(parent.as_str()) {
-                    Some(&p) => cur = p,
-                    None => break,
-                }
-            }
-            chain.reverse();
-            (name.clone(), chain)
+fn type_chains(
+    types: &BTreeMap<String, ObjectTypeDef>,
+) -> Result<BTreeMap<String, Vec<String>>, CellError> {
+    let catalog = norn_kernel::TypeCatalog::from_indexed_types(types);
+    types
+        .iter()
+        .map(|(name, def)| {
+            let chain = catalog
+                .storage_chain(&def.name)
+                .ok_or_else(|| CellError::UnknownObjectType(name.clone()))?;
+            Ok((name.clone(), chain))
         })
         .collect()
 }
@@ -393,12 +391,12 @@ impl Model {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
         let setting_artifacts = canonical_setting_artifacts(setting_artifacts)?;
         let mut schema = project_sqlite_ddl(input)?;
-        let defs: BTreeMap<String, &ObjectTypeDef> = input
+        let types: BTreeMap<String, ObjectTypeDef> = input
             .object_types
             .iter()
-            .map(|d| (d.name.as_str().to_owned(), d))
+            .map(|d| (d.name.as_str().to_owned(), d.clone()))
             .collect();
-        let chains = type_chains(&defs);
+        let chains = type_chains(&types)?;
         let binding_indexes = canonical_binding_indexes(binding_indexes);
         append_binding_indexes(&mut schema, &chains, &binding_indexes)?;
         let mut logical = project_logical_sqlite_ddl(input)?;
@@ -412,7 +410,7 @@ impl Model {
             .map(|d| (d.name.as_str(), d))
             .collect();
         let definitions_hash = hash_json(&ReplayDefinitions {
-            object_types: defs.iter().map(|(n, d)| (n.as_str(), *d)).collect(),
+            object_types: types.iter().map(|(n, d)| (n.as_str(), d)).collect(),
             property_types: input
                 .property_types
                 .iter()
@@ -455,7 +453,7 @@ impl Model {
         Ok(Self {
             inner: Arc::new(ModelInner {
                 schema,
-                types: defs.into_iter().map(|(n, d)| (n, d.clone())).collect(),
+                types,
                 chains,
                 property_types: input.property_types.to_vec(),
                 interfaces: interfaces.to_vec(),

@@ -23,6 +23,7 @@ AMOUNTS = "crates/norn-kernel/src/quantity/amount_core.rs"
 RESOLUTION = "crates/norn-kernel/src/quantity/resolution_core.rs"
 CLAIMS = "crates/norn-kernel/src/action_commit/v2_claims_core.rs"
 CAS = "crates/norn-kernel/src/commit_versions.rs"
+COUNTER = "crates/norn-kernel/src/counter_identity.rs"
 HISTORY = "crates/norn-cell/src/history_selection.rs"
 REPLAY = "crates/norn-kernel/src/action_commit/v2_replay_core.rs"
 REVISION = "crates/norn-cell/src/search/revision_core.rs"
@@ -129,6 +130,32 @@ CONTROLS = [
      "None => None", "None => Some(count)"),
     ("ignore-receipt-events", "execution-refinement", HISTORY, "receipt_last_sequence",
      "prior.checked_add(count)", "Some(prior)"),
+    ("canonicalize-to-leaf", "execution-refinement", COUNTER, "canonical_fact",
+     "match path.last()", "match path.first()"),
+    ("substitute-canonical-id", "execution-refinement", COUNTER, "canonical_fact",
+     "(root, id)", '(root, "")'),
+    ("discard-unknown-type", "execution-refinement", COUNTER, "canonical_fact",
+     "None => (leaf, id)", 'None => ("", id)'),
+    ("accept-path-for-another-type", "admission-soundness", COUNTER, "rooted_chain",
+     "if first != leaf {\n        return None;", "if first != leaf {\n        return Some(Vec::new());"),
+    ("accept-broken-parent-link", "admission-soundness", COUNTER, "rooted_chain",
+     "if !linked {\n            return None;", "if !linked {\n            return Some(names);"),
+    ("accept-truncated-terminal", "admission-soundness", COUNTER, "rooted_chain",
+     "if !linked {\n            return None;",
+     "if !linked {\n            if parent.is_some() && path.len() == 1 {\n"
+     "                names.push(name.to_owned());\n                return Some(names);\n            }\n            return None;"),
+    ("swap-rooted-chain-order", "execution-refinement", COUNTER, "rooted_chain",
+     "\n    Some(names)", "\n    let last = names.pop();\n    let prev = names.pop();\n"
+     "    if let Some(item) = last { names.push(item); }\n"
+     "    if let Some(item) = prev { names.push(item); }\n    Some(names)"),
+    ("reject-all-rooted-chains", "feature-completeness", COUNTER, "rooted_chain",
+     "\n    Some(names)", "\n    None"),
+    ("read-leaf-counter", "execution-refinement", HISTORY, "storage_root",
+     "chain.first()?.as_str()", "chain.last()?.as_str()"),
+    ("ignore-requested-type", "execution-refinement", HISTORY, "storage_root",
+     "chain.last()?.as_str() != requested", "false"),
+    ("discard-addressable-type", "feature-completeness", HISTORY, "storage_root",
+     "Some(chain.first()?.as_str())", "None"),
     ("invent-first-fact-version", "execution-refinement", HISTORY, "decode_high_water",
      "None => Some(0_u64)", "None => Some(1_u64)"),
     ("ignore-counter-bound", "execution-refinement", HISTORY, "decode_high_water",
@@ -517,15 +544,26 @@ class Bridge(NamedTuple):
 
 BRIDGES = {
     "versions": Bridge(
-        VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, VERSION_HANDOFF),
-        "For arbitrary captured source lists, the two version checks together accept exactly when each captured version and any staged expectation agree with its supplied storage counter. A missing counter decodes as zero. Read errors and invalid counters refuse.",
-        {"read_for_publication": ("exec", {
+        VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, COUNTER, VERSION_HANDOFF),
+        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+        {"resolve_version_key": ("exec", {
+            "substitute-counter-world": ("Some((row.world, root, id))", "Some((row.key.0, root, id))"),
+            "swap-world-and-id": ("Some((row.world, root, id))", "Some((id, root, row.world))"),
+            "query-declared-type": ("Some((row.world, root, id))", "Some((row.world, row.key.0, id))"),
+            "drop-resolved-counter": ("Some((row.world, root, id))", "None"),
+            "accept-unresolved-path": ("None => return None,\n        };\n        proof {",
+                                       "None => return Some((row.world, row.key.0, row.key.1)),\n        };\n        proof {"),
+        }),
+         "counter_alias_exactly_when_paths_meet": ("proof", {}),
+         "canonical_lookup_preserves_address": ("proof", {}),
+         "read_for_publication": ("exec", {
+            "reuse-unresolved-source": ("if resolve_version_key(row).is_none()", "if false"),
             "assume-captured-source-live": ("decode_high_water(raw, limit)", "Some(row.expected)"),
             "reuse-source-on-failure": ("Err(()) => None", "Err(()) => Some(row.expected)"),
             "discard-reused-source": ("Some(held) => Some(held)", "Some(_) => None"),
         }),
          "staged_version_matches": ("exec", {
-            "skip-staged-comparison": ("matches!(compare_version(row.key, expected, observed), Ok(None))", "true"),
+            "skip-staged-comparison": ("matches!(compare_version((root, id), expected, observed), Ok(None))", "true"),
             "echo-expected-at-commit": ("Some(version) => Ok(version)", "Some(_) => Ok(expected)"),
             "invent-unstaged-conflict": ("None => return true,", "None => return false,"),
          }),
@@ -538,8 +576,10 @@ BRIDGES = {
          }),
          "source_check_equivalence": ("proof", {}),
          "consistent_aliases_have_one_version": ("proof", {})},
-        ("every captured source is paired with its actual staged expectation and the same canonical fact in one SQL snapshot",),
-        ("prove the key mapping and completeness of the staged commit",
+        ("one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
+         "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world"),
+        ("prove catalog extraction, complete staging, canonical duplicate rejection and the SQL snapshot implementation",
+         "check staged keys outside the supplied sources and preserve counter identity across definition changes",
          "bind the policy revision and all submitted effects to authorization",
          "prove publication, crash recovery and response correspondence")),
     "grid": Bridge(
@@ -677,7 +717,8 @@ def check_bridge_queries(file, response, expected):
     result = response["verification-results"]
     if (result["success"] is not True or result["is-verifying-entire-crate"] is not True
             or result["encountered-error"] is not False or result["encountered-vir-error"] is not False
-            or result["errors"] != 0 or result["verified"] < 1 or not expected):
+            or result["errors"] != 0 or type(result["verified"]) is not int
+            or result["verified"] < len(expected) or not expected):
         raise ValueError(f"{file.name}: incomplete handoff proof")
     modes = {}
     for module in response["times-ms"]["smt"]["smt-run-module-times"]:
@@ -686,7 +727,7 @@ def check_bridge_queries(file, response, expected):
             if query["success"] is not True or name in modes:
                 raise ValueError(f"{file.name}: failed or ambiguous verification for {name}")
             if name in expected:
-                modes[name] = query["mode:"]
+                modes[name] = query.get("mode:")
     if modes != {name: item["mode"] for name, item in expected.items()}:
         raise ValueError(f"{file.name}: incorrect or missing handoff queries {modes}")
 

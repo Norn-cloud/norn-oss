@@ -2,26 +2,72 @@
 
 #[path = "../../crates/norn-kernel/src/commit_versions.rs"]
 mod commit_versions;
+#[path = "../../crates/norn-kernel/src/counter_identity.rs"]
+mod counter_identity;
 #[path = "../../crates/norn-cell/src/history_selection.rs"]
 mod history_selection;
 #[path = "../../crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
 mod replay;
 
 use commit_versions::compare_version;
-use history_selection::decode_high_water;
+use counter_identity::{Level, canonical_fact, complete, rooted_chain, shared_definitions};
+use history_selection::{decode_high_water, storage_root};
 use replay::{SourceCheck, check_publication_sources, reusable_source_version};
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Source<'a> {
     key: (&'a str, &'a str),
-    canonical_root: &'a str,
+    world: &'a str,
+    path: &'a [Level<'a>],
     expected: u64,
     staged: Option<u64>,
     stored: Result<Option<i64>, ()>,
 }
 
 verus! {
+    type Address = (Seq<char>, Seq<char>, Seq<char>);
+
+    spec fn address(row: Source) -> Address {
+        (row.world@, row.path@.last().0@, row.key.1@)
+    }
+
+    spec fn well_rooted(row: Source) -> bool {
+        complete(row.key.0@, row.path@)
+    }
+
+    #[verifier::verify]
+    fn resolve_version_key<'a>(row: &Source<'a>) -> (result: Option<(&'a str, &'a str, &'a str)>)
+        ensures
+            result.is_some() <==> well_rooted(*row),
+            result.is_some() ==> (
+                result.unwrap().0@, result.unwrap().1@, result.unwrap().2@
+            ) == address(*row),
+    {
+        let names = match rooted_chain(row.key.0, row.path) {
+            Some(names) => names,
+            None => return None,
+        };
+        proof {
+            let path = row.path@;
+            assert(names@.len() == path.len());
+            assert(names@[0]@ == path.reverse()[0].0@);
+            assert(path.reverse()[0] == path.last());
+            assert(names@[path.len() - 1]@ == path.reverse()[path.len() - 1].0@);
+            assert(path.reverse()[path.len() - 1] == path[0]);
+            assert(names@.last()@ == row.key.0@);
+        }
+        let direct = match storage_root(row.key.0, &names) {
+            Some(name) => name,
+            None => return None,
+        };
+        let (root, id) = canonical_fact(row.key.0, row.key.1, row.path);
+        if root != direct {
+            return None;
+        }
+        Some((row.world, root, id))
+    }
+
     spec fn durable_version(row: Source, limit: i64) -> Option<u64> {
         match row.stored {
             Err(()) => None,
@@ -31,16 +77,17 @@ verus! {
     }
 
     spec fn captured_read(row: Source, limit: i64) -> Option<u64> {
-        if row.staged == Some(row.expected) { Some(row.expected) }
+        if !well_rooted(row) { None }
+        else if row.staged == Some(row.expected) { Some(row.expected) }
         else { durable_version(row, limit) }
     }
 
     spec fn staged_matches(row: Source, limit: i64) -> bool {
-        row.staged.is_none() || durable_version(row, limit) == row.staged
+        row.staged.is_none() || (well_rooted(row) && durable_version(row, limit) == row.staged)
     }
 
     spec fn source_is_current(row: Source, limit: i64) -> bool {
-        (match row.stored {
+        well_rooted(row) && (match row.stored {
             Err(()) => false,
             Ok(None) => row.expected == 0,
             Ok(Some(v)) => 0 <= v <= limit && v as int == row.expected as int,
@@ -70,6 +117,9 @@ verus! {
     fn read_for_publication(row: &Source, limit: i64) -> (result: Option<u64>)
         ensures result == captured_read(*row, limit),
     {
+        if resolve_version_key(row).is_none() {
+            return None;
+        }
         match reusable_source_version(row.expected, row.staged) {
             Some(held) => Some(held),
             None => match row.stored {
@@ -87,6 +137,10 @@ verus! {
             Some(held) => held,
             None => return true,
         };
+        let (_, root, id) = match resolve_version_key(row) {
+            Some(key) => key,
+            None => return false,
+        };
         let observed = match row.stored {
             Ok(raw) => match decode_high_water(raw, limit) {
                 Some(version) => Ok(version),
@@ -94,32 +148,84 @@ verus! {
             },
             Err(()) => Err(()),
         };
-        matches!(compare_version(row.key, expected, observed), Ok(None))
+        matches!(compare_version((root, id), expected, observed), Ok(None))
     }
 
-    spec fn same_counter(a: Source, b: Source) -> bool {
-        a.canonical_root@ == b.canonical_root@ && a.key.1@ == b.key.1@
+    spec fn common_level(a: Seq<Level>, b: Seq<Level>, at: (int, int)) -> bool {
+        0 <= at.0 < a.len() && 0 <= at.1 < b.len() && a[at.0].0@ == b[at.1].0@
     }
 
-    spec fn consistent_snapshot(rows: Seq<Source>) -> bool {
-        forall |i: int, j: int| 0 <= i < rows.len() && 0 <= j < rows.len()
-            && same_counter(#[trigger] rows[i], #[trigger] rows[j]) ==> rows[i].stored == rows[j].stored
+    spec fn overlap(a: Seq<Level>, b: Seq<Level>) -> bool {
+        exists |at: (int, int)| #[trigger] common_level(a, b, at)
+    }
+
+    #[verifier::verify]
+    proof fn counter_alias_exactly_when_paths_meet(a: Source, b: Source)
+        requires
+            well_rooted(a),
+            well_rooted(b),
+            shared_definitions(a.path@, b.path@),
+        ensures
+            address(a) == address(b) <==>
+                (a.world@ == b.world@ && a.key.1@ == b.key.1@ && overlap(a.path@, b.path@)),
+    {
+        let x = a.path@;
+        let y = b.path@;
+        if address(a) == address(b) {
+            assert(x[x.len() - 1].0@ == y[y.len() - 1].0@);
+            assert(common_level(x, y, (x.len() - 1, y.len() - 1)));
+            assert(overlap(x, y));
+        }
+        if overlap(x, y) {
+            let at = choose |at: (int, int)| #[trigger] common_level(x, y, at);
+            counter_identity::shared_ancestor_has_one_root(x, y, at.0, at.1);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn canonical_lookup_preserves_address(source: Source, canonical: Source)
+        requires
+            well_rooted(source),
+            well_rooted(canonical),
+            shared_definitions(source.path@, canonical.path@),
+            canonical.world@ == source.world@,
+            canonical.key.0@ == source.path@.last().0@,
+            canonical.key.1@ == source.key.1@,
+        ensures
+            canonical.path@.len() == 1,
+            address(canonical) == address(source),
+    {
+        let path = source.path@;
+        assert(path[path.len() - 1].0@ == canonical.path@[0].0@);
+        counter_identity::shared_ancestor_has_one_root(path, canonical.path@, path.len() - 1, 0);
+    }
+
+    spec fn read_from(row: Source, snapshot: spec_fn(Address) -> Result<Option<i64>, ()>) -> bool {
+        well_rooted(row) && row.stored == snapshot(address(row))
     }
 
     #[verifier::verify]
     proof fn consistent_aliases_have_one_version(
         rows: Seq<Source>, limit: i64, left: int, right: int,
+        snapshot: spec_fn(Address) -> Result<Option<i64>, ()>,
     )
         requires
             0 <= left < rows.len(),
             0 <= right < rows.len(),
-            same_counter(rows[left], rows[right]),
-            consistent_snapshot(rows),
+            rows[left].world@ == rows[right].world@,
+            rows[left].key.1@ == rows[right].key.1@,
+            overlap(rows[left].path@, rows[right].path@),
+            shared_definitions(rows[left].path@, rows[right].path@),
+            forall |i: int| 0 <= i < rows.len() ==> #[trigger] read_from(rows[i], snapshot),
             all_current(rows, limit),
         ensures rows[left].expected == rows[right].expected,
     {
         assert(source_is_current(rows[left], limit));
         assert(source_is_current(rows[right], limit));
+        assert(read_from(rows[left], snapshot));
+        assert(read_from(rows[right], snapshot));
+        counter_alias_exactly_when_paths_meet(rows[left], rows[right]);
+        assert(address(rows[left]) == address(rows[right]));
         assert(rows[left].stored == rows[right].stored);
     }
 

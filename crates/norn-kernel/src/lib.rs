@@ -15,6 +15,7 @@ mod cell_host_proofs;
 mod commit;
 mod commit_versions;
 pub mod connector_function;
+mod counter_identity;
 mod decider;
 pub mod decision_commit;
 mod effect;
