@@ -81,15 +81,15 @@ pub(super) fn consume_receipt<X>(
     }
     let model = crate::CommitModel::new(catalog);
     for pin in &acceptance.reads {
-        let canonical = model.canonical(&pin.key);
+        let canonical = model.canonical_key(&pin.key);
         let expected = writes
             .iter()
-            .find(|write| model.canonical(&write.key) == canonical)
+            .find(|write| model.canonical_key(&write.key) == canonical)
             .map(|write| write.expected)
             .or_else(|| {
                 reads
                     .iter()
-                    .find(|read| model.canonical(&read.key) == canonical)
+                    .find(|read| model.canonical_key(&read.key) == canonical)
                     .map(|read| read.expected)
             });
         match expected {

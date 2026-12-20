@@ -1030,11 +1030,11 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     };
     let model = CommitModel::new(types);
     let liveness = claim_commit_pc(public(), delta, |claim: &ClaimRef| {
+        let canonical_claim = model.canonical_claim(claim);
         bound
             .iter()
             .find_map(|row| {
-                let canonical = model.canonical(&row.key);
-                (canonical.object_type == claim.object_type && canonical.key == claim.object_id)
+                (model.canonical_key(&row.key) == canonical_claim)
                     .then(|| liveness_path(&row.name))
                     .filter(|path| rows.contains_key(path))
             })

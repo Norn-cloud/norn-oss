@@ -8,6 +8,7 @@ use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelSet};
 
 use crate::cell_host::{CellHost, FactKey, FactState, FactVersion, LinkKey};
+use crate::commit::KeyScope;
 use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
 use super::types::{ActionCallRecord, ClaimBinding};
@@ -100,6 +101,7 @@ pub struct V2CommitPlan<'a, H: ?Sized> {
     pub claim_reads: &'a [ClaimRead],
     pub laws: &'a [WriteLaw],
     pub now_ms: u64,
+    pub types: KeyScope<'a>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -306,13 +308,16 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
         let contract_digest = v2_contract_digest(plan.record, plan.summary, plan.delta)
             .ok()
             .ok_or(V2Stop::DeltaDigestUnbound)?;
+        let publication = Publication::capture(
+            plan.record,
+            plan.idempotency_key,
+            plan.delta,
+            plan.rows,
+            plan.types,
+        )
+        .ok_or(V2Stop::DeltaDigestUnbound)?;
         Ok(CertifiedParts {
-            publication: Publication::capture(
-                plan.record,
-                plan.idempotency_key,
-                plan.delta,
-                plan.rows,
-            ),
+            publication,
             labels: std::mem::take(&mut self.labels),
             fences: std::mem::take(&mut self.fences),
             contract_digest,
@@ -587,6 +592,10 @@ mod tests {
             LabelSet::default(),
         );
         let (sinks, rows, links) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let parents = BTreeMap::from([(
+            norn_ir::entity_v2::object::ObjectTypeName("t.Tok".into()),
+            None,
+        )]);
         check_v2_commit(&V2CommitPlan {
             host: &Stub {
                 v2: wired,
@@ -606,6 +615,7 @@ mod tests {
             claim_reads: &[],
             laws,
             now_ms: 100,
+            types: crate::KeyScope::Parents(&parents),
         })
     }
     #[test]

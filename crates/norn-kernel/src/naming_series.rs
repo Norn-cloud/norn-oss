@@ -280,9 +280,12 @@ where
         .map_err(invalid)?;
         let target_key = FactKey::new(object_type.as_str(), rendered);
         crate::check_fact_key_identity(&target_key).map_err(DecisionRefusal::from_commit)?;
-        let probe_key = commit_model.canonical(&target_key);
-        crate::check_fact_key_identity(&probe_key).map_err(DecisionRefusal::from_commit)?;
-        let state = host.load(&probe_key).map_err(DecisionRefusal::Host)?;
+        let probe_key = commit_model.canonical_key(&target_key);
+        crate::check_fact_key_identity(probe_key.as_fact_key())
+            .map_err(DecisionRefusal::from_commit)?;
+        let state = host
+            .load(probe_key.as_fact_key())
+            .map_err(DecisionRefusal::Host)?;
         if state.version == FactVersion::ABSENT {
             break (candidate, target_key, state);
         }
@@ -294,7 +297,7 @@ where
             }
             norn_ir::NamingGapPolicy::AllowGaps => {
                 skipped_reads.push(FactExpectation {
-                    key: probe_key,
+                    key: probe_key.into_fact_key(),
                     expected: state.version,
                 });
                 current = candidate;
