@@ -1,5 +1,24 @@
+import type { ObjectDef, QualifiedId, ViewColumn } from "@norn/authoring/v2"
 import { workQueue, interaction } from "./work-pages.ts"
 import { requirePresentation, uiLimits, validateLimits, type Cardinality, type Limits } from "./cardinality.ts"
+import {
+  calendar,
+  gallery,
+  roster,
+  timeline,
+  viewChart,
+  viewMetrics,
+  type ChartOptions,
+  type ChartWidget,
+  type ExactMetricsOptions,
+  type ExactOptions,
+  type LiteralViewId,
+  type MetricsOptions,
+  type MetricsWidget,
+  type StrictView,
+  type ViewColumnKey,
+  type ViewWidget,
+} from "./view-widgets.ts"
 
 const sources = {
   total: { kind:"scalar" }, due: { kind:"scalar" }, received: { kind:"scalar" }, unpaid: { kind:"scalar" },
@@ -9,7 +28,7 @@ const accents = ["norn", "indigo", "emerald", "violet", "amber"] as const
 type Binding = { [K in keyof typeof sources]: typeof sources[K]["kind"] extends "scalar" ? K : never }[keyof typeof sources]
 export type MetricValues = Record<Binding, { label: string; value: string; tone: string; share: number }>
 type Accent = typeof accents[number]
-type Block = { kind: "drawer" } | { kind: "heading"; text: string } | { kind: "chart" } | { kind: "row"; keys: Binding[] } | { kind: "note"; text: string } | { kind: "review" } | { kind: "orders"; filter: "all" | "open" | "flagged" }
+type Block = { kind: "drawer" } | { kind: "heading"; text: string } | { kind: "chart"; view?: never } | { kind: "row"; keys: Binding[] } | { kind: "note"; text: string } | { kind: "review" } | { kind: "orders"; filter: "all" | "open" | "flagged" }
 
 function label(value: string, limit: number) {
   if (typeof value !== "string" || !value.trim() || value.length > limit || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) throw Error("Invalid text")
@@ -53,7 +72,36 @@ export function orders(filter: "all" | "open" | "flagged"): Block {
   requirePresentation(sources.orders, "table")
   return { kind: "orders", filter }
 }
-export function chart(): Block { return { kind: "chart" } }
+export function metrics(...keys: readonly [Binding, ...Binding[]]): Block
+export function metrics<
+  const Id extends QualifiedId,
+  D extends ObjectDef,
+  S extends Readonly<Record<string, ViewColumn<D>>>,
+  const O extends MetricsOptions<ViewColumnKey<NoInfer<S>>>,
+>(
+  view: StrictView<Id, D, S>,
+  options: ExactMetricsOptions<O, ViewColumnKey<NoInfer<S>>>,
+): MetricsWidget<LiteralViewId<Id>, O["columns"]>
+export function metrics(...args: unknown[]): Block | ViewWidget {
+  if (!args.length || typeof args[0] === "string") return row(...args as Binding[])
+  if (args.length !== 2) throw Error("Invalid view widget")
+  return viewMetrics(args[0] as never, args[1] as never)
+}
+export function chart(): Block
+export function chart<
+  const Id extends QualifiedId,
+  D extends ObjectDef,
+  S extends Readonly<Record<string, ViewColumn<D>>>,
+  const O extends ChartOptions<ViewColumnKey<NoInfer<S>>>,
+>(
+  view: StrictView<Id, D, S>,
+  options: ExactOptions<O, ChartOptions<ViewColumnKey<NoInfer<S>>>>,
+): ChartWidget<LiteralViewId<Id>, O>
+export function chart(...args: unknown[]): Block | ViewWidget {
+  if (!args.length) return { kind: "chart" }
+  if (args.length !== 2) throw Error("Invalid view widget")
+  return viewChart(args[0] as never, args[1] as never)
+}
 export function review(): Block { return { kind: "review" } }
 
 type Band = Block | { kind: "columns"; children: Block[] }
@@ -61,7 +109,8 @@ export function heading(text: string): Block {
   return { kind: "heading", text: label(text, 64) }
 }
 export function cashDesk(): Block { return { kind: "drawer" } }
-export const UI = { metrics:row, chart, orders, review, heading, note, columns, workQueue, interaction }
+export { calendar, roster, timeline, gallery }
+export const UI = { metrics, chart, calendar, roster, timeline, gallery, orders, review, heading, note, columns, workQueue, interaction }
 
 function validate(b: Block): Block {
   checkKind(b)
