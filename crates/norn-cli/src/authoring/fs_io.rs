@@ -611,14 +611,18 @@ pub(super) fn normalized(path: &Path) -> Vec<Component<'_>> {
     parts
 }
 
+pub(crate) fn lexical_absolute(path: &Path) -> Result<PathBuf, String> {
+    let absolute =
+        std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(normalized(&absolute).into_iter().collect())
+}
+
 impl TrustedDir {
     pub(super) fn project_parent(
         &self,
         boundary: Option<&Path>,
     ) -> Result<Option<(PathBuf, Self)>, String> {
-        let absolute = std::path::absolute(self.display_path())
-            .map_err(|error| format!("{}: {error}", self.display_path().display()))?;
-        let path: PathBuf = normalized(&absolute).into_iter().collect();
+        let path = lexical_absolute(self.display_path())?;
         let Some(parent) = path.parent() else {
             return Ok(None);
         };

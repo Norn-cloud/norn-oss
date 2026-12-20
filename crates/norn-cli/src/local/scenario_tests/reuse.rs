@@ -175,10 +175,18 @@ fn sibling_manifests_resolve_their_own_base_and_reject_repeat_definitions() -> T
     let independent = confined(ws.path(), files.clone());
     assert_eq!(independent.exit_code, 0, "{independent:?}");
     assert_eq!(independent.stdout, report);
+    let mut overlap = args_for(vec![ws.path().join("alpha.json")]);
+    overlap
+        .pack
+        .base
+        .push(ws.path().join("alpha/src/../base.ts"));
+    let same_path = crate::local::execute_test(&overlap);
+    assert_eq!(same_path.exit_code, 0, "{same_path:?}");
     ws.write("alpha/norn.json", &manifest(&["base.ts", "base.ts"]))?;
+    let still_duplicate = crate::local::execute_test(&overlap);
     let batch = crate::local::execute_test(&args_for(files.clone()));
     let independent = confined(ws.path(), files);
-    for failure in [batch, independent] {
+    for failure in [batch, independent, still_duplicate] {
         assert_eq!(failure.exit_code, 2, "{failure:?}");
         assert!(
             failure.stderr.contains("duplicate base artifactId"),

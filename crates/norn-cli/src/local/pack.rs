@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -367,18 +367,33 @@ pub(super) fn effective_base_paths(
     app_pack: Option<&PackInput>,
     boundary_root: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut paths = manifest_base_paths(app_pack, boundary_root)?;
-    if !paths.is_empty() {
-        let cli_set: BTreeSet<&Path> = base_paths.iter().map(PathBuf::as_path).collect();
-        let foundation = crate::authoring::base_packs::is_foundation_alias;
-        let has_foundation = base_paths.iter().any(|path| foundation(path));
-        paths.retain(|path| {
-            if foundation(path) {
-                !has_foundation
-            } else {
-                !BTreeSet::contains(&cli_set, path.as_path())
+    let manifest = manifest_base_paths(app_pack, boundary_root)?;
+    if manifest.is_empty() {
+        return Ok(base_paths.to_vec());
+    }
+    if base_paths.is_empty() {
+        return Ok(manifest);
+    }
+    let foundation = crate::authoring::base_packs::is_foundation_alias;
+    let has_foundation = base_paths.iter().any(|path| foundation(path));
+    let mut explicit = BTreeMap::new();
+    for path in base_paths.iter().filter(|path| !foundation(path)) {
+        explicit.insert(crate::authoring::lexical_absolute(path)?, path);
+    }
+    let mut paths = Vec::new();
+    for path in manifest {
+        if foundation(&path) {
+            if has_foundation {
+                continue;
             }
-        });
+        } else if let Some(selected) = explicit.remove(&crate::authoring::lexical_absolute(&path)?)
+        {
+            if selected != &path {
+                crate::authoring::open_source_target_pinned(selected)?;
+            }
+            continue;
+        }
+        paths.push(path);
     }
     paths.extend_from_slice(base_paths);
     Ok(paths)
