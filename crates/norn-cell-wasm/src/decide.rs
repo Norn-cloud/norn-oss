@@ -14,8 +14,8 @@ use norn_kernel::action_commit::v2_commit::{
 use norn_kernel::action_commit::v2_exec::claim_key;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallAttribution, ActionCallRecord, ActionDerivedValue, CellHost,
-    ClaimBinding, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable, Refusal,
-    RefusalCategory, TypeCatalog,
+    ClaimBinding, CommitModel, FactKey, FactMutation, FactState, FactVersion, FactWrite, Refusable,
+    Refusal, RefusalCategory, TypeCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -243,7 +243,7 @@ fn run<H: CellHost + ?Sized>(
         .iter()
         .map(|(_, rule)| evaluate(rule, &inputs, &rows))
         .collect();
-    let (delta, claim_reads) = claims(&bound, ctx.consumed)?;
+    let (delta, claim_reads) = claims(&bound, ctx.consumed, catalog)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -547,13 +547,21 @@ fn bind<H: CellHost + ?Sized>(
 
 type Claims = (ClaimDelta, Vec<ClaimRead>);
 
-fn claims(bound: &[Bound], consumed: &BTreeSet<ClaimRef>) -> Result<Claims, Box<RefusalV2>> {
+fn claims(
+    bound: &[Bound],
+    consumed: &BTreeSet<ClaimRef>,
+    catalog: Option<&TypeCatalog<'_>>,
+) -> Result<Claims, Box<RefusalV2>> {
     let refs: Vec<(BindingMode, ClaimRef)> = bound
         .iter()
         .map(|row| {
+            let key = catalog.map_or_else(
+                || row.key.clone(),
+                |types| CommitModel::new(types).canonical(&row.key),
+            );
             let claim = ClaimRef {
-                object_type: row.key.object_type.clone(),
-                object_id: row.key.key.clone(),
+                object_type: key.object_type,
+                object_id: key.key,
             };
             (row.mode, claim)
         })

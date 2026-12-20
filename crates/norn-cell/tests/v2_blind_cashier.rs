@@ -1224,3 +1224,244 @@ fn deleted_rows_refuse_parent_changes_and_drop_readd_under_new_root()
 
     verify_same_root_reintroduction(&path, &readd_model, &receipt_call, &fence_call, &stale_desk)
 }
+
+struct AllowV2Affine<'a>(&'a norn_kernel::action_commit::v2_exec::V2Policy);
+
+impl norn_kernel::ActionAuthorizer for AllowV2Affine<'_> {
+    fn v2_policy(&self) -> Option<&norn_kernel::action_commit::v2_exec::V2Policy> {
+        Some(self.0)
+    }
+
+    fn authorize(
+        &self,
+        _: &norn_kernel::ActionAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read(
+        &self,
+        _: &norn_kernel::ActionReadAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+
+    fn authorize_read_type(
+        &self,
+        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+}
+
+fn affine_v2_action(
+    id: &str,
+    bindings: &Value,
+    target: &str,
+    next_status: &str,
+) -> norn_ir::ActionRoot {
+    let rule = json!({
+        "irVersion": "3.0",
+        "id": format!("set_{next_status}"),
+        "program": {
+            "params": [],
+            "body": {
+                "lets": [{"id": 0, "ty": {"kind": "text", "maxBytes": 32}, "op": {"kind": "const", "value": {"kind": "text", "value": next_status}}}],
+                "result": 0
+            }
+        }
+    });
+    from_value(json!({
+        "actionId": id,
+        "name": id,
+        "targetType": DESK,
+        "extensions": {
+            "norn.v2/1.0.0": {
+                "action": {
+                    "contract": {"actionId": id, "actionVersion": "1.0.0", "bindings": bindings},
+                    "writes": [{"binding": target, "property": "status", "rule": rule}]
+                }
+            }
+        }
+    }))
+    .expect("v2 action")
+}
+
+fn run_affine_call(
+    cell: &mut SqliteCell<
+        norn_kernel::FactEvent,
+        norn_kernel::cell_host::JsonObject,
+        norn_kernel::cell_host::JsonObject,
+    >,
+    types: &norn_kernel::TypeCatalog<'_>,
+    policy: &norn_kernel::action_commit::v2_exec::V2Policy,
+    action: &norn_ir::ActionRoot,
+    ids: RuntimeValue,
+    key: &str,
+) -> Result<norn_kernel::ActionOutcome, norn_kernel::ActionRefusal<CellError>> {
+    let mut input = norn_kernel::cell_host::JsonObject::new();
+    input.insert("$ids".to_owned(), ids);
+    let request = norn_kernel::ActionCall {
+        action,
+        action_artifact_id: &format!("{}.action", action.action_id),
+        action_version: "1.0.0",
+        scope: BTreeMap::from([
+            ("orgId".to_owned(), "example".to_owned()),
+            ("environmentId".to_owned(), "dev".to_owned()),
+        ]),
+        actor: "cashier".to_owned(),
+        approved_intent: None,
+        input,
+        idempotency_key: key.to_owned(),
+        object_type: None,
+        trace: None,
+        turn: norn_kernel::DecisionTurn {
+            id: format!("turn-{key}"),
+            now: norn_kernel::LogicalTime::from_millis(10_000),
+            world: norn_kernel::World::Main,
+            consumes: None,
+        },
+    };
+    norn_kernel::commit_action(cell, types, &request, &AllowV2Affine(policy))
+}
+
+fn assert_affine_alias_refusals(
+    cell: &mut SqliteCell<
+        norn_kernel::FactEvent,
+        norn_kernel::cell_host::JsonObject,
+        norn_kernel::cell_host::JsonObject,
+    >,
+    types: &norn_kernel::TypeCatalog<'_>,
+    policy: &norn_kernel::action_commit::v2_exec::V2Policy,
+    before: &norn_cell::StoreImage,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use norn_kernel::ActionRefusal;
+
+    for (id, base_mode, key, want) in [
+        (
+            "till.alias_double_consume",
+            "consume",
+            "alias-double",
+            "claim.already_consumed",
+        ),
+        (
+            "till.alias_consume_pin",
+            "pin",
+            "alias-pin",
+            "claim.pinned_elsewhere",
+        ),
+    ] {
+        let action = affine_v2_action(
+            id,
+            &json!([
+                {"name": "desk", "objectType": DESK, "mode": "consume"},
+                {"name": "base", "objectType": SHIFT, "mode": base_mode}
+            ]),
+            "desk",
+            "closed",
+        );
+        let refused = run_affine_call(
+            cell,
+            types,
+            policy,
+            &action,
+            from_value(json!({"desk": "s1", "base": "s1"}))?,
+            key,
+        );
+        assert!(
+            matches!(&refused, Err(ActionRefusal::V2Domain { refusal, .. }) if refusal.code == want),
+            "expected {want}, got {refused:?}"
+        );
+        assert_eq!(&cell.owner().image()?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn inherited_affine_claims_canonicalize_to_storage_root() -> Result<(), Box<dyn std::error::Error>>
+{
+    use norn_kernel::action_commit::v2_exec::{V2Policy, claim_key};
+    use norn_kernel::cell_host::JsonObject;
+    use norn_kernel::{ActionRefusal, FactEvent, LogicalTime, TypeCatalog};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("affine-alias.sqlite");
+    let status = json!({"id": "status", "type": {"kind": "text"}});
+    let defs_json = [
+        json!({"name": SHIFT, "consumption": "affine", "properties": [status]}),
+        json!({"name": BRANCH, "extends": SHIFT}),
+        json!({"name": DESK, "extends": BRANCH}),
+    ];
+    let (model, bundle_input) = entity_bundle(&defs_json, "affine-alias-v1", 1)?;
+    let store = HostStore::open(&path, model.clone(), StoreOptions::default())?;
+    let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
+        SqliteCell::new(store, SCOPE, |_| JsonObject::new())?;
+    cell.install_definitions(model.clone(), bundle_input, Some(0))?;
+    cell.advance_to(LogicalTime::from_millis(10_000));
+    cell.commit(CellCommit {
+        writes: vec![put_field(DESK, "s1", 0, "status", "open")],
+        ..CellCommit::empty()
+    })?;
+
+    let policy = V2Policy::default();
+    let types = TypeCatalog::new(model.object_types());
+    let before = cell.owner().image()?;
+    assert_affine_alias_refusals(&mut cell, &types, &policy, &before)?;
+
+    let consume_desk = affine_v2_action(
+        "till.consume_desk",
+        &json!([{"name": "desk", "objectType": DESK, "mode": "consume"}]),
+        "desk",
+        "closed",
+    );
+    run_affine_call(
+        &mut cell,
+        &types,
+        &policy,
+        &consume_desk,
+        from_value(json!({"desk": "s1"}))?,
+        "consume-1",
+    )?;
+    let root_claim = ClaimRef {
+        object_type: ObjectTypeName(SHIFT.into()),
+        object_id: "s1".to_owned(),
+    };
+    let desk_claim = ClaimRef {
+        object_type: ObjectTypeName(DESK.into()),
+        object_id: "s1".to_owned(),
+    };
+    assert!(cell.load(&claim_key(&root_claim))?.exists());
+    assert!(!cell.load(&claim_key(&desk_claim))?.exists());
+    assert_eq!(
+        cell.consumed_claims(&[FactKey::new(DESK, "s1"), FactKey::new(SHIFT, "s1")])?,
+        BTreeSet::from([root_claim])
+    );
+
+    let after_first = cell.owner().image()?;
+    drop(cell);
+    let mut reopened: SqliteCell<FactEvent, JsonObject, JsonObject> =
+        SqliteCell::open(&path, model.clone(), StoreOptions::default(), SCOPE, |_| {
+            JsonObject::new()
+        })?;
+    reopened.advance_to(LogicalTime::from_millis(10_000));
+    let consume_root = affine_v2_action(
+        "till.consume_root",
+        &json!([{"name": "base", "objectType": SHIFT, "mode": "consume"}]),
+        "base",
+        "reclosed",
+    );
+    let refused = run_affine_call(
+        &mut reopened,
+        &types,
+        &policy,
+        &consume_root,
+        from_value(json!({"base": "s1"}))?,
+        "consume-2",
+    );
+    assert!(
+        matches!(&refused, Err(ActionRefusal::V2Domain { refusal, .. }) if refusal.code == "claim.already_consumed"),
+        "expected canonical cross-tx refusal, got {refused:?}"
+    );
+    assert_eq!(reopened.owner().image()?, after_first);
+    Ok(())
+}

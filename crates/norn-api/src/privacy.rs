@@ -577,3 +577,37 @@ pub(crate) fn record_reveal<E: SqlEngine>(
         replayed,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::projection_core::{
+        FieldProjection, MarkingEvidence, MaskKind, MaskMode, MaskedValue, project_field,
+        select_strongest,
+    };
+
+    #[test]
+    fn null_mask_strictly_dominates_redacted_in_any_order() {
+        let redacted = MarkingEvidence {
+            policy: Some(MaskKind::Redacted),
+            reveal_granted: false,
+        };
+        let null = MarkingEvidence {
+            policy: Some(MaskKind::Null),
+            reveal_granted: false,
+        };
+        for pair in [[redacted, null], [null, redacted]] {
+            assert_eq!(select_strongest(&pair), Some(MaskKind::Null));
+            for value_is_null in [false, true] {
+                assert!(matches!(
+                    project_field(Some("secret"), value_is_null, &pair, false),
+                    FieldProjection::Masked {
+                        mode: MaskMode::Null,
+                        value: MaskedValue::Null,
+                        revealable: false,
+                        withheld: false,
+                    }
+                ));
+            }
+        }
+    }
+}

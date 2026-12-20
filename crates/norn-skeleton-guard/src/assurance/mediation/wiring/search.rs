@@ -1451,7 +1451,7 @@ fn valid_matches_document_binding(file: &syn::File) -> bool {
                 syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Bool(lit),
                     ..
-                }) if lit.value
+                }) if !lit.value
             )
         {
             none_checked = true;
@@ -2594,6 +2594,7 @@ mod tests {
                     "bound.doc_id == actual.doc_id\n                && bound.version == actual.version\n        }",
                     "bound.doc_id == actual.doc_id\n                && true\n        }",
                 ),
+                ("None => false,", "None => true,"),
             ],
         );
     }

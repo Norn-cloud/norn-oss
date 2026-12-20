@@ -456,7 +456,7 @@ where
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
-    let (delta, claim_reads) = claims(&*host, &bound)?;
+    let (delta, claim_reads) = claims(&*host, catalog, &bound)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
@@ -669,7 +669,7 @@ where
     let mut summaries = summarize(
         call,
         decl,
-        (labels, outcome_label),
+        (catalog, labels, outcome_label),
         &view,
         writes,
         guards,

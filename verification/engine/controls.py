@@ -455,7 +455,7 @@ CONTROLS = [
     ("authorize-other-segment", "information-flow", SEARCH, "matches_document_binding", "bound.segment_idx == actual.segment_idx", "true"),
     ("authorize-other-document", "information-flow", SEARCH, "matches_document_binding", "bound.doc_id == actual.doc_id", "true"),
     ("authorize-other-version", "information-flow", SEARCH, "matches_document_binding", "bound.version == actual.version", "true"),
-    ("refuse-unbound-raw-search", "feature-completeness", SEARCH, "matches_document_binding", "None => true", "None => false"),
+    ("authorize-unbound-search", "information-flow", SEARCH, "matches_document_binding", "None => false", "None => true"),
     ("omit-index-version-check", "information-flow", SEARCH, "include_bound_document", "&& matches_document_binding(expected, actual)", "&& true"),
     ("omit-search-disclosure", "information-flow", SEARCH, "include_bound_document", "include_document(access, predicate_visible, fieldwise)", "true"),
     ("ignore-hidden-filter", "information-flow", SEARCH, "include_document",
