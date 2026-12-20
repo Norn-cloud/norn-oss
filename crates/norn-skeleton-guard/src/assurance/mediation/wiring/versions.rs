@@ -197,7 +197,11 @@ fn selects_root(file: &File) -> bool {
     ) && same_body(
         file,
         "canonical",
-        "{ self.canonical_key(key).into_fact_key() }",
+        "{
+        let path = self.catalog.counter_path(&key.object_type);
+        let (root, id) = crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        FactKey::new(root, id)
+    }",
     )
 }
 
@@ -238,7 +242,18 @@ fn commit_version_checks_cover_reads_writes_and_links() {
         ),
         ("&key.key, &path", "&key.key, &[]"),
         ("FactKey::new(root, id)", "FactKey::new(id, root)"),
-        ("self.canonical_key(key).into_fact_key()", "key.clone()"),
+        (
+            "FactKey::new(root, id)
+    }
+
+    #[must_use]
+    pub fn canonical_link",
+            "key.clone()
+    }
+
+    #[must_use]
+    pub fn canonical_link",
+        ),
         ("observed.map(|version| version.0)", "Ok(expected.0)"),
         ("CommitError::Conflict", "CommitError::LinkConflict"),
         ("let mut seen_facts", "let view = view; let mut seen_facts"),

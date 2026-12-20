@@ -70,7 +70,10 @@ impl<'m, 'a> CommitModel<'m, 'a> {
 
     #[must_use]
     pub fn canonical(&self, key: &FactKey) -> FactKey {
-        self.canonical_key(key).into_fact_key()
+        let path = self.catalog.counter_path(&key.object_type);
+        let (root, id) =
+            crate::counter_identity::canonical_fact(key.object_type.as_str(), &key.key, &path);
+        FactKey::new(root, id)
     }
 
     #[must_use]
