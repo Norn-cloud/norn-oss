@@ -15,6 +15,8 @@ From this checkout, try an editable project with a purchase request and independ
 
 The example records a supplier, rejects a currency mismatch, allows only the requester to submit, denies self-approval and accepts an independent manager. The ERPNext snapshot is reference input. The scenario makes no network calls.
 
+For a directory of scenarios, `norn test` checks shared definitions once per matching scope and pack. Each scenario starts with its own records, clock and receipt key. The default runs one cell at a time. Use `--jobs 2` to allow two cells from the same group to run concurrently when there is room for both. Long runs report counts on stderr every five seconds when the output is writable. Use `--progress` to see counts on short runs too. The final `--json` report stays on stdout in input order. `--no-cache` runs every scenario with disk caches disabled. It still shares immutable checks within that invocation. With caching enabled, Norn resolves the current project and its packs before reusing a matching scenario result.
+
 With project-aware releases, `norn check` also works from subdirectories. See the [authoring handbook](docs/authoring/agent-handbook.md) for what it checks and [editable packs](packs/README.md) for installation. Changing a model in an installed runtime needs no application build or CI pipeline.
 
 # Install

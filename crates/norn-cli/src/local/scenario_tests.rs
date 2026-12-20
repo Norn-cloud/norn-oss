@@ -1,3 +1,5 @@
+mod reuse;
+
 use crate::test_support::TempWorkspace;
 use norn_testkit::hegel::generators as gs;
 use std::error::Error;
@@ -9,6 +11,8 @@ use super::scenario::{TestArgs, execute_test, execute_test_confined};
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     TestArgs {
+        jobs: std::num::NonZeroUsize::MIN,
+        progress: false,
         selection: super::scenario::ScenarioSelection {
             scenarios,
             schema: false,
@@ -332,14 +336,14 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
     execute_test_confined(&args_for(scenarios), root)
 }
 
-fn ticket_steps(ms: u32, member: &Value, guest: &Value) -> Vec<Value> {
-    let input = json!({"ids": {"ticket": "t1"}, "input": {"subject": "hello"}});
+fn ticket_steps(ms: u32, member: &Value, guest: &Value, subject: &str) -> Vec<Value> {
+    let input = json!({"ids": {"ticket": "t1"}, "input": {"subject": subject}});
     vec![
         json!({"op": "advance_clock", "ms": ms}),
         json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k1", "actor": member, "input": input, "expect": {"assertReceipt": true}}),
         json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k1", "actor": member, "input": input, "expect": {"replayed": true}}),
         json!({"op": "action", "actionId": "ops.open", "idempotencyKey": "k2", "actor": guest, "input": {"ids": {"ticket": "t2"}, "input": {"subject": "denied"}}, "expect": {"refusalCode": "action.permission_denied"}}),
-        json!({"op": "get_object", "type": "ops.Ticket", "id": "t1", "actor": member, "expect": {"fields": {"subject": "hello"}}}),
+        json!({"op": "get_object", "type": "ops.Ticket", "id": "t1", "actor": member, "expect": {"fields": {"subject": subject}}}),
         json!({"op": "get_object", "type": "ops.Ticket", "id": "t1", "actor": guest, "expect": {"refusalCode": "authz.denied"}}),
     ]
 }
@@ -356,7 +360,7 @@ fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() {
         parent.write("outside.ts", V2_TICKET_TS)?;
         let member = json!({"userId": "m1", "roles": ["member"]});
         let guest = json!({"userId": "g1", "roles": ["guest"]});
-        let ok_doc = json!({"name": "boots", "org": org, "env": "dev", "pack": {"source": "../src/model.ts"}, "steps": ticket_steps(ms, &member, &guest)});
+        let ok_doc = json!({"name": "boots", "org": org, "env": "dev", "pack": {"source": "../src/model.ts"}, "steps": ticket_steps(ms, &member, &guest, "hello")});
         parent.write("ws/scenarios/ok.json", &ok_doc.to_string())?;
         let run = |path: &str| confined(&ws, vec![PathBuf::from(path)]);
         let ok = run("scenarios");
@@ -456,7 +460,11 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
         let reader = json!({"userId": reader_id, "roles": ["member"]});
         let guest = json!({"userId": "g1", "roles": ["guest"]});
         for (name, steps, exit) in [
-            ("unreferenced", ticket_steps(ms, &reader, &guest), 0),
+            (
+                "unreferenced",
+                ticket_steps(ms, &reader, &guest, "hello"),
+                0,
+            ),
             (
                 "referenced",
                 vec![
