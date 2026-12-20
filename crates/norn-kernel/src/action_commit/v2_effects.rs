@@ -748,6 +748,7 @@ enum Target<'a> {
 }
 
 pub(super) struct TargetGate<'a> {
+    pub(super) model: crate::commit::CommitModel<'a, 'a>,
     pub(super) gate: &'a Gate<'a>,
     pub(super) clearance: Clearance<'a>,
 }
@@ -796,7 +797,11 @@ fn set_link<H: CellHost + ?Sized>(
     view.log
         .borrow_mut()
         .insert((source.clone(), decl.link.clone()), current.clone());
-    for old in current.iter().filter(|old| old.key.target != target) {
+    let canonical_target = access.model.canonical(&target);
+    for old in current
+        .iter()
+        .filter(|old| access.model.canonical(&old.key.target) != canonical_target)
+    {
         let key = LinkKey::new(source.clone(), decl.link.clone(), old.key.target.clone());
         let expected = host
             .load_link(&key)

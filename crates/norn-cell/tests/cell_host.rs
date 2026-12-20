@@ -45,6 +45,9 @@ use serde_json::{Value as JVal, from_str, from_value, json};
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
+#[path = "cell_host/action_links.rs"]
+mod action_links;
+
 type LawCell<S> = SqliteCell<LawEvent, LawCommand, WireInput, S>;
 type JsonHost<S = NativeEngine> = SqliteCell<FactEvent, JsonObject, JsonObject, S>;
 
