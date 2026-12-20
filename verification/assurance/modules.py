@@ -6,17 +6,19 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unittest
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import libraries
 from audit import lean_code
 from snapshot import LEAN
 
 
-GENERATED = ("Inputs", "VersionScanSource")
-
-
 def graph(sources):
-    if set(sources) != set(LEAN) | set(GENERATED):
+    if set(sources) != set(LEAN):
         raise ValueError("missing or unexpected proof module")
     result = {}
     for name, source in sources.items():
@@ -62,23 +64,19 @@ def manifest(sources, version, library=None):
 
 def check_locality(sources, version, modules):
     cases = {
-        "Trace": {"Trace", "Assurance", "Composition", "CashProof", "Counterexamples", "Audit"},
-        "Booking": {"Booking", "Audit"},
-        "Frontier": {"Frontier", "Audit"},
-        "StorageLink": {"StorageLink", "Delivery", "Checkpoint", "CheckpointSwap", "Audit"},
-        "Checkpoint": {"Checkpoint", "CheckpointSwap", "Audit"},
-        "Adaptive": {"Adaptive", "CheckpointSwap", "Audit"},
-        "Probes": {"Probes", "VersionScanSource", "VersionScan", "Audit"},
-        "Subscription": {"Subscription", "Delivery", "Audit"},
-        "Reachability": {"Reachability", "Shortest", "RankBridge", "Audit"},
-        "CashProof": {"CashProof", "Counterexamples", "Audit"},
+        "Trace": {"Trace", "Assurance", "Composition", "Counterexamples", "Audit"},
+        "Interfaces": {"Interfaces", "Domains", "Adaptive", "Audit"},
+        "Domains": {"Domains", "Adaptive", "Audit"},
+        "Adaptive": {"Adaptive", "Audit"},
+        "Rules": {"Rules", "Composition", "Counterexamples", "Audit"},
+        "Counterexamples": {"Counterexamples", "Audit"},
     }
     trace_import = f"import {libraries.SIMULATION}".encode()
     for name, variant in (
         ("Trace", sources["Trace"].replace(trace_import, b"")),
         ("Trace", trace_import + b"\n" + sources["Trace"]),
-        ("Booking", b"/- -/ " + trace_import + b"\n" + sources["Booking"]),
-        ("Frontier", sources["Frontier"].replace(libraries.FINITE.encode(), libraries.SIMULATION.encode())),
+        ("Domains", b"/- -/ " + trace_import + b"\n" + sources["Domains"]),
+        ("Trace", sources["Trace"].replace(trace_import, b"import Mathlib.Order.Preorder.Finite")),
     ):
         try:
             graph({**sources, name: variant})
@@ -87,7 +85,7 @@ def check_locality(sources, version, modules):
         raise ValueError(f"{name}: accepted a modified upstream import")
     replacement = manifest(sources, version, {**libraries.pin(), "mathlib": "0" * 40})
     changed = {name for name in modules if modules[name]["key"] != replacement[name]["key"]}
-    if changed != cases["Trace"] | cases["Frontier"]:
+    if changed != cases["Trace"]:
         raise ValueError("the upstream proof lock changed the wrong module keys")
     for edited, expected in cases.items():
         updated = manifest({**sources, edited: sources[edited] + b"\n"}, version)
@@ -127,8 +125,18 @@ def build(modules):
         raise SystemExit("failed or blocked Lean modules: " + ", ".join(sorted(failures)))
 
 
+class ModulesTest(unittest.TestCase):
+    def test_meta_core_manifest_and_locality(self):
+        base = Path(__file__).resolve().parent
+        version = (base / "../kernel-l1/lean-toolchain").read_text().strip().removeprefix("leanprover/lean4:v")
+        sources = {name: (base / (name + ".lean")).read_bytes() for name in LEAN}
+        built = manifest(sources, version)
+        self.assertEqual(set(built), set(LEAN))
+        check_locality(sources, version, built)
+
+
 if __name__ == "__main__":
-    sources = {name: Path(name + ".lean").read_bytes() for name in (*LEAN, *GENERATED)}
+    sources = {name: Path(name + ".lean").read_bytes() for name in LEAN}
     modules = manifest(sources, sys.argv[1])
     check_locality(sources, sys.argv[1], modules)
     build(modules)

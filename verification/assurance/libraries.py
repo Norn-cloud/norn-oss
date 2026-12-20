@@ -9,11 +9,8 @@ CSLIB = "7c8f6c0f67015df29b152fdcffaf7850db2e9185"
 MATHLIB = "d13f23b723b8a846827a245b89c10fc7d3f11612"
 LOCK_SHA256 = "09474e57c80806b7fa33cd86ff5709d05b0d5a0da0b68d3950cf97272adbf055"
 SIMULATION = "Cslib.Foundations.Semantics.LTS.Simulation"
-FINITE = "Mathlib.Order.Preorder.Finite"
-IMPORTS = {"Trace": (SIMULATION,), "Frontier": (FINITE,)}
-PREREQUISITES = ("Mathlib.Order.Hom.Set", "Mathlib.Order.Minimal",
-                 "Mathlib.Data.Set.Finite.Basic", "Mathlib.Order.SetNotation",
-                 "Mathlib.Data.Set.CoeSort", "Mathlib.Logic.Relation", "Mathlib.Init",
+IMPORTS = {"Trace": (SIMULATION,)}
+PREREQUISITES = ("Mathlib.Logic.Relation", "Mathlib.Init",
                  "Mathlib.Tactic.Common", "Batteries.Tactic.Lint.Basic")
 
 
@@ -58,7 +55,7 @@ def fetch(path, url, revision):
 
 
 def targets(path):
-    return ((SIMULATION, path), (FINITE, path / ".lake/packages/mathlib"))
+    return ((SIMULATION, path),)
 
 
 def prepare(path):
@@ -83,7 +80,7 @@ def prepare(path):
         target = owner / ".lake/build/lib/lean" / (module.replace(".", "/") + ".olean")
         if target.exists():
             raise ValueError(f"{module}: expected source build, found a prebuilt module")
-    subprocess.run([*env, "lake", "build", SIMULATION, FINITE], cwd=path, check=True, stdout=sys.stderr, timeout=300)
+    subprocess.run([*env, "lake", "build", SIMULATION], cwd=path, check=True, stdout=sys.stderr, timeout=300)
 
 
 def search_path(path):

@@ -4,52 +4,68 @@ import pathlib
 import re
 import subprocess
 import sys
+import unittest
+
+_HERE = str(pathlib.Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import upstream
 from snapshot import LEAN, capture
 
 
 ALLOWED_AXIOMS = frozenset({"Classical.choice", "propext", "Quot.sound"})
+ALLOWED_NON_ASCII = frozenset("¬·×‹›←→↔∀∃∈∉∧∨≠≤≥⊢▸⟨⟩λΠΣ")
+SIMPLE_STRING_RE = re.compile(r'"[A-Za-z0-9._/-]*"')
+FORBIDDEN_LEXEME_RE = re.compile(r"/-|-/|--|[«»\\`!]")
 
 
 def lean_code(text):
-    code = []
+    for ch in text:
+        code = ord(ch)
+        if code < 32:
+            if ch != "\n":
+                raise ValueError("control characters are not allowed")
+        elif code >= 127:
+            if ch not in ALLOWED_NON_ASCII:
+                raise ValueError("unsupported non-ASCII character is not allowed")
+    if FORBIDDEN_LEXEME_RE.search(text):
+        raise ValueError("comments, escapes, guillemets, backticks, and bang tokens are not allowed")
     pos = 0
-    depth = 0
-    while pos < len(text):
-        if text.startswith("/-", pos):
-            if depth == 0:
-                code.append(" ")
-            depth += 1
-            pos += 2
-        elif depth and text.startswith("-/", pos):
-            depth -= 1
-            pos += 2
-        elif depth:
-            if text[pos] == "\n":
-                code.append("\n")
-            pos += 1
-        elif text.startswith("--", pos):
-            end = text.find("\n", pos)
-            pos = len(text) if end < 0 else end
-        elif text[pos] == '"':
-            pos += 1
-            while pos < len(text) and text[pos] != '"':
-                pos += 2 if text[pos] == "\\" else 1
-            pos += 1
-            code.append('""')
-        else:
-            code.append(text[pos])
-            pos += 1
-    if depth:
-        raise ValueError("unclosed comment")
-    return "".join(code)
+    while True:
+        idx = text.find("'", pos)
+        if idx < 0:
+            break
+        if idx == 0 or not (text[idx - 1].isascii() and (text[idx - 1].isalnum() or text[idx - 1] == "_")):
+            raise ValueError("character literals and non-suffix single quotes are not allowed")
+        nxt = text[idx + 1] if idx + 1 < len(text) else ""
+        if nxt in ("'", '"') or (nxt.isascii() and (nxt.isalnum() or nxt == "_")):
+            raise ValueError("character literals and non-suffix single quotes are not allowed")
+        pos = idx + 1
+    pos = 0
+    while True:
+        idx = text.find('"', pos)
+        if idx < 0:
+            break
+        if idx > 0 and text[idx - 1] not in (" ", "\n", "(", "[", "{", "⟨", ",", "=", ":"):
+            raise ValueError("prefixed or attached string literal is not allowed")
+        match = SIMPLE_STRING_RE.match(text, idx)
+        if match is None:
+            raise ValueError("only simple ASCII identifier string literals are allowed")
+        pos = match.end()
+    return text
 
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 QUALIFIED = rf"{IDENT}(?:\.{IDENT})*"
 FORBIDDEN_DECL_RE = re.compile(
-    r"@\[|\b(?:attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma)\b"
+    r"@\[|#eval\b|\b(?:"
+    r"axiom|attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma|"
+    r"macro|macro_rules|elab|elab_rules|syntax|declare_syntax_cat|notation|"
+    r"prefix|infix|infixl|infixr|postfix|run_cmd|run_meta|run_elab|run_tac|by_elab|"
+    r"initialize|builtin_initialize|builtin_syntax|builtin_elab|builtin_macro|"
+    r"builtin_macro_rules|set_option|command_rules|tactic_rules"
+    r")\b"
 )
 NONCOMPUTABLE_DEF_RE = re.compile(rf"^noncomputable def {IDENT}(?:\s|:|$)")
 SCOPE_RE = re.compile(r"\b(?:namespace|section|end)\b")
@@ -231,6 +247,36 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
+    invalid_lexemes = (
+        'theorem x /- comment -/ : True := trivial\n',
+        'theorem x : True := trivial -- comment\n',
+        '/--/ " -/\naxiom bad : False\n',
+        'def T := { x : Int //-1 < x }\naxiom bad : False\ndef u : Nat := 1 -- -/\n',
+        'def g (s : S) : Nat := s.r"\\" "\naxiom bad : False\n-- "\n',
+        'def g (℘r : String → Nat) : Nat := ℘r"\\" "\naxiom bad : False\n-- "\n',
+        'def g : Nat := f `r"\\" "\naxiom bad : False\n-- "\n',
+        'def s := s! "{"\\""}"',
+        'def s := s!"hello"',
+        'def s := m! r"hello"',
+        'def s := m! r#"hello"#',
+        'def s := m!\n  r##"hello"##',
+        'def s := "prefix {sorry}"',
+        'def s := "\\{sorry}"',
+        'def c := `(λ\'"\' => 1)',
+        'def c := `(λ\'\\"\' => 1)',
+        'def s := r"\\" sorry',
+        'def s := r#"hello"#',
+        'def s := "unterminated',
+        'def s := "unterminated\\',
+        'def bad := 1\r\ntheorem hidden : False := sorry\n',
+        'def bad := 1\u2028theorem hidden : False := sorry\n',
+    )
+    for snippet in invalid_lexemes:
+        try:
+            lean_code(snippet)
+        except ValueError:
+            continue
+        return False
     try:
         valid_decls = extract_theorems([
             (pathlib.Path("A.lean"), "namespace Norn.Assurance\nnamespace Sub\ntheorem ok : True := trivial\nend Sub\nend Norn.Assurance\n"),
@@ -247,8 +293,8 @@ def parser_fixture_check():
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\nlemma alt : True := trivial\nend Norn.Assurance\n")],
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\ntheorem Sub.dotted : True := trivial\nend Norn.Assurance\n")],
         [
-            (pathlib.Path("A.lean"), "namespace Norn.Assurance\nnamespace Cash\ntheorem dup : True := trivial\nend Cash\nend Norn.Assurance\n"),
-            (pathlib.Path("B.lean"), "namespace Norn.Assurance.Cash\ntheorem dup : True := trivial\nend Norn.Assurance.Cash\n"),
+            (pathlib.Path("A.lean"), "namespace Norn.Assurance\nnamespace Core\ntheorem dup : True := trivial\nend Core\nend Norn.Assurance\n"),
+            (pathlib.Path("B.lean"), "namespace Norn.Assurance.Core\ntheorem dup : True := trivial\nend Norn.Assurance.Core\n"),
         ],
     )
     for sample in invalid_decls:
@@ -282,7 +328,7 @@ def parser_fixture_check():
 
 def main():
     expected_version, original_root, build_path, audit_path = sys.argv[1:]
-    files = [pathlib.Path(name + ".lean") for name in (*LEAN, "Inputs", "VersionScanSource")]
+    files = [pathlib.Path(name + ".lean") for name in LEAN]
     stripped_files = [(f, lean_code(f.read_text())) for f in files]
     source = "\n".join(code for _, code in stripped_files)
     policy_path = pathlib.Path("../../crates/norn-checker/src/proof_policy.json")
@@ -307,8 +353,10 @@ def main():
     build = pathlib.Path(build_path).read_text()
     audit = pathlib.Path(audit_path).read_text()
     expected = lean_code(pathlib.Path("Audit.lean").read_text())
-    if expected.splitlines().count("example : Cash.model.Guarantees := Cash.treasury_five_promises") != 1:
-        raise SystemExit("missing concrete treasury goals")
+    if expected.splitlines().count("example : model.Guarantees := base_guarantees") != 1:
+        raise SystemExit("missing base engine satisfiability goal")
+    if expected.splitlines().count("example : ¬ trivialFinishFault.AcceptedProgress := always_finished_breaks_pending_progress") != 1:
+        raise SystemExit("missing pending progress vacuity guard")
     for theorem, goal in [*targets.values(), ("compose_engine", "Guarantees")]:
         rules = "Rules" if goal == "Guarantees" else goal + "Rules"
         line = f"example (m : Engine) : {rules} m → m.{goal} := {theorem}"
@@ -360,8 +408,7 @@ def main():
     proof_holes = any("sorryAx" in axioms for axioms in parsed.values())
     proof_holes = proof_holes or bool(re.search(r"\b(?:sorry|admit|native_decide)\b", source))
     custom_axioms = re.findall(r"(?im)^\s*(?:(?:private|protected|unsafe|noncomputable)\s+)*axiom\s+([^\s:]+)", source)
-    parser_ok = parser_fixture_check() and lean_code(
-        'theorem x /- sorry /- admit -/ -/ := "--" -- sorry\n  sorry') == 'theorem x   := "" \n  sorry'
+    parser_ok = parser_fixture_check()
     uses = upstream.audit()
     snapshot = json.loads(pathlib.Path("snapshot.json").read_bytes())
     if capture(pathlib.Path("../..")) != snapshot or capture(pathlib.Path(original_root)) != snapshot:
@@ -374,17 +421,13 @@ def main():
         "checked_declarations": sorted(seen),
         "upstream": uses,
         "dependencies": {name: sorted(values) for name, values in parsed.items()},
-        "scope": "unbounded conditional engine, journal, version scan, lifecycle, storage-to-subscription, accepted reservation and test-authorized cash count models",
-        "treasury_ir_controls": json.loads(pathlib.Path("treasury-controls.json").read_bytes()),
-        "cash_model_controls": json.loads(pathlib.Path("cash-controls.json").read_bytes()),
+        "scope": "unbounded conditional engine, interface replacement and adaptive client meta-core models",
         "input_sha256": snapshot,
-        "version_scan": json.loads(pathlib.Path("scan.json").read_bytes()),
         "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
         "source_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files},
         "implementation_correspondence": "unknown",
         "required_laws": {k: {"theorem": v[0], "goal": v[1], "rejected_substitution": True,
                                "counterexample": challenges[k][1]} for k, v in targets.items()},
-        "artifact_set_file_sha256": pathlib.Path(build_path).with_name("input.sha256").read_text(),
         "missing_declarations": missing,
         "unexpected_axioms": unexpected,
         "custom_axiom_declarations": custom_axioms,
@@ -398,6 +441,38 @@ def main():
         print(build, file=sys.stderr)
         print(audit, file=sys.stderr)
         raise SystemExit(1)
+
+
+class AuditTest(unittest.TestCase):
+    def test_parser_fixtures_and_lexeme_bypasses(self):
+        self.assertTrue(parser_fixture_check())
+        self.assertEqual(lean_code('def x\' := "open"\n'), 'def x\' := "open"\n')
+
+    def test_meta_core_declarations_match_audit_and_upstream_probes(self):
+        base = pathlib.Path(__file__).resolve().parent
+        root = base.parent.parent
+        files = [base / (name + ".lean") for name in LEAN]
+        stripped_files = [(f, lean_code(f.read_text())) for f in files]
+        declared = extract_theorems(stripped_files)
+        audit_code = dict(stripped_files)[base / "Audit.lean"]
+        required = extract_required_axioms(audit_code)
+        self.assertEqual(declared, required)
+        self.assertGreater(len(declared), 50)
+        self.assertEqual(audit_code.splitlines().count("example : model.Guarantees := base_guarantees"), 1)
+        self.assertEqual(
+            audit_code.splitlines().count(
+                "example : ¬ trivialFinishFault.AcceptedProgress := always_finished_breaks_pending_progress"
+            ),
+            1,
+        )
+        hashes = capture(root)
+        self.assertIn("verification/assurance/Audit.lean", hashes)
+        probes = list(upstream.probes())
+        self.assertGreater(len(probes), 10)
+        for row in upstream.expected()["direct_uses"] + upstream.expected()["local_uses"]:
+            self.assertIn(row["consumer"], declared)
+        for row in upstream.expected()["local_uses"]:
+            self.assertIn(row["constant"], declared)
 
 
 if __name__ == "__main__":

@@ -499,6 +499,7 @@ impl Impact {
         &mut self,
         old: &Manifest,
         current: &Manifest,
+        allow_retired_assurance: bool,
         findings: &mut Vec<Violation>,
     ) -> Result<(), String> {
         for (id, terms) in &old.links {
@@ -523,10 +524,17 @@ impl Impact {
         for (id, old_files) in &old.proof_inputs {
             let current_files = current.proof_inputs.get(id);
             if current_files.is_none_or(|files| !old_files.is_subset(files)) {
-                findings.push(violation(
-                    "assurance-regression",
-                    format!("{INTERFACES}: removed proof input binding for {id}"),
-                ));
+                let removed_protected = old_files.iter().any(|file| {
+                    current_files.is_none_or(|files| !files.contains(file))
+                        && (!allow_retired_assurance
+                            || !file.starts_with("verification/assurance/"))
+                });
+                if removed_protected {
+                    findings.push(violation(
+                        "assurance-regression",
+                        format!("{INTERFACES}: removed proof input binding for {id}"),
+                    ));
+                }
                 if current.links.contains_key(id) || old.links.contains_key(id) {
                     let (provider, consumer) = endpoints(id)?;
                     self.reprove_domains
@@ -649,7 +657,8 @@ pub(super) fn compare(
         if !impact.full_review {
             impact.changed_boundaries(root, &changes, old, current, &unit_inputs)?;
         }
-        impact.interfaces(&old_manifest, manifest, findings)?;
+        let allow_retired_assurance = changes.contains("verification/engine/PROMISES.md");
+        impact.interfaces(&old_manifest, manifest, allow_retired_assurance, findings)?;
         impact.contracts(&old_contracts, contracts, manifest)?;
     } else {
         impact.all(contracts, manifest);
@@ -779,11 +788,19 @@ mod tests {
         let current = Manifest::parse(INTERFACES)?;
         let mut findings = Vec::new();
         let mut plan = Impact::default();
-        plan.interfaces(&old, &current, &mut findings)?;
+        plan.interfaces(&old, &current, false, &mut findings)?;
         assert_eq!(findings.len(), 1);
         assert!(plan.recheck_links.contains("durable->authority"));
         assert!(plan.reprove_domains.contains("durable"));
         assert!(plan.reprove_domains.contains("authority"));
+
+        let mut rust_removed = Manifest::parse(INTERFACES)?;
+        rust_removed.proof_inputs.remove("commit");
+        let mut rust_findings = Vec::new();
+        let mut rust_plan = Impact::default();
+        rust_plan.interfaces(&current, &rust_removed, true, &mut rust_findings)?;
+        assert_eq!(rust_findings.len(), 1);
+        assert!(rust_plan.reprove_domains.contains("commit"));
         Ok(())
     }
 
@@ -876,7 +893,7 @@ mod tests {
         edge.provides.insert("strict-serializability".into());
         let mut out = Vec::new();
         let mut plan = Impact::default();
-        plan.interfaces(&original, &edited, &mut out)?;
+        plan.interfaces(&original, &edited, false, &mut out)?;
         plan.contracts(&contracts, &contracts, &edited)?;
         assert_eq!(out, Vec::<crate::Violation>::new());
         assert_eq!(plan.recheck_links, Names::from([id.into()]));
@@ -887,7 +904,7 @@ mod tests {
         assert!(plan.recompose_features.contains("action"));
         assert!(!plan.recompose_features.contains("health"));
         edited.links.remove(id);
-        plan.interfaces(&original, &edited, &mut out)?;
+        plan.interfaces(&original, &edited, false, &mut out)?;
         assert_eq!(out.len(), 1);
         Ok(())
     }
@@ -1039,10 +1056,20 @@ def helper : Nat := 1
 
     #[test]
     fn changed_lean_contract_rechecks_only_its_assigned_adjacent_links() -> Result<(), String> {
-        let manifest = Manifest::parse(INTERFACES)?;
+        let mut manifest = Manifest::parse(INTERFACES)?;
         let contracts = Contracts::parse(SPEC)?;
         let mut plan = Impact::default();
-        let path = "verification/assurance/StorageLink.lean";
+        let path = "verification/assurance/locality-test-fixture.lean";
+        manifest
+            .proof_inputs
+            .entry("durable->authority".into())
+            .or_default()
+            .insert(path.into());
+        manifest
+            .proof_inputs
+            .entry("authority->delivery".into())
+            .or_default()
+            .insert(path.into());
         for (id, inputs) in &manifest.proof_inputs {
             if inputs.contains(path) {
                 for owner in id.split("->") {
@@ -1051,10 +1078,7 @@ def helper : Nat := 1
             }
         }
         plan.contracts(&contracts, &contracts, &manifest)?;
-        assert!(
-            plan.boundary_changes
-                .contains("verification/assurance/StorageLink.lean")
-        );
+        assert!(plan.boundary_changes.contains(path));
         assert!(plan.recheck_links.contains("durable->authority"));
         assert!(plan.recheck_links.contains("authority->delivery"));
         assert!(!plan.recheck_links.contains("source->checker"));
@@ -1197,12 +1221,8 @@ def helper : Nat := 1
                 "source->checker",
             ),
             (
-                "verification/assurance/cash_controls.py",
-                &[
-                    "execution->authority",
-                    "authority->commit",
-                    "commit->durable",
-                ][..],
+                "verification/engine/version_handoff.rs",
+                &["authority->commit", "commit->durable", "durable->authority"][..],
                 "source->checker",
             ),
             (

@@ -12,25 +12,16 @@ REGISTRY = (
     ("Assurance", "admitted_journey", "Init.Core", "Relation.TransGen.trans", "theorem"),
     ("Assurance", "publish_preserves_affine_ownership", "Init.Data.List.Pairwise", "List.nodup_cons", "theorem"),
     ("Assurance", "Controls.hidden_row_cannot_change_count_or_order", "Init.Data.List.Lemmas", "List.filterMap_append", "theorem"),
-    ("Frontier", "Capacity.frontier_cover", "Mathlib.Order.Preorder.Finite", "Finset.exists_le_maximal", "theorem"),
     *((owner, name, "Init.WF", declaration, kind)
       for owner, name in (
           ("Assurance", "progress_by_decreasing_rank"),
-          ("Reachability", "Graph.positive_has_path"),
-          ("RankBridge", "Graph.RankAnalysis.positive_has_path_of_rank"),
           ("Composition", "feature_completeness"),
           ("Composition", "fair_descent"),
       )
       for declaration, kind in (("measure", "definition"), ("WellFounded.induction", "theorem"))),
-    *((owner, name, "Init.Data.List.Lemmas", "List.foldlRecOn", "definition")
-      for owner, name in (
-          ("StorageLink", "Persistence.command_history_never_decreases_epoch"),
-          ("Subscription", "Subscription.replay_preserves_isolation"),
-          ("Subscription", "Subscription.replay_next_id_monotone"),
-      )),
 )
 LOCAL = (
-    ("CashProof", "Cash.treasury_five_promises", "Composition", "compose_engine"),
+    ("Counterexamples", "Counterexamples.base_guarantees", "Composition", "compose_engine"),
     *(("Composition", "compose_engine", "Composition", law) for law in
       ("admission_soundness", "execution_refinement", "observer_noninterference",
        "feature_completeness", "accepted_progress")),
@@ -44,15 +35,12 @@ LOCAL = (
     ("Trace", "input_only_simulation_can_change_the_answer", "Trace", "refinement_iff_simulation"),
     ("Composition", "accepted_progress", "Assurance", "progress_by_decreasing_rank"),
     ("Composition", "accepted_progress", "Composition", "fair_descent"),
-    ("Frontier", "Capacity.excluded_has_returned_dominator", "Frontier", "Capacity.frontier_cover"),
-    ("Frontier", "Capacity.frontier_cover", "Frontier", "Capacity.dominates_iff_lt"),
-    ("Subscription", "Subscription.every_history_isolated", "Subscription", "Subscription.replay_preserves_isolation"),
 )
 LINKS = tuple((owner, name, origin, "Norn.Assurance." + dependency, "theorem")
               for owner, name, origin, dependency in LOCAL)
 UNUSED = (
-    ("Assurance", "admitted_journey", "Mathlib.Order.Preorder.Finite", "Finset.exists_le_maximal", "theorem"),
-    ("Frontier", "Capacity.frontier_cover", "Init.Core", "Relation.TransGen.trans", "theorem"),
+    ("Assurance", "admitted_journey", libraries.SIMULATION, "Cslib.LTS.IsSimulation.sim_trace", "theorem"),
+    ("Trace", "matched_run", "Init.Core", "Relation.TransGen.trans", "theorem"),
 )
 
 
