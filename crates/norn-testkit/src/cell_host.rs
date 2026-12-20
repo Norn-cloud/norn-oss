@@ -887,6 +887,9 @@ pub trait SimulatedCell:
     const NETWORK: bool = false;
     const TRACKS_LATE_OUTCOMES: bool = false;
 
+    fn sim_unresolved_claim(&self) -> Result<Option<(CommandId, Generation)>, String> {
+        Ok(None)
+    }
     fn sim_arm_fault(&mut self, _plan: FaultPlan) {}
     fn sim_disarm_fault(&mut self) -> bool {
         false
@@ -1061,6 +1064,7 @@ struct Snapshot {
     clock: Result<Option<DueTimer<LawInput>>, String>,
     observe: Result<Option<Observed<LawInput>>, String>,
     outbox: Vec<Command<LawCommand>>,
+    unresolved_claim: Result<Option<(CommandId, Generation)>, String>,
     timers: Vec<DueTimer<LawInput>>,
     ledger: Vec<LedgerEntry<LawEvent>>,
     executions: u64,
@@ -1575,6 +1579,12 @@ impl CellModel {
             clock: Ok(self.core.next_timer()),
             observe: Ok(self.core.inbox.first().cloned()),
             outbox: self.core.outbox.clone(),
+            unresolved_claim: Ok(self
+                .core
+                .outbox
+                .first()
+                .filter(|_| self.commits_perform_claims && self.head == Head::Claimed)
+                .map(|c| (c.id.clone(), c.generation))),
             timers: self.core.timers.values().cloned().collect(),
             ledger: self.core.ledger.clone(),
             executions: self.core.executions,
@@ -2816,6 +2826,7 @@ fn snapshot<H: SimulatedCell>(host: &mut H) -> Snapshot {
         clock: host.clock().map_err(|e| e.to_string()),
         observe: host.observe().map_err(|e| e.to_string()),
         outbox: host.sim_outbox(),
+        unresolved_claim: host.sim_unresolved_claim(),
         timers: host.sim_timers(),
         ledger: host.sim_ledger(),
         executions: host.sim_executions(),

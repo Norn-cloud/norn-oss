@@ -1091,10 +1091,15 @@ export interface ParityReport {
 
 const simulationCases = [
   ["transaction_history_regressions", "fast"],
+  ["memory_contention_256_histories", "fast"],
+  ["deleted_row_reads_refuse_link_mutations", "fast"],
   ["acyclic_roles_use_the_committed_graph", "fast"],
+  ["inherited_roles_share_admission_checks", "fast"],
   ["dropping_a_read_loses_four_of_eight_dependency_orders", "fast"],
   ["cell_host::host_replay_and_independent_observables_regression", "fast"],
   ["cell_host::historical_refusals_preserve_the_durable_image", "fast"],
+  ["cell_host::failed_claims_are_distinct_from_claims_with_a_lost_result", "fast"],
+  ["suites::recovery::either_commit_rejects_a_forged_event_at_both_validation_layers", "fast"],
   ["suites::recovery::process_death::retry_after_reopen_matches_both_commit_outcomes", "fast"],
   ["cell_host::sqlite_and_durable_object_hosts_refine_the_cell_model", "heavy"],
   ["cell_host::faulted_hosts_refine_the_cell_model", "release-evidence-heavy"],
@@ -1111,6 +1116,8 @@ const simulationCases = [
   ["dpor_cell_interleavings::oracle_defects::dpor_planted_acyclic_three_edge_cycle_defect_vs_graph_oracle", "heavy"],
   ["vopr::vopr_nightly_2000_seed_sweep", "ignored"],
   ["vopr::replay_history", "ignored"],
+  ["vopr::memory_nightly_100000_histories", "ignored"],
+  ["vopr::replay_contention", "ignored"],
   ["cell_host::replay_host_history", "ignored"],
   ["suites::recovery::process_death::sqlite_process_death_worker", "ignored"],
 ] as const
@@ -1165,8 +1172,16 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
     : "${{ !cancelled() && steps.vopr.outcome != 'skipped' }}", [
     'python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"',
   ])
-  if (heavy && sweep && recovery &&
-    !(steps.indexOf(heavy) < steps.indexOf(sweep) && steps.indexOf(sweep) < steps.indexOf(recovery))) {
+  const memory = check("memory", nightly
+    ? "matrix.suite == 'memory'"
+    : "${{ !cancelled() && steps.recovery.outcome != 'skipped' }}", [
+    ...nextest,
+    "--run-ignored only",
+    "-E 'test(/^vopr::memory_nightly_100000_histories$/)' 2>&1 " + log("memory"),
+  ])
+  if (heavy && sweep && recovery && memory &&
+    !(steps.indexOf(heavy) < steps.indexOf(sweep) && steps.indexOf(sweep) < steps.indexOf(recovery) &&
+      steps.indexOf(recovery) < steps.indexOf(memory))) {
     errors.push(jobId + " simulation steps must run in dependency order")
   }
   if (!isRecord(job.env) || job.env.NORN_TEST_TIER !== "heavy" ||
@@ -1176,8 +1191,8 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
   if (nightly) {
     const matrix = isRecord(job.strategy) ? job.strategy.matrix : undefined
     const suites = isRecord(matrix) ? matrix.suite : undefined
-    if (!Array.isArray(suites) || !["deep-property-dst", "vopr", "hegel-regression"].every(s => suites.includes(s))) {
-      errors.push("nightly must schedule the heavy, VOPR and historical regression jobs")
+    if (!Array.isArray(suites) || !["deep-property-dst", "vopr", "memory", "hegel-regression"].every(s => suites.filter(value => value === s).length === 1)) {
+      errors.push("nightly must schedule each heavy, VOPR, memory and historical regression job once")
     }
     const historical = check("historical", "matrix.suite == 'hegel-regression'", [
       ...nextest,
@@ -1194,7 +1209,7 @@ export function verifySimulationJob(source: string, jobId: "deep-property-dst" |
     step.if === (nightly ? "always() && matrix.suite != 'ts-heavy'" : "always()") && isRecord(step.with) &&
     step.with.path === "${{ runner.temp }}/simulation" && step.with["if-no-files-found"] === "error")
   if (!upload || steps.slice(steps.indexOf(upload)).some(step =>
-    typeof step.id === "string" && ["heavy", "vopr", "historical", "recovery"].includes(step.id))) {
+    typeof step.id === "string" && ["heavy", "vopr", "historical", "recovery", "memory"].includes(step.id))) {
     errors.push(jobId + " must upload simulation artifacts after all campaigns, including on failure")
   }
   return errors

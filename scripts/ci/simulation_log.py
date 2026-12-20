@@ -3,7 +3,7 @@ import re
 import sys
 from pathlib import Path
 
-RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|HEGEL_PREFIX|VOPR_ORIGINAL|VOPR_REDUCED|(?:HEGEL|VOPR|DPOR|SQL|BYTE|HOST_MUTANT|DPOR_MUTANT|VOPR_MUTANT)_COVERAGE) (.*)$")
+RECORD = re.compile(r"(?:^|\s)(HEGEL_TRACE|HEGEL_PREFIX|VOPR_ORIGINAL|VOPR_REDUCED|MEMORY_ORIGINAL|MEMORY_REDUCED|(?:MEMORY|HEGEL|VOPR|DPOR|SQL|BYTE|HOST_MUTANT|DPOR_MUTANT|VOPR_MUTANT)_COVERAGE) (.*)$")
 HOSTS = {
     "memory", "disk", "restricted-memory", "restricted-disk", "callback",
     "disk-fault", "restricted-fault", "callback-fault", "memory-fault", "network", "callback-network",
@@ -76,6 +76,35 @@ def require_heavy(records):
         raise RuntimeError(f"incomplete byte history coverage: {fuzz}")
 
 
+def require_memory(records, seed):
+    reports = [v for k, v in records if k == "MEMORY_COVERAGE"]
+    if len(reports) != 1:
+        raise RuntimeError(f"expected a single in-memory campaign: {reports}")
+    report = reports[0]
+    hits = report["hits"]
+    paths = {
+        "send", "hold", "deliver", "retry", "committed", "debit", "credit", "pin", "pin only",
+        "delayed commit", "delayed refusal", "retry committed", "retry refused", "reordered",
+    }
+    if any(type(hits.get(k)) is not int or hits[k] < 1000 for k in paths):
+        raise RuntimeError(f"incomplete contention paths: {hits}")
+    attempts = hits["send"] + hits["deliver"] + hits["retry"]
+    if (
+        report["campaign"] != seed or report["distinct"] != 100_000 or report["long"] != 3125
+        or report["steps"] != 7_000_000 or report["sqlite"] != 64
+        or not 75_000 <= report["contested"] <= report["distinct"]
+        or not 48 <= report["depth"] <= 256 or not 16 <= report["maxLag"] < 256
+        or attempts < 4_000_000 or attempts + hits["hold"] != report["steps"]
+        or hits["hold"] != hits["deliver"] or hits["reordered"] > hits["deliver"]
+        or hits["deliver"] != hits["delayed commit"] + hits["delayed refusal"]
+        or hits["retry"] != hits["retry committed"] + hits["retry refused"]
+        or hits["committed"] != hits["send"] + hits["delayed commit"]
+        or hits["pin only"] > hits["pin"]
+        or hits["committed"] + hits["pin"] + hits["debit"] + hits["credit"] != attempts
+    ):
+        raise RuntimeError(f"incomplete in-memory contention campaign: {report}")
+
+
 def capture(directory: Path, suite: str, seed: int) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     records = []
@@ -123,6 +152,8 @@ def capture(directory: Path, suite: str, seed: int) -> None:
             for v in lanes
         ):
             raise RuntimeError("expected four VOPR lanes with 500 distinct histories each")
+    elif suite == "memory":
+        require_memory(records, seed)
     elif suite in ("heavy", "historical"):
         hosts = [v for k, v in records if k == "HEGEL_COVERAGE"]
         if sorted(v["host"] for v in hosts) != sorted(HOSTS) or any(

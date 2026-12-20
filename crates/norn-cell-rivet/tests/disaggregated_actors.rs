@@ -7,6 +7,9 @@
     reason = "integration test helpers and assertions"
 )]
 
+#[path = "disaggregated_actors/history.rs"]
+mod history;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

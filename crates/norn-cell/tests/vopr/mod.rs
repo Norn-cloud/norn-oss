@@ -223,14 +223,33 @@ fn planted_faults_are_detected_by_their_own_oracle() -> VoprResult {
 pub(super) fn regressions() -> VoprResult {
     run_oracle_steps(
         1,
-        &[
-            VoprStep::StorageAndDiskFull,
-            VoprStep::HostileOutbox,
-            VoprStep::NativeCallbackRefinement,
-        ],
+        &ALL_STEPS,
         &mut CoverageCounters::default(),
         Sabotage::None,
         true,
+    )?;
+    let isolation = [VoprStep::GovernedDisclosure, VoprStep::PoisonAndIsolation];
+    let fails = |steps: &[VoprStep]| {
+        run_oracle_steps(
+            0,
+            steps,
+            &mut CoverageCounters::default(),
+            Sabotage::WriteSibling,
+            false,
+        )
+        .is_err_and(|e| e.starts_with("step=PoisonAndIsolation: idle:"))
+    };
+    run_oracle_steps(
+        0,
+        &isolation,
+        &mut CoverageCounters::default(),
+        Sabotage::None,
+        false,
+    )?;
+    eq(
+        "shrink sibling write",
+        &ddmin_steps(&isolation, fails),
+        &vec![VoprStep::PoisonAndIsolation],
     )?;
     history::regressions()
 }
@@ -239,6 +258,22 @@ pub(super) fn regressions() -> VoprResult {
 #[ignore = "nightly and release synchronous FULL histories"]
 fn vopr_nightly_2000_seed_sweep() -> VoprResult {
     history::sweep()
+}
+
+pub(super) fn memory_sample() -> VoprResult {
+    history::contention::sweep(0, 256, 0)
+}
+
+#[test]
+#[ignore = "nightly and release in-memory contention histories"]
+fn memory_nightly_100000_histories() -> VoprResult {
+    history::contention::sweep(norn_testkit::Settings::campaign_seed(), 100_000, 64)
+}
+
+#[test]
+#[ignore = "read a saved contention history from stdin"]
+fn replay_contention() -> VoprResult {
+    history::contention::replay()
 }
 
 #[test]

@@ -27,6 +27,7 @@ class SimulationLog(unittest.TestCase):
         reduced = {**original, "steps": ["Fire"]}
         host = {"host": "disk", "steps": ["Perform"]}
         records = [("VOPR_ORIGINAL", original), ("VOPR_REDUCED", reduced), ("HEGEL_TRACE", host)]
+        records.extend([("MEMORY_ORIGINAL", {"steps": ["Hold", "Deliver"]}), ("MEMORY_REDUCED", {"steps": ["Send"]})])
         with self.assertRaises(RuntimeError):
             self.replay("heavy", records)
         for index, (tag, trace) in enumerate(records, start=1):
@@ -79,6 +80,35 @@ class SimulationLog(unittest.TestCase):
         for invalid in [[], rows[1:], rows[1:] + [lane(1)], rows[1:] + [lane(3, 99)]]:
             with self.assertRaises(RuntimeError):
                 self.replay("vopr", invalid)
+
+    def test_in_memory_campaign_requires_diversity_depth_and_balanced_outcomes(self):
+        hits = {
+            "send": 2_500_000, "hold": 1_800_000, "deliver": 1_800_000, "retry": 900_000,
+            "committed": 3_000_000, "pin": 500_000, "pin only": 25_000, "debit": 1_000_000,
+            "credit": 700_000, "delayed commit": 500_000, "delayed refusal": 1_300_000,
+            "retry committed": 600_000, "retry refused": 300_000, "reordered": 800_000,
+        }
+        report = {
+            "campaign": 100, "distinct": 100_000, "steps": 7_000_000, "long": 3125, "sqlite": 64,
+            "contested": 95_000, "depth": 101, "maxLag": 89, "hits": hits,
+        }
+        rows = [("MEMORY_COVERAGE", report)]
+        self.replay("memory", rows)
+        for invalid in [[], rows + rows, [("BYTE_COVERAGE", report)]]:
+            with self.assertRaises(RuntimeError):
+                self.replay("memory", invalid)
+        for key, wrong in [
+            ("campaign", 99), ("distinct", 99_999), ("steps", 6_999_999), ("long", 3124),
+            ("sqlite", 63), ("contested", 74_999), ("depth", 47), ("maxLag", 15),
+        ]:
+            with patch.dict(report, {key: wrong}), self.assertRaises(RuntimeError):
+                self.replay("memory", rows)
+        for path in hits:
+            with patch.dict(hits, {path: 0}), self.assertRaises(RuntimeError):
+                self.replay("memory", rows)
+        for path in ("retry", "deliver", "hold", "committed", "debit", "delayed refusal", "retry committed"):
+            with patch.dict(hits, {path: hits[path] + 1}), self.assertRaises(RuntimeError):
+                self.replay("memory", rows)
 
     def test_workspace_requires_hosts_and_schedule_domains(self):
         hosts = [

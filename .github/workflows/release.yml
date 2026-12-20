@@ -179,6 +179,15 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/simulation"
           python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"
+      - name: Check 100,000 distinct in-memory contention histories against the account model
+        id: memory
+        if: ${{ !cancelled() && steps.recovery.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only --success-output immediate \
+            -p norn-cell --test suites \
+            -E 'test(/^vopr::memory_nightly_100000_histories$/)' 2>&1 | \
+            python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" memory "$HEGEL_SEED"
       - name: Retain simulation coverage and replay traces
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

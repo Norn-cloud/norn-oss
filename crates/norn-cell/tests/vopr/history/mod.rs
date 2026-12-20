@@ -1,3 +1,4 @@
+pub(super) mod contention;
 mod engine;
 mod model;
 mod plan;
@@ -31,11 +32,18 @@ impl Failure {
 }
 
 fn run(trace: &Trace, steps: &[Op], defect: Defect) -> Result<Coverage, Failure> {
+    observe(steps, Op::kind, |position| {
+        execute(trace.seed, trace.full, steps, defect, position)
+    })
+}
+
+fn observe<S: Copy, R>(
+    steps: &[S],
+    kind: impl Fn(S) -> &'static str,
+    run: impl FnOnce(&mut usize) -> VoprResult<R>,
+) -> Result<R, Failure> {
     let mut position = usize::MAX;
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        execute(trace.seed, trace.full, steps, defect, &mut position)
-    }))
-    .unwrap_or_else(|panic| {
+    let result = catch_unwind(AssertUnwindSafe(|| run(&mut position))).unwrap_or_else(|panic| {
         let msg = panic
             .downcast_ref::<String>()
             .map(String::as_str)
@@ -48,21 +56,26 @@ fn run(trace: &Trace, steps: &[Op], defect: Defect) -> Result<Coverage, Failure>
         operation: if position == usize::MAX {
             "open"
         } else {
-            steps.get(position).map_or("audit", |op| op.kind())
+            steps.get(position).copied().map_or("audit", kind)
         },
         detail,
     })
 }
 
-fn reduced(trace: &Trace, defect: Defect, failure: &Failure) -> Trace {
+fn bounded_reduction<S: Copy>(steps: &[S], fails: impl Fn(&[S]) -> bool) -> Vec<S> {
     let fuel = Cell::new(192_usize);
-    let steps = ddmin_steps(&trace.steps, |candidate| {
+    ddmin_steps(steps, |candidate| {
         let Some(left) = fuel.get().checked_sub(1) else {
             return false;
         };
         fuel.set(left);
-        !candidate.is_empty()
-            && run(trace, candidate, defect).is_err_and(|e| e.law() == failure.law())
+        !candidate.is_empty() && fails(candidate)
+    })
+}
+
+fn reduced(trace: &Trace, defect: Defect, failure: &Failure) -> Trace {
+    let steps = bounded_reduction(&trace.steps, |candidate| {
+        run(trace, candidate, defect).is_err_and(|e| e.law() == failure.law())
     });
     Trace {
         seed: trace.seed,
@@ -72,9 +85,12 @@ fn reduced(trace: &Trace, defect: Defect, failure: &Failure) -> Trace {
     }
 }
 
-fn saved_history(trace: &Trace) -> VoprResult<(String, Trace)> {
+fn saved_history<T>(trace: &T) -> VoprResult<(String, T)>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+{
     let json = ok(serde_json::to_string(trace))?;
-    let decoded: Trace = ok(serde_json::from_str(&json))?;
+    let decoded: T = ok(serde_json::from_str(&json))?;
     eq("trace round trip", &decoded, trace)?;
     Ok((json, decoded))
 }
@@ -143,6 +159,7 @@ fn control(trace: &Trace, defect: Defect, want: (&str, &str), minimal: &[Op]) ->
 }
 
 pub(super) fn regressions() -> VoprResult {
+    contention::controls()?;
     let pay = Op::Transfer(-17, Cut::BeforeCommit);
     let post = Op::Publish(9);
     let trace = Trace {

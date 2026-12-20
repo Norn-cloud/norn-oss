@@ -47,7 +47,7 @@ fn canon(raw: &str) -> VoprResult<String> {
         ok(RuntimeValue::from_json(val))?.canonical_json()
     )?))
 }
-fn account_defs() -> VoprResult<Vec<ObjectTypeDef>> {
+pub(super) fn account_defs() -> VoprResult<Vec<ObjectTypeDef>> {
     let mut defs: Vec<ObjectTypeDef> = ok(serde_json::from_str(ACCOUNT_DEFS_JSON))?;
     defs.push(crate::common::action_call_type());
     Ok(defs)

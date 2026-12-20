@@ -45,6 +45,7 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 
 [dev-dependencies]
 base64 = "0.23.1"
+rivet-envoy-protocol = "=3.1.1"
 ed25519-dalek = { version = "3.0.0", default-features = false }
 
 [features]

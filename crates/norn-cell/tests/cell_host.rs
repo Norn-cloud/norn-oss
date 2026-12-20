@@ -18,6 +18,7 @@ use norn_cell::engine::{
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{DataQualityOutcome, ObjectTypeDef};
 use norn_kernel::cell_host::{JsonObject, ObjectTypeName};
+use norn_kernel::world::outbox::OutboxState;
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed,
@@ -28,10 +29,10 @@ use norn_kernel::{
 };
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CELL_READ_PIN_LABELS, CellOp,
-    Delivery, Dispatching, FaultKind, FaultPlan, LAW_CHILD, LAW_LINK, LAW_OWNER, LawCommand,
-    LawEvent, LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host, law_alias, law_command,
-    law_key, law_link_key, law_observed, law_responder, law_values, run_cell_host,
-    run_cell_host_sequence,
+    Delivery, Dispatching, FaultKind, FaultPlan, FaultTarget, Faulted, LAW_CHILD, LAW_LINK,
+    LAW_OWNER, LawCommand, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host,
+    law_alias, law_command, law_key, law_link_key, law_observed, law_responder, law_values,
+    run_cell_host, run_cell_host_sequence,
 };
 use norn_testkit::hegel::TestCase;
 use norn_testkit::{Coverage, Failure, Settings};
@@ -488,6 +489,29 @@ impl<const R: bool, S: LawEngine, const N: bool, const M: u8> SimulatedCell
             extra: 0,
         }
     }
+    fn sim_unresolved_claim(&self) -> Result<Option<(CommandId, Generation)>, String> {
+        let reader = self.cell.owner().read();
+        let Some(head) = reader.head_command().map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let id = head.command.command_id;
+        let ledger = reader
+            .outbox_ledger(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("pending command {id} has no ledger"))?;
+        match ledger.head_projection().state {
+            OutboxState::Requested | OutboxState::Succeeded | OutboxState::Failed => Ok(None),
+            OutboxState::Dispatched { generation } | OutboxState::OutcomeUnknown { generation } => {
+                Ok(Some((CommandId(id), Generation(generation))))
+            }
+            state @ (OutboxState::CompensationPending { .. }
+            | OutboxState::Compensated
+            | OutboxState::Consumed { .. }
+            | OutboxState::ReconciliationRequired { .. }) => Err(format!(
+                "unexpected pending command {id} in state {state:?}"
+            )),
+        }
+    }
     fn sim_arm_fault(&mut self, p: FaultPlan) {
         self.fired = false;
         let kind = match p.kind {
@@ -894,6 +918,68 @@ fn delete_absent(n: u8) -> FactWrite {
     }
 }
 
+fn read_then_remove_link(n: u8, version: u64) -> CellCommit<LawEvent, LawCommand, LawInput> {
+    CellCommit {
+        reads: vec![FactExpectation {
+            key: law_key(n),
+            expected: FactVersion(version),
+        }],
+        links: vec![lk(law_link_key(0), 0, false, json!({}))],
+        ..CellCommit::empty()
+    }
+}
+
+fn assert_deleted_row_link_refused<const R: bool, S: LawEngine>(n: u8) {
+    let tomb = CellCommit {
+        writes: vec![delete_absent(n)],
+        ..CellCommit::empty()
+    };
+    let mut host = LawSqlite::<R, S>::sim_new();
+    host.commit(tomb.clone()).expect("tombstone");
+    let key = law_key(n);
+    let reader = host.cell.owner().read();
+    let markings = |version| {
+        reader
+            .effective_markings(
+                norn_cell::MAIN_WORLD,
+                key.object_type.as_str(),
+                &key.key,
+                version,
+            )
+            .expect("lineage")
+    };
+    assert!(markings(Some(1)).is_some());
+    assert_eq!(markings(None), None);
+    let before = host.cell.owner().image().expect("before");
+    let refusal = host.commit(read_then_remove_link(n, 1));
+    assert!(
+        matches!(refusal, Err(CommitError::ClassifiedLinkMutation)),
+        "{refusal:?}"
+    );
+    assert_eq!(host.cell.owner().image().expect("after"), before);
+    let mut live = LawSqlite::<R, S>::sim_new();
+    live.commit(CellCommit {
+        writes: vec![fw_put(key, FactVersion::ABSENT, law_values(1))],
+        ..CellCommit::empty()
+    })
+    .expect("live");
+    live.commit(read_then_remove_link(n, 1))
+        .expect("live unmarked source");
+    run_cell_host_sequence::<LawSqlite<R, S>>(vec![
+        CellOp::Commit(tomb),
+        CellOp::Commit(read_then_remove_link(n, 1)),
+    ])
+    .expect("lineage");
+}
+
+pub(super) fn deleted_row_link_refusal_regression() {
+    for n in [2, 0] {
+        assert_deleted_row_link_refused::<true, FaultEngine<NativeEngine>>(n);
+        assert_deleted_row_link_refused::<false, NativeEngine>(n);
+        assert_deleted_row_link_refused::<false, CallbackLawEngine>(n);
+    }
+}
+
 fn assert_changed_reissue_refused(payload: u8, diff: u8) {
     let mut host = FaultHost::<NativeEngine>::sim_new();
     let replay = |p| enqueue(1, 0, p);
@@ -932,52 +1018,62 @@ fn assert_changed_reissue_refused(payload: u8, diff: u8) {
 
 #[test]
 fn historical_refusals_preserve_the_durable_image() {
-    type Durable = FaultHost<NativeEngine>;
     assert_changed_reissue_refused(0, 240);
-    let read = |v| CellCommit {
-        reads: vec![FactExpectation {
-            key: law_key(2),
-            expected: FactVersion(v),
-        }],
-        links: vec![lk(law_link_key(0), 0, false, json!({}))],
-        ..CellCommit::empty()
-    };
-    let tomb = CellCommit {
-        writes: vec![delete_absent(2)],
-        ..CellCommit::empty()
-    };
-    let mut host = Durable::sim_new();
-    host.commit(tomb.clone()).expect("tombstone");
-    let reader = host.cell.owner().read();
-    let markings = |version| {
-        reader
-            .effective_markings(norn_cell::MAIN_WORLD, LAW_CHILD, "k2", version)
-            .expect("lineage")
-    };
-    assert!(markings(Some(1)).is_some());
-    assert_eq!(markings(None), None);
-    let before = host.cell.owner().image().expect("before");
-    let refusal = host.commit(read(1));
-    assert!(
-        matches!(refusal, Err(CommitError::ClassifiedLinkMutation)),
-        "{refusal:?}"
-    );
-    assert_eq!(host.cell.owner().image().expect("after"), before);
-    let mut live = Durable::sim_new();
-    live.commit(CellCommit {
-        writes: vec![fw_put(law_key(2), FactVersion::ABSENT, law_values(1))],
-        ..CellCommit::empty()
-    })
-    .expect("live");
-    live.commit(read(1)).expect("live unmarked source");
-    let tomb = CellOp::Commit(tomb);
-    for trace in [
-        vec![CellOp::Commit(read(0))],
-        vec![tomb.clone(), CellOp::Commit(read(0))],
-        vec![tomb, CellOp::Commit(read(1))],
-    ] {
-        run_cell_host_sequence::<Durable>(trace).expect("lineage");
+    for id in [0, 2] {
+        assert_tombstone_refusal(id);
     }
+}
+
+fn assert_tombstone_refusal(id: u8) {
+    let read = |version| CellOp::Commit(read_then_remove_link(id, version));
+    let tomb = CellOp::Commit(CellCommit {
+        writes: vec![delete_absent(id)],
+        ..CellCommit::empty()
+    });
+    for trace in [
+        vec![read(0)],
+        vec![tomb.clone(), read(0)],
+        vec![tomb, read(1)],
+    ] {
+        for case in NORMAL {
+            (case.replay)(trace.clone()).expect("lineage across hosts");
+        }
+        run_cell_host_sequence::<FaultHost<NativeEngine>>(trace).expect("lineage");
+    }
+}
+
+#[test]
+fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
+    let attempt = |kind, transaction, at_statement| {
+        CellOp::Faulted(Box::new(Faulted {
+            plan: FaultPlan {
+                kind,
+                transaction,
+                at_statement,
+            },
+            prepare: None,
+            target: FaultTarget::Perform,
+        }))
+    };
+    let mut trace = vec![
+        CellOp::Commit(enqueue(1, 0, 16)),
+        attempt(FaultKind::Crash, 0, 14),
+        attempt(FaultKind::IoError, 0, 15),
+        attempt(FaultKind::Crash, 1, u8::MAX),
+        CellOp::Perform,
+    ];
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(trace.clone()).expect("native claim");
+    run_cell_host_sequence::<FaultHost<CallbackLawEngine>>(trace.clone()).expect("callback claim");
+    trace.truncate(1);
+    trace.push(attempt(FaultKind::IoError, 0, u8::MAX));
+    let reason =
+        run_cell_host_sequence::<FaultHost<CommitsAfterFault<NativeEngine>>>(trace.clone())
+            .expect_err("a leaked claim must fail before retry");
+    assert!(
+        reason.contains("host state does not refine the cell model"),
+        "{reason}"
+    );
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(trace).expect("healthy rollback");
 }
 
 #[test]

@@ -11,6 +11,7 @@ import {
 } from "../../tools/norn-ts/test/property.ts"
 import { SHARD_1_CRATES, workspacePackages } from "./affected.ts"
 import { Result } from "./lib/runtime.ts"
+import { completeRivetCampaign } from "./rivet.ts"
 import { activePackagesFromScope } from "./rust-nextest.ts"
 import {
   REPO,
@@ -239,6 +240,10 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
 
   test("simulation selectors reject missing, duplicate, mistargeted or active sweep entries", () => {
     const sweep = inventory.rustTests.find(t => t.fullName === "vopr::vopr_nightly_2000_seed_sweep")!
+    for (const name of ["memory_contention_256_histories", "vopr::memory_nightly_100000_histories", "vopr::replay_contention"]) {
+      const remaining = inventory.rustTests.filter(t => t.fullName !== name)
+      assert.ok(verifySimulationInventory(remaining).some(e => e.includes(name)))
+    }
     const rest = inventory.rustTests.filter(t => t !== sweep)
     assert.deepEqual(verifySimulationInventory(inventory.rustTests), [])
     assert.equal(buildRustNextestFilter(inventory, "heavy", []), "none()")
@@ -268,6 +273,9 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
         ["--run-ignored only", "--run-ignored all"],
         ["--success-output immediate", ""],
         ["test(/^vopr::vopr_nightly_2000_seed_sweep$/)", "test(/vopr/)"],
+        ["test(/^vopr::memory_nightly_100000_histories$/)", "test(/memory/)"],
+        ["id: memory", "id: memory\n        continue-on-error: true"],
+        ['memory "$HEGEL_SEED"', 'vopr "$HEGEL_SEED"'],
         ["scripts/ci/crash_recovery.py", "missing.py"],
         ["steps.vopr.outcome != 'skipped'", "false"],
         ["${{ runner.temp }}/simulation", "${{ runner.temp }}/other"],
@@ -280,6 +288,9 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
           ["7957704884121269101", "1"],
           ["hegel-regression", "disabled"],
           ["matrix.suite == 'vopr'", "${{ false }}"],
+          ["matrix.suite == 'memory'", "${{ false }}"],
+          ["vopr, memory, hegel-regression", "vopr, hegel-regression"],
+          ["vopr, memory, hegel-regression", "vopr, memory, memory, hegel-regression"],
           ["matrix.suite != 'ts-heavy'", "matrix.suite != 'vopr'"],
           ['exit "$status"', "exit 0"],
           ["set -euo pipefail\n          {\n            status=0", "set -eu\n          {\n            status=0"],
@@ -296,6 +307,22 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
           assert.ok(errors.length > 0, before)
         }),
       ))
+    }
+  })
+
+  test("Rivet requires one matching report and all publication, page and frame outcomes", () => {
+    const plan = { seed: 1, histories: 2, frames: 256 }
+    const output = "test result: ok. 1 passed; 0 failed;"
+    const record = { seed: 1, pages: 12, publications: 12, accepted: 40, rejected: 216 }
+    const line = (override: Partial<typeof record> = {}) => "RIVET_COVERAGE " + JSON.stringify({ ...record, ...override })
+    assert.ok(completeRivetCampaign(plan, output, line()))
+    assert.equal(completeRivetCampaign(plan, output.replace("1 passed", "0 passed"), line()), false)
+    for (const bad of [
+      "", "RIVET_COVERAGE {", line() + "\n" + line(), line({ seed: 2 }), line({ pages: 11 }),
+      line({ publications: 0 }), line({ accepted: 0, rejected: 256 }), line({ rejected: 215 }),
+      line({ accepted: 256, rejected: 0 }),
+    ]) {
+      assert.equal(completeRivetCampaign(plan, output, bad), false)
     }
   })
 

@@ -67,7 +67,7 @@ fn inherited() -> Suite {
     suite
 }
 
-pub(super) fn inherited_role_regression() {
+pub(crate) fn inherited_role_regression() {
     let suite = inherited();
     let catalog = TypeCatalog::new(&suite.0);
     let model = CommitModel::new(&catalog);
