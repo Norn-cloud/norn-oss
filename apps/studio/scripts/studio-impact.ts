@@ -8,6 +8,7 @@ import type { CellRow, ImportRow, WorkContext } from "../exact/work-items.ts"
 import { bindCommand } from "../exact/work-pages.ts"
 import type { Send } from "../exact/work-session.ts"
 import { hash } from "./screen-admission.ts"
+import type { ReportIndex } from "./installed-reports.ts"
 import type { Compilation, DefinitionsPlan } from "./studio-compile.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
@@ -30,31 +31,34 @@ export type ImpactRuntime = {
   trial:(compiled:Compilation,receipt:string,roles:string[],run:(send:Send)=>Promise<void>)=>Promise<void>
 }
 
-function roleViews(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"]) {
-  if (!pages.some(page=>page.widgets?.length)) return []
+function roleViews(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"],reports?:ReportIndex) {
+  if (!reports?.pages.length && !pages.some(page=>page.widgets?.length)) return []
   const duties=new Set(project.objects.filter(object=>object.kind!=="records").flatMap(object=>Object.values(object.bindings)))
+  if (reports?.pages.length) for (const {id} of project.duties) duties.add(id)
   return [...duties].flatMap(role=>{
     const granted=project.objects.flatMap(object=>rolesOf(object)
       .filter(({key})=>dutyOf(object,key)===role).map(({key})=>({source:object.source,role:key})))
     const assigned=appsForGrants({blueprint:project,pages},granted)
     const views=readableViews(project,[role],policy,assigned.pages)
+    for (const page of reports?.select([role]) ?? []) for (const widget of page.widgets) views.add(widget.view)
     return [...views].map(view=>({role,capability:"view "+view}))
   })
 }
 
-export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation,priorPages:Installation["pages"]=[]) {
-  const capabilities=(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"])=>[
+export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation,priorPages:Installation["pages"]=[],
+  reports?:{before:ReportIndex|undefined;after:ReportIndex|undefined}) {
+  const capabilities=(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"],reports?:ReportIndex)=>[
     ...project.objects.flatMap(object=>{
       const actions=objectActions(object,policy)
       const readers=object.kind==="records" ? recordAccess(object).read.roles : Object.values(object.bindings)
       return [...readers.map(role=>({role,capability:"read "+object.source})),
         ...actions.flatMap(action=>action.roles.map(role=>({role,capability:action.id})))]
     }),
-    ...roleViews(project,policy,pages),
+    ...roleViews(project,policy,pages,reports),
   ]
   return compareCapabilities(
-    capabilities(live,current,priorPages),
-    capabilities(project,installedFinance(project,JSON.parse(compiled.artifacts)),compiled.pages),
+    capabilities(live,current,priorPages,reports?.before),
+    capabilities(project,installedFinance(project,JSON.parse(compiled.artifacts)),compiled.pages,reports?.after),
   )
 }
 

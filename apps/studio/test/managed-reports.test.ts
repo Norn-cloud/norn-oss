@@ -2,29 +2,14 @@ import { expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { adapters } from "../exact/operations.ts"
+import { cashViews, registerTill } from "../scripts/check-studio-view-pages.ts"
 import type { ViewPage, WorkPage } from "../exact/studio-boundary.ts"
-import { prepareStep, submitStep } from "../exact/work-actions.ts"
+import { copyCatalog } from "../scripts/hosted-project.ts"
+import { nativeCli } from "../scripts/native-cli.ts"
 import { login, studioFixture } from "../scripts/check-studio-authoring.ts"
 import { packIds, viewPackIds } from "../scripts/work-sources.ts"
 
-const views = `
-export const managers = Norn.access(treasury, { id: "managers", roles: ["supervisor"] })
-export const tills = Norn.view(treasury, {
-  id: "tills", from: CashAccount, access: "treasury.managers", groupBy: ["account_kind"],
-  select: { kind: row => row.account_kind, amount: Agg.count() },
-  orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
-})
-export const balances = Norn.view(treasury, {
-  id: "balances", from: CashAccount, groupBy: ["account_kind"],
-  select: { kind: row => row.account_kind, low: Agg.min("expected_balance") },
-  orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
-})
-export const shared = Norn.view(treasury, {
-  id: "shared", from: CashAccount, access: "treasury.cash_operations", groupBy: ["account_kind"],
-  select: { kind: row => row.account_kind, amount: Agg.count() },
-  orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
-})
+const views = cashViews + `
 export const unlisted = Norn.view(treasury, {
   id: "unlisted", from: CashAccount, access: "treasury.managers", groupBy: ["currency"],
   select: { currency: row => row.currency, amount: Agg.count() },
@@ -51,31 +36,25 @@ const reportScreen = [
 
 async function installed(dir: string) {
   const app = resolve(import.meta.dir, "..")
-  const definitions = join(dir, "definitions")
+  const snapshot = join(dir, "snapshot")
+  await mkdir(snapshot)
+  const definitions = join(snapshot,"definitions")
   await mkdir(definitions)
   await cp(join(app, "packs"), join(dir, "packs"), { recursive: true })
   await cp(resolve(app, "../../packs/studio-ui"), join(definitions, "studio-ui"), { recursive: true })
   const domain = join(dir, "packs/app-cash-count/src/cash-desk.norn.ts")
   const updated = (await readFile(domain, "utf8")).replace("{ E, Norn, T }", "{ Agg, E, Norn, T }") + views
   await writeFile(domain, updated)
-  const reportPack = join(dir, "packs/till-reports")
-  await mkdir(join(reportPack, "src"), { recursive: true })
-  await mkdir(join(reportPack, "exact"), { recursive: true })
-  await writeFile(join(reportPack, "norn.json"), JSON.stringify({
-    format: "norn-project/1", name: "till-reports", sources: ["src"],
-  }))
-  await writeFile(join(reportPack, "studio.json"), JSON.stringify({
-    format: "norn-studio-views/1",
-    pages: [{ id: "till-report", source: "treasury.CashAccount", file: "cash-desk", screen: "tills" }],
-  }))
-  await writeFile(join(reportPack, "src/cash-desk.norn.ts"), updated)
-  await writeFile(join(reportPack, "exact/tills.screen.ts"), reportScreen)
-  const manifest = JSON.parse(await readFile(join(app, "norn.json"), "utf8")) as { sources: string[] }
-  manifest.sources = [...manifest.sources, "packs/till-reports/src"]
-  await writeFile(join(dir, "norn.json"), JSON.stringify(manifest))
+  const pack = join(dir,"packs/app-cash-count")
+  const manifest=join(pack,"studio.json")
+  const projection=JSON.parse(await readFile(manifest,"utf8"))
+  projection.reports=[{id:"till-report",source:"treasury.CashAccount",file:"cash-desk",screen:"tills"}]
+  await writeFile(manifest, JSON.stringify(projection))
+  await writeFile(join(pack,"exact/tills.screen.ts"),reportScreen)
+  await cp(join(app,"norn.json"),join(dir,"norn.json"))
+  copyCatalog(dir, snapshot, nativeCli())
   expect(packIds(definitions)).toContain("app-cash-count")
-  expect(packIds(definitions)).not.toContain("till-reports")
-  expect(viewPackIds(definitions)).toEqual(["till-reports"])
+  expect(viewPackIds(definitions)).toEqual([])
   return definitions
 }
 
@@ -148,18 +127,7 @@ async function check(client: Client, role: Role, expectedDefinition?: string) {
   return { revision: profile.revision, definition: profile.viewPages?.[0]?.definition }
 }
 
-async function registerTill(client: Client) {
-  const pin = (await client.profile()).workPin
-  const queue = await client.queue("", "cash-count")
-  const choice = queue.offers.find(offer => offer.id === "register-till")?.choices.items[0]
-  expect(choice).toBeDefined()
-  const prepared = await prepareStep(client.send, adapters, "cash-count", pin, "", "register-till", choice!.id, queue.stamp)
-  expect(prepared.status).toBe("ready")
-  const result = await submitStep(client.send, adapters, "cash-count", pin, "", "register-till", choice!.id, prepared.proof)
-  expect(result.status).toBe("confirmed")
-}
-
-test("managed cash-count exposes a standalone norn-studio-views/1 report with role, restart, and trial enforcement", async () => {
+test("the installed Cash Count pack exposes a separate report from one checked module with role, restart, and trial enforcement", async () => {
   const dir = await mkdtemp(join(tmpdir(), "studio-managed-reports-"))
   let home = ""
   let host: Awaited<ReturnType<Awaited<ReturnType<typeof studioFixture>>["start"]>> | undefined

@@ -9,7 +9,7 @@ import { login, studioFixture } from "./check-studio-authoring.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { cashCount } from "../exact/cash-count.ts"
 
-const views = `
+export const cashViews = `
 export const managers = Norn.access(treasury, { id: "managers", roles: ["supervisor"] })
 export const tills = Norn.view(treasury, {
   id: "tills", from: CashAccount, access: "treasury.managers", groupBy: ["account_kind"],
@@ -45,7 +45,7 @@ async function installed(dir:string) {
     UI.chart(tills, { label: "kind", value: "amount", kind: "bar" }),
     UI.metrics(balances, { columns: ["low"] }),
     UI.metrics(shared, { columns: ["amount"] }),`)
-  await writeFile(domain,source+views)
+  await writeFile(domain,source+cashViews)
   await writeFile(screen,page)
   const admitted=admitWorkPage(definitions,cashCount)
   assert.equal(admitted.projection.widgets?.length,4)
@@ -84,7 +84,7 @@ async function check(client:Client,role:"cashier"|"supervisor"|"none") {
   return profile.revision
 }
 
-async function register(client:Client) {
+export async function registerTill(client:Client) {
   const pin=(await client.profile()).workPin
   const queue=await client.queue("","cash-count")
   const choice=queue.offers.find(offer=>offer.id==="register-till")?.choices.items[0]
@@ -107,7 +107,7 @@ async function exercise(definitions:string) {
     await owner.run("people","+","save",{user:"kim",duty:"supervisor"},"treasury")
     await owner.release()
     const reviewer=await login(host,"kim")
-    await register(reviewer)
+    await registerTill(reviewer)
     const previous=await check(reviewer,"supervisor")
     await check(await login(host,"sam"),"cashier")
     await check(owner,"none")

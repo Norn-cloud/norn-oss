@@ -3,7 +3,6 @@ import { resolve } from "node:path"
 import * as Schema from "effect/Schema"
 import type { ViewPage } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
-import { hash } from "./screen-admission.ts"
 import { scoped, type InstalledCatalog, type Target } from "./studio-compile.ts"
 import { installedView } from "./view-access.ts"
 import { admitWidgetLayout, viewLayout } from "./view-admission.ts"
@@ -59,11 +58,15 @@ function bind(dir:string,layouts:ReturnType<typeof screenSources>,artifacts:Inst
     }
     return [projection]
   })
-  return (roles:readonly string[])=>pages.flatMap(page=>{
+  const select=(roles:readonly string[]):ViewPage[]=>pages.flatMap(page=>{
     const widgets=page.widgets.filter(widget=>views.get(widget.view)?.(roles))
     return widgets.length ? [{...page,widgets}] : []
   })
+  return {pages,select}
 }
+
+export type ReportIndex=ReturnType<typeof bind>
+export type ReportCatalog=ReturnType<typeof installedReports>
 
 export function installedReports(dir:string) {
   const layouts=screenSources(dir)
@@ -72,17 +75,9 @@ export function installedReports(dir:string) {
   function checkWork(work:readonly {id:string}[]) {
     if (work.some(page=>reportIds.has(page.id))) throw Error("Report and Work pages need distinct ids.")
   }
-  const byWorkspace=new Map<string,{key:string;project:ReturnType<typeof bind>}>()
-  function project(target:Target,catalog:InstalledCatalog,roles:readonly string[]):ViewPage[] {
-    const artifacts=scoped(target,catalog.artifacts)
-    const workspace=JSON.stringify([target.id,target.environmentId])
-    const key=hash([catalog.version,catalog.receiptSha256,artifacts])
-    let cached=byWorkspace.get(workspace)
-    if (cached?.key!==key) {
-      cached={key,project:bind(dir,layouts,artifacts,catalog.receiptSha256)}
-      byWorkspace.set(workspace,cached)
-    }
-    return cached.project(roles)
+  function project(target:Target,artifacts:InstalledCatalog["artifacts"],receipt:string,work:readonly {id:string}[]) {
+    checkWork(work)
+    return bind(dir,layouts,scoped(target,artifacts),receipt)
   }
   return Object.assign(project,{checkWork})
 }

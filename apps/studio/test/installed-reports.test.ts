@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { workSession } from "../exact/work-session.ts"
@@ -72,6 +72,11 @@ test("a report-only selection follows the project and source lock without treati
     const file=join(pack,"exact/overview.screen.ts")
     const reports=installedReports(original)!
     expect(()=>reports.checkWork([{id:"orders"}])).toThrow(/distinct ids/)
+    const target={id:"company",environmentId:"dev"}
+    for (const scope of [{orgId:"elsewhere",environmentId:"dev"},{orgId:"company",environmentId:"prod"}]) {
+      const row={artifactId:"purchasing.Order.entity",payload:{},scope}
+      expect(()=>reports(target,[row],"1".repeat(64),[])).toThrow(/outside the workspace/)
+    }
     for (const bad of [screen.replace('id:"orders"','id:"extra"'),screen.replace('UI.metrics','UI.missing'),screen.replace("balances","unknown")]) {
       writeFileSync(file,bad)
       expect(()=>installedReports(original)).toThrow()
@@ -123,8 +128,9 @@ test("a signed report page opens only installed widgets under existing roles thr
     const {definitions,source}=fixture(root)
     const assets=join(root,"assets")
     mkdirSync(assets)
+    let revision="published"
     const options={
-      home:join(root,"data"),assets,definitions,port:0,revision:()=>"published",
+      home:join(root,"data"),assets,definitions,port:0,revision:()=>revision,
       identity:{kind:"sample" as const},
       users:[{id:"sam",name:"Sam",workspaceRoles:{company:["buyer"]}},
         {id:"kim",name:"Kim",workspaceRoles:{company:["reviewer"]}}],
@@ -170,7 +176,24 @@ test("a signed report page opens only installed widgets under existing roles thr
         const hidden=await denied.request(report)
         expect(hidden.status).toBe(403)
         expect(await hidden.text()).toBe("")
+        revision+="a"
+        expect((await request(report)).status).toBe(409)
+        expect((await denied.request(report)).status).toBe(409)
       } finally { await host.close() }
     }
+    const previous=join(root,"previous.ts")
+    const actual=readFileSync(source,"utf8")
+    const mismatch=actual.replace('id: "balances"','id: "previous"')
+    expect(mismatch).not.toEqual(actual)
+    writeFileSync(previous,mismatch)
+    const prior=await runOperationsHost({...options,home:join(root,"older"),
+      workspaces:options.workspaces.map(workspace=>({...workspace,sourcePaths:{purchasing:previous}}))})
+    try {
+      const {me,request}=await actor(prior.url,"sam")
+      expect(me.viewPages).toBeUndefined()
+      expect(me.viewPagesUnavailable).toBe(true)
+      expect((await request(report)).status).toBe(503)
+      expect((await request("v2/actions/purchasing.record_order",action)).status).toBe(200)
+    } finally { await prior.close() }
   } finally { rmSync(root,{recursive:true,force:true}) }
 },30000)

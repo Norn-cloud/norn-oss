@@ -19,9 +19,12 @@ import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
+import { admittedCatalog } from "../exact/objects.ts"
+import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
+  reports?:ReportCatalog
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -39,17 +42,16 @@ export async function readCatalog(origin:string,target:Target,bearer:string):Pro
     method:"GET",headers:{authorization:"Bearer "+bearer},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(20_000),
   })
   if (!result.ok) throw Error("Could not read the installed cell definitions.")
-  const data=await result.json() as InstalledCatalog & {admitted:boolean}
-  if (!data.admitted || !Number.isSafeInteger(data.version) || !Array.isArray(data.artifacts) ||
-      !/^[0-9a-f]{64}$/.test(data.receiptSha256)) throw Error("The cell did not return admitted definitions.")
+  const data:InstalledCatalog=await result.json()
+  admittedCatalog(data,target.id,target.environmentId)
   return data
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports)
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()
   let closing = false
@@ -249,7 +251,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const timezone=receivables ? policy(receivables).timezone : "UTC"
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
-    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,allowed,timezone,
+    const viewPages=test ? [] : store.reportPages(roles)
+    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {

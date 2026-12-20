@@ -2,7 +2,7 @@ import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
-import { installedReports } from "./installed-reports.ts"
+import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
@@ -250,6 +250,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
+  const samples=new Map<string,{key:string;index:ReportIndex}>()
   const server = Bun.serve({
     hostname: host,
     port,
@@ -302,6 +303,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const managed = runtime && session ? runtime.context(session) : null
       const userRoles = managed?.roles ?? (workspace && activeUser && !runtime && Object.hasOwn(activeUser.workspaceRoles, workspace.id)
         ? activeUser.workspaceRoles[workspace.id] ?? [] : [])
+      const currentRoles = JSON.stringify(userRoles)
       const currentRevision = managed?.revision ?? options.revision()
       const currentPin = session?.pin
       const sameAccount = async () => {
@@ -335,23 +337,38 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       }
       const currentPages=() => managed?.pages ??
         (workspace && userRoles.length && options.pages ? options.pages(workspace.id,userRoles) : [])
+      const blocked=()=>runtime?.blocked() && !managed?.testing
+      const releaseCurrent=()=>{
+        if (!session || !workspace || !activeUser || blocked()) return false
+        if (runtime) {
+          const now=runtime.context(session)
+          return now?.revision===currentRevision && JSON.stringify(now.roles)===currentRoles
+        }
+        return options.revision()===currentRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
+          JSON.stringify(activeUser.workspaceRoles[workspace.id])===currentRoles
+      }
       const viewPages=async ()=>{
-        if (!reports || !activeUser || !workspace || !session || !userRoles.length || managed?.testing) return []
+        if (!reports || !activeUser || !workspace || !session || !userRoles.length) return []
+        if (runtime) return managed?.viewPages ?? []
         const cell=cells.get(workspace.id)
         if (!cell) throw Error("Workspace not ready")
+        const key=JSON.stringify([activeUser.id,currentRevision,currentPin,currentRoles])
+        const cached=samples.get(workspace.id)
+        if (cached?.key===key) return cached.index.select(userRoles)
         const token=signJwt(privateKey,issuer,workspace,session,userRoles,tokenLifetime)
         const catalog=await readCatalog(cell.origin,workspace,token)
-        const pages=reports(workspace,catalog,userRoles)
-        const work=new Set(currentPages().map(page=>page.id))
-        if (pages.some(page=>work.has(page.id))) throw Error("Report and Work pages need distinct ids.")
-        return pages
+        const index=reports(workspace,catalog.artifacts,catalog.receiptSha256,currentPages())
+        if (releaseCurrent()) samples.set(workspace.id,{key,index})
+        return index.select(userRoles)
       }
       if (profile && session) {
+        if (blocked()) return json({status:"stale"},409)
         const pages=await viewPages().catch(()=>null)
-        if (!pages) return denied(503)
         const assignees = await cashiers()
-        if ((pages.length || assignees?.length) && !await sameAccount()) return denied(403)
-        if (pages.length && runtime && runtime.context(session)?.revision!==currentRevision) return json({status:"stale"},409)
+        if ((reports && userRoles.length) || assignees?.length) {
+          if (!await sameAccount()) return denied(403)
+          if (!releaseCurrent()) return json({status:"stale"},409)
+        }
         return json({
           user: session.user,
           organization: session.organization,
@@ -369,7 +386,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
           operationPages: currentPages(),
-          ...(pages.length ? {viewPages:pages} : {}),
+          ...(pages===null ? {viewPagesUnavailable:true} : pages.length ? {viewPages:pages} : {}),
         })
       }
 
@@ -390,25 +407,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const endpoint = path.slice("/api/host".length)
         if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
         if (!userRoles.length) return denied(403)
+        if (blocked()) return json({status:"stale"},409)
         if (endpoint.startsWith("/v1/views/")) {
           const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
           if (!currentPages().some(page=>page.widgets?.some(links))) {
             const pages=await viewPages().catch(()=>null)
+            if (!releaseCurrent()) return json({status:"stale"},409)
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
         } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
-        if (runtime?.blocked() && !managed?.testing) return json({status:"stale"},409)
-        const currentRoles = JSON.stringify(userRoles)
-        const stillCurrent = async () => {
-          if (!await sameAccount()) return false
-          if (runtime) {
-            const now = runtime.context(session)
-            return now?.revision === currentRevision && JSON.stringify(now.roles) === currentRoles
-          }
-          return options.revision() === currentRevision && Object.hasOwn(activeUser.workspaceRoles, workspace.id) &&
-            JSON.stringify(activeUser.workspaceRoles[workspace.id]) === currentRoles
-        }
+        const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
         const latestBearer = signJwt(privateKey, issuer, workspace, actor, userRoles, tokenLifetime)
@@ -522,7 +531,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
-          root,dir:project?.dir ?? options.definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,
+          root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
           launch:async home => {

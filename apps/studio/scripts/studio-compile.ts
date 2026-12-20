@@ -84,7 +84,14 @@ export type InstalledCatalog = {
 }
 
 export function scoped(target:Target,artifacts:InstalledCatalog["artifacts"]) {
-  return artifacts.filter(({scope})=>scope?.orgId===target.id && scope.environmentId===target.environmentId)
+  return artifacts.filter(({scope})=>{
+    if (scope===undefined) return false
+    if (!scope || typeof scope!=="object" || Array.isArray(scope) ||
+      (scope.orgId!==undefined && scope.orgId!==target.id) ||
+      (scope.environmentId!==undefined && scope.environmentId!==target.environmentId))
+      throw Error("The catalog contains definitions outside the workspace.")
+    return scope.orgId===target.id && scope.environmentId===target.environmentId
+  })
 }
 
 export function installedPages(dir:string,target:Target,release:LiveVersion,catalog:InstalledCatalog) {
