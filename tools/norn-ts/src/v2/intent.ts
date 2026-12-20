@@ -1,4 +1,4 @@
-import type { DomainDef, DomainLaw } from "./define.ts"
+import type { DomainDef, DomainLaw, ObjectDef } from "./define.ts"
 import type { MetricSelection, ViewDef } from "./view.ts"
 
 export type HardTier = "constitutional_hard" | "safety_harm_floor" | "legal_normative"
@@ -14,7 +14,8 @@ export interface GoalDef<Id extends string = string> {
   readonly parent?: GoalDef
 }
 
-type LawRef = Pick<DomainLaw, "kind" | "id" | "on">
+type LawRef = (Pick<DomainLaw, "kind" | "id" | "on"> & { readonly inherited?: never })
+  | { readonly on: ObjectDef; readonly inherited: `${string}.${string}`; readonly kind?: never; readonly id?: never }
 
 /** Required fields: `kind`, `id`, `name`, `goal`, `law`, `priorityTier`, `rationale`. */
 export interface ConstraintDef<Id extends string = string, G extends GoalDef = GoalDef, L extends LawRef = LawRef> {

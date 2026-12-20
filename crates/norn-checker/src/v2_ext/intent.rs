@@ -131,16 +131,28 @@ impl<'a> Graph<'a> {
         results
     }
 
+    fn constraint_target(&self, item: &Intent) -> Option<&Subject<'a>> {
+        let Intent::Constraint {
+            law, inherited_on, ..
+        } = item
+        else {
+            return None;
+        };
+        if let Some(target) = inherited_on {
+            self.subjects
+                .get(target.as_str())
+                .filter(|row| row.inherited.contains_key(law) && !row.laws.contains_key(law))
+        } else {
+            self.subjects
+                .get(self.laws.get(law).copied().flatten()?)
+                .filter(|row| row.laws.contains_key(law))
+        }
+    }
+
     fn required(&self) -> BTreeSet<&'a str> {
         self.declarations
             .values()
-            .filter_map(|decl| {
-                if let Intent::Constraint { law, .. } = &decl.intent {
-                    self.laws.get(law).copied().flatten()
-                } else {
-                    None
-                }
-            })
+            .filter_map(|decl| self.constraint_target(&decl.intent).map(|row| row.name))
             .collect()
     }
 
@@ -198,10 +210,18 @@ impl<'a> Graph<'a> {
                 .get(parent)
                 .and_then(|decl| decl.intent.goal());
         }
-        if let Intent::Constraint { law, .. } = item
-            && self.laws.get(law).copied().flatten().is_none()
+        if let Intent::Constraint {
+            law, inherited_on, ..
+        } = item
+            && self.constraint_target(item).is_none()
         {
-            return Err(format!("{law} must resolve to one attached integrity law"));
+            return Err(match inherited_on {
+                Some(target) => format!(
+                    "{law} must resolve to one inherited integrity law on {}",
+                    target.as_str()
+                ),
+                None => format!("{law} must resolve to one attached integrity law"),
+            });
         }
         if let Intent::Objective {
             view,
@@ -262,11 +282,8 @@ pub(super) fn check(
         }
         if let Intent::Constraint { law, .. } = &decl.intent {
             let result = graph
-                .laws
-                .get(law)
-                .copied()
-                .flatten()
-                .and_then(|name| assessments.get(name));
+                .constraint_target(&decl.intent)
+                .and_then(|target| assessments.get(target.name));
             if result.and_then(Assessment::local_proof).is_none() {
                 let reason = result.map_or_else(|| "no evidence".to_owned(), Assessment::reason);
                 site.push(

@@ -4,6 +4,7 @@ use norn_ir::ArtifactEnvelope;
 use norn_ir::v2::intent::Intent;
 use serde_json::{Value, json};
 
+use crate::entity_instance::EffectiveObjectType;
 use crate::entity_scopes::ScopedViews;
 use crate::grades::{Evidence, RowModelRef};
 use crate::law_honesty::LawProofStatus;
@@ -184,19 +185,25 @@ impl Graph<'_> {
                 priority_tier,
                 law,
                 rationale,
+                ..
             } => {
-                let target = self.laws.get(law).copied().flatten();
-                let subject = target.and_then(|key| self.subjects.get(key));
-                json!({
+                let subject = self
+                    .constraint_target(item)
+                    .ok_or("missing constraint target")?;
+                let mut constraint = json!({
                     "objectType":item.object_type(), "values":{
                         "id":id, "name":name, "priority_tier":priority_tier, "predicate_expr":law,
-                        "scope_owner":owner, "source_artifact_id":subject.map(|s|s.artifact),
+                        "scope_owner":owner, "source_artifact_id":subject.artifact,
                         "non_compensatory":true, "rationale":rationale,
                         "lower_bound":null,"upper_bound":null,"unit_code":null,"metric_expr":null
                     },
-                    "links":{"goal":goal}, "law":law, "on":target,
-                    "status":target.and_then(|key| assessments.get(key)).map_or("unknown",|a|a.law_status(law))
-                })
+                    "links":{"goal":goal}, "law":law, "on":subject.name,
+                    "status":assessments.get(subject.name).map_or("unknown",|a|a.law_status(law))
+                });
+                if let Some(origin) = subject.inherited.get(law) {
+                    constraint["inheritedFrom"] = json!(origin.artifact_id);
+                }
+                constraint
             }
             Intent::Objective {
                 id,
@@ -229,6 +236,16 @@ impl Graph<'_> {
                 })
             }
         };
+        self.check_fields(item, &schema, &mut record)?;
+        Ok(record)
+    }
+
+    fn check_fields(
+        &self,
+        item: &Intent,
+        schema: &EffectiveObjectType,
+        record: &mut Value,
+    ) -> Result<(), String> {
         let values = record
             .get("values")
             .and_then(Value::as_object)
@@ -255,7 +272,7 @@ impl Graph<'_> {
         if let Some(fields) = record.as_object_mut() {
             fields.insert("checkedOntologyLaws".to_owned(), json!(checked));
         }
-        Ok(record)
+        Ok(())
     }
 }
 
@@ -269,14 +286,10 @@ struct Statements {
 }
 
 impl Statements {
-    fn add(
+    fn add_obligations(
         &mut self,
         subject: &Subject<'_>,
         assessment: Option<&Assessment>,
-        linked: &BTreeSet<&str>,
-        pins: &ArtifactSetRef,
-        shapes: &BTreeMap<&str, super::program::Shape>,
-        fuel: &mut norn_core::TurnFuel,
     ) -> Result<(), ChallengeError> {
         let start = self.writers.len();
         for (action, writer) in &subject.writers {
@@ -351,10 +364,24 @@ impl Statements {
                 self.goals.push(json!({"law":index,"goal":{"kind":"open_boundary","boundary":boundary},"assessment":"unknown"}));
             }
         }
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        subject: &Subject<'_>,
+        assessment: Option<&Assessment>,
+        linked: &BTreeSet<(&str, &str)>,
+        pins: &ArtifactSetRef,
+        shapes: &BTreeMap<&str, super::program::Shape>,
+        fuel: &mut norn_core::TurnFuel,
+    ) -> Result<(), ChallengeError> {
+        self.add_obligations(subject, assessment)?;
+        let status = assessment.map_or("no_row_law", |a| a.status);
         let unlinked = subject
-            .laws
-            .keys()
-            .filter(|law| !linked.contains(law.as_str()))
+            .effective_laws()
+            .map(|(law, _)| law)
+            .filter(|law| !linked.contains(&(subject.name, law.as_str())))
             .collect::<Vec<_>>();
         let mut preservation = if status == "unknown" {
             super::finite::preservation::assess(subject, pins, shapes, fuel)
@@ -405,7 +432,9 @@ pub(crate) fn challenge(
                 Ok(record) => {
                     match item {
                         Intent::Constraint { law, goal, .. } => {
-                            linked.insert(law.as_str());
+                            if let Some(target) = graph.constraint_target(item) {
+                                linked.insert((target.name, law.as_str()));
+                            }
                             goals.insert(goal.as_str());
                         }
                         Intent::Objective { goal, .. } => {

@@ -26,7 +26,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Collaborative`](src/v2/define.ts#L30) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
 | [`CollaborativeOptions`](src/v2/define.ts#L23) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
 | [`Command`](src/v2/define.ts#L316) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
-| [`ConstraintDef`](src/v2/intent.ts#L20) | Interface | Required fields: `kind`, `id`, `name`, `goal`, `law`, `priorityTier`, `rationale`. |
+| [`ConstraintDef`](src/v2/intent.ts#L21) | Interface | Required fields: `kind`, `id`, `name`, `goal`, `law`, `priorityTier`, `rationale`. |
 | [`Consumption`](src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
@@ -72,7 +72,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${TypeInitial}${string}` `` |
 | [`ObjectView`](src/v2/define.ts#L166) | TypeAlias | `` ReadFields<Bound<D>> `` |
-| [`ObjectiveDef`](src/v2/intent.ts#L45) | TypeAlias | `` ObjectiveSpec<Id, G, V> & { readonly kind: "goals.Objective" } `` |
+| [`ObjectiveDef`](src/v2/intent.ts#L46) | TypeAlias | `` ObjectiveSpec<Id, G, V> & { readonly kind: "goals.Objective" } `` |
 | [`Operand`](src/v2/builders.ts#L54) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
 | [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
 | [`OrderKey`](src/v2/view.ts#L56) | Interface | Required fields: `column`. Optional fields: `direction`. |
@@ -148,7 +148,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Collaborative`](src/v2/define.ts#L30) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
 | [`CollaborativeOptions`](src/v2/define.ts#L23) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
 | [`Command`](src/v2/define.ts#L316) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
-| [`ConstraintDef`](src/v2/intent.ts#L20) | Interface | Required fields: `kind`, `id`, `name`, `goal`, `law`, `priorityTier`, `rationale`. |
+| [`ConstraintDef`](src/v2/intent.ts#L21) | Interface | Required fields: `kind`, `id`, `name`, `goal`, `law`, `priorityTier`, `rationale`. |
 | [`Consumption`](src/v2/brand.ts#L40) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
@@ -194,7 +194,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`ObjectId`](src/v2/brand.ts#L11) | TypeAlias | `` string & { readonly [objectIdBrand]: T } `` |
 | [`ObjectTypeName`](src/v2/brand.ts#L34) | TypeAlias | `` `${string}.${TypeInitial}${string}` `` |
 | [`ObjectView`](src/v2/define.ts#L166) | TypeAlias | `` ReadFields<Bound<D>> `` |
-| [`ObjectiveDef`](src/v2/intent.ts#L45) | TypeAlias | `` ObjectiveSpec<Id, G, V> & { readonly kind: "goals.Objective" } `` |
+| [`ObjectiveDef`](src/v2/intent.ts#L46) | TypeAlias | `` ObjectiveSpec<Id, G, V> & { readonly kind: "goals.Objective" } `` |
 | [`Operand`](src/v2/builders.ts#L54) | TypeAlias | `` Expr<V> \| Literal<V> \| (null extends V ? null : never) `` |
 | [`OptimisticPreview`](src/v2/hooks.ts#L91) | Interface | Required fields: `status`, `output`, `changes`, `checkerReceipt`. |
 | [`OrderKey`](src/v2/view.ts#L56) | Interface | Required fields: `column`. Optional fields: `direction`. |

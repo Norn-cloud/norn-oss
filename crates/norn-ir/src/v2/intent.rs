@@ -98,6 +98,8 @@ pub enum Intent {
         priority_tier: PriorityTier,
         goal: String,
         law: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inherited_on: Option<crate::ObjectTypeName>,
         rationale: String,
     },
     #[serde(rename = "goals.Objective")]
@@ -153,8 +155,18 @@ impl Intent {
                 name,
                 priority_tier,
                 rationale,
+                law,
+                inherited_on,
                 ..
             } => {
+                if inherited_on.is_some()
+                    && (!law.contains('.')
+                        || law
+                            .split('.')
+                            .any(|part| part.trim().is_empty() || part.trim() != part))
+                {
+                    return Err("an inherited constraint requires a qualified law id");
+                }
                 if matches!(
                     priority_tier,
                     PriorityTier::OperationalTarget | PriorityTier::StrategicMission

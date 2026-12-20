@@ -105,6 +105,31 @@ fn reference<'a, T>(
     Err(error(node, format!("reference a declared {kind} binding")))
 }
 
+fn constraint_law(
+    scope: &Scope,
+    registry: &Registry,
+    node: P<Node>,
+) -> Result<(String, Option<norn_ir::ObjectTypeName>), CompileError> {
+    if scope.deref(node).kind() == Kind::ObjectLiteralExpression {
+        let keys = ["on", "inherited"];
+        let spec = scope.record(node, &keys, &keys)?;
+        let target = Scope::unwrap(spec.require("on")?);
+        if target.kind() != Kind::Identifier {
+            return Err(error(
+                target,
+                "bind the inherited law to a declared Norn.object",
+            ));
+        }
+        let object = super::dx::object_ref(scope, registry, target)?;
+        let id = scope.string(spec.require("inherited")?)?;
+        Ok((id.to_owned(), Some(object)))
+    } else {
+        let refs = &registry.locals.references;
+        let law = reference(scope, node, &refs.laws, "row Norn.law")?;
+        Ok((law.clone(), None))
+    }
+}
+
 pub(super) fn intent(
     scope: &Scope,
     registry: &Registry,
@@ -143,14 +168,18 @@ pub(super) fn intent(
             scope_owner: text("scopeOwner")?,
             parent: record.get("parent").map(goal).transpose()?,
         },
-        Form::Constraint => Intent::Constraint {
-            id,
-            name,
-            priority_tier,
-            goal: goal(record.require("goal")?)?,
-            law: reference(scope, record.require("law")?, &refs.laws, "row Norn.law")?.clone(),
-            rationale: text("rationale")?,
-        },
+        Form::Constraint => {
+            let (law, inherited_on) = constraint_law(scope, registry, record.require("law")?)?;
+            Intent::Constraint {
+                id,
+                name,
+                priority_tier,
+                goal: goal(record.require("goal")?)?,
+                law,
+                inherited_on,
+                rationale: text("rationale")?,
+            }
+        }
         Form::Objective => {
             let metric = reference(scope, record.require("view")?, &refs.views, "Norn.view")?;
             let column = text("column")?;
