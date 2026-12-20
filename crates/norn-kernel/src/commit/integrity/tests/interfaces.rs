@@ -105,7 +105,7 @@ fn assert_invariant_model(
     let model = CommitModel::new(catalog);
     let commit = commit_with(vec![put(object_type, id, fields)]);
     assert_eq!(
-        check_door(&model, &commit).err(),
+        check_door(model, &commit).err(),
         Some(CommitError::InvariantModel {
             key,
             interface: expected_interface.to_owned(),
@@ -114,7 +114,7 @@ fn assert_invariant_model(
 }
 
 fn with_interface_model(
-    f: impl FnOnce(&TypeCatalog<'_>, &CommitModel<'_, '_>) -> TestResult,
+    f: impl FnOnce(&TypeCatalog<'_>, CommitModel<'_, '_>) -> TestResult,
 ) -> TestResult {
     let governed = |name: &str, parents: &[&str], label: &str| {
         let field = format!("{label}_floor");
@@ -148,7 +148,7 @@ fn with_interface_model(
         &parent_iface,
     ]);
     let model = CommitModel::new(&catalog);
-    f(&catalog, &model)
+    f(&catalog, model)
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn unknown_missing_and_cyclic_objects_have_no_complete_integrity_plan() -> TestR
         assert!(catalog.invariant_types(&key.object_type).is_none());
         let model = CommitModel::new(&catalog);
         let commit = commit_with(vec![put(CHILD, "c-ancestry", &[("amount", 10)])]);
-        assert!(check_door(&model, &commit).is_err());
+        assert!(check_door(model, &commit).is_err());
     }
     Ok(())
 }

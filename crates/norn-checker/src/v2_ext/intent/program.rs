@@ -1,4 +1,8 @@
+mod read_types;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) use read_types::{ReadConversion, classify_read, touches_disallowed_presence};
 
 use norn_core::{Abs, Dec, EvalExit, TurnFuel, ValidatedInputs, Value as Cell, eval_with_budget};
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
@@ -164,6 +168,7 @@ pub(super) struct Program {
     facts: ProgramFacts,
     reads: BTreeSet<ReadPath>,
     peers: BTreeMap<ReadPath, String>,
+    read_conversions: BTreeMap<ReadPath, ReadConversion>,
 }
 
 fn same_numeric_type(result: &CoreType, target: &CoreType) -> bool {
@@ -277,6 +282,7 @@ impl Program {
             facts,
             reads,
             peers: BTreeMap::new(),
+            read_conversions: BTreeMap::new(),
         })
     }
 
@@ -289,6 +295,15 @@ impl Program {
         expected: &CoreType,
     ) -> Result<Self> {
         Self::load(value, alias, object, inputs)?.in_row(row, expected)
+    }
+
+    pub(super) fn for_inherited(
+        value: &Value,
+        alias: &str,
+        owner: &str,
+        row: &Shape,
+    ) -> Result<Self> {
+        Self::load(value, alias, owner, &Shape::new())?.in_inherited_row(row)
     }
 
     pub(super) fn for_write(
@@ -367,6 +382,14 @@ impl Program {
         self.peers.get(path).map(String::as_str)
     }
 
+    pub(super) fn read_conversion(&self, path: &ReadPath) -> Option<ReadConversion> {
+        self.read_conversions.get(path).copied()
+    }
+
+    pub(super) fn has_read_conversions(&self) -> bool {
+        !self.read_conversions.is_empty()
+    }
+
     pub(super) fn peer_reads(&self) -> impl Iterator<Item = (&str, &str)> {
         self.peers
             .keys()
@@ -397,6 +420,35 @@ impl Program {
                 self.id
             ));
         }
+        Ok(self)
+    }
+
+    fn in_inherited_row(mut self, row: &Shape) -> Result<Self> {
+        let core = self.facts.admitted();
+        let program = core.program();
+        let mut conversions = BTreeMap::new();
+        for path in &self.reads {
+            let field = path.property.as_str();
+            let Some(actual) = row.get(field) else {
+                return Err(format!("{} reads unknown field {field}", self.id));
+            };
+            let Some(declared) = core.read_types().get(path) else {
+                return Err(format!("{} has an unadmitted row read", self.id));
+            };
+            let presence_only = read_types::only_is_some_reads(program, path);
+            let conversion = read_types::classify_read(actual, declared, presence_only)
+                .map_err(|why| format!("{} reads {field} incompatibly: {why}", self.id))?;
+            if conversion != ReadConversion::Exact {
+                conversions.insert(path.clone(), conversion);
+            }
+        }
+        if self.output != CoreType::Bool || !within(core.range(), &Abs::Bool) {
+            return Err(format!(
+                "{} output does not match the declared target type",
+                self.id
+            ));
+        }
+        self.read_conversions = conversions;
         Ok(self)
     }
 

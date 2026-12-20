@@ -2,7 +2,6 @@ use super::{EXT, SLOT, array, at};
 use serde_json::Value;
 
 pub(crate) fn laws(payload: &Value) -> Vec<(String, Value)> {
-    let ext = at(payload, EXT);
     let invariants = at(payload, "/objectType/invariants");
     let mut out = Vec::new();
     for (index, invariant) in array(invariants).iter().enumerate() {
@@ -31,6 +30,13 @@ pub(crate) fn laws(payload: &Value) -> Vec<(String, Value)> {
             out.push((format!("/payload/objectType/invariants/{index}/rule"), rule));
         }
     }
+    out.extend(attached_laws(payload));
+    out
+}
+
+pub(super) fn attached_laws(payload: &Value) -> Vec<(String, Value)> {
+    let ext = at(payload, EXT);
+    let mut out = Vec::new();
     for (index, rule) in array(at(ext, "/laws")).iter().enumerate() {
         out.push((format!("{SLOT}/laws/{index}"), rule.clone()));
     }

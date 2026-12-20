@@ -1,7 +1,7 @@
 mod optional;
 
 use optional::Operand;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, AdmittedCore, Totality, admit_core};
 use norn_ir::v2::{
@@ -10,6 +10,7 @@ use norn_ir::v2::{
     ty::CoreType,
 };
 
+use super::super::program::{ReadConversion, classify_read, touches_disallowed_presence};
 use super::{Program, Result, Shape, projection::Projection};
 use crate::v2_ext::env;
 
@@ -19,6 +20,7 @@ const MAX_DEPTH: usize = 64;
 struct Slot {
     value: Operand,
     range: Abs,
+    ty: CoreType,
 }
 
 impl Slot {
@@ -29,6 +31,40 @@ impl Slot {
             return Err("incompatible writer substitution".into());
         }
         Ok(self.value)
+    }
+
+    fn substitute_row(&self, ty: &CoreType, conversion: Option<ReadConversion>) -> Result<Operand> {
+        match conversion {
+            None | Some(ReadConversion::Exact) => {
+                if Abs::of(&self.ty)? != Abs::of(ty)? {
+                    return Err("incompatible writer substitution".into());
+                }
+                self.substitute(ty)
+            }
+            Some(ReadConversion::Narrowed) => {
+                if !exact_type(ty.non_optional())
+                    || !exact_type(self.ty.non_optional())
+                    || classify_read(&self.ty, ty, false)? != ReadConversion::Narrowed
+                    || !crate::ifc::v2::admission::within(&self.range, &Abs::of(ty)?)
+                {
+                    return Err("incompatible narrowed row substitution".into());
+                }
+                Ok(self.value)
+            }
+            Some(ReadConversion::PresenceOnly) => {
+                if !exact_type(ty.non_optional())
+                    || !matches!(self.value, Operand::Optional { .. })
+                    || !matches!(
+                        &self.range,
+                        Abs::Opt { inner, .. } if matches!(inner.as_ref(), Abs::Currency)
+                    )
+                    || classify_read(&self.ty, ty, true)? != ReadConversion::PresenceOnly
+                {
+                    return Err("incompatible presence-only row substitution".into());
+                }
+                Ok(self.value)
+            }
+        }
     }
 }
 
@@ -54,6 +90,7 @@ struct Bindings<'a> {
     program: &'a CoreProgram,
     row: &'a Slots,
     input: &'a Slots,
+    allow_read_conversions: bool,
 }
 
 #[derive(Default)]
@@ -122,6 +159,7 @@ impl Formula {
                 Slot {
                     value,
                     range: Abs::of(ty)?,
+                    ty: ty.clone(),
                 },
             );
         }
@@ -133,27 +171,40 @@ impl Formula {
         block: &Block,
         bindings: &Bindings<'_>,
         outer: &Scope<'_>,
+        outer_presence: &BTreeSet<ValueId>,
         depth: usize,
     ) -> Result<(Vec<Let>, Operand)> {
         if depth > MAX_DEPTH {
             return Err("writer condition exceeds the nesting limit".into());
         }
         let mut mapped = outer.clone();
+        let mut presence_only = outer_presence.clone();
         let mut lets = Vec::new();
         for term in &block.lets {
+            if touches_disallowed_presence(&term.op, &presence_only) {
+                return Err("presence-only read only supports presence checks".into());
+            }
             let value = if let Op::Read { path } = &term.op {
                 if !path.hops.is_empty() {
                     return Err("writer condition needs direct field reads".into());
                 }
-                let slot = if let Some(input) = bindings.rule.peer_input(path) {
-                    bindings.input.get(input).ok_or("missing peer field")?
+                if let Some(input) = bindings.rule.peer_input(path) {
+                    let slot = bindings.input.get(input).ok_or("missing peer field")?;
+                    slot.substitute(&term.ty)?
                 } else {
-                    bindings
+                    let slot = bindings
                         .row
                         .get(path.property.as_str())
-                        .ok_or("row read before initialization")?
-                };
-                slot.substitute(&term.ty)?
+                        .ok_or("row read before initialization")?;
+                    let conversion = bindings.rule.read_conversion(path);
+                    if conversion.is_some() && !bindings.allow_read_conversions {
+                        return Err("inherited read conversion is not allowed here".into());
+                    }
+                    if conversion == Some(ReadConversion::PresenceOnly) {
+                        presence_only.insert(term.id);
+                    }
+                    slot.substitute_row(&term.ty, conversion)?
+                }
             } else if let Op::Param { param } = &term.op {
                 let key = bindings
                     .program
@@ -168,12 +219,15 @@ impl Formula {
                 if !exact_type(&term.ty) {
                     return Err("unsupported binding type in writer condition".into());
                 }
-                let op = self.lower_op(&term.op, bindings, &mapped, depth)?;
+                let op = self.lower_op(&term.op, bindings, &mapped, &presence_only, depth)?;
                 Operand::Scalar(self.bind_local(&mut lets, term.ty.clone(), op)?)
             };
             if mapped.insert(term.id, (value, &term.ty)).is_some() {
                 return Err("duplicate proof binding".into());
             }
+        }
+        if presence_only.contains(&block.result) {
+            return Err("presence-only read cannot escape a block".into());
         }
         let result = mapped
             .get(&block.result)
@@ -187,6 +241,7 @@ impl Formula {
         op: &Op,
         bindings: &Bindings<'_>,
         mapped: &Scope<'_>,
+        presence_only: &BTreeSet<ValueId>,
         depth: usize,
     ) -> Result<Op> {
         let resolve = |key: &ValueId| -> Result<ValueId> {
@@ -217,7 +272,8 @@ impl Formula {
                 .ok_or("writer condition exceeds the nesting limit")?;
             let cond = resolve(cond)?;
             let mut arm = |source: &Block| -> Result<Block> {
-                let (lets, result) = self.lower_block(source, bindings, mapped, next)?;
+                let (lets, result) =
+                    self.lower_block(source, bindings, mapped, presence_only, next)?;
                 Ok(Block {
                     lets,
                     result: result.scalar()?,
@@ -235,15 +291,26 @@ impl Formula {
         }
     }
 
-    fn append(&mut self, rule: &Program, row: &Slots, input: &Slots) -> Result<Operand> {
+    fn append(
+        &mut self,
+        rule: &Program,
+        row: &Slots,
+        input: &Slots,
+        allow_read_conversions: bool,
+    ) -> Result<Operand> {
+        if !allow_read_conversions && rule.has_read_conversions() {
+            return Err("inherited read conversions require conditional preservation".into());
+        }
         let program = rule.total_program()?;
         let bindings = Bindings {
             rule,
             program,
             row,
             input,
+            allow_read_conversions,
         };
-        let (lets, result) = self.lower_block(&program.body, &bindings, &Scope::new(), 0)?;
+        let (lets, result) =
+            self.lower_block(&program.body, &bindings, &Scope::new(), &BTreeSet::new(), 0)?;
         self.terms.extend(lets);
         Ok(result)
     }
@@ -310,6 +377,7 @@ impl Formula {
                     may_none: false,
                     inner: Box::new(range),
                 },
+                ty: target.clone(),
             });
         }
         let declared = Abs::of(target)?;
@@ -317,7 +385,11 @@ impl Formula {
             self.check_assignment(value.scalar()?, target)?;
             range = declared;
         }
-        Ok(Slot { value, range })
+        Ok(Slot {
+            value,
+            range,
+            ty: target.clone(),
+        })
     }
 
     fn not(&mut self, arg: ValueId) -> Result<ValueId> {
@@ -381,7 +453,7 @@ pub(super) fn condition<'a>(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    build(shape, laws, target, action)
+    build(shape, laws, target, action, false)
 }
 
 pub(super) fn proposal_condition(
@@ -389,7 +461,7 @@ pub(super) fn proposal_condition(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    build(shape, std::iter::once(target), target, action)
+    build(shape, std::iter::once(target), target, action, true)
 }
 
 fn build<'a>(
@@ -397,6 +469,7 @@ fn build<'a>(
     laws: impl Iterator<Item = &'a Program>,
     target: &Program,
     action: &Projection<'_>,
+    allow_read_conversions: bool,
 ) -> Result<AdmittedCore> {
     let mut formula = Formula::default();
     let mut hypotheses = Vec::new();
@@ -406,18 +479,22 @@ fn build<'a>(
     } else {
         let row = formula.variables(shape)?;
         for law in laws {
-            hypotheses.push(formula.append(law, &row, &empty)?.scalar()?);
+            hypotheses.push(
+                formula
+                    .append(law, &row, &empty, allow_read_conversions)?
+                    .scalar()?,
+            );
         }
         row
     };
     let input = formula.variables(&action.inputs)?;
     for &(_, refusal) in &action.refusals {
-        let guard = formula.append(refusal, &before, &input)?.scalar()?;
+        let guard = formula.append(refusal, &before, &input, false)?.scalar()?;
         hypotheses.push(formula.not(guard)?);
     }
     let mut after = before.clone();
     for (&field, &rule) in &action.writes {
-        let value = formula.append(rule, &before, &input)?;
+        let value = formula.append(rule, &before, &input, false)?;
         let declared = shape
             .get(field)
             .ok_or("write target is outside the projected row")?;
@@ -427,6 +504,375 @@ fn build<'a>(
     if after.keys().ne(shape.keys()) {
         return Err("constructor leaves a field uninitialized".into());
     }
-    let result = formula.append(target, &after, &empty)?.scalar()?;
+    let result = formula
+        .append(target, &after, &empty, allow_read_conversions)?
+        .scalar()?;
     formula.imply(hypotheses, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use norn_core::{Abs, Totality};
+    use norn_ir::DecimalLiteral;
+    use norn_ir::v2::core::Literal;
+    use norn_ir::v2::idx::{Idx, ValueId};
+    use norn_ir::v2::ty::{CoreType, DecimalTy, widest_decimal};
+    use serde_json::{Value, json};
+
+    use super::{
+        Operand, Program, Projection, ReadConversion, Result, Shape, Slot, condition,
+        proposal_condition,
+    };
+
+    fn opt(inner: CoreType) -> CoreType {
+        CoreType::Option {
+            inner: Box::new(inner),
+        }
+    }
+
+    fn dec(scale: u8, lo: &str, hi: &str) -> CoreType {
+        CoreType::Decimal(Box::new(DecimalTy {
+            scale,
+            lo: DecimalLiteral(lo.to_owned()),
+            hi: DecimalLiteral(hi.to_owned()),
+            rounding: None,
+        }))
+    }
+
+    fn write_const(id: &str, target: &CoreType, ty: &CoreType, literal: Literal) -> Value {
+        json!({
+            "ruleId": id,
+            "ruleVersion": "3",
+            "params": {},
+            "output": target,
+            "slice": [],
+            "program": {
+                "params": [],
+                "body": {
+                    "lets": [{"id": 0, "ty": ty, "op": {"kind": "const", "value": literal}}],
+                    "result": 0
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn proposal_condition_accepts_inherited_resource_laws_while_full_condition_rejects()
+    -> Result<()> {
+        let wide_dec = CoreType::Decimal(Box::new(widest_decimal(6)));
+        let qty_ty = dec(6, "0.000000", "100.000000");
+        let qty_shape = Shape::from([("quantity".to_owned(), qty_ty.clone())]);
+        let non_neg_raw = json!({
+            "ruleId": "non_negative_quantity",
+            "ruleVersion": "3",
+            "params": {},
+            "output": CoreType::Bool,
+            "slice": [{"key": "triggerObject", "name": "self", "objectType": "core.Resource"}],
+            "program": {
+                "params": [],
+                "body": {
+                    "lets": [
+                        {"id": 0, "ty": wide_dec, "op": {"kind": "read", "path": {"alias": "self", "property": "quantity"}}},
+                        {"id": 1, "ty": wide_dec, "op": {"kind": "const", "value": Literal::Decimal(DecimalLiteral("0".to_owned()))}},
+                        {"id": 2, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "ge", "lhs": 0, "rhs": 1}}
+                    ],
+                    "result": 2
+                }
+            }
+        });
+        let non_neg = Program::for_inherited(&non_neg_raw, "self", "core.Resource", &qty_shape)?;
+        let qty_inputs = Shape::from([("quantity".to_owned(), qty_ty.clone())]);
+        let qty_write_raw = json!({
+            "ruleId": "w.qty",
+            "ruleVersion": "3",
+            "params": {"quantity": qty_ty},
+            "output": qty_ty,
+            "slice": [],
+            "program": {
+                "params": [{"name": "quantity", "ty": qty_ty}],
+                "body": {
+                    "lets": [{"id": 0, "ty": qty_ty, "op": {"kind": "param", "param": 0}}],
+                    "result": 0
+                }
+            }
+        });
+        let qty_write = Program::for_write(
+            &qty_write_raw,
+            "asset",
+            "synth.Asset",
+            &qty_inputs,
+            &qty_shape,
+            &qty_ty,
+        )?;
+        let qty_proj = Projection {
+            creates: false,
+            inputs: qty_inputs,
+            refusals: Vec::new(),
+            writes: BTreeMap::from([("quantity", &qty_write)]),
+            scale: 6,
+        };
+        let qty_core = proposal_condition(&qty_shape, &non_neg, &qty_proj)?;
+        assert_eq!(qty_core.totality(), Totality::Total);
+        assert!(condition(&qty_shape, std::iter::once(&non_neg), &non_neg, &qty_proj).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn proposal_condition_accepts_single_measure_and_rejects_full_or_param_widening() -> Result<()>
+    {
+        let unit_ty = opt(CoreType::Text { max_bytes: 16 });
+        let cur_ty = opt(CoreType::Currency);
+        let measure_shape = Shape::from([
+            ("unit".to_owned(), unit_ty.clone()),
+            ("currency".to_owned(), cur_ty.clone()),
+        ]);
+        let single_raw = json!({
+            "ruleId": "single_measure",
+            "ruleVersion": "3",
+            "params": {},
+            "output": CoreType::Bool,
+            "slice": [{"key": "triggerObject", "name": "self", "objectType": "core.Resource"}],
+            "program": {
+                "params": [],
+                "body": {
+                    "lets": [
+                        {"id": 0, "ty": opt(CoreType::Text { max_bytes: 256 }), "op": {"kind": "read", "path": {"alias": "self", "property": "unit"}}},
+                        {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}},
+                        {"id": 2, "ty": opt(CoreType::Text { max_bytes: 560 }), "op": {"kind": "read", "path": {"alias": "self", "property": "currency"}}},
+                        {"id": 3, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 2}},
+                        {"id": 4, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "not", "arg": 1}},
+                        {"id": 5, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "not", "arg": 3}},
+                        {"id": 6, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "and", "lhs": 1, "rhs": 5}},
+                        {"id": 7, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "and", "lhs": 4, "rhs": 3}},
+                        {"id": 8, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "or", "lhs": 6, "rhs": 7}}
+                    ],
+                    "result": 8
+                }
+            }
+        });
+        let single = Program::for_inherited(&single_raw, "self", "core.Resource", &measure_shape)?;
+        let empty = Shape::new();
+        let w_unit_g = Program::for_write(
+            &write_const(
+                "w.unit_g",
+                &unit_ty,
+                &CoreType::Text { max_bytes: 16 },
+                Literal::Text("g".to_owned()),
+            ),
+            "asset",
+            "synth.Asset",
+            &empty,
+            &measure_shape,
+            &unit_ty,
+        )?;
+        let w_cur_none = Program::for_write(
+            &write_const("w.cur_none", &cur_ty, &cur_ty, Literal::None),
+            "asset",
+            "synth.Asset",
+            &empty,
+            &measure_shape,
+            &cur_ty,
+        )?;
+        let create_proj = Projection {
+            creates: true,
+            inputs: empty.clone(),
+            refusals: Vec::new(),
+            writes: BTreeMap::from([("unit", &w_unit_g), ("currency", &w_cur_none)]),
+            scale: 0,
+        };
+        let create_core = proposal_condition(&measure_shape, &single, &create_proj)?;
+        assert_eq!(create_core.totality(), Totality::Total);
+
+        let w_unit_none = Program::for_write(
+            &write_const("w.unit_none", &unit_ty, &unit_ty, Literal::None),
+            "asset",
+            "synth.Asset",
+            &empty,
+            &measure_shape,
+            &unit_ty,
+        )?;
+        let w_cur_usd = Program::for_write(
+            &write_const(
+                "w.cur_usd",
+                &cur_ty,
+                &CoreType::Currency,
+                Literal::Text("USD".to_owned()),
+            ),
+            "asset",
+            "synth.Asset",
+            &empty,
+            &measure_shape,
+            &cur_ty,
+        )?;
+        let update_proj = Projection {
+            creates: false,
+            inputs: empty,
+            refusals: Vec::new(),
+            writes: BTreeMap::from([("unit", &w_unit_none), ("currency", &w_cur_usd)]),
+            scale: 0,
+        };
+        let update_core = proposal_condition(&measure_shape, &single, &update_proj)?;
+        assert_eq!(update_core.totality(), Totality::Total);
+        assert!(
+            condition(
+                &measure_shape,
+                std::iter::once(&single),
+                &single,
+                &update_proj,
+            )
+            .is_err()
+        );
+
+        let wide_opt_text = opt(CoreType::Text { max_bytes: 560 });
+        let guard_raw = json!({
+            "ruleId": "g.cur",
+            "ruleVersion": "3",
+            "params": {"cur": wide_opt_text},
+            "output": CoreType::Bool,
+            "slice": [],
+            "program": {
+                "params": [{"name": "cur", "ty": wide_opt_text}],
+                "body": {
+                    "lets": [
+                        {"id": 0, "ty": wide_opt_text, "op": {"kind": "param", "param": 0}},
+                        {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "is-some", "arg": 0}}
+                    ],
+                    "result": 1
+                }
+            }
+        });
+        let guard = Program::for_row(
+            &guard_raw,
+            "asset",
+            "synth.Asset",
+            &Shape::from([("cur".to_owned(), wide_opt_text)]),
+            &measure_shape,
+            &CoreType::Bool,
+        )?;
+        let widened_param_proj = Projection {
+            creates: false,
+            inputs: Shape::from([("cur".to_owned(), cur_ty)]),
+            refusals: vec![(0, &guard)],
+            writes: BTreeMap::new(),
+            scale: 0,
+        };
+        assert!(proposal_condition(&measure_shape, &single, &widened_param_proj).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn slot_substitution_enforces_narrowing_and_presence_boundaries() -> Result<()> {
+        let opt_val = Operand::Optional {
+            present: ValueId::from_raw(0),
+            payload: ValueId::from_raw(1),
+        };
+        let cur_slot = Slot {
+            value: opt_val,
+            range: Abs::of(&opt(CoreType::Currency))?,
+            ty: opt(CoreType::Currency),
+        };
+        assert!(
+            cur_slot
+                .substitute(&opt(CoreType::Text { max_bytes: 560 }))
+                .is_err()
+        );
+        assert!(
+            cur_slot
+                .substitute_row(&opt(CoreType::Text { max_bytes: 560 }), None)
+                .is_err()
+        );
+        assert!(
+            cur_slot
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 2 }),
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+        assert!(
+            cur_slot
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 3 }),
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_ok()
+        );
+
+        let txt_slot = Slot {
+            value: opt_val,
+            range: Abs::of(&opt(CoreType::Text { max_bytes: 16 }))?,
+            ty: opt(CoreType::Text { max_bytes: 16 }),
+        };
+        assert!(
+            txt_slot
+                .substitute_row(&opt(CoreType::Text { max_bytes: 256 }), None)
+                .is_err()
+        );
+        assert!(
+            txt_slot
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 256 }),
+                    Some(ReadConversion::Narrowed),
+                )
+                .is_ok()
+        );
+        assert!(
+            txt_slot
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 8 }),
+                    Some(ReadConversion::Narrowed),
+                )
+                .is_err()
+        );
+        assert!(
+            txt_slot
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 256 }),
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+
+        let scalar_cur = Slot {
+            value: Operand::Scalar(ValueId::from_raw(0)),
+            range: Abs::Currency,
+            ty: CoreType::Currency,
+        };
+        assert!(
+            scalar_cur
+                .substitute_row(
+                    &CoreType::Text { max_bytes: 560 },
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+        assert!(
+            scalar_cur
+                .substitute_row(
+                    &opt(CoreType::Text { max_bytes: 560 }),
+                    Some(ReadConversion::PresenceOnly),
+                )
+                .is_err()
+        );
+
+        let enum_ty = CoreType::Enum {
+            values: ["a".to_owned()].into_iter().collect(),
+        };
+        let enum_slot = Slot {
+            value: Operand::Scalar(ValueId::from_raw(0)),
+            range: Abs::of(&enum_ty)?,
+            ty: enum_ty,
+        };
+        assert!(
+            enum_slot
+                .substitute_row(
+                    &CoreType::Text { max_bytes: 16 },
+                    Some(ReadConversion::Narrowed),
+                )
+                .is_err()
+        );
+        Ok(())
+    }
 }

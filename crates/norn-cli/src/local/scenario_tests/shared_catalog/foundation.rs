@@ -1,3 +1,4 @@
+mod proof;
 mod runtime;
 
 use std::error::Error;

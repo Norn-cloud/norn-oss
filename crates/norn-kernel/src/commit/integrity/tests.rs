@@ -90,7 +90,7 @@ fn ge_inv(class: ConstraintClass, owner: &str, id: &str, prop: &str, min: i64) -
     }
 }
 
-fn with_model(f: impl FnOnce(&TypeCatalog<'_>, &CommitModel<'_, '_>) -> TestResult) -> TestResult {
+fn with_model(f: impl FnOnce(&TypeCatalog<'_>, CommitModel<'_, '_>) -> TestResult) -> TestResult {
     let mut base: ObjectTypeDef = serde_json::from_value(json!({
         "name": BASE,
         "properties": [{"id": "base_floor", "type": {"kind": "integer"}}]
@@ -114,7 +114,7 @@ fn with_model(f: impl FnOnce(&TypeCatalog<'_>, &CommitModel<'_, '_>) -> TestResu
     ];
     let catalog = TypeCatalog::new([&base, &child]);
     let model = CommitModel::new(&catalog);
-    f(&catalog, &model)
+    f(&catalog, model)
 }
 
 fn row(fields: &[(&str, i64)]) -> RuntimeObject {
@@ -150,12 +150,12 @@ fn commit_with(writes: Vec<FactWrite>) -> CellCommit<(), (), ()> {
 }
 
 fn check_door<'c>(
-    model: &CommitModel<'_, '_>,
+    model: CommitModel<'_, '_>,
     commit: &'c CellCommit<(), (), ()>,
 ) -> Result<Checked<'c, (), (), ()>, CommitError<Infallible>> {
     Proposed::new(commit)
         .authorize::<Infallible>(None, None)?
-        .check(model, &EmptyView)
+        .check(&model, &EmptyView)
 }
 
 fn violation(key: &str, owner: &str, id: &str) -> CommitError<Infallible> {
@@ -310,7 +310,7 @@ fn success_preserves_commit_identity_and_seal() -> TestResult {
             ],
             linked: Vec::new(),
         };
-        assert!(std::ptr::eq(checked.commit(), &commit));
+        assert!(std::ptr::eq(checked.commit(), &raw const commit));
         assert_eq!(checked.commit(), &commit);
         assert_eq!(checked.versions(), &expected);
 

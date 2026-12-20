@@ -51,6 +51,7 @@ fn infer<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, Strin
         ancestors,
         candidate: true,
         laws: BTreeMap::new(),
+        inherited: BTreeMap::new(),
         writers: BTreeMap::new(),
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),

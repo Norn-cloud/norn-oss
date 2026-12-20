@@ -35,6 +35,19 @@ struct Writer<'a> {
     updates: bool,
 }
 
+struct InheritedLaw<'a> {
+    artifact_id: &'a str,
+    owner: String,
+    origin: &'static str,
+    rule: Value,
+}
+
+impl InheritedLaw<'_> {
+    fn binding(&self) -> (&str, &str, &str, &Value) {
+        (self.artifact_id, &self.owner, self.origin, &self.rule)
+    }
+}
+
 struct Subject<'a> {
     name: &'a str,
     artifact: &'a str,
@@ -42,9 +55,18 @@ struct Subject<'a> {
     ancestors: Vec<&'a Value>,
     candidate: bool,
     laws: BTreeMap<String, Value>,
+    inherited: BTreeMap<String, InheritedLaw<'a>>,
     writers: BTreeMap<&'a str, Writer<'a>>,
     reads: BTreeSet<&'a str>,
     boundaries: BTreeSet<String>,
+}
+
+impl Subject<'_> {
+    fn effective_laws(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.laws
+            .iter()
+            .chain(self.inherited.iter().map(|(id, law)| (id, &law.rule)))
+    }
 }
 
 struct Assessment {
@@ -93,7 +115,9 @@ impl<'a> Graph<'a> {
         let mut results = BTreeMap::new();
         for mandatory in [true, false] {
             for subject in self.subjects.values() {
-                if subject.laws.is_empty()
+                if (subject.laws.is_empty()
+                    && subject.inherited.is_empty()
+                    && subject.boundaries.is_empty())
                     || required.contains(subject.name) != mandatory
                     || !(mandatory || all && subject.candidate)
                 {

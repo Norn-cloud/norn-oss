@@ -15,6 +15,7 @@ mod ancestry_tests;
 mod condition;
 mod induction;
 mod lifecycle;
+mod named;
 pub(super) mod preservation;
 mod projection;
 mod reach;
@@ -444,10 +445,8 @@ fn check_writers(subject: &Subject<'_>) -> Result<()> {
     if subject.writers.is_empty() {
         return Err("no action creates this object".to_owned());
     }
-    if subject.laws.is_empty()
-        || subject.laws.len() > MAX_RULES
-        || subject.writers.len() > MAX_RULES
-    {
+    let law_count = subject.laws.len().saturating_add(subject.inherited.len());
+    if law_count == 0 || law_count > MAX_RULES || subject.writers.len() > MAX_RULES {
         return Err(format!("need 1 to {MAX_RULES} laws and writers per object"));
     }
     Ok(())
@@ -466,7 +465,7 @@ pub(super) fn analyze(subject: &Subject<'_>, fuel: &mut TurnFuel) -> Analysis<As
     )?
     .map(Rc::new);
     let mut laws = BTreeMap::new();
-    for (law, raw) in &subject.laws {
+    for (law, raw) in subject.effective_laws() {
         let alias = trigger(raw);
         if alias.is_empty() || raw.get("onUnknown").is_some() {
             return Err("expected one closed trigger row".into());

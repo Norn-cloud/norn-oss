@@ -39,7 +39,7 @@ fn attach_with_external<'a>(
         definitions.record_external_writer(kind, "import");
     }
     for &item in rows {
-        definitions.include(item);
+        definitions.include("art.type", &norn_ir::ScopeRef::default(), item);
     }
     let mut subject = Subject {
         name,
@@ -48,6 +48,7 @@ fn attach_with_external<'a>(
         ancestors: Vec::new(),
         candidate: true,
         laws: BTreeMap::new(),
+        inherited: BTreeMap::new(),
         writers: BTreeMap::new(),
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),

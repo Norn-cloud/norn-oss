@@ -16,7 +16,7 @@ use crate::entity_scopes::{
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
 
-mod named;
+pub(crate) mod named;
 
 pub mod codes {
     pub const LAYER_SCOPE_MISMATCH: &str = "entity.validation.layer_scope_mismatch";

@@ -105,7 +105,7 @@ impl<'a> Graph<'a> {
             let ext = at(payload, EXT);
             graph.catalog.include(artifact, payload, index < start);
             if artifact.kind() == ArtifactKind::Entity {
-                definitions.include(payload);
+                definitions.include(&artifact.artifact_id, &artifact.scope, payload);
             }
             if let Some(raw) = ext.get("intents") {
                 graph.declarations(artifact, raw);
@@ -120,8 +120,14 @@ impl<'a> Graph<'a> {
                         .and_modify(|slot| *slot = None)
                         .or_insert(Some(payload));
                 }
+                let stored = at(payload, "/objectType");
                 if ext.get("object").is_some()
-                    || !array(at(payload, "/objectType/invariants")).is_empty()
+                    || stored.get("extends").is_some()
+                    || ["invariants", "implements"].into_iter().any(|key| {
+                        stored
+                            .get(key)
+                            .is_some_and(|items| !items.as_array().is_some_and(Vec::is_empty))
+                    })
                     || !laws(payload).is_empty()
                 {
                     graph.entity(name, artifact, payload, index >= start);
@@ -233,6 +239,7 @@ impl<'a> Graph<'a> {
             ancestors: Vec::new(),
             candidate,
             laws: BTreeMap::new(),
+            inherited: BTreeMap::new(),
             writers: BTreeMap::new(),
             reads: BTreeSet::new(),
             boundaries: BTreeSet::new(),

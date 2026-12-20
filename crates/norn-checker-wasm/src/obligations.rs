@@ -219,12 +219,18 @@ fn resolve_subject(raw: &Value, laws: &[Value]) -> String {
         .get("law")
         .and_then(Value::as_u64)
         .and_then(|idx| usize::try_from(idx).ok())
-        && let Some(artifact_id) = laws
-            .get(law_idx)
-            .and_then(|entry| entry.get("lawId").or_else(|| entry.get("artifactId")))
+        && let Some(entry) = laws.get(law_idx)
+        && let Some(law) = entry
+            .get("lawId")
+            .or_else(|| entry.get("artifactId"))
             .and_then(Value::as_str)
     {
-        return artifact_id.to_owned();
+        if entry.get("inheritedFrom").is_some()
+            && let Some(name) = entry.get("objectType").and_then(Value::as_str)
+        {
+            return format!("{law} on {name}");
+        }
+        return law.to_owned();
     }
     if let Some(object_type) = raw.pointer("/statement/objectType").and_then(Value::as_str) {
         return match raw.pointer("/statement/property").and_then(Value::as_str) {

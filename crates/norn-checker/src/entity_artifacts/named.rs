@@ -217,7 +217,7 @@ fn marked(object: Option<&Object>, id: &str) -> bool {
         .is_some_and(|ids| ids.iter().any(|entry| entry.as_str() == Some(id)))
 }
 
-fn compatible(property: &EffectiveProperty, ty: &CoreType) -> bool {
+pub(crate) fn compatible(property: &EffectiveProperty, ty: &CoreType) -> bool {
     let EffectiveKind::Base(base) = &property.kind else {
         return false;
     };

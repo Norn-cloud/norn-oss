@@ -36,7 +36,7 @@ pub(crate) fn record_proofs(
     let completed = graph
         .subjects
         .values()
-        .filter(|s| s.candidate && !installed.contains(s.artifact))
+        .filter(|s| s.candidate && !s.laws.is_empty() && !installed.contains(s.artifact))
         .filter_map(|s| {
             assessments
                 .get(s.name)?
@@ -105,6 +105,50 @@ fn model_digests<'a>(
         digests.insert(law.as_str(), digest);
     }
     Ok(digests)
+}
+
+fn inherited_evidence(
+    subject: &Subject<'_>,
+    assessment: Option<&Assessment>,
+    pins: &ArtifactSetRef,
+    conditional: &mut serde_json::Map<String, Value>,
+) -> Result<serde_json::Map<String, Value>, ChallengeError> {
+    let mut entries = serde_json::Map::new();
+    if subject.inherited.is_empty() {
+        return Ok(entries);
+    }
+    let bytes = assessment
+        .filter(|a| a.local_proof().is_some())
+        .map(|a| norn_canonical::canonical_json_exact_of(&a.evidence))
+        .transpose()
+        .map_err(|_err| ChallengeError::LossyInput)?;
+    for (id, law) in &subject.inherited {
+        let status = assessment.map_or("unknown", |a| a.law_status(id));
+        let mut entry = json!({"owner":law.owner,"origin":law.origin,"artifactId":law.artifact_id,"status":status});
+        if let Some(fields) = entry.as_object_mut() {
+            if let Some(model) = &bytes {
+                let declaration = norn_canonical::canonical_json_exact_of(&law.binding())
+                    .map_err(|_err| ChallengeError::LossyInput)?;
+                let digest = exact_commitment(
+                    b"norn.inherited-law/1",
+                    &[
+                        GENERATOR_PROFILE.as_bytes(),
+                        pins.sha256.as_bytes(),
+                        subject.artifact.as_bytes(),
+                        subject.name.as_bytes(),
+                        id.as_bytes(),
+                        &declaration,
+                        model,
+                    ],
+                )?;
+                fields.insert("modelDigest".to_owned(), Value::String(digest));
+            } else if let Some(proposal) = conditional.remove(id) {
+                fields.insert("preservation".to_owned(), proposal);
+            }
+        }
+        entries.insert(id.clone(), entry);
+    }
+    Ok(entries)
 }
 
 impl Graph<'_> {
@@ -244,7 +288,17 @@ impl Statements {
         let first = self.boundaries.len();
         self.boundaries.extend(subject.boundaries.iter().cloned());
         let status = assessment.map_or("no_row_law", |a| a.status);
-        for law in subject.laws.keys() {
+        if subject.laws.is_empty() && subject.inherited.is_empty() {
+            if self.goals.len().saturating_add(subject.boundaries.len()) > LIMIT {
+                return Err(ChallengeError::Limit);
+            }
+            for boundary in first..self.boundaries.len() {
+                self.goals
+                    .push(json!({"statement":{"objectType":subject.name},
+                    "goal":{"kind":"open_boundary","boundary":boundary},"assessment":"unknown"}));
+            }
+        }
+        for (law, _) in subject.effective_laws() {
             let count = subject.writers.values().fold(
                 subject.boundaries.len().saturating_add(1),
                 |n, writer| {
@@ -256,9 +310,14 @@ impl Statements {
                 return Err(ChallengeError::Limit);
             }
             let index = self.laws.len();
-            self.laws.push(
-                json!({"artifactId":subject.artifact, "lawId":law, "objectType":subject.name}),
-            );
+            let mut statement =
+                json!({"artifactId":subject.artifact, "lawId":law, "objectType":subject.name});
+            if let Some(inherited) = subject.inherited.get(law)
+                && let Some(fields) = statement.as_object_mut()
+            {
+                fields.insert("inheritedFrom".to_owned(), json!(inherited.artifact_id));
+            }
+            self.laws.push(statement);
             let non_vacuity = match status {
                 super::EXHAUSTIVE => status,
                 super::CHECKED => "witnessed",
@@ -297,7 +356,14 @@ impl Statements {
             .keys()
             .filter(|law| !linked.contains(law.as_str()))
             .collect::<Vec<_>>();
+        let mut preservation = if status == "unknown" {
+            super::finite::preservation::assess(subject, pins, shapes, fuel)
+        } else {
+            serde_json::Map::new()
+        };
+        let inherited = inherited_evidence(subject, assessment, pins, &mut preservation)?;
         let mut object = json!({
+            "inheritedLaws":inherited,
             "objectType":subject.name, "artifactId":subject.artifact, "status":status,
             "laws":subject.laws.keys().collect::<Vec<_>>(), "unlinkedLaws":unlinked,
             "writers":subject.writers.keys().collect::<Vec<_>>(), "readPins":subject.reads,
@@ -307,10 +373,7 @@ impl Statements {
         if status == "unknown"
             && let Some(fields) = object.as_object_mut()
         {
-            fields.insert(
-                "preservation".to_owned(),
-                super::finite::preservation::assess(subject, pins, shapes, fuel),
-            );
+            fields.insert("preservation".to_owned(), Value::Object(preservation));
         }
         self.objects.push(object);
         Ok(())
@@ -367,7 +430,7 @@ pub(crate) fn challenge(
     }
     let pins = ArtifactSetRef::of(artifacts, base).map_err(|_err| ChallengeError::LossyInput)?;
     let mut statements = Statements::default();
-    let shapes = super::finite::preservation::shapes(graph.subjects.values());
+    let shapes = super::finite::preservation::shapes(graph.subjects.values(), &views, &pool);
     let mut fuel = norn_core::TurnFuel::new(super::PROJECT_FUEL);
     for subject in graph.subjects.values() {
         if subject.candidate || required.contains(subject.name) {
@@ -396,6 +459,7 @@ pub(crate) fn challenge(
         "openBoundaries":statements.boundaries, "obligations":statements.goals,
         "intent":{
             "format":"norn/intent@1", "artifactSetSha256":pins.sha256,
+            "inheritanceFormat":"norn/inherited-laws@1",
             "scope":"declared_v2_row_writes_before_commit", "records":records, "issues":issues,
             "objects":statements.objects, "standalone":graph.catalog.inventory(&graph)
         }

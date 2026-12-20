@@ -30,6 +30,11 @@ pub(super) fn binding(subject: &Subject<'_>) -> Result<[u8; 32]> {
         subject.artifact,
         subject.payload,
         &subject.ancestors,
+        subject
+            .inherited
+            .iter()
+            .map(|(id, law)| (id, law.binding()))
+            .collect::<Vec<_>>(),
         writers,
     ))
     .map_err(|why| why.to_string())?;
@@ -139,6 +144,7 @@ fn writer_evidence_depends_on_parent_definitions() -> Result<()> {
         ancestors: vec![&first],
         candidate: true,
         laws: BTreeMap::new(),
+        inherited: BTreeMap::new(),
         writers: BTreeMap::new(),
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),

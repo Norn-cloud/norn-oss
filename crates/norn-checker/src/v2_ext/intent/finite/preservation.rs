@@ -83,13 +83,25 @@ impl Group<'_> {
 
 pub(in super::super) fn shapes<'a>(
     subjects: impl Iterator<Item = &'a Subject<'a>>,
+    views: &crate::entity_scopes::ScopedViews<'_>,
+    pool: &[(&norn_ir::ArtifactEnvelope, Value)],
 ) -> BTreeMap<&'a str, Shape> {
+    let owners = pool
+        .iter()
+        .map(|(artifact, _)| (artifact.artifact_id.as_str(), *artifact))
+        .collect::<BTreeMap<_, _>>();
     subjects
         .filter(|s| s.boundaries.is_empty())
         .filter_map(|subject| {
             let object = at(at(subject.payload, EXT), "/object");
             let stored = at(subject.payload, "/objectType");
-            let fields = declared_fields(subject, object, stored, true).ok()?;
+            let mut fields = declared_fields(subject, object, stored, true).ok()?;
+            if let Some(owner) = owners.get(subject.artifact)
+                && let Some(Ok(effective)) =
+                    views.known(owner).catalog().object_type_named(subject.name)
+            {
+                super::named::enrich(subject, effective, &mut fields);
+            }
             Some((subject.name, fields))
         })
         .collect()
@@ -131,14 +143,18 @@ impl<'a> Context<'a> {
         if alias.is_empty() || raw.get("onUnknown").is_some() {
             return Err("expected one closed trigger row".into());
         }
-        let target = Program::for_row(
-            raw,
-            &alias,
-            self.subject.name,
-            &Shape::new(),
-            self.fields,
-            &CoreType::Bool,
-        )?;
+        let target = if self.subject.inherited.contains_key(law) {
+            Program::for_inherited(raw, &alias, self.subject.name, self.fields)?
+        } else {
+            Program::for_row(
+                raw,
+                &alias,
+                self.subject.name,
+                &Shape::new(),
+                self.fields,
+                &CoreType::Bool,
+            )?
+        };
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
         if keys.is_empty() {
@@ -369,12 +385,11 @@ pub(in super::super) fn assess(
     pins: &ArtifactSetRef,
     shapes: &BTreeMap<&str, Shape>,
     fuel: &mut TurnFuel,
-) -> Value {
+) -> serde_json::Map<String, Value> {
     let context = Context::new(subject, pins, shapes);
     let writers = subject.writers.keys().collect::<Vec<_>>();
-    let entries = subject
-        .laws
-        .iter()
+    subject
+        .effective_laws()
         .map(|(law, raw)| {
             let mut entry = context
                 .as_ref()
@@ -388,6 +403,5 @@ pub(in super::super) fn assess(
             }
             (law.clone(), entry)
         })
-        .collect();
-    Value::Object(entries)
+        .collect()
 }
