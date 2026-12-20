@@ -36,7 +36,6 @@ const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 10_000;
 const MAX_EXACT: i64 = 9_007_199_254_740_991;
 const SUM_DIGITS: usize = 18;
-const AVG_MIN_SCALE: u8 = 6;
 
 pub(super) fn view(
     scope: &Scope,
@@ -356,32 +355,8 @@ fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
             | CoreType::JsonExt => None,
         },
         AggFn::Avg => {
-            let inner = match ty {
-                CoreType::Int(_) => {
-                    CoreType::Decimal(Box::new(super::core_ty::widest(AVG_MIN_SCALE)?))
-                }
-                CoreType::Decimal(decimal) => CoreType::Decimal(Box::new(super::core_ty::widest(
-                    decimal.scale.max(AVG_MIN_SCALE),
-                )?)),
-                CoreType::Quantity(quantity) => CoreType::Quantity(Box::new(QuantityTy {
-                    amount: super::core_ty::widest(quantity.amount.scale.max(AVG_MIN_SCALE))?,
-                    unit: quantity.unit.clone(),
-                })),
-                CoreType::Bool
-                | CoreType::Currency
-                | CoreType::Text { .. }
-                | CoreType::Enum { .. }
-                | CoreType::Instant
-                | CoreType::Date
-                | CoreType::Duration
-                | CoreType::Option { .. }
-                | CoreType::List { .. }
-                | CoreType::Record { .. }
-                | CoreType::JsonExt => return None,
-            };
-            Some(CoreType::Option {
-                inner: Box::new(inner),
-            })
+            let (scale, unit) = super::core_ty::numeric(ty)?;
+            norn_ir::v2::view::average_type(scale, unit)
         }
     }
 }

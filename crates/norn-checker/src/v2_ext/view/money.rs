@@ -1,16 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{BinOp, Literal, Op};
-use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{AggFn, ViewColumn, ViewIrV2, ViewValue};
+use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue, average_type};
 use norn_ir::{PropertyAdditivity, PropertyId, PropertyType, SliceKey};
 
 use super::{Site, codes};
 use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty};
 use crate::metric_interchange::{codes as metric, currency_source};
-
-const AVG_MIN_SCALE: u8 = 6;
-const MAX_DECIMAL_SCALE: u8 = 28;
+use norn_ir::v2::ty::CoreType;
 
 fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
     let mut fixed = BTreeSet::new();
@@ -64,6 +61,11 @@ fn labelled_or_fixed(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
         if let ViewValue::Field { path } = &column.value
             && path.hops.is_empty()
             && groups.contains(&path.property)
+            && !view
+                .presentation
+                .as_ref()
+                .and_then(|display| display.fields.get(&column.name))
+                .is_some_and(|field| field.hidden || field.technical)
         {
             keys.insert(&path.property);
         }
@@ -92,87 +94,44 @@ fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
     }
 }
 
-fn check_avg(
-    site: &mut Site<'_>,
-    (col_at, at): (&str, &str),
-    view: &ViewIrV2,
-    (root, field, ty): (&str, &EffectiveProperty, &PropertyType),
-    column: &ViewColumn,
-) {
-    let target = if field.nullable {
-        None
-    } else {
-        match ty {
-            PropertyType::Integer { .. } => Some((0_u8, None)),
-            PropertyType::Decimal { scale, unit, .. } => u8::try_from(scale.0)
-                .ok()
-                .filter(|&digits| digits <= MAX_DECIMAL_SCALE)
-                .map(|digits| (digits, unit.as_ref())),
-            PropertyType::Text { .. }
-            | PropertyType::DecimalBinding { .. }
-            | PropertyType::Boolean {}
-            | PropertyType::Timestamp { .. }
-            | PropertyType::Date {}
-            | PropertyType::Duration {}
-            | PropertyType::Enum { .. }
-            | PropertyType::Record { .. }
-            | PropertyType::JsonExt { .. }
-            | PropertyType::Ref { .. } => None,
-        }
-    };
-    let Some((source_scale, unit)) = target else {
-        site.push(
-            codes::CORE_ADMIT,
-            at,
-            format!(
-                "{}: avg {} requires a required integer or decimal property of {root}",
-                view.view_id, column.name
-            ),
-        );
-        return;
-    };
-    if matches!(ty.additivity(), PropertyAdditivity::Ratio { .. }) {
-        site.push(
-            metric::RATIO_AGGREGATION,
-            at,
-            format!(
-                "{}: {root}.{} is a ratio and cannot be averaged directly",
-                view.view_id,
-                field.id.as_str()
-            ),
-        );
+fn average_of(field: &EffectiveProperty) -> Option<CoreType> {
+    if field.nullable {
+        return None;
     }
-    let min_scale = source_scale.max(AVG_MIN_SCALE);
-    let output_ok = match unit {
-        None => matches!(
-            &column.ty,
-            CoreType::Option { inner }
-                if matches!(
-                    inner.as_ref(),
-                    CoreType::Decimal(dec)
-                        if (min_scale..=MAX_DECIMAL_SCALE).contains(&dec.scale)
-                )
-        ),
-        Some(expected_unit) => matches!(
-            &column.ty,
-            CoreType::Option { inner }
-                if matches!(
-                    inner.as_ref(),
-                    CoreType::Quantity(qty)
-                        if &qty.unit == expected_unit
-                            && (min_scale..=MAX_DECIMAL_SCALE).contains(&qty.amount.scale)
-                )
-        ),
+    let EffectiveKind::Base(ty) = &field.kind else {
+        return None;
     };
-    if !output_ok {
-        site.push(
-            codes::CORE_ADMIT,
-            col_at,
-            format!(
-                "{}: avg column {} requires an optional decimal output with scale at least {min_scale}",
-                view.view_id, column.name
-            ),
-        );
+    match ty {
+        PropertyType::Integer { .. } => average_type(0, None),
+        PropertyType::Decimal {
+            scale,
+            unit,
+            per_unit: None,
+            ..
+        } => average_type(u8::try_from(scale.0).ok()?, unit.as_ref()),
+        PropertyType::Decimal {
+            per_unit: Some(_), ..
+        } => None,
+        PropertyType::Text { .. }
+        | PropertyType::DecimalBinding { .. }
+        | PropertyType::Boolean {}
+        | PropertyType::Timestamp { .. }
+        | PropertyType::Date {}
+        | PropertyType::Duration {}
+        | PropertyType::Enum { .. }
+        | PropertyType::Record { .. }
+        | PropertyType::JsonExt { .. }
+        | PropertyType::Ref { .. } => None,
+    }
+}
+
+fn aggregate_refusal(fun: AggFn, ty: &PropertyType) -> Option<&'static str> {
+    match fun {
+        AggFn::Sum => sum_refusal(ty),
+        AggFn::Avg if matches!(ty.additivity(), PropertyAdditivity::Ratio { .. }) => {
+            Some(metric::RATIO_AGGREGATION)
+        }
+        AggFn::Count | AggFn::Min | AggFn::Max | AggFn::Avg => None,
     }
 }
 
@@ -210,34 +169,40 @@ pub(super) fn check(
             );
             continue;
         };
+        if *fun == AggFn::Avg && average_of(field).as_ref() != Some(&column.ty) {
+            site.push(codes::CORE_ADMIT,&col_at, format!(
+                "{}: avg {} needs a required integer or decimal and its matching optional decimal result with the same unit",
+                view.view_id, column.name
+            ));
+        }
         let EffectiveKind::Base(ty) = &field.kind else {
-            if *fun == AggFn::Avg {
-                site.push(
-                    codes::CORE_ADMIT,
-                    &at,
-                    format!(
-                        "{}: avg {} requires a required integer or decimal property of {root}",
-                        view.view_id, column.name
-                    ),
-                );
-            }
             continue;
         };
         let id = field.id.as_str();
-        if *fun == AggFn::Sum
-            && let Some(code) = sum_refusal(ty)
-        {
+        if let Some(code) = aggregate_refusal(*fun, ty) {
             site.push(
                 code,
                 &at,
                 format!(
-                    "{}: {root}.{id} does not declare support for summation",
+                    "{}: {root}.{id} does not support {fun:?} under its aggregation contract",
                     view.view_id
                 ),
             );
         }
-        if *fun == AggFn::Avg {
-            check_avg(site, (&col_at, &at), view, (root, field, ty), column);
+        if *fun == AggFn::Avg
+            && let PropertyType::Decimal { unit_source, .. } = ty
+            && unit_source
+                .iter()
+                .any(|key| !keys.get_or_init(|| labelled_or_fixed(view)).contains(key))
+        {
+            site.push(
+                metric::INVALID_MEASURE,
+                &at,
+                format!(
+                    "{}: group by and display every unit dimension before averaging {root}.{id}",
+                    view.view_id
+                ),
+            );
         }
         let PropertyType::Decimal {
             currency_source: Some(path),

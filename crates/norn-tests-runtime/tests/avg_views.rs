@@ -30,7 +30,7 @@ export const read = Norn.access(survey, { id: "read", roles: ["analyst"] })
 
 export const Response = Norn.object(survey, {
   name: "Response",
-  implements: ["core.Document"],
+  implements: ["core.Process"],
   properties: {
     team: T.text({ maxBytes: 32 }),
     rating: T.int({ lo: -100, hi: 100 }),
@@ -94,7 +94,7 @@ export const read = Norn.access(billing, { id: "read", roles: ["analyst"] })
 
 export const Line = Norn.object(billing, {
   name: "Line",
-  implements: ["core.Document"],
+  implements: ["core.Process"],
   properties: {
     position: T.int({ lo: 1, hi: 10 }),
     currency: T.currency(),
@@ -229,6 +229,12 @@ fn sample_rows() -> TestResult<Vec<RuntimeObject>> {
 fn avg_compiles_types_and_rejects_invalid_targets() -> TestResult<()> {
     let docs = compile_envelopes(SURVEY_SOURCE)?;
     assert_eq!(check_codes(&docs)?, Vec::<String>::new());
+    let scalar = SURVEY_SOURCE.replace(r#", unit: { system: "ucum", code: "kg" }"#, "");
+    assert_ne!(scalar, SURVEY_SOURCE);
+    assert_eq!(
+        check_codes(&compile_envelopes(&scalar)?)?,
+        Vec::<String>::new()
+    );
 
     let summary = find_view(&docs, "survey.summary")?;
     let col_ty = |name: &str| {
@@ -520,6 +526,55 @@ fn avg_checker_enforces_currency_and_allows_non_additive() -> TestResult<()> {
                 "{expected_code}: {codes:?}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn avg_never_discards_a_unit_or_a_currency_label() -> TestResult<()> {
+    for (projection, extra, issue) in [
+        (
+            "",
+            json!({"unitSource":["position"]}),
+            "metric.validation.invalid_measure",
+        ),
+        (
+            "",
+            json!({"perUnit":{"system":"ucum","code":"kg"}}),
+            "v2.core.admit",
+        ),
+        (
+            r#"fields: { code: { hidden: true } },"#,
+            json!({}),
+            "metric.validation.currency_source_mismatch",
+        ),
+        (
+            r#"fields: { code: { technical: true } },"#,
+            json!({}),
+            "metric.validation.currency_source_mismatch",
+        ),
+    ] {
+        let source = format!(
+            "{MONETARY_SOURCE}\nexport const rates = Norn.view(billing, {{ id: \"rates\", from: Line, {projection} groupBy: [\"currency\"], select: {{ code: (r) => r.currency, avg: Agg.avg(\"fee\") }} }})"
+        );
+        let mut docs = compile_envelopes(&source)?;
+        let ty = docs
+            .iter_mut()
+            .find(|doc| doc["artifactId"] == "billing.Line.entity")
+            .and_then(|line| line.pointer_mut("/payload/objectType/properties"))
+            .and_then(Value::as_array_mut)
+            .and_then(|props| props.iter_mut().find(|prop| prop["id"] == "fee"))
+            .and_then(|fee| fee.get_mut("type"))
+            .and_then(Value::as_object_mut)
+            .ok_or("missing fee type")?;
+        ty.extend(
+            extra
+                .as_object()
+                .ok_or("expected structured mutation")?
+                .clone(),
+        );
+        let codes = check_codes(&docs)?;
+        assert!(codes.iter().any(|c| c == issue), "{issue}: {codes:?}");
     }
     Ok(())
 }

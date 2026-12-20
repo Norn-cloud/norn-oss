@@ -1,11 +1,11 @@
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use norn_core::scaled_quotient::{Rounding, rounded_quotient};
 use norn_core::{Dec, MAX_SCALE};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::v2::view::{AggFn, ViewColumn, ViewIrV2, ViewValue};
+use norn_ir::v2::view::{AVG_MIN_SCALE, AggFn, ViewColumn, ViewIrV2, ViewValue};
 
 use super::{
     Cell, Prepared, Row, ViewError, ViewRows, decimal_of, finish, mismatch, output, unwrap_option,
@@ -13,14 +13,15 @@ use super::{
 };
 use crate::snapshot_bus::{ArrowSnapshotBus, label_join};
 
-const AVG_MIN_SCALE: u8 = 6;
-
 pub(super) fn avg_target_scale(ty: &CoreType, name: &str) -> Result<u8, ViewError> {
-    let (inner, _) = unwrap_option(ty);
+    let (inner, optional) = unwrap_option(ty);
     let Some(decimal) = decimal_of(inner) else {
         return Err(mismatch(name, "an average requires a decimal column"));
     };
-    if decimal.scale < AVG_MIN_SCALE || decimal.scale > MAX_SCALE {
+    if !optional
+        || !(AVG_MIN_SCALE..=MAX_SCALE).contains(&decimal.scale)
+        || decimal.rounding != Some(norn_ir::Rounding::HalfEven)
+    {
         return Err(mismatch(
             name,
             "an average requires a decimal scale between 6 and 28",
@@ -37,54 +38,65 @@ fn exact_avg(
     name: &str,
 ) -> Result<Cell, ViewError> {
     let overflow = || mismatch(name, "an exact average past the representable range");
-    let extra_scale = target_scale
-        .checked_sub(source_scale)
-        .ok_or_else(|| mismatch(name, "an average scale narrower than its input"))?;
-    let den = u128::from(count);
-    let mag = sum.unsigned_abs();
-    let mut quot = mag.checked_div(den).ok_or_else(overflow)?;
-    let mut rem = mag.checked_rem(den).ok_or_else(overflow)?;
-    for _ in 0..extra_scale {
-        let scaled = rem.checked_mul(10).ok_or_else(overflow)?;
-        let digit = scaled.checked_div(den).ok_or_else(overflow)?;
-        rem = scaled.checked_rem(den).ok_or_else(overflow)?;
-        quot = quot
-            .checked_mul(10)
-            .and_then(|shifted| shifted.checked_add(digit))
-            .ok_or_else(overflow)?;
+    if target_scale != source_scale.max(AVG_MIN_SCALE) || source_scale > MAX_SCALE {
+        return Err(mismatch(
+            name,
+            "an average scale inconsistent with its input",
+        ));
     }
-    let rest = den.checked_sub(rem).ok_or_else(overflow)?;
-    let round_up = match rem.cmp(&rest) {
-        Ordering::Less => false,
-        Ordering::Greater => true,
-        Ordering::Equal => (quot & 1) != 0,
-    };
-    let rounded = if round_up {
-        quot.checked_add(1).ok_or_else(overflow)?
+    let digits = u32::from(target_scale.saturating_sub(source_scale));
+    let divisor = i128::from(count);
+    let rounded =
+        |n| rounded_quotient(Rounding::HalfEven, n, divisor).map_err(|_refusal| overflow());
+    let mantissa = if digits == 0 {
+        rounded(sum)?
     } else {
-        quot
-    };
-    let signed = i128::try_from(rounded).map_err(|_big| overflow())?;
-    let mantissa = if sum < 0 {
-        signed.checked_neg().ok_or_else(overflow)?
-    } else {
-        signed
+        let factor = 10_i128.checked_pow(digits).ok_or_else(overflow)?;
+        let whole = sum
+            .checked_div(divisor)
+            .and_then(|v| v.checked_mul(factor))
+            .ok_or_else(overflow)?;
+        let rest = sum
+            .checked_rem(divisor)
+            .and_then(|v| v.checked_mul(factor))
+            .ok_or_else(overflow)?;
+        whole.checked_add(rounded(rest)?).ok_or_else(overflow)?
     };
     let dec = Dec::new(mantissa, target_scale).ok_or_else(overflow)?;
     Ok(Cell::Dec(dec.mantissa(), dec.scale()))
 }
 
-struct AvgState {
+#[derive(Default)]
+struct Total {
     sum: i128,
     count: u64,
-    source_scale: Option<u8>,
-    target_scale: u8,
+    scale: Option<u8>,
+}
+
+impl Total {
+    fn observe(&mut self, value: &Cell, name: &str) -> Result<(), ViewError> {
+        let (mantissa, scale) = match value {
+            Cell::Int(number) => (i128::from(*number), None),
+            Cell::Dec(number, scale) => (*number, Some(*scale)),
+            Cell::Null | Cell::Bool(_) | Cell::Text(_) | Cell::Date(_) | Cell::Instant(_) => {
+                return Err(mismatch(name, "a non-numeric value in a numeric aggregate"));
+            }
+        };
+        if self.count != 0 && self.scale != scale {
+            return Err(mismatch(name, "mixed scales in a numeric aggregate"));
+        }
+        let overflow = || mismatch(name, "an aggregate past the representable range");
+        self.sum = self.sum.checked_add(mantissa).ok_or_else(overflow)?;
+        self.count = self.count.checked_add(1).ok_or_else(overflow)?;
+        self.scale = scale;
+        Ok(())
+    }
 }
 
 enum Reduction {
     Count(i64),
-    Sum(Option<(i128, Option<u8>)>),
-    Avg(AvgState),
+    Sum(Total),
+    Avg(Total, u8),
     Min(Cell),
     Max(Cell),
 }
@@ -93,13 +105,11 @@ impl Reduction {
     fn new(fun: AggFn, column: &ViewColumn) -> Result<Self, ViewError> {
         Ok(match fun {
             AggFn::Count => Self::Count(0),
-            AggFn::Sum => Self::Sum(None),
-            AggFn::Avg => Self::Avg(AvgState {
-                sum: 0,
-                count: 0,
-                source_scale: None,
-                target_scale: avg_target_scale(&column.ty, &column.name)?,
-            }),
+            AggFn::Sum => Self::Sum(Total::default()),
+            AggFn::Avg => Self::Avg(
+                Total::default(),
+                avg_target_scale(&column.ty, &column.name)?,
+            ),
             AggFn::Min => Self::Min(Cell::Null),
             AggFn::Max => Self::Max(Cell::Null),
         })
@@ -110,6 +120,9 @@ impl Reduction {
         match (self, cell) {
             (Self::Count(rows), _) => {
                 *rows = rows.checked_add(1).ok_or_else(overflow)?;
+            }
+            (Self::Avg(_, _), None | Some(Cell::Null)) => {
+                return Err(mismatch(name, "a missing required average input"));
             }
             (_, None | Some(Cell::Null)) => {}
             (Self::Min(current), Some(value)) => {
@@ -122,44 +135,7 @@ impl Reduction {
                     current.clone_from(value);
                 }
             }
-            (Self::Sum(accumulator), Some(value)) => {
-                let (mantissa, cell_scale) = match value {
-                    Cell::Int(number) => (i128::from(*number), None),
-                    Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
-                    Cell::Null
-                    | Cell::Bool(_)
-                    | Cell::Text(_)
-                    | Cell::Date(_)
-                    | Cell::Instant(_) => {
-                        return Err(mismatch(name, "a sum over a non-numeric column"));
-                    }
-                };
-                let (total, scale) = accumulator.get_or_insert((0, cell_scale));
-                if *scale != cell_scale {
-                    return Err(mismatch(name, "a sum over mixed scales"));
-                }
-                *total = total.checked_add(mantissa).ok_or_else(overflow)?;
-            }
-            (Self::Avg(avg), Some(value)) => {
-                let (mantissa, cell_scale) = match value {
-                    Cell::Int(number) => (i128::from(*number), None),
-                    Cell::Dec(mantissa, cell_scale) => (*mantissa, Some(*cell_scale)),
-                    Cell::Null
-                    | Cell::Bool(_)
-                    | Cell::Text(_)
-                    | Cell::Date(_)
-                    | Cell::Instant(_) => {
-                        return Err(mismatch(name, "an average over a non-numeric column"));
-                    }
-                };
-                if avg.count == 0 {
-                    avg.source_scale = cell_scale;
-                } else if avg.source_scale != cell_scale {
-                    return Err(mismatch(name, "an average over mixed scales"));
-                }
-                avg.sum = avg.sum.checked_add(mantissa).ok_or_else(overflow)?;
-                avg.count = avg.count.checked_add(1).ok_or_else(overflow)?;
-            }
+            (Self::Sum(total) | Self::Avg(total, _), Some(value)) => total.observe(value, name)?,
         }
         Ok(())
     }
@@ -167,20 +143,21 @@ impl Reduction {
     fn result(&self, name: &str) -> Result<Cell, ViewError> {
         match self {
             Self::Count(rows) => Ok(Cell::Int(*rows)),
-            Self::Sum(None) => Ok(Cell::Int(0)),
-            Self::Sum(Some((total, Some(scale)))) => Ok(Cell::Dec(*total, *scale)),
-            Self::Sum(Some((total, None))) => i64::try_from(*total)
-                .map(Cell::Int)
-                .map_err(|_big| mismatch(name, "an exact sum past the representable range")),
-            Self::Avg(avg) => {
-                if avg.count == 0 {
+            Self::Sum(total) => match total.scale {
+                Some(scale) => Ok(Cell::Dec(total.sum, scale)),
+                None => i64::try_from(total.sum)
+                    .map(Cell::Int)
+                    .map_err(|_big| mismatch(name, "an exact sum past the representable range")),
+            },
+            Self::Avg(total, scale) => {
+                if total.count == 0 {
                     Ok(Cell::Null)
                 } else {
                     exact_avg(
-                        avg.sum,
-                        avg.count,
-                        avg.source_scale.unwrap_or(0),
-                        avg.target_scale,
+                        total.sum,
+                        total.count,
+                        total.scale.unwrap_or(0),
+                        *scale,
                         name,
                     )
                 }
@@ -374,9 +351,7 @@ mod tests {
     fn avg_column(scale: u8) -> ViewColumn {
         ViewColumn {
             name: "avg_val".into(),
-            ty: CoreType::Option {
-                inner: Box::new(CoreType::Decimal(Box::new(widest_decimal(scale)))),
-            },
+            ty: norn_ir::v2::view::average_type(scale, None).unwrap_or(CoreType::Bool),
             value: ViewValue::Aggregate {
                 fun: AggFn::Avg,
                 path: None,
@@ -437,9 +412,9 @@ mod tests {
     #[test]
     fn avg_reduction_checks_accumulation_types_and_empty_groups() -> Result<(), ViewError> {
         let mut empty = Reduction::new(AggFn::Avg, &avg_column(AVG_MIN_SCALE))?;
-        empty.observe(None, "avg")?;
-        empty.observe(Some(&Cell::Null), "avg")?;
         assert_eq!(empty.result("avg")?, Cell::Null);
+        assert!(empty.observe(None, "avg").is_err());
+        assert!(empty.observe(Some(&Cell::Null), "avg").is_err());
 
         let mut int_avg = Reduction::new(AggFn::Avg, &avg_column(AVG_MIN_SCALE))?;
         for value in [4_i64, 5, 5] {

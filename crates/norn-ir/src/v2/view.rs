@@ -2,9 +2,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::core::RulePayloadV3;
-use super::ty::CoreType;
+use super::ty::{CoreType, QuantityTy, widest_decimal};
 use crate::entity_v2::link::LinkId;
 use crate::entity_v2::object::{ObjectTypeName, PropertyId};
+use crate::{Rounding, UnitRef};
 
 #[doc = " A canonical Tier-2 view over one object type."]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -117,6 +118,29 @@ pub struct OrderSpec {
 pub enum SortDirection {
     Asc,
     Desc,
+}
+
+pub const AVG_MIN_SCALE: u8 = 6;
+
+#[must_use]
+pub fn average_type(source_scale: u8, unit: Option<&UnitRef>) -> Option<CoreType> {
+    let scale = source_scale.max(AVG_MIN_SCALE);
+    let mut amount = widest_decimal(scale);
+    if amount.scale != scale {
+        return None;
+    }
+    amount.rounding = Some(Rounding::HalfEven);
+    let result = if let Some(unit) = unit {
+        CoreType::Quantity(Box::new(QuantityTy {
+            amount,
+            unit: unit.clone(),
+        }))
+    } else {
+        CoreType::Decimal(Box::new(amount))
+    };
+    Some(CoreType::Option {
+        inner: Box::new(result),
+    })
 }
 
 #[must_use]
