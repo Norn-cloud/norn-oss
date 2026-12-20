@@ -3,7 +3,9 @@ import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ont
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
 import { designFor, rolesOf, type Editor, type Person } from "./studio-project.ts"
-import { releaseGroup, type StudioStore } from "./studio-store.ts"
+import type { StudioStore } from "./studio-store.ts"
+import { releaseGroup } from "./studio-impact-view.ts"
+import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
@@ -28,6 +30,7 @@ import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 
 export type TestSession = {
+  impact: ImpactSession
   person: string
   stamp: string
   import: TestImport
@@ -84,7 +87,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
 function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
-  const review = store.reviewed(editor.id)
+  const review = store.reviewed(editor.id,test.impact.binding)
   const {stamp,stale,saved} = f.panel
   const id = f.list("Releases","Review the effect on definitions, stored records and people. Every release has its own receipt.","Version history",[
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
@@ -149,13 +152,13 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current)
+    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
     return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
   })
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
-      await store.review(editor,stamp,native)
-      return {readOnly:true,message:"Native checks complete. Review the changes below."}
+      await store.review(editor,stamp,native,test.impact)
+      return {readOnly:true,message:"Review the changes, replay coverage and limits below."}
     },review ? "quiet" : "primary")
     f.select("discard","Discard draft",[choice("keep","Keep changes"),choice("confirm","Discard all changes")])
     f.action("discard","Discard draft",v => {

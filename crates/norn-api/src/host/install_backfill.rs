@@ -96,7 +96,7 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let CellError::DefinitionMigrationRefused(reason) = &error {
         return Refusal::new(
             StatusCode::CONFLICT,
-            "defs.migration_refused",
+            crate::cell_definitions::codes::MIGRATION_REFUSED,
             "the candidate definitions cannot carry the cell's live data",
             reason.clone(),
         );

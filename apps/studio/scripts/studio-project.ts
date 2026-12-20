@@ -71,7 +71,7 @@ export function assignedApps(install: Installation, user: string) {
   const used=new Set(visible.map(app=>app.source))
   const objects=blueprint.objects.filter(object=>used.has(object.source))
   const ids=new Set(visible.map(app=>app.id))
-  const apps=visible.map(({scenario:_,sampleCsv:__,vocabulary:___,examples:_tests,surfaces,feed,...app})=>{
+  const apps=visible.map(({outbound:_outbound,scenario:_,sampleCsv:__,vocabulary:___,examples:_tests,surfaces,feed,...app})=>{
     const roles=new Set(granted.filter(grant=>grant.source===app.source).map(grant=>grant.role))
     const object=objects.find(item=>item.source===app.source)!
     const canCreate=object.model.roles.some(role=>role.create && roles.has(role.key))
@@ -230,7 +230,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       for (const field of [app.titleField,app.summaryField])
         if (field && !app.model.fields.some(f => f.key === field)) throw Error("The page uses a field that no longer exists.")
     }
-    if (app.pipeline && publishing) checkPipeline(app)
+    if (app.outbound || (app.pipeline && publishing)) checkPipeline(app)
   }
   checkSurfaces(blueprint)
   checkFeeds(blueprint)

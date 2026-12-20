@@ -10,7 +10,10 @@ import { type InstalledCatalog, type NativeRequest, type Target } from "./studio
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
-import type { Send } from "../exact/work-session.ts"
+import { readRows, type Send } from "../exact/work-session.ts"
+import { scopedPath } from "../exact/installed.ts"
+import { captureImpact } from "./studio-impact.ts"
+import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
@@ -48,12 +51,14 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   let closing = false
 
   function native(cell: string, session: StudioSession | null): NativeRequest {
-    return async (op,artifacts,version) => {
-      if (op === "apply" && (!session || !Number.isSafeInteger(version))) throw Error("A checked publication is required.")
+    return async (op,artifacts,version,review) => {
+      if (op === "apply" && (!session || !Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
+        throw Error("A checked publication is required.")
+      const options=JSON.stringify({expectedVersion:version,...review})
       const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
         method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
-        body:'{"artifacts":' + artifacts + (version === undefined ? "" : ',"expectedVersion":' + version) + "}",
+        body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
       const data = await response.json() as Record<string,unknown>
       if (!response.ok) {
@@ -62,7 +67,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (data.code === "defs.migration_refused")
           throw Error("Stored records cannot move to this model. Review field types and required values before publishing.")
         if (data.code === "defs.stale")
-          throw Error("The installed definitions changed. Compare the latest release and review the draft again.")
+          throw Error("The installed definitions, records or access changed. Review the draft again.")
+        if (review)
+          throw Error("The cell could not admit a snapshot-bound release. Check the installed version, access and model. Your draft is saved.")
         const cause = typeof data.message === "string" ? data.message.slice(0,480) : "Review the model and the installed data."
         const diagnostic = Array.isArray(data.diagnostics) ? data.diagnostics.find(d=>typeof d?.message==="string") : undefined
         const reason = diagnostic ? String(diagnostic.message).slice(0,320) : cause
@@ -74,6 +81,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       if (!plan || !Number.isSafeInteger(plan.baseVersion) || !Number.isSafeInteger(plan.nextVersion) ||
           typeof plan.unchanged !== "boolean" || !/^[0-9a-f]{64}$/.test(plan.receiptSha256) ||
           !Array.isArray(plan.added) || !Array.isArray(plan.changed) || !Array.isArray(plan.diagnostics) ||
+          (review && (!/^[0-9a-f]{64}$/.test(plan.impactSnapshot ?? "") || plan.checkedObjects!==undefined ||
+            (review.expectedSnapshot!==undefined && plan.impactSnapshot!==review.expectedSnapshot))) ||
           (op === "apply" && (data.definitionsVersion !== plan.nextVersion || data.receiptSha256 !== plan.receiptSha256 ||
             plan.baseVersion !== version || !["installed","unchanged"].includes(String(data.outcome)))))
         throw Error("The cell returned an incomplete definition receipt.")
@@ -108,7 +117,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     async function runInDraft<T>(stamp:string,compiled:Compilation,
-      run:(trial:Installation & { origin:string;close:() => Promise<void> }) => Promise<T>) {
+      run:(trial:Installation & { origin:string;close:() => Promise<void> }) => Promise<T>, expectedReceipt?:string) {
       if (closing || starting.has(pin) || trials.size + starting.size >= 8) throw Error("Close another test before starting a new one.")
       starting.add(pin)
       let home = ""
@@ -120,9 +129,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       try {
         home = await mkdtemp(join(root,"cache","trial-"))
         cell = await launch(home)
+        if (cell.origin===origin || !/^http:\/\/127\.0\.0\.1:\d+$/.test(cell.origin)) throw Error("An isolated test cell is required.")
         const admit = native(cell.origin,session)
         const plan = await admit("plan",compiled.artifacts)
-        await admit("apply",compiled.artifacts,plan.baseVersion)
+        if (expectedReceipt!==undefined && plan.receiptSha256!==expectedReceipt) throw Error("The isolated definitions differ from the review.")
+        const applied=await admit("apply",compiled.artifacts,plan.baseVersion)
+        if (applied.receiptSha256!==plan.receiptSha256) throw Error("The test installation changed.")
         if (closing || !await current()) throw Error("The workspace changed. Try again.")
         const editor = asEditor(authority,session)
         if (!editor) throw Error("Access to this test changed.")
@@ -134,6 +146,38 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       }
     }
     return {
+      impact:{
+        binding:hash([session.pin,session.accountRevision,session.amr,session.organization?.role,asEditor(authority,session)]),
+        capture:async request=>{
+          const actor=session.user.id
+          const roles=assignedRoles(request.live.blueprint,actor)
+          const allowed=allowedEndpoints(request.live.blueprint,roles,store.publishedFinance())
+          const read=async (type:string)=>{
+            if (!allowed("/v1/objects/"+type) || !await current()) throw Error("Input unavailable")
+            const page=await readRows(async path=>{
+              const response=await fetch(origin+scopedPath(path,query.toString()),{
+                method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),
+                headers:{authorization:"Bearer "+signAs(session,actor,roles)},
+              })
+              if (!response.ok) throw Error("Unavailable input")
+              return response.text()
+            },target.id+"/"+target.environmentId,type,undefined,true)
+            if (page.incomplete || !await current()) throw Error("Incomplete input")
+            return page.rows
+          }
+          return captureImpact(request,{
+            actor,read,compile:store.compilation,
+            trial:(compiled,receipt,duties,run)=>runInDraft(request.stamp,compiled,async trial=>{
+              const send=requestAs(trial.origin,session.user,duties)
+              await run((path,init)=>{
+                if (!/^\/v2\/actions\/(?:app_|company_)[a-z0-9_]+\.create\/preflight$/.test(path))
+                  throw Error("Only record creation preflights are available during review.")
+                return send(path,init)
+              })
+            },receipt),
+          })
+        },
+      },
       person:active?.person.id ?? "",stamp:active?.stamp ?? "",
       stop:() => stop(pin),
       switch:(person: Person) => {
@@ -206,7 +250,9 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
-    const view = studioEditor({dir,editor,people,store,current,test:testSession(session,current),native:native(origin,session),financePolicy:store.financePolicy},
+    const test=testSession(session,current), admitted=native(origin,session)
+    if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
+    const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

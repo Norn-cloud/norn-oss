@@ -56,7 +56,7 @@ fn context<E: SqlEngine>(
     host: &DevHost<E>,
     actor: Option<&str>,
     active: &InstalledDefinitionSet,
-    candidate: &str,
+    candidate: (&str, &[String]),
     inputs: &str,
 ) -> Result<String, Refusal> {
     let identity = host
@@ -97,7 +97,7 @@ impl Guard {
         actor: Option<&str>,
         request: &DefinitionsChangeRequest,
         active: &InstalledDefinitionSet,
-        candidate: &str,
+        candidate: (&str, &[String]),
         mode: Mode,
     ) -> Result<Self, Refusal> {
         let expected_version = request.expected_version;
@@ -111,6 +111,11 @@ impl Guard {
                 snapshot: None,
             });
         };
+        if cfg!(target_arch = "wasm32") {
+            return Err(Refusal::invalid(
+                "snapshot-bound definition reviews are unavailable on this target",
+            ));
+        }
         if inputs.len() != 64
             || !inputs
                 .bytes()
@@ -148,14 +153,19 @@ impl Guard {
     }
 
     pub(super) fn disclose(&self, error: Refusal) -> Refusal {
-        if self.snapshot.is_none() || error.code == "defs.stale" {
+        if self.snapshot.is_none() {
             return error;
         }
+        let code = match error.code.as_str() {
+            "defs.stale" => return stale_snapshot(),
+            super::codes::LIVE_DATA_REFUSED | super::codes::MIGRATION_REFUSED => &error.code,
+            _ => super::codes::REFUSED,
+        };
         let status =
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         Refusal::new(
             status,
-            super::codes::REFUSED,
+            code,
             "the cell could not admit the reviewed change",
             Refusal::UNPROVEN_DETAIL,
         )

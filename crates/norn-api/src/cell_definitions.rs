@@ -30,6 +30,7 @@ pub const MAX_CHECKED_OBJECTS: usize = 50_000;
 
 pub mod codes {
     pub const REFUSED: &str = "defs.refused";
+    pub const MIGRATION_REFUSED: &str = "defs.migration_refused";
     pub const LIVE_DATA_VIOLATION: &str = "defs.live_data_violation";
     pub const LIVE_DATA_REFUSED: &str = "defs.live_data_refused";
     pub const LIVE_DATA_UNCHECKED: &str = "defs.live_data_unchecked";
@@ -182,7 +183,7 @@ fn preflight_refusal(error: CellError) -> Refusal {
     }
     if let CellError::DefinitionMigrationRefused(reason) = &error {
         return conflict(
-            "defs.migration_refused",
+            codes::MIGRATION_REFUSED,
             "the candidate definitions cannot carry the cell's live data",
             reason.clone(),
         );
@@ -337,19 +338,29 @@ fn candidate<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
     mode: review::Mode,
+    now_ms: u64,
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, tenant) = submission(host.scope(), body)?;
     let active = active_set(host)?;
     let admitted = admit_submission(&active, &tenant)?;
+    let as_of = request
+        .impact_context
+        .as_ref()
+        .map(|_| now_ms.max(active.installed_at.saturating_add(1)));
+    let dates = as_of
+        .map(|at| norn_cell::store::DefinitionSnapshot::law_dates(&admitted.canonical_set, at))
+        .transpose()
+        .map_err(Refusal::from_compute)?
+        .unwrap_or_default();
     let guard = review::Guard::capture(
         host,
         actor,
         &request,
         &active,
-        &admitted.receipt_sha256,
+        (&admitted.receipt_sha256, &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory())
+    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory(), as_of)
         .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
@@ -357,7 +368,7 @@ fn candidate<E: SqlEngine>(
             actor,
             &request,
             &prepared.active,
-            &prepared.plan.receipt_sha256,
+            (&prepared.plan.receipt_sha256, &dates),
             mode,
         )?;
         if current.snapshot.as_ref() != Some(snapshot) {
@@ -375,6 +386,7 @@ fn prepare_change<E: SqlEngine>(
     admitted: AdmittedSet,
     tenant: &[ArtifactEnvelope],
     include_advisory: bool,
+    as_of: Option<u64>,
 ) -> Result<Candidate, Refusal> {
     host.check_pack_seal(&active, &admitted.canonical_set)?;
     let before_artifacts =
@@ -387,7 +399,10 @@ fn prepare_change<E: SqlEngine>(
     } else {
         Vec::new()
     };
-    let input = install_input(admitted, &active);
+    let mut input = install_input(admitted, &active);
+    if let Some(at) = as_of {
+        input.installed_at = at;
+    }
     let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
@@ -538,8 +553,22 @@ pub fn plan_definitions<E: SqlEngine>(
     actor: Option<&str>,
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
+    plan_definitions_at(host, scope, actor, body, None)
+}
+
+pub(crate) fn plan_definitions_at<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    body: &str,
+    at: Option<u64>,
+) -> Result<DefinitionsPlan, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan)?;
+    let now_ms = match at {
+        Some(ms) => ms,
+        None => host.cell()?.now().as_millis(),
+    };
+    let (candidate, _guard) = candidate(host, actor, body, review::Mode::Plan, now_ms)?;
     Ok(candidate.plan)
 }
 
@@ -569,8 +598,13 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
     include_advisory: bool,
 ) -> Result<DefinitionsApplied, Refusal> {
     authorize_write(host, scope, actor)?;
-    let (candidate, guard) =
-        candidate(host, actor, body, review::Mode::Apply { include_advisory })?;
+    let (candidate, guard) = candidate(
+        host,
+        actor,
+        body,
+        review::Mode::Apply { include_advisory },
+        now_ms,
+    )?;
     authorize_write(host, scope, actor)?;
     let Candidate {
         active,

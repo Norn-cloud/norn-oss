@@ -203,6 +203,18 @@ Page discovery lists declared navigation, independent of data availability.
 Queries require successful scoped reads. The remote interface cannot drive
 a browser tab, preview drafts, save pages or grant business permissions.
 
+## Exercise a release review
+
+With a current native CLI on the path, run these checks from the Studio directory. They use synthetic inputs and disposable signed cells on loopback.
+
+```sh
+bun scripts/check-studio-impact-shell.ts
+bun scripts/check-studio-impact-replay.ts
+bun scripts/check-studio-impact-replay.ts --reviewed --release
+```
+
+The [signed release flow](WORK.md#preview-a-change) covers a new mapping, withheld evidence, stale review, restart and policy changes. The replay compares holiday hours against saved inputs and a signed calendar. `--reviewed` additionally changes a calendar entry after inspection and exercises stale apply in a disposable cell. Only `--release` runs the separate simulated listing update. Its local adapter checks authority, revision, receipt replay after restart and readback of untouched fields. These checks do not require a provider account.
+
 ## Checks and boundaries
 
 ```sh

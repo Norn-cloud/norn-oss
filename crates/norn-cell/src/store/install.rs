@@ -17,6 +17,21 @@ impl DefinitionSnapshot {
         &self.handle
     }
 
+    pub fn law_dates(canonical_set: &str, at: u64) -> Result<Vec<String>, CellError> {
+        use norn_kernel::action_commit::v2_row_laws::{RowSettings, reads_settings};
+        let policy = Model::v2_write_laws(canonical_set)?;
+        policy
+            .laws
+            .iter()
+            .filter(|(_, laws)| reads_settings(laws))
+            .map(|(object_type, _)| {
+                RowSettings::for_type(&policy, object_type, at)
+                    .map(|settings| settings.today.to_string())
+                    .ok_or(CellError::ComputeRefused("defs.clock_unavailable"))
+            })
+            .collect()
+    }
+
     fn capture<E: SqlEngine>(engine: &E, model: &Model, context: &str) -> Result<Self, CellError> {
         let reader = HostReader::new(engine, model);
         let key = HostStore::read_receipt_key(engine)?

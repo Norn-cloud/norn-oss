@@ -139,6 +139,16 @@ Changing a duty binding affects all apps that use the object. The native policie
 
 For a new shift, try a starting float above the limit, correct it and confirm. The limit applies only to opening a shift. A cashier can still submit a higher observed count, which requires review. Changing an action’s underlying business effects or adding a new template requires typed source changes.
 
+## Preview a change
+
+Open **Releases → Review release** in the signed workspace. You can start from a new mapping, a rule or a permission change without choosing a record. Review the affected definitions and roles, then look at **Replay inputs**, **If run again**, **Creation checks** and **Outbound proposals**. Publishing updates the model and assignments. It does not import these rows, approve actions or send patches.
+
+For a record app, save a small invented CSV under **Data → Test mapping**. Review runs the current and proposed mappings over the same example saved in the current release. If there is no saved example, it can use the draft example. A connected record source uses the signed workspace selection and its record versions. An example demonstrates a declared mapping. A signed record establishes what the cell returned. Neither establishes what an outside provider has stored.
+
+The comparison uses isolated creation preflights. A removed output means a rerun would no longer produce that row. Existing live records stay in place. Conflicting keys are excluded from both totals and proposals. A missing, masked, incomplete, unsupported or oversized input leaves that comparison unavailable, including its counts. Use at most 10 rows per selection. Current access controls what the reviewer can see even when the draft would grant more access. Later workflow steps and downstream effects remain unknown.
+
+In **Data → Outbound preview**, enter a destination path and map only the fields you intend to change. For example, map the holiday hours field to `specialHours` under `locations`. The review shows a proposed destination and update mask. No provider connection is needed. A changed input, policy, account or draft requires another review. An engine without snapshot support cannot publish a reviewed change.
+
 ## Review and restore a Studio release
 
 Use **Has a value** for nonblank text. For numbers, dates and switches, choose a comparison and a value. Zero and **No** are valid values. Optional numbers default to zero and switches default to **No**.

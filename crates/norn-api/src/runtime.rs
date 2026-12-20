@@ -13,7 +13,7 @@ use serde_json::{json, value::RawValue};
 use crate::actions::{ActionAnswer, ActionQuery};
 use crate::cell_definitions::{
     APPLY_PATH, DefinitionsApplied, DefinitionsPlan, PLAN_PATH, apply_definitions_internal,
-    plan_definitions,
+    plan_definitions_at,
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::host::{DevHost, PackSeal, reopen_model};
@@ -546,7 +546,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         with_actor(actor, || {
-            plan_definitions(&self.host, scope, actor_id, body)
+            plan_definitions_at(&self.host, scope, actor_id, body, Some(self.clock_ms()))
         })
     }
 
