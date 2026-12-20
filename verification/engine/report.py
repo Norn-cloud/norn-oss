@@ -9,7 +9,7 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import (BRIDGES, COMPOSITIONS, CONTROLS, LOCAL_COMPOSITIONS, POLICY, ROOT,
+from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY, ROOT,
                       bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
@@ -18,6 +18,7 @@ import inputs
 import modules
 import treasury
 import snapshot
+import upstream
 import version_scan
 import providers
 
@@ -335,6 +336,11 @@ def check_lean(lean, policy):
     require(lean["required_laws"].keys() == policy["laws"].keys()
             and lean["policy_sha256"] == digest(POLICY), "different goals")
     require(lean["input_sha256"] == snapshot.capture(ROOT), "stale proof inputs")
+    require(lean.get("upstream") == upstream.expected() and all(
+        row["consumer"] in lean["checked_declarations"] and row["consumer"] in lean["dependencies"]
+        for row in lean["upstream"]["direct_uses"] + lean["upstream"]["local_uses"]
+    ) and all(row["constant"] in lean["checked_declarations"] and row["constant"] in lean["dependencies"]
+              for row in lean["upstream"]["local_uses"]), "missing or changed compiled proof dependencies")
     require("leanprover/lean4:v" + lean["lean"] == (ROOT / "verification/kernel-l1/lean-toolchain").read_text().strip(),
             "wrong Lean toolchain")
     for name in snapshot.LEAN:
@@ -417,7 +423,7 @@ def check_lean(lean, policy):
 
 def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
-    require(set(BRIDGES) == {"grid", "fields", "search"} and controls["handoffs"] == {
+    require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
     require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
@@ -538,6 +544,51 @@ def partial_handoffs(controls, units, interfaces, network):
     require(exercised == {edge: files for edge, files in bound.items() if files},
             "handoff proofs differ from the interface inventory")
     return output
+
+
+SOURCE_CALLS = {
+    (HISTORY, "decode_high_water"): ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"],
+    (REPLAY, "reusable_source_version"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
+    (REPLAY, "check_publication_sources"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
+    (CAS, "compare_version"): ["crates/norn-kernel/src/commit/mod.rs::check_fact_version",
+                              "crates/norn-kernel/src/commit/mod.rs::check_commit"],
+}
+
+
+def source_version_decision(bridge, units):
+    material, _ = bridge_material("versions")
+    require(bridge.get("model") == "checked-proof" and bridge.get("handoff") == "unknown"
+            and all(bridge.get(key) == value for key, value in material.items())
+            and bridge["queries"].get("source_versions_permit_commit", {}).get("mode") == "exec"
+            and bridge["queries"].get("consistent_aliases_have_one_version", {}).get("mode") == "proof"
+            and bridge["queries"].get("source_check_equivalence", {}).get("mode") == "proof",
+            "incomplete source version proof or unsupported handoff grade")
+    contracts = {}
+    for (path, symbol), callers in SOURCE_CALLS.items():
+        unit = units.get(path, {})
+        require(unit.get("scope") == "implementation-contract" and unit.get("caller_evidence") == "structural"
+                and unit.get("evidence") in {"checked-proof", "cached-verdict"}
+                and bridge["production_units"].get(path) == {"key": unit["key"], "evidence": unit["evidence"]}
+                and symbol in unit["executable_contracts"]
+                and set(callers) <= set(unit["direct_callers"].get(symbol, [])),
+                f"unbound version decision {path}#{symbol}")
+        contracts[path + "#" + symbol] = {"contract_sha256": unit["executable_contracts"][symbol],
+                                         "callers": callers, "unit_key": unit["key"]}
+    return {"decision": "checked-proof", "scope": bridge["scope"], "contracts": contracts,
+            "queries": bridge["queries"], "assumptions": bridge["assumptions"], "caller_wiring": "structural",
+            "snapshot_correspondence": "unknown", "whole_commit": "unknown"}
+
+
+def challenge_source_binding(bridge, units):
+    for (path, symbol), callers in SOURCE_CALLS.items():
+        unit = units[path]
+        for site in callers:
+            remaining = [other for other in unit["direct_callers"][symbol] if other != site]
+            bad = {**unit, "direct_callers": {**unit["direct_callers"], symbol: remaining}}
+            reject(lambda: source_version_decision(bridge, {**units, path: bad}), f"omitted version caller {site}")
+    for key, value in (("queries", {}), ("assumptions", []), ("handoff", "checked-proof"),
+                       ("production_units", {}), ("rejected_mutants", {})):
+        reject(lambda: source_version_decision({**bridge, key: value}, units), f"substituted version {key}")
 
 
 def progress(engine, units, controls):
@@ -741,6 +792,8 @@ def combine(folder, revision, base, expected):
     check_lean(lean, policy)
     check_controls(controls, units)
     handoffs = partial_handoffs(controls, units, interfaces, network)
+    source_versions = source_version_decision(handoffs["versions"], units)
+    challenge_source_binding(handoffs["versions"], units)
     local_compositions = domain_compositions(controls, units, interfaces, network)
     reject(lambda: domain_compositions(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "local composition without a domain binding")
@@ -791,6 +844,19 @@ def combine(folder, revision, base, expected):
         tampered = {**lean["required_laws"], name: {**lean["required_laws"][name], "counterexample": "unrelated"}}
         reject(lambda: check_lean({**lean, "required_laws": tampered}, policy), f"substituted fault for {name}")
     reject(lambda: check_lean({**lean, "modules": {}}, policy), "missing proof dependencies")
+    uses = lean["upstream"]
+    first, *rest = uses["direct_uses"]
+    for field, altered in (
+        ("libraries", {**uses["libraries"], "mathlib": "0" * 40}),
+        ("kernel_replay", "unavailable"),
+        ("direct_uses", rest),
+        ("direct_uses", [{**first, "origin": "Other"}, *rest]),
+        ("direct_uses", [uses["rejected_unused_imports"][0], *rest]),
+        ("local_uses", []),
+        ("rejected_unused_imports", []),
+    ):
+        reject(lambda: check_lean({**lean, "upstream": {**uses, field: altered}}, policy),
+               f"unbound upstream evidence for {field}")
     reject(lambda: check_lean({**lean, "cash_model_controls": {}}, policy), "omitted model fault")
     reject(lambda: check_lean({**lean, "treasury_ir_controls": {}}, policy), "omitted fixture fault")
     reject(lambda: check_binding({**engine, "release_ready": True}, revision), "unearned release claim")
@@ -810,9 +876,11 @@ def combine(folder, revision, base, expected):
         "domain_impact": network["impact"], "product_theorems": products,
         "feature_evidence_sha256": network["feature_evidence_sha256"],
         "model_modules": lean["modules"], "generated_clients": clients,
+        "upstream": lean["upstream"],
         "negative_model_theorems": {name: row["counterexample"] for name, row in lean["required_laws"].items()},
         "partial_handoff_checks": handoffs, "local_compositions": local_compositions, "progress": totals,
         "open_providers": open_providers,
+        "source_versions": source_versions,
         "marking_storage": {
             "unit": units["crates/norn-cell/src/marking_evidence.rs"],
             "scope": "one versioned insertion, replacement or removal at any position in a complete sparse snapshot",

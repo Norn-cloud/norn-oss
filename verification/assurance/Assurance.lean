@@ -1,9 +1,9 @@
-import Semantics
+import Trace
 import Inputs
 
 namespace Norn.Assurance
 
-variable {S T U I O : Type}
+variable {S T I O : Type}
 
 theorem reachable_invariant
     {step : S → S → Prop} {initial law : S → Prop}
@@ -52,27 +52,12 @@ theorem treasury_declared_reachability :
   have last : treasuryStep "counting" "closed" := ⟨"reconcile_count", by decide⟩
   exact ⟨"open", "closed", by decide, by decide, .tail (.single first) last⟩
 
-theorem refinements_compose
-    {a : Machine S I O} {b : Machine T I O} {c : Machine U I O}
-    {r : S → T → Prop} {q : T → U → Prop}
-    (left : Refines a b r) (right : Refines b c q) :
-    Refines a c (fun x z => ∃ y, r x y ∧ q y z) := by
-  rintro x z ⟨y, xy, yz⟩ i
-  obtain ⟨out1, next1⟩ := left x y xy i
-  obtain ⟨out2, next2⟩ := right y z yz i
-  exact ⟨out1.trans out2, (b y i).1, next1, next2⟩
-
 theorem refinement_preserves_history
     {a : Machine S I O} {b : Machine T I O} {rel : S → T → Prop}
     (simulation : Refines a b rel) (inputs : List I)
     {x : S} {y : T} (related : rel x y) :
-    history a x inputs = history b y inputs := by
-  induction inputs generalizing x y with
-  | nil => rfl
-  | cons i rest ih =>
-    obtain ⟨out, next⟩ := simulation x y related i
-    change (a x i).2 :: history a (a x i).1 rest = (b y i).2 :: history b (b y i).1 rest
-    rw [out, ih next]
+    history a x inputs = history b y inputs :=
+  (refinement_preserves_run simulation inputs related).1
 
 theorem relational_noninterference
     {machine : Machine S I O} {low : S → S → Prop}
@@ -97,15 +82,11 @@ theorem concrete_history_noninterference
 theorem progress_by_decreasing_rank (rank : Nat → Nat) (terminal : Nat → Prop)
     (decreases : ∀ t, ¬ terminal t → rank (t + 1) < rank t)
     (start : Nat) : ∃ t, start ≤ t ∧ terminal t := by
-  let goal := fun n => ∀ s, rank s = n → ∃ t, s ≤ t ∧ terminal t
-  suffices all : ∀ n, goal n from all (rank start) start rfl
-  intro n
-  refine Nat.lt_wfRel.wf.induction (C := goal) n ?_
-  intro m smaller s atRank
+  refine (measure rank).wf.induction (C := fun s => ∃ t, s ≤ t ∧ terminal t) start ?_
+  intro s smaller
   by_cases done : terminal s
   · exact ⟨s, Nat.le_refl _, done⟩
-  · have less : rank (s + 1) < m := atRank ▸ decreases s done
-    obtain ⟨t, after, finish⟩ := smaller _ less (s + 1) rfl
+  · obtain ⟨t, after, finish⟩ := smaller (s + 1) (decreases s done)
     exact ⟨t, Nat.le_trans (Nat.le_succ s) after, finish⟩
 
 theorem progress_under_weak_fairness

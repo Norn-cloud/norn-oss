@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+import libraries
+from audit import lean_code
 from snapshot import LEAN
 
 
@@ -19,14 +21,20 @@ def graph(sources):
     result = {}
     for name, source in sources.items():
         deps = set()
-        for line in source.decode().splitlines():
-            if not re.match(r"^\s*(?:(?:public|meta)\s+)*import\b", line):
+        external = []
+        for line in lean_code(source.decode()).splitlines():
+            if not re.search(r"\bimport\b", line):
+                continue
+            if line in {"import " + module for module in libraries.IMPORTS.get(name, ())}:
+                external.append(line.removeprefix("import "))
                 continue
             match = re.fullmatch(r"import ([A-Za-z][A-Za-z0-9]*)", line)
             if not match or match[1] not in {*sources, "Std"} or match[1] == "Audit":
                 raise ValueError(f"{name}: unsupported or unregistered import {line}")
             if match[1] != "Std":
                 deps.add(match[1])
+        if tuple(external) != libraries.IMPORTS.get(name, ()):
+            raise ValueError(f"{name}: missing, reordered or duplicate upstream imports")
         result[name] = sorted(deps)
     return result
 
@@ -35,14 +43,18 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def manifest(sources, version):
+def manifest(sources, version, library=None):
     imports = graph(sources)
     modules = {}
     for name in TopologicalSorter(imports).static_order():
         dependencies = {dep: modules[dep]["key"] for dep in imports[name]}
         material = [name, version, sha(sources[name]), dependencies]
+        if name in libraries.IMPORTS:
+            material.append(libraries.pin() if library is None else library)
         key = sha(json.dumps(material, sort_keys=True, separators=(",", ":")).encode())
         modules[name] = {"imports": imports[name], "key": key}
+        if name in libraries.IMPORTS:
+            modules[name]["upstream"] = list(libraries.IMPORTS[name])
     if set(modules) - {"Audit"} != {d for deps in imports.values() for d in deps}:
         raise ValueError("every proof module must feed the axiom audit")
     return modules
@@ -50,6 +62,7 @@ def manifest(sources, version):
 
 def check_locality(sources, version, modules):
     cases = {
+        "Trace": {"Trace", "Assurance", "Composition", "CashProof", "Counterexamples", "Audit"},
         "Booking": {"Booking", "Audit"},
         "Frontier": {"Frontier", "Audit"},
         "StorageLink": {"StorageLink", "Delivery", "Checkpoint", "CheckpointSwap", "Audit"},
@@ -60,6 +73,22 @@ def check_locality(sources, version, modules):
         "Reachability": {"Reachability", "Shortest", "RankBridge", "Audit"},
         "CashProof": {"CashProof", "Counterexamples", "Audit"},
     }
+    trace_import = f"import {libraries.SIMULATION}".encode()
+    for name, variant in (
+        ("Trace", sources["Trace"].replace(trace_import, b"")),
+        ("Trace", trace_import + b"\n" + sources["Trace"]),
+        ("Booking", b"/- -/ " + trace_import + b"\n" + sources["Booking"]),
+        ("Frontier", sources["Frontier"].replace(libraries.FINITE.encode(), libraries.SIMULATION.encode())),
+    ):
+        try:
+            graph({**sources, name: variant})
+        except ValueError:
+            continue
+        raise ValueError(f"{name}: accepted a modified upstream import")
+    replacement = manifest(sources, version, {**libraries.pin(), "mathlib": "0" * 40})
+    changed = {name for name in modules if modules[name]["key"] != replacement[name]["key"]}
+    if changed != cases["Trace"] | cases["Frontier"]:
+        raise ValueError("the upstream proof lock changed the wrong module keys")
     for edited, expected in cases.items():
         updated = manifest({**sources, edited: sources[edited] + b"\n"}, version)
         changed = {name for name in modules if modules[name]["key"] != updated[name]["key"]}

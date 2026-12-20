@@ -8,20 +8,33 @@ The inventory comes from [feature contracts](contracts.toml) reviewed against th
 
 ## Running the checks
 
-Use the gate built from the same checkout.
+Use the gate built from the same checkout. Only the Lean step requires a [prepared proof library directory](../assurance/README.md).
 
 ```sh
 norn-gate check --only engine-assurance --base main --no-cargo --no-proofs
 norn-gate assurance --base main --json
 norn-gate assurance --entry 'POST /v2/search/query' --profile hosted --observer revoked
 norn-gate assurance --base main --verus --spock --cold --json
-verification/assurance/check.sh
+verification/assurance/check.sh "$proof_dir"
 norn-gate assurance --base main --verus --spock --cold --require-complete
 ```
 
 The first two commands check structure. The third shows the requirements and gaps for a hosted search after revocation. Add `--json` for the exact entry, assumptions, source locations and candidate proof units. A unit appears because its domain is a dependency. Its relevance to a particular execution remains open. The fourth command executes the registered proof runners. The fifth checks the [composition model](../assurance/README.md). The last command requires end-to-end closure and currently fails. Normal CI requires structural consistency, the model checks and the existing implementation and protocol checks. A successful CI run still leaves the full release claim open.
 
 The gate records the Git revision, source tree, digest including changed paths and contents, toolchain, proof inputs, host assumptions and unresolved dependencies. Changes during a replay invalidate the run. Use a clean checkout and a comparison base that predates the change. Without a base, the inventory can check current consistency but cannot detect a promise removed from both inputs. CI checks the base revision, the tested commit and a clean source tree. Proof artifacts are scoped to that workflow run and commit. The reporting command accepts no imported success flag.
+
+## Reproduce the report without a prover
+
+CI runs the evidence reader with only Git and Python 3.11 or later on its search path and with Python site packages disabled. To reproduce the report, use a clean checkout of the exact tested commit, including its comparison base in the Git history. For a pull request the tested commit can be a temporary merge commit. Check the artifact digests against the trusted workflow run before extracting them.
+
+Place `engine.json`, `lean.json`, `verus.json`, `spock.json` and `controls.json` from the three evidence artifacts in one directory outside the checkout. Use the tested revision, base and the three report digests from the same run. Compare the output byte for byte with the published `assessment.json`.
+
+```sh
+python3 -BS verification/engine/report.py "$evidence" "$revision" "$base" \
+  "$verus_sha256" "$spock_sha256" "$controls_sha256" | cmp - "$evidence/assessment.json"
+```
+
+This checks the binding to source, the required evidence and its interpretation. It relies on the provenance of the artifacts. Rechecking the mathematical proofs requires the [pinned proof tools](../assurance/README.md).
 
 ## Changing a domain
 
@@ -73,6 +86,8 @@ The source evidence includes the [foundation selector](../../crates/norn-api/fou
 
 Format 9 records a snapshot for each new fact version, including an explicit zero-slot snapshot. Upgrading a compatible format 8 cell records its current commit sequence in the same schema transaction. Only facts at or below that cutoff with a matching fact version and no marking slots can use the legacy sparse representation. Historical export records retain their original format and hash. Writers emit format 9 after upgrade. Keep a format 8 backup before upgrading a store that may need an older reader.
 
+The [model proofs](../assurance/README.md) bring in CSLib and Mathlib only during proof checking. The combined report checks the toolchain, source lock, named proof dependencies and negative controls. Reading that evidence requires no proof runtime. The [grid](grid_to_fields.rs), [search](marking_to_search.rs) and [visibility](../../crates/norn-cell/src/search/visibility_core.rs) proofs use Verus standard sequence lemmas about filtering, concatenation and mapping. Norn still defines the predicates that admit a row or a field.
+
 The [provider registry](providers.py) names the producers and consumers of each assumption in the grid and search compositions. The report lists them under `open_providers`. The Rust syntax index distinguishes methods by owner and excludes test declarations, strings and functions nested inside another body. A producer must resolve exactly once. Substituting another consumer or another successful query in the same proof also fails. Macro expansion and target-specific compilation remain outside the index. These are structural checks. A solver proof that classifies every supplied row correctly still cannot establish that the database returned the right rows or that the caller supplied the right grants.
 
 Point and batch readers compare the requested world, concrete type, ID and revision to the fact and marking header. They reject duplicate slots and check each slot against the requested key and interned subject. Batches compare the live record and scope, including on point fallback. The SQL budget charges all returned columns. The fact commitment is recorded before computed marking propagation inside the write transaction. For an older schema the reader compares every previous value, the lineage and the complete current set of columns. A newly added physical column must contain the typed default recorded when SQLite added it, even if a later definition changes the default for new writes. Migration uses the regular property codec so a JSON string containing a number or Boolean stays a string. An overflow field requires the installed text column with no default. The reader trusts database schema metadata and the value codec. A missing column or a substitution suppresses the row. Comparing metadata does not establish that the snapshot payload or its classifications are correct.
@@ -100,6 +115,14 @@ Consider an actor confirming a report after reviewing a source revision. An appr
 * **Retry** — A supplied tombstone or unreadable record is a conflict. An authorized retry with matching identity and payload can return the stored record. An offline preview cannot distinguish an omitted protected row from an empty slot. The authoritative write still requires an absent slot. The replay theorem assumes the matching record was durably stored and retrieved.
 
 The remaining obligations include source completeness, policy and grant continuity, the exact authorized effects applied in one transaction, recovery after a crash, and the response delivered after a lost acknowledgment. For example, a comparison of the recorded duplicate count cannot establish whether ingestion missed a duplicate in the original reports. Keep that application claim separate from the engine contract.
+
+### Source versions at commit
+
+[The version check](version_handoff.rs) composes the actual Rust decisions for decoding storage counters, reusing a matching staged expectation, checking the publication batch and comparing a staged version. The report awards a checked result only for that decision over supplied rows. It requires the exact source digests, prover queries, fault controls and production callers.
+
+If a captured source expects version 7 and a staged write expects 7, publication can defer its read. The staged comparison must still see 7. A stored 8, a failed read or an invalid counter refuses. If no matching staged expectation exists, publication reads the counter directly. A missing counter means zero. Two type names resolving to the same root and ID cannot both pass at different versions in a consistent snapshot.
+
+The Rust wiring checks are structural. The proof assumes the correct canonical keys, staging data and one snapshot. The SQLite host rejects duplicate canonical keys separately. This check covers the version conditions only. It leaves the authority grant, the contents of the effects, the database transaction, recovery and delivery open.
 
 ## Capacity decisions
 

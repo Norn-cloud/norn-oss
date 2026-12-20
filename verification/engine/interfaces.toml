@@ -27,6 +27,7 @@ commit = [
   "verification/assurance/treasury.py",
 ]
 "commit->durable" = [
+  "verification/engine/version_handoff.rs",
   "verification/assurance/CashShift.lean",
   "verification/assurance/CashProof.lean",
 ]

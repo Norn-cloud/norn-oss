@@ -205,7 +205,8 @@ impl<'a, E: SqlEngine> HostReader<'a, E> {
             params![world, self.root_type(object_type)?, id],
             |row| row.get(0),
         )?;
-        version.map_or(Ok(0), |v| to_u64(v, "version"))
+        crate::history_selection::decode_high_water(version, MAX_SAFE_INTEGER)
+            .ok_or(CellError::OutOfRange("version"))
     }
 
     pub fn version(&self, world: &str, object_type: &str, id: &str) -> Result<u64, CellError> {

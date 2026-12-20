@@ -695,6 +695,29 @@ mod tests {
     }
 
     #[test]
+    fn page_projection_rechecks_clearance_aggregation_and_delivery() -> Result<(), String> {
+        let manifest = Manifest::parse(INTERFACES)?;
+        let contracts = Contracts::parse(SPEC)?;
+        let mut plan = Impact::default();
+        plan.sources(
+            &Names::from(["crates/norn-api/src/view_routes/pages.rs".into()]),
+            &contracts,
+            &manifest,
+            &BTreeMap::new(),
+        );
+        plan.contracts(&contracts, &contracts, &manifest)?;
+        assert_eq!(
+            plan.reprove_domains,
+            Names::from(["authority".into(), "derived".into(), "delivery".into()])
+        );
+        for feature in ["view", "view-lookup", "client-analytics"] {
+            assert!(plan.refresh_feature_evidence.contains(feature));
+        }
+        assert!(!plan.full_review);
+        Ok(())
+    }
+
+    #[test]
     fn assigned_proof_inputs_recheck_only_their_domain_or_handoff() -> Result<(), String> {
         let contracts = Contracts::parse(SPEC)?;
         let mut assigned = Manifest::parse(INTERFACES)?;

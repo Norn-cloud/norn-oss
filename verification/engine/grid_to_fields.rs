@@ -79,10 +79,16 @@ verus! {
         }
     }
 
+    spec fn row_release_view_fn<I, K, V>() -> spec_fn(
+        RowFieldsRelease<I, Vec<ProjectedField<K, V>>>,
+    ) -> RowFieldsRelease<I, Seq<ProjectedField<K, V>>> {
+        |release: RowFieldsRelease<I, Vec<ProjectedField<K, V>>>| row_release_view(release)
+    }
+
     pub(crate) closed spec fn releases_view<I, K, V>(
         releases: Seq<RowFieldsRelease<I, Vec<ProjectedField<K, V>>>>,
     ) -> Seq<RowFieldsRelease<I, Seq<ProjectedField<K, V>>>> {
-        Seq::new(releases.len(), |i: int| row_release_view(releases[i]))
+        releases.map_values(row_release_view_fn())
     }
 
     pub(crate) closed spec fn expected_row_release<'a, K, V>(
@@ -94,15 +100,20 @@ verus! {
         else { Some(RowFieldsRelease::Projected(row_identity(row), projected_fields(row.fields@, has_pseudonym_key))) }
     }
 
+    spec fn row_kept<'a, K, V>() -> spec_fn(FieldRow<'a, K, V>) -> bool {
+        |row: FieldRow<'a, K, V>| !row_omitted(row)
+    }
+
+    spec fn row_release_map<'a, K, V>(
+        has_pseudonym_key: bool,
+    ) -> spec_fn(FieldRow<'a, K, V>) -> RowFieldsRelease<PublicIdentity<'a>, Seq<ProjectedField<K, V>>> {
+        |row: FieldRow<'a, K, V>| expected_row_release(row, has_pseudonym_key).unwrap()
+    }
+
     pub(crate) closed spec fn expected_rows_release<'a, K, V>(
         rows: Seq<FieldRow<'a, K, V>>, has_pseudonym_key: bool,
-    ) -> Seq<RowFieldsRelease<PublicIdentity<'a>, Seq<ProjectedField<K, V>>>>
-        decreases rows.len(),
-    {
-        if rows.len() == 0 { Seq::empty() } else {
-            let tail = expected_rows_release(rows.drop_first(), has_pseudonym_key);
-            match expected_row_release(rows[0], has_pseudonym_key) { None => tail, Some(item) => seq![item] + tail }
-        }
+    ) -> Seq<RowFieldsRelease<PublicIdentity<'a>, Seq<ProjectedField<K, V>>>> {
+        rows.filter(row_kept()).map_values(row_release_map(has_pseudonym_key))
     }
 
     pub(crate) closed spec fn same_visible_row_release<'a, K, V>(
@@ -142,11 +153,20 @@ verus! {
                 && expected_rows_release(rows, has_pseudonym_key).drop_first() == expected_rows_release(rows.drop_first(), has_pseudonym_key)
                 && expected_rows_release(rows, has_pseudonym_key) == seq![expected_row_release(rows[0], has_pseudonym_key).unwrap()] + expected_rows_release(rows.drop_first(), has_pseudonym_key),
     {
-        let tail = expected_rows_release(rows.drop_first(), has_pseudonym_key);
+        let tail = rows.drop_first();
+        assert(rows =~= seq![rows[0]] + tail);
+        Seq::lemma_filter_prepend(tail, rows[0], row_kept());
         assert(expected_row_release(rows[0], has_pseudonym_key).is_none() == row_omitted(rows[0]));
-        if let Some(head) = expected_row_release(rows[0], has_pseudonym_key) {
-            assert(expected_rows_release(rows, has_pseudonym_key) == seq![head] + tail);
-            assert(expected_rows_release(rows, has_pseudonym_key).drop_first() =~= tail);
+        if row_omitted(rows[0]) {
+            assert(rows.filter(row_kept()) =~= tail.filter(row_kept()));
+        } else {
+            let head = expected_row_release(rows[0], has_pseudonym_key).unwrap();
+            let filtered_tail = tail.filter(row_kept());
+            assert(rows.filter(row_kept()) == seq![rows[0]] + filtered_tail);
+            assert(expected_rows_release(rows, has_pseudonym_key)
+                =~= seq![head] + expected_rows_release(tail, has_pseudonym_key));
+            assert(expected_rows_release(rows, has_pseudonym_key).drop_first()
+                =~= expected_rows_release(tail, has_pseudonym_key));
         }
     }
 
@@ -163,35 +183,6 @@ verus! {
             changing_concealed_values_preserves_projected_fields(
                 left.fields@, right.fields@, has_pseudonym_key,
             );
-        }
-    }
-
-    #[verifier::verify]
-    proof fn releases_view_push<I, K, V>(
-        releases: Seq<RowFieldsRelease<I, Vec<ProjectedField<K, V>>>>,
-        item: RowFieldsRelease<I, Vec<ProjectedField<K, V>>>,
-    )
-        ensures
-            releases_view(releases.push(item))
-                == releases_view(releases) + seq![row_release_view(item)],
-    {
-        let next = releases.push(item);
-        let lhs = releases_view(next);
-        let rhs = releases_view(releases) + seq![row_release_view(item)];
-        assert(lhs =~= rhs) by {
-            assert(lhs.len() == rhs.len());
-            assert forall |i: int| 0 <= i < lhs.len() implies #[trigger] lhs[i] == rhs[i] by {
-                if i < releases.len() {
-                    assert(next[i] == releases[i]);
-                    assert(lhs[i] == row_release_view(releases[i]));
-                    assert(rhs[i] == releases_view(releases)[i]);
-                } else {
-                    assert(i == releases.len());
-                    assert(next[i] == item);
-                    assert(lhs[i] == row_release_view(item));
-                    assert(rhs[i] == seq![row_release_view(item)][0]);
-                }
-            }
         }
     }
 
@@ -305,8 +296,12 @@ verus! {
                                 == seq![row_release_view(released_item)]
                                     + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
                         );
-                        releases_view_push(old_result, released_item);
+                        old_result.lemma_push_map_commute(row_release_view_fn(), released_item);
                         assert(result@ == old_result.push(released_item));
+                        assert(
+                            releases_view(result@)
+                                =~= releases_view(old_result) + seq![row_release_view(released_item)]
+                        );
                         assert(
                             releases_view(result@)
                                 + expected_rows_release(remaining@.reverse(), has_pseudonym_key)
@@ -322,6 +317,7 @@ verus! {
         }
         proof {
             assert(remaining@.reverse().len() == 0);
+            remaining@.reverse().lemma_filter_len(row_kept());
             assert(expected_rows_release(remaining@.reverse(), has_pseudonym_key).len() == 0);
             assert(
                 releases_view(result@)
@@ -397,22 +393,13 @@ verus! {
         requires row_omitted(hidden),
         ensures expected_rows_release(before + seq![hidden] + after, has_pseudonym_key)
             == expected_rows_release(before + after, has_pseudonym_key),
-        decreases before.len(),
     {
-        let with_row = before + seq![hidden] + after;
-        let without_row = before + after;
-        if before.len() == 0 {
-            assert(with_row[0] == hidden);
-            assert(with_row.drop_first() =~= without_row);
-            expected_rows_head(with_row, has_pseudonym_key);
-        } else {
-            hidden_row_is_inert_at_every_position(before.drop_first(), hidden, after, has_pseudonym_key);
-            assert(with_row[0] == without_row[0]);
-            assert(with_row.drop_first() =~= before.drop_first() + seq![hidden] + after);
-            assert(without_row.drop_first() =~= before.drop_first() + after);
-            expected_rows_head(with_row, has_pseudonym_key);
-            expected_rows_head(without_row, has_pseudonym_key);
-        }
+        assert(before + seq![hidden] + after =~= before + (seq![hidden] + after));
+        Seq::filter_distributes_over_add(before, seq![hidden] + after, row_kept());
+        Seq::lemma_filter_prepend(after, hidden, row_kept());
+        Seq::filter_distributes_over_add(before, after, row_kept());
+        assert((before + seq![hidden] + after).filter(row_kept())
+            =~= (before + after).filter(row_kept()));
     }
 
     #[verifier::verify]
@@ -432,6 +419,8 @@ verus! {
         } else if left.len() > 0 && right.len() > 0 {
             permitted_row_unchanged(left[0], right[0], has_pseudonym_key);
             concealed_changes_preserve_grid_release(left.drop_first(), right.drop_first(), has_pseudonym_key);
+        } else {
+            assert(left =~= right);
         }
     }
 }

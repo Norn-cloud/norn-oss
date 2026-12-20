@@ -151,16 +151,14 @@ theorem successful_revocation_advances_epoch (row : Row) (expected : Nat)
       epoch (index (some row)) + 1 := by
   simp [storage, write, revoke, currentRevision, epoch, index, revision]
 
-def storageRun : Cell → List Command → Cell
-  | state, [] => state
-  | state, command :: rest => storageRun (storage state command).1 rest
+def storageRun (state : Cell) (commands : List Command) : Cell :=
+  commands.foldl (fun s command => (storage s command).1) state
 
 theorem command_history_never_decreases_epoch (state : Cell) (commands : List Command) :
-    epoch (index state) ≤ epoch (index (storageRun state commands)) := by
-  induction commands generalizing state with
-  | nil => exact Nat.le_refl _
-  | cons command rest ih =>
-      exact Nat.le_trans (storage_never_decreases_epoch state command) (ih _)
+    epoch (index state) ≤ epoch (index (storageRun state commands)) :=
+  List.foldlRecOn (motive := fun current : Cell => epoch (index state) ≤ epoch (index current))
+    commands (fun s command => (storage s command).1) (b := state) (Nat.le_refl _)
+    (fun current le command _ => Nat.le_trans le (storage_never_decreases_epoch current command))
 
 theorem stale_epoch_disclosure_is_missing (state : Cell) (query : Query)
     (stale : query.epoch < epoch (index state)) :

@@ -53,7 +53,8 @@
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
   "crates/norn-cell/src/history_selection.rs": {
-    "@specification": "72633b1c634950d9a0e31333dd0369bc6ad0451bb23fd92906f4f4fd52bcc4c8",
+    "@specification": "06709654b78c52ebe8e8cf2fa26ea1698ffb9d90e5595c6b67a65985bc43f728",
+    "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
     "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
     "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
     "receipt_last_sequence": "r => ensures\n    receipt_last_spec(first, count, r),",
@@ -89,14 +90,16 @@
     "selects_live_revision": "result => ensures\n    result == replaces(candidate, prior, tombstone),"
   },
   "crates/norn-cell/src/search/visibility_core.rs": {
-    "@specification": "9575bb9ce985aab5638749dabbcf014fb2a6f032ae1b216cc92ee587e36be94a",
+    "@specification": "f48e7bb2ebc21a316eacffdced793081523e506ba653877822ec45dcadecede4",
     "decide_field": "result => ensures\n    result == field_decision(restricted, matches_current),\n    restricted ==> result == FieldDecision::Exclude,\n    !restricted && matches_current ==> result == FieldDecision::Accept,\n    !restricted && !matches_current ==> result == FieldDecision::RejectDocument,",
     "include_bound_document": "r => ensures\n    r == permitted_binding(access, predicate_visible, fieldwise, expected, actual),\n    r == (predicate_visible && access != Access::Denied && (access != Access::Limited || fieldwise)\n        && match expected {\n            Some(bound) => bound.segment_idx == actual.segment_idx\n                && bound.doc_id == actual.doc_id\n                && bound.version == actual.version,\n            None => true,\n        }),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    expected matches Some(bound) ==> (\n        r ==> (\n            bound.segment_idx == actual.segment_idx\n                && bound.doc_id == actual.doc_id\n                && bound.version == actual.version\n        )\n    ),\n    expected is None ==> (r == permitted(access, predicate_visible, fieldwise)),",
     "include_document": "r => ensures\n    r == permitted(access, predicate_visible, fieldwise),\n    r ==> predicate_visible && access != Access::Denied,\n    r && access == Access::Limited ==> fieldwise,\n    predicate_visible && access == Access::Full ==> r,\n    predicate_visible && fieldwise && access == Access::Limited ==> r,",
     "matches_document_binding": "r => ensures\n    r == binding_matches(expected, actual),\n    r == match expected {\n        Some(bound) => bound.segment_idx == actual.segment_idx\n            && bound.doc_id == actual.doc_id\n            && bound.version == actual.version,\n        None => true,\n    },",
     "projected_fields_valid": "result => ensures result == search_fields_valid(fields@),",
+    "proof:hidden_document_is_inert_at_every_position": "proof fn hidden_document_is_inert_at_every_position(\n        before: Seq<Candidate>, row: Candidate, after: Seq<Candidate>,\n    )\n        requires row.0 == Access::Denied || !row.1 || (row.0 == Access::Limited && !row.2),\n        ensures selected(before + seq![row] + after) == selected(before + after),",
     "proof:hidden_search_field_does_not_change_eligibility": "proof fn hidden_search_field_does_not_change_eligibility(\n        before: Seq<SearchField>, hidden: SearchField, after: Seq<SearchField>,\n    )\n        requires hidden.0,\n        ensures search_fields_valid(before + seq![hidden] + after)\n            == search_fields_valid(before + after),",
     "proof:mismatched_binding_is_rejected": "proof fn mismatched_binding_is_rejected(\n        access: Access,\n        predicate_visible: bool,\n        fieldwise: bool,\n        bound: DocumentBinding,\n        actual: DocumentBinding,\n    )\n        requires\n            bound.segment_idx != actual.segment_idx\n                || bound.doc_id != actual.doc_id\n                || bound.version != actual.version,\n        ensures\n            !permitted_binding(access, predicate_visible, fieldwise, Some(bound), actual),",
+    "proof:restricted_insert_preserves_visible_fields": "proof fn restricted_insert_preserves_visible_fields(\n        before: Seq<Field>, row: Field, after: Seq<Field>,\n    )\n        requires row.0,\n        ensures visible_fields(before + seq![row] + after) == visible_fields(before + after),",
     "proof:same_visible_fields_have_same_ordered_result": "proof fn same_visible_fields_have_same_ordered_result(\n        left: Seq<Field>, right: Seq<Field>,\n    )\n        requires visible_fields(left) == visible_fields(right),\n        ensures field_result(left) == field_result(right),"
   },
   "crates/norn-cert/src/cert_core.rs": {
@@ -263,7 +266,7 @@
     "slice_complete": "r => ensures r == spec_closed(closure)"
   },
   "crates/norn-kernel/src/action_commit/v2_replay_core.rs": {
-    "@specification": "c17f922abaa23b1ff72d82bd6c73318cad297388d4f32aa448f90339f14a693d",
+    "@specification": "9e124c6b5fe010a55b53e86c9d0a47a6a971b48daac2a7a1acdbe25f4aae02a3",
     "check_publication_sources": "result => ensures\n    publication_check(sources@, live@, result),",
     "claim_delta_bound": "result => ensures\n    result == delta_bound_spec(claimed, computed, delta),",
     "decide_v2_replay": "result => ensures\n    result == decide_replay_spec(*call, computed, delta, stored),",
@@ -274,6 +277,7 @@
     "proof:published_request_replays_its_record": "proof fn published_request_replays_its_record<'a, 'b, 'c, R>(\n        approved: AuthorizedCall<'a>, submitted: AuthorizedCall<'b>, same_inputs: bool,\n        delta: ClaimDeltaShape, computed: ComputedDigest<'c>, record: R,\n    )\n        requires\n            authorized_call_matches(approved, submitted, same_inputs),\n            delta_bound_spec(approved.identity.claim_binding, computed, delta),\n        ensures\n            approved.identity.actor@ == submitted.identity.actor@,\n            approved.identity.action_id@ == submitted.identity.action_id@,\n            approved.identity.object_type@ == submitted.identity.object_type@,\n            approved.identity.object_key@ == submitted.identity.object_key@,\n            approved.turn@ == submitted.turn@,\n            approved.slot@ == submitted.slot@,\n            same_inputs,\n            decide_replay_spec(approved.identity, computed, delta, StoredCall::Present {\n                record, identity: submitted.identity, same_payload: same_inputs,\n            }) == V2ReplayDecision::Replayed(record),",
     "proof:replayed_binds_same_delta_and_identity": "proof fn replayed_binds_same_delta_and_identity<'a, 'b, 'c, R>(\n        call: CallIdentity<'a>,\n        computed: ComputedDigest<'b>,\n        delta: ClaimDeltaShape,\n        record: R,\n        identity: CallIdentity<'c>,\n        same_payload: bool,\n    )\n        requires\n            decide_replay_spec(\n                call,\n                computed,\n                delta,\n                StoredCall::Present {\n                    record,\n                    identity,\n                    same_payload,\n                },\n            ) == V2ReplayDecision::Replayed(record),\n        ensures\n            delta_bound_spec(call.claim_binding, computed, delta),\n            same_call_spec(identity, call, same_payload),\n            delta_bound_spec(identity.claim_binding, computed, delta),",
     "proof:unbound_delta_always_refuses": "proof fn unbound_delta_always_refuses<'a, 'b, 'c, R>(\n        call: CallIdentity<'a>,\n        computed: ComputedDigest<'b>,\n        delta: ClaimDeltaShape,\n        stored: StoredCall<'c, R>,\n    )\n        requires !delta_bound_spec(call.claim_binding, computed, delta),\n        ensures\n            decide_replay_spec(call, computed, delta, stored)\n                == V2ReplayDecision::DeltaDigestUnbound,",
+    "reusable_source_version": "result => ensures\n    result == (if staged == Some(expected) { Some(expected) } else { None }),",
     "same_authorized_call": "result => ensures\n    result == authorized_call_matches(*approved, *submitted, same_inputs),",
     "same_call_identity": "result => ensures\n    result == same_call_spec(*recorded, *call, same_payload),",
     "same_claim_digest": "result => ensures\n    result == claim_digest_eq(left, right),",
@@ -286,7 +290,7 @@
     "resolve": "r => ensures\n    #![verifier::proof_note(\"resolve\")]\n    row_after(puts@, change, r),"
   },
   "crates/norn-kernel/src/commit_versions.rs": {
-    "@specification": "9a78cfb50092f9797caf4407fd2afccd5b68187dfb7c7f7607b0113ea593e7be",
+    "@specification": "2000c0e778122a916d268bf669359efab1940e45b7c34b8b2b5d7097c7d600af",
     "compare_version": "r => ensures\n    observation(key, expected, observed, r),",
     "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),",
     "proof:observation_classifies_every_outcome": "proof fn observation_classifies_every_outcome<K, E>(\n        key: K, expected: u64, observed: Result<u64, E>,\n        result: Result<Option<Conflict<K>>, E>,\n    )\n        requires observation(key, expected, observed, result),\n        ensures\n            (result == Ok(None)) <==> (observed == Ok(expected)),\n            match observed {\n                Err(error) => result == Err(error),\n                Ok(current) => match result {\n                    Err(_) => false,\n                    Ok(None) => current == expected,\n                    Ok(Some((found_key, found_expected, found_current))) => {\n                        found_key == key && found_expected == expected\n                            && found_current == current && current != expected\n                    },\n                },\n            },"

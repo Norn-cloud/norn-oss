@@ -1,17 +1,26 @@
 # Composition and observation proofs
 
-Run `verification/assurance/check.sh` from a checkout with the version in [lean-toolchain](../kernel-l1/lean-toolchain). CI pins the Linux distribution by SHA-256. The runner builds in a temporary directory, checks the statements in [Audit.lean](Audit.lean) and audits the dependencies of every named theorem. It rejects missing declarations, warnings, proof holes and dependencies outside the standard Lean foundations. Its JSON output includes the input fixture digest and each theorem's reported axioms.
+The engine, SDK, CLI and evidence reader work without Lean. Rebuilding the model proofs needs the [pinned Lean toolchain](../kernel-l1/lean-toolchain) and Python. CI checks the Linux distribution by SHA-256. Prepare the library sources once in a new directory outside the checkout, then run the checks with that directory. Only the preparation step uses the network.
 
-[Assurance.lean](Assurance.lean) uses Lean 4.34.1 and its standard library under the [upstream license](https://github.com/leanprover/lean4/blob/v4.34.1/LICENSE).
+```sh
+proof_dir="$(mktemp -d)/assurance-libs"
+python3 -B verification/assurance/libraries.py prepare "$proof_dir"
+verification/assurance/check.sh "$proof_dir"
+```
+
+[The lock](libraries.py) pins CSLib, Mathlib and the package graph for Lean 4.34.1. CI builds the two imported modules from their pinned sources. It uses the official Mathlib cache for prerequisites only. The checker verifies each source revision, rebuilds Norn's proofs in a temporary directory, replays the imported declarations and the local audit with `leanchecker --fresh Audit`, and checks the axioms for every declared theorem. [The probe](ProofUses.lean) inspects compiled terms for each [registered dependency](upstream.py). It checks the defining modules and distinguishes theorems from definitions. A name in a statement alone cannot count. It follows named calls from the treasury model through the generic observer and execution laws to the library results. Two deliberately unused imports must stay absent from the corresponding proof terms. This checks references and their provenance. It cannot establish that the proof would be impossible without that reference.
 
 | Contract | Reused definition or theorem | Application |
 | --- | --- | --- |
+| Paired observations and refinement | [CSLib simulation composition and trace matching](https://github.com/leanprover/cslib/blob/7c8f6c0f67015df29b152fdcffaf7850db2e9185/Cslib/Foundations/Semantics/LTS/Simulation.lean#L87-L127) | A trace label includes both the input and the observed output. [Trace.lean](Trace.lean) proves correspondence with Norn histories and final states. |
+| Feasible plan selection | [Mathlib maximal elements of finite preorders](https://github.com/leanprover-community/mathlib4/blob/d13f23b723b8a846827a245b89c10fc7d3f11612/Mathlib/Order/Preorder/Finite.lean) | Lift the five score coordinates into the product order and prove strict improvement agrees with dominance. |
+| Storage and delivery histories | [List.foldlRecOn](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Data/List/Lemmas.lean) | Lift one-command epoch monotonicity and subscription invariants to arbitrary finite histories. |
 | Positive reachability | [Relation.TransGen](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Core.lean) and transitivity | Compose admission with a nonempty success path. A closed forward set disjoint from success refutes such a path. |
 | Affine consumption | [List.Nodup and List.nodup_cons](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Data/List/Pairwise.lean) | Inserting a previously unused right preserves uniqueness. Replaying a recorded right leaves the log unchanged. |
-| Progress | [WellFounded.induction and Nat.lt_wfRel](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/WF.lean) | An outstanding job whose natural-valued rank strictly decreases reaches a terminal event. A separate theorem covers weak fairness for continuously enabled work. |
+| Progress | [measure and WellFounded.induction](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/WF.lean) | An outstanding job whose natural-valued rank strictly decreases reaches a terminal event. A separate theorem covers weak fairness for continuously enabled work. |
 | Observations | [List.filterMap_append](https://github.com/leanprover/lean4/blob/v4.34.1/src/Init/Data/List/Lemmas.lean) | Inserting a hidden document preserves the entire authorized result sequence, including order and count. |
 
-The information-flow and crash lemmas in [Assurance.lean](Assurance.lean) are local. `concrete_history_noninterference` requires a simulation of each implementation step and an observation-preserving relation on the model. `atomic_commit_across_crash` models a single durable publication step. It does not derive atomic publication from the storage engine. Neither result imports an external information-flow or transactional storage theorem. The reuse candidates in [#653](https://github.com/Norn-cloud/norn-oss/issues/653) earn no proof credit until instantiated and checked.
+[The observer law](Composition.lean) uses CSLib on paired inputs that have equal public observations and allowed releases. An input-only simulation can relate machines that answer the same request with opposite bits. The checked counterexample shows that including the output rules out this match. Norn must still show that each step preserves the relation and produces matching observations. Each such claim concerns the stated model. In particular, `atomic_commit_across_crash` in [Assurance.lean](Assurance.lean) assumes a single durable publication step. It does not derive that operation from SQLite, the write-ahead log or a storage device. The [other candidates](https://github.com/Norn-cloud/norn-oss/issues/653) earn no proof credit until instantiated and checked.
 
 ## From a declared path to an authorized outcome
 
@@ -29,7 +38,7 @@ The fixture intentionally has **no declassification grant**. [The checker regres
 
 ## Which submitted plans survive
 
-[Frontier.lean](Frontier.lean) treats an arbitrary list of scored feasible plans with natural-number coordinates. It proves exact frontier membership, equal treatment of tied plans with different indices, and a stronger witness for every rejected plan. A returned plan must beat it. The descending measure uses total path coverage in the list as an upper bound, so neither the number of submitted plans nor a machine-word limit is needed in the theorem. [The executable check](../../crates/norn-checker/src/decision/frontier_core.rs) works directly with the Rust score fields. The adapter checks are structural. An omitted plan could improve on the entire result.
+[Frontier.lean](Frontier.lean) treats an arbitrary list of scored feasible plans with natural-number coordinates. It proves exact frontier membership, equal treatment of tied plans with different indices, and a stronger witness for every rejected plan. A returned plan must beat it. The product order minimizes cost, changes, uncovered paths and worst shortfall, and maximizes covered paths. If a maximal score ties the target, the target itself is a witness. [The executable check](../../crates/norn-checker/src/decision/frontier_core.rs) works directly with the Rust score fields. The adapter checks are structural. An omitted plan could improve on the entire result.
 
 ## What happens to an accepted reservation
 
@@ -47,7 +56,7 @@ The logical identifier represents both the socket instance and the subscription 
 
 ## Domain replacement and cost
 
-[modules.py](modules.py) builds independent Lean files in parallel. Each module key includes its source, toolchain version and the keys of every imported local module. The final audit must depend on every module. CI checks the affected keys for private changes to reservation, storage, subscription, probe and lifecycle proofs, then replays all modules. Editing the storage interface proof affects delivery, checkpoint refinement, replacement and the final audit. Editing the reservation proof affects only that proof and the final audit.
+[modules.py](modules.py) builds independent Lean files in parallel. Each module key includes its source, toolchain version and the keys of every imported local module. A change to the library lock recomputes the keys for Trace, Frontier and their importers. The final audit must depend on every module. CI checks the affected keys for private changes to reservation, storage, subscription, probe and lifecycle proofs, then replays all modules. Editing the storage interface proof affects delivery, checkpoint refinement, replacement and the final audit. Editing the reservation proof affects only that proof and the final audit.
 
 [Domains.lean](Domains.lean) composes provider guarantees with consumer requirements and transfers observable histories across a private implementation change. [StorageLink.lean](StorageLink.lean) applies that result to a journal and a disclosure decision with a revision check. After a successful revocation, every continuation of publishes, reads and revocations keeps the previous epoch unreadable. A matching grant and marking at a newer revision would otherwise resurrect an old grant. Fresh authority can still publish and read. The implementation and the link must establish their respective premises before the result applies.
 

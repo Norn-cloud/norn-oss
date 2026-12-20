@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 
+import upstream
 from snapshot import LEAN, capture
 
 
@@ -361,6 +362,7 @@ def main():
     custom_axioms = re.findall(r"(?im)^\s*(?:(?:private|protected|unsafe|noncomputable)\s+)*axiom\s+([^\s:]+)", source)
     parser_ok = parser_fixture_check() and lean_code(
         'theorem x /- sorry /- admit -/ -/ := "--" -- sorry\n  sorry') == 'theorem x   := "" \n  sorry'
+    uses = upstream.audit()
     snapshot = json.loads(pathlib.Path("snapshot.json").read_bytes())
     if capture(pathlib.Path("../..")) != snapshot or capture(pathlib.Path(original_root)) != snapshot:
         raise SystemExit("proof inputs changed during replay")
@@ -370,6 +372,7 @@ def main():
         "lean": expected_version,
         "modules": json.loads(pathlib.Path("modules.json").read_bytes()),
         "checked_declarations": sorted(seen),
+        "upstream": uses,
         "dependencies": {name: sorted(values) for name, values in parsed.items()},
         "scope": "unbounded conditional engine, journal, version scan, lifecycle, storage-to-subscription, accepted reservation and test-authorized cash count models",
         "treasury_ir_controls": json.loads(pathlib.Path("treasury-controls.json").read_bytes()),

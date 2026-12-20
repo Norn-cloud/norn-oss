@@ -6,6 +6,29 @@ from controls import BRIDGES
 
 PROVIDERS = [
     {
+        "id": "COMMIT-SOURCE-REVISIONS",
+        "bridge": "versions",
+        "link": "commit->durable",
+        "assumption": "every captured source is paired with its actual staged expectation and the same canonical fact in one SQL snapshot",
+        "claim": "Prove the captured and staged keys resolve to the checked storage counters throughout the transaction.",
+        "producers": [
+            {"domain": "commit", "path": "crates/norn-kernel/src/action_commit/v2_publication.rs", "symbol": "Publication::capture"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/action_commit/v2_publication.rs", "symbol": "Publication::check"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/action_commit/v2_witness.rs", "symbol": "V2Admitted::check_publication"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/commit/mod.rs", "symbol": "CommitModel::canonical"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/commit/mod.rs", "symbol": "check_commit"},
+            {"domain": "commit", "path": "crates/norn-kernel/src/commit/mod.rs", "symbol": "check_fact_version"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/objects.rs", "symbol": "HostReader::root_type"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/objects.rs", "symbol": "HostReader::high_water"},
+            {"domain": "durable", "path": "crates/norn-cell/src/read/objects.rs", "symbol": "HostReader::version"},
+            {"domain": "durable", "path": "crates/norn-cell/src/host.rs", "symbol": "GuardView::version"},
+            {"domain": "durable", "path": "crates/norn-cell/src/host.rs", "symbol": "version_of"},
+        ],
+        "consumer": {"domain": "durable", "path": "crates/norn-cell/src/host.rs", "symbol": "SqliteCell::commit_admitted"},
+        "model": {"path": "verification/engine/version_handoff.rs", "symbol": "source_versions_permit_commit"},
+        "open": "Canonical key resolution, complete staging, snapshot isolation and durable application of all effects remain open.",
+    },
+    {
         "id": "GRID-CLASSIFICATION-REVISION",
         "bridge": "grid",
         "link": "durable->authority",
@@ -171,6 +194,19 @@ PROVIDERS = [
 ]
 
 REQUIRED_PRODUCERS = {
+    "COMMIT-SOURCE-REVISIONS": {
+        ("commit", "crates/norn-kernel/src/action_commit/v2_publication.rs", "Publication::capture"),
+        ("commit", "crates/norn-kernel/src/action_commit/v2_publication.rs", "Publication::check"),
+        ("commit", "crates/norn-kernel/src/action_commit/v2_witness.rs", "V2Admitted::check_publication"),
+        ("commit", "crates/norn-kernel/src/commit/mod.rs", "CommitModel::canonical"),
+        ("commit", "crates/norn-kernel/src/commit/mod.rs", "check_commit"),
+        ("commit", "crates/norn-kernel/src/commit/mod.rs", "check_fact_version"),
+        ("durable", "crates/norn-cell/src/read/objects.rs", "HostReader::root_type"),
+        ("durable", "crates/norn-cell/src/read/objects.rs", "HostReader::high_water"),
+        ("durable", "crates/norn-cell/src/read/objects.rs", "HostReader::version"),
+        ("durable", "crates/norn-cell/src/host.rs", "GuardView::version"),
+        ("durable", "crates/norn-cell/src/host.rs", "version_of"),
+    },
     "GRID-CLASSIFICATION-REVISION": {
         ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::classified_records"),
         ("durable", "crates/norn-cell/src/read/markings_batch.rs", "classified_record"),
@@ -278,6 +314,7 @@ REQUIRED_PRODUCERS = {
 
 
 REQUIRED_BINDINGS = {
+    "COMMIT-SOURCE-REVISIONS": ("crates/norn-cell/src/host.rs", "SqliteCell::commit_admitted", "source_versions_permit_commit"),
     "GRID-FIELD-POLICIES": ("crates/norn-api/src/privacy.rs", "project", "exact_grid_field_release"),
     "GRID-CLASSIFICATION-REVISION": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
     "GRID-CURRENT-AUTHORITY": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),

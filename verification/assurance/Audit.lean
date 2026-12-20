@@ -206,6 +206,15 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.concrete_history_noninterference
 #print axioms Norn.Assurance.progress_by_decreasing_rank
 #print axioms Norn.Assurance.admitted_journey
+#print axioms Norn.Assurance.simulation_iff_steps
+#print axioms Norn.Assurance.enabled_trace
+#print axioms Norn.Assurance.trace_result
+#print axioms Norn.Assurance.matched_run
+#print axioms Norn.Assurance.input_only_simulation_can_change_the_answer
+#print axioms Norn.Assurance.refinement_iff_simulation
+#print axioms Norn.Assurance.refinement_preserves_run
+#print axioms Norn.Assurance.aligned_histories
+#print axioms Norn.Assurance.observation_simulation
 #print axioms Norn.Assurance.refinements_compose
 #print axioms Norn.Assurance.refinement_preserves_history
 #print axioms Norn.Assurance.relational_noninterference
@@ -270,10 +279,9 @@ example : HasSuccessfulWitness treasuryStep (fun s => s ∈ Treasury.initial)
 #print axioms Norn.Assurance.Persistence.stale_handoff_is_refused
 #print axioms Norn.Assurance.Persistence.authorized_publication_then_revocation
 #print axioms Norn.Assurance.Persistence.dropping_marking_check_changes_result
-#print axioms Norn.Assurance.Capacity.coverage_bounded_by_total
+#print axioms Norn.Assurance.Capacity.dominates_iff_lt
 #print axioms Norn.Assurance.Capacity.dominates_irrefl
 #print axioms Norn.Assurance.Capacity.dominates_trans
-#print axioms Norn.Assurance.Capacity.dominates_decreases_potential
 #print axioms Norn.Assurance.Capacity.mem_frontier_iff
 #print axioms Norn.Assurance.Capacity.tied_scores_preserve_membership
 #print axioms Norn.Assurance.Capacity.frontier_cover
