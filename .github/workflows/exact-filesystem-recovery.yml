@@ -1,0 +1,49 @@
+name: Build pinned Exact filesystem helper
+on:
+  push:
+    branches: [recovery/exact-filesystem-bd65cc14-20261220-0123]
+permissions: {}
+jobs:
+  helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXACT_REV: bd65cc14719c60eec5823098dd8f2d532248ff55
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      HERMES_LEAN_SYS_OFFLINE: "1"
+    steps:
+      - name: Verify the public source and toolchain pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q exact
+          cd exact
+          git fetch --no-tags --depth=1 https://github.com/expo/exact.git "$EXACT_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXACT_REV"
+          test "$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')" = "$RUSTUP_TOOLCHAIN"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          test "$(rustc -Vv | awk '/^release:/ {print $2}')" = "$RUSTUP_TOOLCHAIN"
+      - name: Build and checksum the Linux helper
+        shell: bash
+        working-directory: exact
+        run: |
+          set -euo pipefail
+          unset CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS RUSTFLAGS RUSTDOCFLAGS CLIPPY_ARGS
+          cargo build --locked -p exact-filesystem --target-dir target/exact-filesystem-tool
+          helper=target/exact-filesystem-tool/debug/exact-filesystem
+          test -x "$helper"
+          digest=$(sha256sum "$helper" | cut -d ' ' -f1)
+          mkdir ../artifact
+          install -m 755 "$helper" "../artifact/exact-filesystem-$digest"
+          git rev-parse HEAD > ../artifact/SOURCE
+          rustc -Vv > ../artifact/TOOLCHAIN
+          cd ../artifact
+          sha256sum "exact-filesystem-$digest" SOURCE TOOLCHAIN > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Upload helper and build identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-filesystem-linux-x86_64-bd65cc14
+          path: artifact/
+          if-no-files-found: error
