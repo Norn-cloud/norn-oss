@@ -30,7 +30,7 @@ fn catalog_paths(file: &File) -> bool {
     }",
     ) && same_body(
         file,
-        "counter_path",
+        "checked_counter_path",
         "{
         self.project_ancestry(object_type, |def| {
             (
@@ -38,7 +38,12 @@ fn catalog_paths(file: &File) -> bool {
                 def.extends.as_ref().map(ObjectTypeName::as_str),
             )
         })
-        .unwrap_or_default()
+    }",
+    ) && same_body(
+        file,
+        "counter_path",
+        "{
+        self.checked_counter_path(object_type).unwrap_or_default()
     }",
     ) && same_body(
         file,
@@ -228,8 +233,8 @@ mod tests {
                 ("def.name.as_str(),", "object_type.as_str(),"),
                 ("def.extends.as_ref().map(ObjectTypeName::as_str)", "None"),
                 (
-                    "})\n        .unwrap_or_default()",
-                    "})\n        .unwrap_or_else(Vec::new)",
+                    "self.checked_counter_path(object_type).unwrap_or_default()",
+                    "self.checked_counter_path(object_type).unwrap_or_else(Vec::new)",
                 ),
                 ("&self.counter_path(object_type)", "&[]"),
             ],

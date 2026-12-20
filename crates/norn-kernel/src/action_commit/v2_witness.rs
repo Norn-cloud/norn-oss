@@ -76,20 +76,12 @@ impl V2Admitted {
 
     pub(super) fn drop_written_pin_fences(
         &mut self,
-        catalog: &crate::TypeCatalog<'_>,
-        written_keys: &BTreeSet<&FactKey>,
+        model: crate::CommitModel<'_, '_>,
+        written_keys: &BTreeSet<crate::CanonicalKey>,
     ) {
-        let model = crate::CommitModel::new(catalog);
-        let written: BTreeSet<FactKey> = written_keys
-            .iter()
-            .map(|key| model.canonical(key))
-            .collect();
         self.fences.retain(|fence| {
             fence.mode != BindingMode::Pin
-                || !written.contains(&model.canonical(&FactKey::new(
-                    fence.claim.object_type.as_str(),
-                    fence.claim.object_id.clone(),
-                )))
+                || !written_keys.contains(&model.canonical_claim(&fence.claim))
         });
     }
 }

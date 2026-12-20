@@ -48,6 +48,7 @@ const PUB_IMPORTS: &[(&str, &[&str])] = &[
     ("CommitError", &["crate", "cell_host", "CommitError"]),
     ("FactKey", &["crate", "cell_host", "FactKey"]),
     ("FactVersion", &["crate", "cell_host", "FactVersion"]),
+    ("KeyScope", &["crate", "commit", "KeyScope"]),
 ];
 
 fn ty_eq(ty: &Type, pattern: &str) -> bool {
@@ -162,7 +163,10 @@ fn valid_host(file: &File) -> bool {
 }
 
 fn captured_sources(block: &Block) -> bool {
-    let [init, Stmt::Expr(Expr::Call(boxed), None)] = block.stmts.as_slice() else {
+    let [init, claims, Stmt::Expr(Expr::Call(some), None)] = block.stmts.as_slice() else {
+        return false;
+    };
+    let Some(Expr::Call(boxed)) = some.args.first() else {
         return false;
     };
     let Some(Expr::Struct(fields)) = boxed.args.first() else {
@@ -172,6 +176,10 @@ fn captured_sources(block: &Block) -> bool {
     exits.visit_block(block);
     let collect = "let sources = rows.values().collect::<BTreeSet<_>>().into_iter()
         .map(|(key, version)| (key.clone(), version.0)).collect();";
+    let claim_collect = "let claims = delta.consume.iter()
+        .map(|claim| Some(claim_key(&types.try_canonical_claim(claim)?).key))
+        .collect::<Option<BTreeSet<String>>>()?;";
+    let make_some = syn::parse_str::<Expr>("Some").is_ok_and(|wanted| wanted == *some.func);
     let make_box = syn::parse_str::<Expr>("Box::new").is_ok_and(|wanted| wanted == *boxed.func);
     let source_field = only(
         fields
@@ -181,6 +189,9 @@ fn captured_sources(block: &Block) -> bool {
     );
     exits.returns == 0
         && same_stmt(init, collect)
+        && same_stmt(claims, claim_collect)
+        && some.args.len() == 1
+        && make_some
         && boxed.args.len() == 1
         && make_box
         && fields.path.is_ident("Self")
@@ -236,7 +247,7 @@ fn publication_check(block: &Block) -> bool {
 
 fn valid_publication(file: &File) -> bool {
     let capture = "record: &ActionCallRecord, idempotency_key: &str, delta: &ClaimDelta,
-        rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>";
+        rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>, types: KeyScope<'_>";
     let check = "&self, commit: &CellCommit<E,C,T>,
         mut version: impl FnMut(&FactKey) -> Result<FactVersion, CommitError<X>>";
     required_imports(file, PUB_IMPORTS)
@@ -389,8 +400,8 @@ mod tests {
             &[
                 ("(key.clone(), version.0)", "(key.clone(), 0)"),
                 (
-                    "            sources,\n        })",
-                    "            sources: Vec::new(),\n        })",
+                    "            sources,\n        }))",
+                    "            sources: Vec::new(),\n        }))",
                 ),
                 ("!self.matches_slot(&commit.writes)", "false"),
                 ("let compared:", "return Ok(());\n        let compared:"),

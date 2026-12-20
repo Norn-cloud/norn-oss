@@ -11,6 +11,7 @@ use norn_ir::{JsonValue, MarkingIr, PropertyId, RefusalReason, RuntimeValue};
 use crate::cell_host::{
     CellCommit, CellHost, FactExpectation, FactKey, FactMutation, FactState, FactWrite, JsonObject,
 };
+use crate::commit::{CanonicalKey, CommitModel, KeyScope};
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
@@ -57,7 +58,7 @@ mod transitions;
 pub(crate) mod values;
 
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
-pub use bind::{claim_key, is_claim_slot};
+pub use bind::{claim_key, is_claim_slot, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -469,7 +470,7 @@ where
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let eligibility = eligibility::check(&*host, ctx, catalog, call, &bound)?;
-    let grant = eligibility.as_ref().map(|owner| &owner.source);
+    let grant = eligibility.as_ref();
     let (delta, claim_reads) = claims(&*host, catalog, &bound, grant)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
     let writers: BTreeMap<&str, usize> = decl
@@ -665,7 +666,7 @@ where
             (row.key.clone(), row.state.version),
         );
     }
-    if let Some(source) = grant {
+    if let Some(source) = grant.map(|permit| &permit.source) {
         snapshot.0.insert(
             liveness_path(eligibility::LIVENESS),
             (source.key.clone(), source.expected),
@@ -768,6 +769,7 @@ where
                 claim_reads: &claim_reads,
                 laws,
                 now_ms,
+                types: KeyScope::Catalog(catalog),
             },
             declassify_clearance,
             outcome_label,
@@ -925,8 +927,12 @@ where
         )?;
         let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
         super::append_command_events(&mut events, &staged.effects, &action_call);
+        let commit_model = CommitModel::new(catalog);
         for claim in &delta.consume {
-            let key = claim_key(claim);
+            let canonical = commit_model
+                .try_canonical_claim(claim)
+                .ok_or_else(|| invalid("claim.type"))?;
+            let key = claim_key(&canonical);
             let expected = host.load(&key).map_err(super::host_failure)?.version;
             fact_writes.push(FactWrite {
                 key,
@@ -985,8 +991,12 @@ where
                 return Err(error);
             }
         };
-    let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
-    admitted.drop_written_pin_fences(catalog, &written_keys);
+    let commit_model = CommitModel::new(catalog);
+    let written_keys: BTreeSet<CanonicalKey> = fact_writes
+        .iter()
+        .map(|write| commit_model.canonical_key(&write.key))
+        .collect();
+    admitted.drop_written_pin_fences(commit_model, &written_keys);
     let (skipped_reads, series_conflict_keys, series_targets) =
         super::series::stage_v2_series_commit(allocations, &mut events, &mut fact_writes);
     fact_writes.extend(staged.function_commands);

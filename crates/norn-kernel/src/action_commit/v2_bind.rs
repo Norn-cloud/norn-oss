@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
-use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
+use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
@@ -14,9 +14,9 @@ use norn_ir::{
 use serde::Deserialize;
 
 use crate::cell_host::{
-    CellHost, FactExpectation, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
+    CellHost, FactKey, FactState, JsonObject, LinkKey, LinkMutation, LinkWrite,
 };
-use crate::commit::CommitModel;
+use crate::commit::{CanonicalKey, CommitModel};
 use crate::decision_commit::TypeCatalog;
 use crate::naming_series::type_series;
 
@@ -858,52 +858,75 @@ pub fn is_claim_slot(key: &str) -> bool {
 }
 
 #[must_use]
-pub fn claim_key(claim: &ClaimRef) -> FactKey {
-    let object_type = claim.object_type.as_str();
+pub fn claim_key(key: &CanonicalKey) -> FactKey {
+    let object_type = key.object_type().as_str();
     FactKey::new(
         ACTION_CALL_TYPE,
         format!(
             "{CLAIM_PREFIX}{}:{object_type}/{}",
             object_type.len(),
-            claim.object_id
+            key.key()
         ),
     )
+}
+
+#[must_use]
+pub fn legacy_family_claim_keys(catalog: &TypeCatalog<'_>, key: &CanonicalKey) -> Vec<FactKey> {
+    catalog
+        .storage_family(key.object_type())
+        .into_iter()
+        .map(|member| {
+            let object_type = member.as_str();
+            FactKey::new(
+                ACTION_CALL_TYPE,
+                format!(
+                    "{CLAIM_PREFIX}{}:{object_type}/{}",
+                    object_type.len(),
+                    key.key()
+                ),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn claims<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
     bound: &[Bound],
-    eligibility: Option<&FactExpectation>,
+    eligibility: Option<&super::eligibility::VerifiedGrant>,
 ) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
     let model = CommitModel::new(catalog);
-    let facts = bound
-        .iter()
-        .map(|row| (row.mode, &row.key, row.state.version, row.state.exists()))
-        .chain(eligibility.map(|grant| (BindingMode::Pin, &grant.key, grant.expected, true)));
-    let refs: Vec<(BindingMode, ClaimRef)> = facts
-        .clone()
-        .map(|(mode, key, _, _)| {
-            let canonical = model.canonical(key);
-            let claim = ClaimRef {
-                object_type: canonical.object_type,
-                object_id: canonical.key,
-            };
-            (mode, claim)
-        })
-        .collect();
-    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
+    let mut refs = Vec::with_capacity(bound.len());
+    for row in bound {
+        let canonical = model
+            .try_canonical_key(&row.key)
+            .ok_or_else(|| invalid("claim.type"))?;
+        let claim = canonical.to_claim_ref();
+        refs.push((
+            row.mode,
+            canonical,
+            claim,
+            row.state.version,
+            row.state.exists(),
+        ));
+    }
+    if let Some(grant) = eligibility {
+        refs.push((
+            BindingMode::Pin,
+            grant.claim.clone(),
+            grant.claim.to_claim_ref(),
+            grant.source.expected,
+            true,
+        ));
+    }
+    let delta = bind_claims(refs.iter().map(|(mode, _, claim, _, _)| (*mode, claim)))
         .map_err(|refused| super::eligibility::stopped(eligibility, V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
-    for ((_, key, version, live), (_, claim)) in facts.zip(refs) {
+    for (_, canonical, claim, version, live) in refs {
         let mut spent = false;
-        for member in catalog.storage_family(&key.object_type) {
-            let candidate = ClaimRef {
-                object_type: member,
-                object_id: claim.object_id.clone(),
-            };
+        for candidate_key in legacy_family_claim_keys(catalog, &canonical) {
             if host
-                .load(&claim_key(&candidate))
+                .load(&candidate_key)
                 .map_err(super::super::host_failure)?
                 .exists()
             {
@@ -911,7 +934,7 @@ pub(super) fn claims<H: CellHost + ?Sized>(
                 break;
             }
         }
-        if spent && eligibility.is_some_and(|grant| &grant.key == key) {
+        if spent && eligibility.is_some_and(|grant| grant.claim == canonical) {
             return Err(ActionRefusal::TargetNotFound);
         }
         let state = match (spent, live) {

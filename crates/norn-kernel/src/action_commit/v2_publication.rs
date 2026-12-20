@@ -12,6 +12,7 @@ use super::{ActionCallRecord, call_identity};
 use crate::action_commit::ACTION_CALL_TYPE;
 use crate::action_commit::v2_exec::claim_key;
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite};
+use crate::commit::KeyScope;
 
 #[derive(PartialEq, Eq)]
 pub(in crate::action_commit) struct Publication {
@@ -45,23 +46,25 @@ impl Publication {
         idempotency_key: &str,
         delta: &ClaimDelta,
         rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
-    ) -> Box<Self> {
+        types: KeyScope<'_>,
+    ) -> Option<Box<Self>> {
         let sources = rows
             .values()
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|(key, version)| (key.clone(), version.0))
             .collect();
-        Box::new(Self {
+        let claims = delta
+            .consume
+            .iter()
+            .map(|claim| Some(claim_key(&types.try_canonical_claim(claim)?).key))
+            .collect::<Option<BTreeSet<String>>>()?;
+        Some(Box::new(Self {
             record: record.clone(),
             slot: format!("{}/{}", record.action_id, idempotency_key),
-            claims: delta
-                .consume
-                .iter()
-                .map(|claim| claim_key(claim).key)
-                .collect(),
+            claims,
             sources,
-        })
+        }))
     }
 
     fn matches_slot(&self, writes: &[FactWrite]) -> bool {

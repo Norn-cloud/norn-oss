@@ -1,7 +1,8 @@
+use crate::commit::{CanonicalKey, CommitModel};
 use norn_core::Date;
 use norn_ir::RuntimeValue;
 use norn_ir::canonical::domain_hash_hex;
-use norn_ir::v2::claims::{ClaimRef, ClaimRefusal};
+use norn_ir::v2::claims::ClaimRefusal;
 use norn_ir::v2::decision::{CountEligibility, DecisionBasis};
 
 use super::super::{host_failure, v2_labels::LabelRefusal};
@@ -18,6 +19,7 @@ pub(super) const LIVENESS: &str = "$count-eligibility";
 
 pub(super) struct VerifiedGrant {
     pub(super) source: FactExpectation,
+    pub(super) claim: CanonicalKey,
     pub(super) rule: String,
 }
 
@@ -37,16 +39,13 @@ impl VerifiedGrant {
     }
 }
 
-pub(super) fn private_key(source: &FactExpectation, key: &FactKey) -> bool {
-    source.key == *key
+pub(super) fn private_key(grant: &VerifiedGrant, key: &FactKey) -> bool {
+    grant.source.key == *key
         || (key.object_type.as_str() == super::ACTION_CALL_TYPE
-            && super::bind::claim_key(&ClaimRef {
-                object_type: source.key.object_type.clone(),
-                object_id: source.key.key.clone(),
-            }) == *key)
+            && super::bind::claim_key(&grant.claim) == *key)
 }
 
-pub(super) fn stopped<X>(grant: Option<&FactExpectation>, stop: V2Stop<X>) -> Refused<X> {
+pub(super) fn stopped<X>(grant: Option<&VerifiedGrant>, stop: V2Stop<X>) -> Refused<X> {
     let Some(source) = grant else {
         return super::stopped(stop);
     };
@@ -59,7 +58,7 @@ pub(super) fn stopped<X>(grant: Option<&FactExpectation>, stop: V2Stop<X>) -> Re
             | ClaimRefusal::AlreadyProduced { claim }
             | ClaimRefusal::Missing { claim }
             | ClaimRefusal::PinnedElsewhere { claim },
-        ) => source.key.object_type == claim.object_type && source.key.key == claim.object_id,
+        ) => source.claim.to_claim_ref() == *claim,
         V2Stop::Unwired
         | V2Stop::Replayed(_)
         | V2Stop::ReplayMismatch
@@ -231,28 +230,40 @@ pub(super) fn check<H: CellHost + ?Sized>(
         ),
     )
     .map_err(|_error| denied())?;
-    Ok(Some(VerifiedGrant { source, rule }))
+    let claim = CommitModel::new(catalog)
+        .try_canonical_key(&source.key)
+        .ok_or_else(denied)?;
+    Ok(Some(VerifiedGrant {
+        source,
+        claim,
+        rule,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{bind::claim_key, liveness_path};
     use super::{
-        ActionRefusal, ClaimRef, ClaimRefusal, FactExpectation, FactKey, LIVENESS, LabelRefusal,
-        V2Stop, stopped,
+        ActionRefusal, CanonicalKey, ClaimRefusal, FactExpectation, FactKey, LIVENESS,
+        LabelRefusal, V2Stop, VerifiedGrant, stopped,
     };
     use crate::cell_host::FactVersion;
 
     #[test]
     fn hide_grant_conflicts_but_preserve_visible_stale_reads() {
-        let grant = FactExpectation {
+        let source = FactExpectation {
             key: FactKey::new("desk.Grant", "grant"),
             expected: FactVersion(1),
         };
         let other = FactKey::new("desk.Shift", "shift");
-        let claim = ClaimRef {
-            object_type: grant.key.object_type.clone(),
-            object_id: grant.key.key.clone(),
+        let parents = [(source.key.object_type.clone(), None)].into();
+        let canonical =
+            CanonicalKey::try_from_parent_map(&source.key, &parents).expect("grant type");
+        let claim = canonical.to_claim_ref();
+        let grant = VerifiedGrant {
+            source,
+            claim: canonical,
+            rule: String::new(),
         };
         let stale = |key| V2Stop::<()>::StaleRead {
             key,
@@ -260,8 +271,8 @@ mod tests {
             now: FactVersion(2),
         };
         for stop in [
-            stale(grant.key.clone()),
-            stale(claim_key(&claim)),
+            stale(grant.source.key.clone()),
+            stale(claim_key(&grant.claim)),
             V2Stop::Claims(ClaimRefusal::PinnedElsewhere { claim }),
             V2Stop::Labels(Box::new(LabelRefusal::LineageUnavailable {
                 path: liveness_path(LIVENESS),
@@ -275,7 +286,7 @@ mod tests {
         assert!(matches!(stopped(Some(&grant), stale(other.clone())),
             ActionRefusal::StalePreconditionRead {key,link:None} if key == other));
         assert!(matches!(
-            stopped(None, stale(grant.key)),
+            stopped(None, stale(grant.source.key)),
             ActionRefusal::StalePreconditionRead { .. }
         ));
     }

@@ -405,7 +405,7 @@ pub struct Definitions {
     pub refusals: BTreeMap<String, RefusalDef>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
-    pub(crate) object_parents: BTreeMap<ObjectTypeName, ObjectTypeName>,
+    pub(crate) object_parents: BTreeMap<ObjectTypeName, Option<ObjectTypeName>>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
     pub(crate) laws: BTreeMap<ObjectTypeName, Vec<LocalLaw>>,
@@ -482,9 +482,7 @@ impl Definitions {
         for definition in wire.authoring.definitions {
             match definition {
                 DefinitionWire::Object(object) => {
-                    if let Some(parent) = object.extends {
-                        object_parents.insert(object.name.clone(), parent);
-                    }
+                    object_parents.insert(object.name.clone(), object.extends);
                     let references = core_references.entry(object.name.clone()).or_default();
                     for (name, property) in object.properties {
                         if let Some(reference) = property.named {
@@ -631,16 +629,11 @@ impl Definitions {
 
     #[must_use]
     pub fn canonical_type(&self, object_type: &ObjectTypeName) -> ObjectTypeName {
-        let mut current = object_type;
-        let mut steps = 0_usize;
-        while let Some(parent) = self.object_parents.get(current) {
-            if steps >= self.object_parents.len() {
-                break;
-            }
-            current = parent;
-            steps = steps.saturating_add(1);
-        }
-        current.clone()
+        norn_kernel::CanonicalKey::try_from_parent_map(
+            &norn_kernel::FactKey::new(object_type.as_str(), ""),
+            &self.object_parents,
+        )
+        .map_or_else(|| object_type.clone(), |key| key.object_type().clone())
     }
 
     #[must_use]
