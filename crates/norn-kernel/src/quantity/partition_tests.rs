@@ -171,6 +171,37 @@ fn valid_separate_partitions_accept_with_net_zero_and_healthy_state() -> Result<
 }
 
 #[test]
+fn publication_and_replay_consume_the_same_ordered_result() -> Result<(), QuantityError> {
+    let rows = [
+        ("bob", "usd", "actual", 2, 400),
+        ("alice", "usd", "actual", 2, -400),
+        ("bob", "kg", "forecast", 3, 20),
+        ("alice", "kg", "forecast", 3, -20),
+        KG_OUT,
+        ("bob", "kg", "actual", 3, 50),
+    ];
+    let prepared = rev(&UNITS, &rows)?;
+    let (balances, replay) = rev(&UNITS, &rows)?.into_parts();
+    assert_eq!(prepared.balances(), &balances);
+    assert_eq!(prepared.version(), replay.version);
+    assert_eq!(prepared.posting(), replay.posting.as_ref());
+    assert_eq!(prepared.reservation(), replay.reservation.as_ref());
+    assert_eq!(prepared.into_result(), replay);
+    assert_eq!(
+        replay.balance_keys,
+        vec![
+            key("alice", "kg", "actual"),
+            key("alice", "kg", "forecast"),
+            key("alice", "usd", "actual"),
+            key("bob", "kg", "actual"),
+            key("bob", "kg", "forecast"),
+            key("bob", "usd", "actual"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn cross_layer_and_same_dimension_cancellation_reject_invalid_contract() {
     for rows in [
         [KG_OUT, ("bob", "kg", "forecast", 3, 50)],
@@ -343,15 +374,18 @@ fn reservation_subset_and_expire_accept_healthy_two_partition_state() -> Result<
         let plan = resolve(&TWO_PARTITIONS, &TWO_PARTITIONS, operation, fences, now)?;
         assert_eq!(plan.version, 2);
         assert_eq!(plan.balances, balances);
+        let receipt = plan.into_result();
+        assert_eq!(receipt.version, 2);
+        assert!(receipt.balance_keys.iter().eq(balances.keys()));
         if posts {
-            let (id, posting) = plan.posting.ok_or(QuantityError::Corrupt)?;
+            let (id, posting) = receipt.posting.ok_or(QuantityError::Corrupt)?;
             assert_eq!(id, "post-res-1");
             assert_eq!(posting.reverses, None);
             assert_eq!(Some(posting.legs.as_slice()), expected.get(..2));
         } else {
-            assert_eq!(plan.posting, None);
+            assert_eq!(receipt.posting, None);
         }
-        let (res_id, res) = plan.reservation.ok_or(QuantityError::Corrupt)?;
+        let (res_id, res) = receipt.reservation.ok_or(QuantityError::Corrupt)?;
         assert_eq!(res_id, "res-1");
         assert_eq!(res.status, status);
         assert_eq!(res.expires_at, 100);

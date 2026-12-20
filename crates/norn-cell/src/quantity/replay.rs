@@ -155,20 +155,14 @@ impl QuantityReplay {
                 state.identity_exists = ledger.postings.contains_key(posting_id);
             }
         }
-        let plan = prepare_quantity(request, state, body.logical_time)
-            .map_err(|_err| QuantityError::Corrupt)?;
-        if result
-            != &(norn_kernel::quantity::QuantityResult {
-                version: plan.version,
-                balance_keys: plan.balances.keys().cloned().collect(),
-                reservation: plan.reservation.clone(),
-                posting: plan.posting.clone(),
-            })
-        {
+        let (balances, computed) = prepare_quantity(request, state, body.logical_time)
+            .map_err(|_err| QuantityError::Corrupt)?
+            .into_parts();
+        if result != &computed {
             return Err(QuantityError::Corrupt.into());
         }
         let (version, seq) = (
-            to_i64(plan.version, "quantity version")?,
+            to_i64(computed.version, "quantity version")?,
             to_i64(body.commit_seq, "quantity commit seq")?,
         );
         if let QuantityOperation::Define {
@@ -183,7 +177,7 @@ impl QuantityReplay {
                 .clone_from(unrestricted_accounts);
             ledger.defined_at = seq;
         }
-        state.version = plan.version;
+        state.version = computed.version;
         put(
             &mut self.heads,
             2,
@@ -196,7 +190,7 @@ impl QuantityReplay {
                 ledger.defined_at.into(),
             ],
         )?;
-        for (bk, val) in plan.balances {
+        for (bk, val) in balances {
             let mut row = vec![
                 world.into(),
                 id.into(),
@@ -214,7 +208,7 @@ impl QuantityReplay {
             self.history.insert(hkey, row);
             state.balances.insert(bk, val);
         }
-        if let Some((res_id, val)) = plan.reservation {
+        if let Some((res_id, val)) = computed.reservation {
             let created = ledger.reservations.get(&res_id).map_or(seq, |(_, c)| *c);
             put(
                 &mut self.reservations,
@@ -248,7 +242,7 @@ impl QuantityReplay {
             }
             ledger.reservations.insert(res_id, (val, created));
         }
-        if let Some((post_id, val)) = plan.posting {
+        if let Some((post_id, val)) = computed.posting {
             put(
                 &mut self.postings,
                 3,

@@ -826,27 +826,43 @@ fn state<S: SqlEngine>(
     Ok(state)
 }
 
-pub(crate) fn plan<S: SqlEngine>(
-    engine: &S,
-    batch: &CommitBatch,
-    request: &QuantityRequest,
-) -> Result<QuantityPlan, CellError> {
-    Ok(prepare_quantity(
+pub(crate) struct PlannedQuantity<'a, S> {
+    engine: &'a S,
+    batch: &'a CommitBatch,
+    request: &'a QuantityRequest,
+    plan: QuantityPlan,
+}
+
+pub(crate) fn plan<'a, S: SqlEngine>(
+    engine: &'a S,
+    batch: &'a CommitBatch,
+    request: &'a QuantityRequest,
+) -> Result<PlannedQuantity<'a, S>, CellError> {
+    let plan = prepare_quantity(
         request,
         &state(engine, &batch.world, request)?,
         batch.logical_time,
-    )?)
+    )?;
+    Ok(PlannedQuantity {
+        engine,
+        batch,
+        request,
+        plan,
+    })
 }
 
 pub(crate) fn apply<S: SqlEngine>(
-    engine: &S,
-    batch: &CommitBatch,
-    request: &QuantityRequest,
+    planned: PlannedQuantity<'_, S>,
     commit_seq: u64,
-    plan: QuantityPlan,
 ) -> Result<QuantityResult, CellError> {
+    let PlannedQuantity {
+        engine,
+        batch,
+        request,
+        plan,
+    } = planned;
     let (version, seq) = (
-        to_i64(plan.version, "quantity version")?,
+        to_i64(plan.version(), "quantity version")?,
         to_i64(commit_seq, "quantity commit seq")?,
     );
     if let QuantityOperation::Define {
@@ -865,7 +881,7 @@ pub(crate) fn apply<S: SqlEngine>(
             params![batch.world, request.ledger_id, version],
         )?;
     }
-    for (key, val) in &plan.balances {
+    for (key, val) in plan.balances() {
         let bv = to_i64(val.version, "quantity balance version")?;
         engine.execute(
             r#"INSERT INTO "_norn_quantity_balance" ("world","ledger","account","unit","layer","posted","held","version") VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT ("world","ledger","account","unit","layer") DO UPDATE SET "posted"=excluded."posted", "held"=excluded."held", "version"=excluded."version""#,
@@ -876,7 +892,7 @@ pub(crate) fn apply<S: SqlEngine>(
             params![batch.world, request.ledger_id, key.account, key.unit, key.layer, val.posted, val.held, bv, seq],
         )?;
     }
-    if let Some((id, res)) = &plan.reservation {
+    if let Some((id, res)) = plan.reservation() {
         if matches!(request.operation, QuantityOperation::Reserve { .. }) {
             engine.execute(r#"INSERT INTO "_norn_quantity_reservation" ("world","ledger","id","record","version","commit_seq","created_at") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(res)?, version, seq, seq])?;
         } else {
@@ -895,15 +911,10 @@ pub(crate) fn apply<S: SqlEngine>(
             )?;
         }
     }
-    if let Some((id, p)) = &plan.posting {
+    if let Some((id, p)) = plan.posting() {
         engine.execute(r#"INSERT INTO "_norn_quantity_posting" ("world","ledger","id","record","reverses","version","commit_seq") VALUES (?1,?2,?3,?4,?5,?6,?7)"#, params![batch.world, request.ledger_id, id, canonical_json(p)?, p.reverses.as_deref(), version, seq])?;
     }
-    Ok(QuantityResult {
-        version: plan.version,
-        balance_keys: plan.balances.keys().cloned().collect(),
-        reservation: plan.reservation,
-        posting: plan.posting,
-    })
+    Ok(plan.into_result())
 }
 
 pub(crate) fn verify_replay<S: SqlEngine>(

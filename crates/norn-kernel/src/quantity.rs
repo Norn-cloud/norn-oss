@@ -121,12 +121,50 @@ pub struct QuantityState {
     pub identity_exists: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct QuantityPlan {
-    pub version: u64,
-    pub balances: BTreeMap<QuantityKey, QuantityBalance>,
-    pub reservation: Option<(String, QuantityReservation)>,
-    pub posting: Option<(String, QuantityPosting)>,
+    version: u64,
+    balances: BTreeMap<QuantityKey, QuantityBalance>,
+    reservation: Option<(String, QuantityReservation)>,
+    posting: Option<(String, QuantityPosting)>,
+}
+
+impl QuantityPlan {
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[must_use]
+    pub const fn balances(&self) -> &BTreeMap<QuantityKey, QuantityBalance> {
+        &self.balances
+    }
+
+    #[must_use]
+    pub const fn reservation(&self) -> Option<&(String, QuantityReservation)> {
+        self.reservation.as_ref()
+    }
+
+    #[must_use]
+    pub const fn posting(&self) -> Option<&(String, QuantityPosting)> {
+        self.posting.as_ref()
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (BTreeMap<QuantityKey, QuantityBalance>, QuantityResult) {
+        let result = QuantityResult {
+            version: self.version,
+            balance_keys: self.balances.keys().cloned().collect(),
+            reservation: self.reservation,
+            posting: self.posting,
+        };
+        (self.balances, result)
+    }
+
+    #[must_use]
+    pub fn into_result(self) -> QuantityResult {
+        self.into_parts().1
+    }
 }
 
 fn identity(id: &str) -> bool {

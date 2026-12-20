@@ -542,11 +542,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     .iter()
                     .map(|r| crate::quantity::plan(self.conn, self.batch, r))
                     .collect::<Result<Vec<_>, _>>()?;
-                reqs.iter()
-                    .zip(plans)
-                    .map(|(r, p)| {
-                        crate::quantity::apply(self.conn, self.batch, r, self.commit_seq, p)
-                    })
+                plans
+                    .into_iter()
+                    .map(|plan| crate::quantity::apply(plan, self.commit_seq))
                     .collect::<Result<Vec<_>, _>>()
                     .map(crate::store::QuantityBatch)
             })
