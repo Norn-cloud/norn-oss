@@ -152,19 +152,18 @@ async fn registry_and_routes_select_the_same_independent_services() -> Result<()
                         .await?;
                         StatusCode::NOT_FOUND
                     };
-                    let routes = ROUTE_TABLE
+                    let endpoints = ROUTE_TABLE
                         .iter()
                         .filter(|r| r.template.starts_with(prefix));
-                    assert_eq!(routes.clone().count(), 4);
-                    for route in routes {
-                        let path = route
+                    assert_eq!(endpoints.clone().count(), 4);
+                    for spec in endpoints {
+                        let path = spec
                             .template
                             .replace("{org}/{env}/{repo}", "org_acme/prod/core-repo");
                         let scoped = format!("{path}?orgId=org_acme&environmentId=prod");
-                        check_route(&router, route.method, &scoped, status).await?;
+                        check_route(&router, spec.method, &scoped, status).await?;
                         if !enabled {
-                            check_route(&router, route.method, &path, StatusCode::NOT_FOUND)
-                                .await?;
+                            check_route(&router, spec.method, &path, StatusCode::NOT_FOUND).await?;
                             check_route(&router, "OPTIONS", &path, StatusCode::NOT_FOUND).await?;
                         }
                     }
