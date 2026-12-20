@@ -67,7 +67,23 @@ export const regional = Norn.view(archive, {
   orderBy: [{ column: "region" }],
   limit: { default: 1, max: 10 },
 })
+export const reviewed = Norn.view(archive, {
+  id: "reviewed", from: Record, access: "archive.audit",
+  select: { region: r => r.region, reference: r => r.reference, position: r => r.position },
+  orderBy: [{ column: "region" }, { column: "reference" }],
+  limit: { default: 10, max: 10 },
+})
+export const audited = Norn.view(archive, {
+  id: "audited", from: Record, access: "archive.audit", groupBy: ["position"],
+  select: { period: r => r.position, count: Agg.count() },
+  orderBy: [{ column: "period" }],
+  limit: { default: 10, max: 10 },
+})
+export const audit = Norn.access(archive, {
+  id: "audit", roles: ["auditor", "observer"],
+  reveal: { auditor: ["archive.private"] },
+})
 export const desk = Norn.access(archive, {
   id: "desk", roles: ["clerk", "assistant"],
-  reveal: { clerk: ["archive.private"] },
+  reveal: { clerk: ["archive.private"], observer: ["archive.private"] },
 })

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
+mod authority;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod pages;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
@@ -168,6 +169,7 @@ struct DecisionSlot {
 }
 
 pub(crate) struct ViewIndex {
+    policies: authority::Policies,
     decision: std::sync::Mutex<DecisionSlot>,
     #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
     receipt: String,
@@ -260,6 +262,7 @@ impl ViewIndex {
             #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
             receipt: receipt.to_owned(),
             decision: std::sync::Mutex::default(),
+            policies: authority::Policies::from_envelopes(&envelopes, &views),
             views,
             objects,
             declared_object_types,
@@ -463,6 +466,7 @@ pub fn query_decision<E: SqlEngine>(
 }
 
 pub(crate) struct AuthorizedView<'a> {
+    selected: Option<authority::Selected>,
     epoch: std::sync::RwLockReadGuard<'a, ()>,
     actor: String,
     def_version: u64,
@@ -486,6 +490,12 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
         let can_read_all = !types.is_empty()
             && types.iter().all(|ty| {
                 crate::object_routes::collection(host, scope, Some(actor_raw), ty, access).is_ok()
+            })
+            && initial.views.values().all(|view| {
+                initial
+                    .policies
+                    .select(view, host.scope(), host.authorizer.as_ref(), actor_raw)
+                    .is_ok()
             });
         return Err(if can_read_all {
             not_found(view_id)
@@ -503,7 +513,11 @@ pub(crate) fn authorize_view<'a, E: SqlEngine>(
     if view.from.0 != object_type {
         return Err(crate::object_routes::snapshot_moved());
     }
+    let selected = index
+        .policies
+        .select(view, host.scope(), host.authorizer.as_ref(), &actor)?;
     Ok(AuthorizedView {
+        selected,
         epoch,
         actor,
         def_version,
@@ -521,6 +535,7 @@ fn with_view<E: SqlEngine, T>(
     project: impl FnOnce(&ViewIndex, &ViewIrV2, NornViewRows) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let AuthorizedView {
+        selected,
         epoch: _epoch,
         actor,
         def_version,
@@ -544,6 +559,7 @@ fn with_view<E: SqlEngine, T>(
             actor,
             def_version,
             index_foreign,
+            selected,
             view,
             object,
             limit,
@@ -558,7 +574,7 @@ fn with_view<E: SqlEngine, T>(
             host,
             access,
             &actor,
-            &view.from.0,
+            selected.as_ref(),
             (def_version, index_foreign, &index),
             (view, object),
             (limit, lookup),
@@ -572,12 +588,12 @@ fn run_datafusion_view<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
-    object_type: &str,
+    selected: Option<&authority::Selected>,
     (def_version, index_foreign, index): (u64, Option<u64>, &ViewIndex),
     (view, object): (&ViewIrV2, &ViewObjectDescriptor),
     (limit, lookup): (Option<u32>, Option<&NornViewLookup>),
 ) -> Result<NornViewRows, Refusal> {
-    let (clearance, declassify_rules) = view_grants(host, actor, index, view);
+    let (clearance, declassify_rules) = view_grants(host, actor, index, view, selected);
     if let Some(request) = lookup {
         check_key_projection(view, object, &request.key)?;
     }
@@ -600,7 +616,9 @@ fn run_datafusion_view<E: SqlEngine>(
         aggregate = Some(state.consume(rows, examined, |table| publish_page(version, table))?);
         Ok(true)
     };
-    let scan = scan_view_rows(host, access, actor, object_type, lookup, &mut reduce)?;
+    let source = view.from.0.as_str();
+    let ceiling = selected.map(|policy| &policy.reveal);
+    let scan = scan_view_rows(host, access, actor, ceiling, source, lookup, &mut reduce)?;
     if !scan.exhausted {
         return Err(crate::object_routes::scan_bound_exceeded());
     }
@@ -710,6 +728,7 @@ fn scan_view_rows<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
     actor: &str,
+    ceiling: Option<&BTreeSet<String>>,
     object_type: &str,
     lookup: Option<&NornViewLookup>,
     reduce: &mut impl FnMut(&[pages::SourceRow], usize, u64) -> Result<bool, Refusal>,
@@ -762,7 +781,7 @@ fn scan_view_rows<E: SqlEngine>(
         }
         let examined = batch.len();
         let seen = grid_visibility_cached(&mut visibility_cache, batch);
-        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        let checked = held_marked_disclosed(host, access, actor, ceiling, seen, &mut start)?;
         for observed in checked.rows {
             let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;
@@ -801,6 +820,7 @@ fn view_grants<'a, E: SqlEngine>(
     actor: &str,
     index: &'a ViewIndex,
     view: &ViewIrV2,
+    selected: Option<&authority::Selected>,
 ) -> (Vec<&'a norn_ir::MarkingId>, BTreeSet<String>) {
     let markings = index.markings();
     let declared_markings: BTreeSet<&str> =
@@ -808,7 +828,10 @@ fn view_grants<'a, E: SqlEngine>(
     let clearance: Vec<&norn_ir::MarkingId> = markings
         .iter()
         .map(|marking| &marking.id)
-        .filter(|id| host.reveals(actor, id.as_str()))
+        .filter(|id| {
+            selected.is_none_or(|s| s.reveal.contains(id.as_str()))
+                && host.reveals(actor, id.as_str())
+        })
         .collect();
     let declassify_rules: BTreeSet<String> = collect_declassify_rules(view)
         .into_iter()
@@ -816,6 +839,9 @@ fn view_grants<'a, E: SqlEngine>(
             norn_checker::v2_ext::law_flow::canonical_declassify_rule(rule).is_some_and(
                 |(marking, _purpose)| {
                     BTreeSet::contains(&declared_markings, marking)
+                        && selected.is_none_or(|s| {
+                            s.declassify.contains(marking) || s.declassify.contains(rule.as_str())
+                        })
                         && (host.authorizer.declassify(actor, rule)
                             || host.authorizer.declassify(actor, marking))
                 },

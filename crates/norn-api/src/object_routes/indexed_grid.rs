@@ -193,7 +193,7 @@ fn disclose<E: SqlEngine>(
     visibility_cache: &mut RowVisibilityCache<'_, E>,
 ) -> Result<Vec<DisclosedListed>, Refusal> {
     let visible = grid_visibility_cached(visibility_cache, candidates);
-    let checked = held_marked_disclosed(host, access, actor, visible, start)?;
+    let checked = held_marked_disclosed(host, access, actor, None, visible, start)?;
     let mut out = Vec::new();
     for observed in checked.rows {
         if let Some(listed) = project_listed_row(host, actor, &checked.catalog, observed) {
