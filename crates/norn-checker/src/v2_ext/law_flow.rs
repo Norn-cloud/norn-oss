@@ -7,6 +7,11 @@ use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::{CoreType, DecimalTy};
 use serde_json::Value;
 
+use crate::obligations::frame_core::{
+    TypeRelation, WriteTargetKind, WriterCoverage, frame_preservation_holds, is_subtype_or_equal,
+    writer_effective_mask, writer_is_open, writer_matches_subject,
+};
+
 use super::{array, at};
 
 pub struct Written {
@@ -612,23 +617,17 @@ pub fn holds(
     accounted && always(law, law.body.result, &read)
 }
 
-#[must_use]
-pub fn framed(
-    law: &CoreProgram,
-    (trigger, binding): (&str, &str),
-    writes: &Writes,
-    shape: &Bindings,
-) -> bool {
-    let mut unchanged = law.params.is_empty() && shape.produced.get(binding) == Some(&false);
+fn collect_direct_reads<'a>(law: &'a CoreProgram, trigger: &str) -> (bool, Vec<&'a str>) {
+    let mut direct_only = law.params.is_empty();
+    let mut reads = BTreeSet::new();
     super::each_op(law, &mut |op| match op {
-        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => unchanged = false,
+        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => direct_only = false,
         Op::Read { path } => {
-            let prop = path.property.as_str();
-            let direct = path.alias == trigger && path.hops.is_empty();
-            let written = writes
-                .keys()
-                .any(|(other, key)| key == prop && shape.may_alias(binding, other));
-            unchanged &= direct && !written;
+            if path.alias == trigger && path.hops.is_empty() {
+                reads.insert(path.property.as_str());
+            } else {
+                direct_only = false;
+            }
         }
         Op::Const { .. }
         | Op::Un { .. }
@@ -659,7 +658,82 @@ pub fn framed(
         | Op::Declassify { .. }
         | Op::Endorse { .. } => {}
     });
-    unchanged
+    (direct_only, reads.into_iter().collect())
+}
+
+#[must_use]
+pub fn framed(
+    law: &CoreProgram,
+    (trigger, binding): (&str, &str),
+    writes: &Writes,
+    shape: &Bindings,
+) -> bool {
+    let (direct_only, fields) = collect_direct_reads(law, trigger);
+    let mut chunks = fields.chunks(64).peekable();
+    loop {
+        let slice = chunks.next().unwrap_or_default();
+        let mut law_reads_mask = 0_u64;
+        for bit in 0..slice.len() {
+            if let Ok(shift) = u32::try_from(bit)
+                && let Some(mask) = 1_u64.checked_shl(shift)
+            {
+                law_reads_mask |= mask;
+            }
+        }
+        let mut has_open = false;
+        let mut has_matching = false;
+        let mut writer_writes_mask = 0_u64;
+        for (other, prop) in writes.keys() {
+            let relation = if other.as_str() == binding {
+                TypeRelation::Same
+            } else if shape.may_alias(binding, other) {
+                TypeRelation::Lineage
+            } else {
+                TypeRelation::Disjoint
+            };
+            let matches_subject = is_subtype_or_equal(relation);
+            let writes_mask = slice
+                .binary_search(&prop.as_str())
+                .ok()
+                .and_then(|bit| u32::try_from(bit).ok())
+                .and_then(|shift| 1_u64.checked_shl(shift))
+                .unwrap_or_default();
+            let target = WriteTargetKind::ClosedExact {
+                is_subtype_or_equal: matches_subject,
+                writes_mask,
+            };
+            has_open |= writer_is_open(target);
+            has_matching |= writer_matches_subject(target);
+            writer_writes_mask |= writer_effective_mask(target);
+        }
+        if shape.produced.get(binding) != Some(&false) {
+            let target = WriteTargetKind::ClosedWholeObject {
+                is_subtype_or_equal: true,
+            };
+            has_open |= writer_is_open(target);
+            has_matching |= writer_matches_subject(target);
+            writer_writes_mask |= writer_effective_mask(target);
+        }
+        if !direct_only {
+            let target = WriteTargetKind::OpenWriteAll;
+            has_open |= writer_is_open(target);
+            has_matching |= writer_matches_subject(target);
+            writer_writes_mask |= writer_effective_mask(target);
+        }
+        let coverage = if has_open {
+            WriterCoverage::HasOpenWriter
+        } else if has_matching {
+            WriterCoverage::ClosedMatching
+        } else {
+            WriterCoverage::NoneMatching
+        };
+        if !frame_preservation_holds(law_reads_mask, writer_writes_mask, coverage) {
+            return false;
+        }
+        if chunks.peek().is_none() {
+            return true;
+        }
+    }
 }
 
 fn always(core: &CoreProgram, id: ValueId, read: &dyn Fn(&ReadPath) -> Option<Linear>) -> bool {
