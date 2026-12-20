@@ -14,6 +14,7 @@ use serde_json::json;
 
 fn batch(key: &str) -> CommitBatch {
     CommitBatch {
+        world: norn_cell::MAIN_WORLD.to_owned(),
         scope: "org_demo/dev".into(),
         idempotency_key: Some(key.into()),
         events: vec![norn_ir::RuntimeValue::from_json(json!({"event": key})).expect("ev")],
@@ -23,7 +24,15 @@ fn batch(key: &str) -> CommitBatch {
 
 #[hegel::test(cases(5))]
 fn runtime_proofs_reject_tampering_forks_truncation_and_survive_reopen(tc: TestCase) {
-    let id = draw(&tc, "turn-[a-z0-9]{1,24}");
+    check_proofs(&draw(&tc, "turn-[a-z0-9]{1,24}"));
+}
+
+#[test]
+fn canonical_checkpoints_survive_reopen() {
+    check_proofs("turn-one");
+}
+
+fn check_proofs(id: &str) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let open = || {
@@ -35,11 +44,11 @@ fn runtime_proofs_reject_tampering_forks_truncation_and_survive_reopen(tc: TestC
     let mut store = open();
     assert_eq!(
         checkpoint_json(&store.transparency_checkpoint().expect("empty")).expect("json"),
-        r#"{"tree_size":0,"timestamp":0,"sha256_root_hash":"47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="}"#
+        r#"{"rootSha256":"47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=","treeSize":0}"#
     );
     assert!(store.transparency_inclusion(0).expect("q").is_none());
     assert!(store.transparency_consistency(0).expect("q").is_none());
-    let CommitOutcome::Committed(receipt) = store.commit(&batch(&id)).expect("c1") else {
+    let CommitOutcome::Committed(receipt) = store.commit(&batch(id)).expect("c1") else {
         panic!("new commit")
     };
     let old = store.transparency_checkpoint().expect("cp1");
