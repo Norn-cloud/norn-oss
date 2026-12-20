@@ -66,6 +66,22 @@ pub(crate) fn respaced_json(text: &str, gaps: &[String]) -> String {
     out
 }
 
+fn schema_diff(old: Option<&Value>, new: &Value, path: &str, changes: &mut Vec<String>) {
+    if old == Some(new) {
+        return;
+    }
+    if let (Some(Value::Object(before)), Value::Object(after)) = (old, new) {
+        for key in before.keys().filter(|key| !after.contains_key(*key)) {
+            changes.push(format!("- {path}/{key}"));
+        }
+        for (key, value) in after {
+            schema_diff(before.get(key), value, &format!("{path}/{key}"), changes);
+        }
+    } else {
+        changes.push(format!("+ {path} {new}"));
+    }
+}
+
 const UPDATE_SCHEMAS_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
 
 #[track_caller]
@@ -82,12 +98,21 @@ pub(crate) fn assert_oracle<S: serde::Serialize, const N: usize>(
         if update {
             std::fs::write(&path, &rendered).expect("write");
         }
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(rendered.as_str()) {
-            stale.push(name);
+        let checked = std::fs::read_to_string(&path).unwrap_or_default();
+        if checked != rendered {
+            use sha2::{Digest, Sha256};
+            stale.push(format!(
+                "{name} generated {:x}",
+                Sha256::digest(rendered.as_bytes())
+            ));
+            let old = serde_json::from_str(&checked).ok();
+            let new = serde_json::from_str(&rendered).expect("generated schema");
+            schema_diff(old.as_ref(), &new, "", &mut stale);
         }
     }
     assert!(
         stale.is_empty(),
-        "stale {stale:?}; {UPDATE_SCHEMAS_ENV}=1 cargo test -p norn-ir --test suites {test}"
+        "stale schemas\n{}\n{UPDATE_SCHEMAS_ENV}=1 cargo test -p norn-ir --test suites {test}",
+        stale.join("\n")
     );
 }

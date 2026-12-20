@@ -31,10 +31,10 @@ fn program(types: Vec<CoreType>, lets: Vec<Let>) -> Test<CoreProgram> {
     })
 }
 
-fn run(p: CoreProgram, input: Vec<Value>) -> Test<EvalReport> {
-    let json = serde_json::to_string(&p)?;
+fn run(p: &CoreProgram, input: Vec<Value>) -> Test<EvalReport> {
+    let json = serde_json::to_string(p)?;
     let wire = serde_json::from_str::<CoreProgram>(&json)?;
-    assert_eq!(wire, p);
+    assert_eq!(&wire, p);
     let admitted = admit_core(wire, &env(V2_RULE_FUEL))?;
     let inputs = ValidatedInputs::new(&admitted, input, BTreeMap::new())?;
     let report = eval(&admitted, &inputs)?;
@@ -116,17 +116,14 @@ fn missing_and_ambiguous_keys_never_pick_a_row() -> Test {
     ] {
         let input = vec![rows.clone(), item(&[("b", second), ("a", first)])];
         assert_eq!(
-            run(lookup.clone(), input.clone())?.exit,
+            run(&lookup, input.clone())?.exit,
             EvalExit::Value(projection)
         );
         assert_eq!(
-            run(has.clone(), input.clone())?.exit,
+            run(&has, input.clone())?.exit,
             EvalExit::Value(Value::Bool(present))
         );
-        assert_eq!(
-            run(count.clone(), input)?.exit,
-            EvalExit::Value(Value::Int(2))
-        );
+        assert_eq!(run(&count, input)?.exit, EvalExit::Value(Value::Int(2)));
     }
     for bad in [
         vec![],
@@ -168,7 +165,7 @@ fn positional_read_preserves_order_and_absence() -> Test {
             Value::Int(at),
         ];
         assert_eq!(
-            run(p.clone(), input)?.exit,
+            run(&p, input)?.exit,
             EvalExit::Value(expected.map_or(Value::None, |n| Value::Some(Box::new(Value::Int(n)))))
         );
     }
@@ -220,7 +217,7 @@ fn membership_charges_one_index_per_immutable_input_and_execution() -> Test {
     let bound = 106_u64 + 100 * (2 + 2 + 10 + 4) + 100 * (7 + 1);
     let core = admit_core(p.clone(), &env(V2_RULE_FUEL))?;
     assert_eq!(core.report().cost_bound, bound);
-    let full = run(p.clone(), vec![all.clone(), all.clone()])?;
+    let full = run(&p, vec![all.clone(), all.clone()])?;
     assert_eq!(
         (full.exit, full.fuel_used),
         (EvalExit::Value(Value::Bool(true)), bound)
