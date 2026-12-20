@@ -26,6 +26,7 @@ pub(crate) use delivery::ClaimedRename;
 mod operation;
 mod source;
 
+const PRIVATE_RESPONSE: &str = "private, no-store";
 const ROLES: &[&str] = &["drive_requester", "drive_reviewer", "drive_cleared"];
 const PROCESS: &str =
     include_str!("../../../../registry/packs/rea/artifacts/core.Process.interface.json");
@@ -111,7 +112,12 @@ fn open_cell(
             HostStore::from_engine(engine, model).map_err(Refusal::host)?
         } else {
             let mut initial = input;
-            initial.diff = json!({(HostStore::<NativeEngine>::SOURCE_BINDING): binding});
+            let seal =
+                HostStore::<NativeEngine>::enterprise_pack_seal(&binding).map_err(Refusal::host)?;
+            initial.diff = json!({
+                (HostStore::<NativeEngine>::SOURCE_BINDING): binding,
+                "packSealPolicy":seal
+            });
             HostStore::provision_definitions(engine, model, &initial, &scope.key())
                 .map_err(Refusal::host)?
         };
@@ -295,7 +301,7 @@ impl DriveHost {
         });
         response
             .headers
-            .push(("cache-control".into(), "private, no-store".into()));
+            .push(("cache-control".into(), PRIVATE_RESPONSE.into()));
         response
     }
 
@@ -330,7 +336,16 @@ impl DriveHost {
                 .map_err(|error| error.to_string())?;
             let shutdown = self.shutdown_handle();
             ready(listener.local_addr().map_err(|error| error.to_string())?);
-            axum::serve(listener, wire_router(Arc::new(self)))
+            let router = wire_router(Arc::new(self)).layer(axum::middleware::map_response(
+                |mut response: axum::response::Response| async move {
+                    response.headers_mut().insert(
+                        http::header::CACHE_CONTROL,
+                        http::HeaderValue::from_static(PRIVATE_RESPONSE),
+                    );
+                    response
+                },
+            ));
+            axum::serve(listener, router)
                 .with_graceful_shutdown(async move { shutdown.notified().await })
                 .await
                 .map_err(|error| error.to_string())
@@ -340,6 +355,7 @@ impl DriveHost {
 
 impl WireHost for DriveHost {
     const STRICT_TEXT_HEADERS: bool = true;
+    const MAX_BODY_BYTES: usize = 4096;
 
     fn respond(&self, request: &HttpRequest) -> HttpResponse {
         self.handle(request)

@@ -148,6 +148,16 @@ impl Fixture {
         Ok(host)
     }
 
+    fn pending_release(&self, name: &str) -> Test<DriveHost> {
+        let host = self.ready(name)?;
+        self.state()?.fault = Fault::RevokeAtDispatch;
+        let release = request(RELEASE, &self.reviewer);
+        refused(&host.handle(&release));
+        self.state()?.fault = Fault::None;
+        assert_eq!(self.state()?.patches, 0);
+        Ok(host)
+    }
+
     fn release_over_http(&self, host: DriveHost) -> Test<Value> {
         let stop = host.shutdown_handle();
         let (ready, bound) = std::sync::mpsc::sync_channel(1);
@@ -176,6 +186,23 @@ impl Fixture {
             .http_status_as_error(false)
             .build()
             .into();
+        for (path, body, status) in [
+            ("/v1/cell/definitions:apply", vec![b'x'; 4097], 413_u16),
+            (RELEASE, vec![0xff_u8], 400),
+        ] {
+            let response = agent
+                .post(format!("http://{addr}{path}?{QUERY}"))
+                .header("connection", "close")
+                .send(body.as_slice())?;
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("private, no-store")
+            );
+        }
         let send = |token: &str| {
             agent
                 .post(format!("http://{addr}{RELEASE}?{QUERY}"))
@@ -205,6 +232,46 @@ impl Fixture {
         );
         Ok(serde_json::from_str(&body)?)
     }
+}
+
+#[test]
+fn the_host_role_and_action_checks_match_the_compiled_grants() -> Test {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let app: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/drive.generated.json"))?;
+    let policy = app
+        .iter()
+        .find(|entry| entry["artifactId"] == "drive.review.policy")
+        .ok_or("missing compiled policy")?;
+    let access = &policy["payload"]["extensions"][norn_ir::V2_EXTENSION_SLOT]["access"];
+    let grants: BTreeMap<String, BTreeSet<String>> =
+        serde_json::from_value(access["grants"].clone())?;
+    let reveal: BTreeMap<String, BTreeSet<String>> =
+        serde_json::from_value(access["reveal"].clone())?;
+    let roles = grants
+        .keys()
+        .chain(reveal.keys())
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(roles, super::ROLES.iter().copied().collect::<BTreeSet<_>>());
+    let mut admitted = BTreeMap::<String, BTreeSet<String>>::new();
+    for entry in app.iter().filter(|entry| entry["kind"] == "action") {
+        let id = entry["payload"]["actionId"]
+            .as_str()
+            .ok_or("missing action id")?;
+        for &role in super::ROLES {
+            if let Some(action) = crate::enterprise_guard::action_granted(id, role) {
+                assert_eq!(action, id);
+                admitted
+                    .entry(role.to_owned())
+                    .or_default()
+                    .insert(action.to_owned());
+            }
+        }
+    }
+    assert_eq!(admitted, grants);
+    Ok(())
 }
 
 #[test]
@@ -438,6 +505,9 @@ fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
     let host = fixture.open("main.db", &config())?;
     let retry = approved(&host.handle(&request(RELEASE, reviewer)))?;
     assert_eq!(retry, sent);
+    let preview = host.handle(&request(PREFLIGHT, reviewer));
+    refused(&preview);
+    assert!(preview.body.contains("drive.changed"));
     let status = approved(&host.handle(&request(RECORD, maker)))?;
     assert_eq!(status["values"]["status"], "released");
     fixture.state()?.fault = Fault::OtherVersion;
@@ -452,13 +522,31 @@ fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
 }
 
 #[test]
+fn another_authorized_reviewer_cannot_release_an_approved_request() -> Test {
+    let fixture = Fixture::new()?;
+    let alternate = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let token = fixture.state()?.sign(&claims(alternate));
+    let mut settings = config();
+    settings["target"]["users"] = json!([MAKER, REVIEWER, alternate]);
+    let host = fixture.open("reviewers.db", &settings)?;
+    approved(&host.handle(&request(PROPOSE, &fixture.maker)))?;
+    approved(&host.handle(&request("/v2/actions/drive.approve/preflight", &token)))?;
+    approved(&host.handle(&request(APPROVE, &fixture.reviewer)))?;
+    let before = host.cell.head_commit_seq();
+    for path in [PREFLIGHT, RELEASE] {
+        refused(&host.handle(&request(path, &token)));
+    }
+    assert_eq!(before, host.cell.head_commit_seq());
+    let state = fixture.state()?;
+    assert_eq!((state.patches, state.effects), (0, 0));
+    Ok(())
+}
+
+#[test]
 fn pending_command_rejects_mismatched_dispatch_inputs_before_claim() -> Test {
     let fixture = Fixture::new()?;
-    let host = fixture.ready("pending.db")?;
+    let host = fixture.pending_release("pending.db")?;
     let release = request(RELEASE, &fixture.reviewer);
-    fixture.state()?.fault = Fault::RevokeAtDispatch;
-    refused(&host.handle(&release));
-    fixture.state()?.fault = Fault::None;
     let session = host
         .session(&fixture.reviewer)
         .map_err(|error| error.explanation)?;
@@ -481,13 +569,80 @@ fn pending_command_rejects_mismatched_dispatch_inputs_before_claim() -> Test {
 }
 
 #[test]
+fn authority_expiring_during_claim_requires_reconciliation_without_a_patch() -> Test {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static TIMES: RefCell<VecDeque<u64>> = const { RefCell::new(VecDeque::new()) };
+    }
+    let fixture = Fixture::new()?;
+    let release = request(RELEASE, &fixture.reviewer);
+    {
+        let mut host = fixture.pending_release("expired.db")?;
+        host.clock = || Some(TIMES.with_borrow_mut(VecDeque::pop_front).unwrap_or(NOW));
+        let session = host
+            .session(&fixture.reviewer)
+            .map_err(|error| error.explanation)?;
+        let access = host
+            .write_access(&session)
+            .map_err(|error| error.explanation)?;
+        let record = host
+            .record(access.observation())
+            .map_err(|error| error.explanation)?;
+        let key =
+            super::operation::field(&record, "approval").map_err(|error| error.explanation)?;
+        let requested: super::Intent = serde_json::from_value(intent())?;
+        TIMES.with_borrow_mut(|times| times.extend([NOW, NOW, NOW + MAX_AGE_MS]));
+        assert!(
+            host.deliver(&access, &requested, key)
+                .is_err_and(|e| e.code == "drive.reconciliation_required")
+        );
+        assert!(TIMES.with_borrow(VecDeque::is_empty));
+        assert!(matches!(
+            host.cell
+                .host()
+                .cell()
+                .map_err(|error| error.explanation)?
+                .claim_perform()?,
+            norn_cell::ClaimOutcome::OutcomeUnknown(_)
+        ));
+    }
+    let retry = fixture.open("expired.db", &config())?.handle(&release);
+    refused(&retry);
+    assert!(retry.body.contains("drive.reconciliation_required"));
+    let state = fixture.state()?;
+    assert_eq!((state.patches, state.effects), (0, 0));
+    Ok(())
+}
+
+fn require_pack_seal_on_ordinary_reopen(path: &std::path::Path) -> Test {
+    use super::{HostStore, NativeEngine};
+
+    let engine = NativeEngine::open_read_only(path)?;
+    let source = HostStore::read_binding(&engine, HostStore::<NativeEngine>::SOURCE_BINDING)?
+        .ok_or("missing source binding")?;
+    let pin = HostStore::read_binding(&engine, "packSealPolicy")?.ok_or("missing pack seal")?;
+    assert_eq!(
+        pin,
+        HostStore::<NativeEngine>::enterprise_pack_seal(&source)?
+    );
+    let active = HostStore::read_active_definitions(&engine)?.ok_or("missing definitions")?;
+    let stored = HostStore::read_pack_seal(&engine, &active)?;
+    assert_eq!(stored, Some(pin));
+    assert!(
+        crate::host::PackSeal::check_reopen(None, stored.as_deref())
+            .is_err_and(|e| e.code == "defs.sealed")
+    );
+    Ok(())
+}
+
+#[test]
 fn restored_pending_release_keeps_its_source_binding_and_dispatch_fence() -> Test {
     let fixture = Fixture::new()?;
     let release = request(RELEASE, &fixture.reviewer);
-    let host = fixture.ready("original.db")?;
-    fixture.state()?.fault = Fault::RevokeAtDispatch;
-    refused(&host.handle(&release));
-    drop(host);
+    drop(fixture.pending_release("original.db")?);
+    require_pack_seal_on_ordinary_reopen(&fixture.path("original.db"))?;
     let restored = fixture.path("restored.db");
     let report = crate::cell_restore::restore_cell(
         &fixture.path("original.db"),
@@ -496,13 +651,13 @@ fn restored_pending_release_keeps_its_source_binding_and_dispatch_fence() -> Tes
         None,
     )?;
     assert_eq!(report["restored"]["fencedCommands"], 1);
+    require_pack_seal_on_ordinary_reopen(&restored)?;
     assert!(
         LocalCell::open_file(&restored, demo_scope(), NOW, &LocalCellPacks::default()).is_err_and(
             |error| error.explanation == "this cell requires its bound enterprise source"
         )
     );
     let host = fixture.open("restored.db", &config())?;
-    fixture.state()?.fault = Fault::None;
     assert!(matches!(
         host.cell
             .host()
@@ -533,9 +688,7 @@ fn recorded_result_needs_current_authority_and_a_matching_new_version_after_rest
         ("failed.db", "\"v2\"", Fault::AlreadyRenamed, Some("ok")),
         ("extra.db", "\"v2\"", Fault::AlreadyRenamed, Some("extra")),
     ] {
-        let host = fixture.ready(db)?;
-        fixture.state()?.fault = Fault::RevokeAtDispatch;
-        refused(&host.handle(&release));
+        let host = fixture.pending_release(db)?;
         {
             let mut cell = host.cell.host().cell().map_err(|error| error.explanation)?;
             let ClaimOutcome::Fresh(command) = cell.claim_perform()? else {
@@ -565,7 +718,11 @@ fn recorded_result_needs_current_authority_and_a_matching_new_version_after_rest
             assert_eq!(receipt["delivery"]["revision"], evidence);
             assert_eq!(approved(&reopened.handle(&release))?, receipt);
         } else {
-            refused(&reopened.handle(&release));
+            let retry = reopened.handle(&release);
+            refused(&retry);
+            if mutation.is_some() {
+                assert!(retry.body.contains("drive.reconciliation_required"));
+            }
             refused(&reopened.handle(&request(RECORD, &fixture.reviewer)));
             assert_eq!(before, reopened.cell.head_commit_seq());
         }
@@ -705,6 +862,19 @@ fn require_provisioned_marker(fixture: &Fixture, bound: &str) -> Test {
     artifacts.push(serde_json::from_str(super::PROCESS)?);
     let (model, input) =
         super::prepare_base(None, &demo_scope(), &artifacts, NOW).map_err(|e| e.explanation)?;
+    for diff in [
+        json!({"enterpriseSource":bound}),
+        json!({"enterpriseSource":bound, "packSealPolicy":bound}),
+    ] {
+        let mut incomplete = input.clone();
+        incomplete.diff = diff;
+        let engine = super::NativeEngine::open_in_memory()?;
+        assert!(matches!(
+            super::HostStore::provision_definitions(engine, model.clone(), &incomplete, &demo_scope().key()),
+            Err(norn_cell::CellError::DefinitionMigrationRefused(reason))
+                if reason.contains("dedicated pack seal")
+        ));
+    }
     let path = fixture.path("unbound.db");
     let engine = super::NativeEngine::open(&path, super::StoreOptions::default())?;
     let mut ordinary =

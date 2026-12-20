@@ -814,6 +814,7 @@ pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Rout
 
 pub(crate) trait WireHost: Send + Sync + 'static {
     const STRICT_TEXT_HEADERS: bool;
+    const MAX_BODY_BYTES: usize = usize::MAX;
     fn respond(&self, request: &HttpRequest) -> HttpResponse;
 }
 
@@ -855,7 +856,7 @@ async fn axum_dispatch<H: WireHost>(State(state): State<Arc<H>>, request: Reques
     if let Err(refusal) = validate_reveal_headers(&method, &path, request.headers()) {
         return into_axum_response(HttpResponse::refusal(&refusal));
     }
-    let max_body = route_table::http_body_bytes(&method, &path);
+    let max_body = route_table::http_body_bytes(&method, &path).min(H::MAX_BODY_BYTES);
     let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in request.headers() {
         if let Ok(text) = value.to_str() {

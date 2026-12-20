@@ -155,7 +155,7 @@ impl DriveHost {
         let bytes = canonical_json_of(&evidence(key, item)).map_err(Refusal::host)?;
         let outcome_digest = outcome.outcome_digest.to_hex();
         if HashProfile::Norn1.hash_canonical_bytes(&bytes) != outcome_digest {
-            return Err(moved());
+            return Err(if consumed { moved() } else { unknown() });
         }
         Ok(Some(Delivery {
             command,

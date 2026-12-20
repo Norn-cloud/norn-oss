@@ -31,6 +31,7 @@ commit = [
 "crates/norn-api/src/principal/enterprise" = "authority"
 "crates/norn-api/src/principal/enterprise.rs" = "authority"
 "crates/norn-api/src/runtime/drive/delivery.rs" = "external"
+"crates/norn-api/src/runtime/drive/source.rs" = "authority"
 "crates/norn-api/src/policy.rs" = "authority"
 "crates/norn-api/src/principal.rs" = "authority"
 "crates/norn-api/src/privacy" = "authority"

@@ -42,6 +42,9 @@ pub(crate) struct ServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ServeAction {
+    #[command(
+        about = "Run a loopback approval workflow for one Microsoft 365 file with delegated Entra access"
+    )]
     Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
