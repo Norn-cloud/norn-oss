@@ -281,6 +281,51 @@ test("invalidating a pending host check prevents a late grant", async () => {
   assert.equal(client.useNornAction(reconcile).canRun, false)
 })
 
+test("keyed views bind the exact selection and a single snapshot without a list fallback", async () => {
+  type Row = { region: string; reference: string; amount: number }
+  const view = viewQuery<Row>("demo.orders", {
+    region: { kind: "text", maxBytes: 16 },
+    reference: { kind: "text", maxBytes: 32 },
+    amount: { kind: "int", lo: 0, hi: 100 },
+  }, 50, 500)()
+  const key = { region: "west", reference: "ref/501" }
+  const row = { ...key, amount: 25 }
+  const good = { viewId: view.viewId, limit: 1, rows: [row], snapshotVersion: 41 }
+  const bad = [
+    { rows: [{ ...row, region: "north" }] }, { rows: [row, row] }, { limit: 2 },
+    { rows: [{ ...row, amount: 250 }] }, { viewId: "demo.other" }, { snapshotVersion: -1 },
+    { snapshotVersion: undefined }, { snapshotVersion: Number.MAX_SAFE_INTEGER + 1 },
+  ]
+  const { sent, client, transport } = host([[200, good], [200, { ...good, rows: [] }],
+    ...bad.map(change => [200, { ...good, ...change }] as const),
+    [403, { code: "view.withheld", message: "denied", category: "permission", retryable: false }],
+  ])
+  assert.deepEqual(await client.lookupView(view, key), { ok: true, row, snapshotVersion: 41 })
+  assert.equal(sent[0]?.method, "POST")
+  assert.equal(sent[0]?.url.pathname, "/v1/views/demo.orders/lookup")
+  assert.equal(sent[0]?.url.search, "?orgId=o&environmentId=e")
+  assert.deepEqual(sent[0]?.body, { key })
+  assert.deepEqual(await client.lookupView(view, key), { ok: true, row: null, snapshotVersion: 41 })
+  for (const _change of bad) assert.equal((await client.lookupView(view, key)).ok, false)
+  assert.equal((await client.lookupView(view, key)).ok, false)
+  const emptied = { ...key }
+  for (const name of Object.keys(emptied)) Reflect.deleteProperty(emptied, name)
+  assert.equal((await client.lookupView(view, emptied)).ok, false)
+  const custom = {
+    ...transport,
+    response: good,
+    async lookupView(id: string, selected: Readonly<Record<string, string>>) {
+      assert.equal(id, view.viewId)
+      assert.equal(Reflect.set(selected, "region", "north"), false)
+      return this.response
+    },
+  }
+  assert.deepEqual(await createNornClient(custom).lookupView(view, key), { ok: true, row, snapshotVersion: 41 })
+  const { lookupView: _unused, ...legacy } = transport
+  assert.equal((await createNornClient(legacy).lookupView(view, key)).ok, false)
+  assert.equal(sent.length, bad.length + 3)
+})
+
 test("capacity plans re-read governed evidence and preflight only the selected immediate decision", async () => {
   type Row = { period: number; visitors: RowCount<"demo.Admission"> }
   const view = viewQuery<Row>("demo.attendance", {

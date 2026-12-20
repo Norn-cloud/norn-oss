@@ -577,6 +577,26 @@ impl<E: SqlEngine> CellRuntime<E> {
         })
     }
 
+    pub fn lookup_view(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        view_id: &str,
+        body: &str,
+    ) -> Result<NornViewRows, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let actor_id = actor.map(|a| a.user_id.as_str());
+        with_actor(actor, || {
+            crate::view_routes::lookup_view(
+                &self.host,
+                (scope, actor_id),
+                view_id,
+                body,
+                &PolicyObjectAccess,
+            )
+        })
+    }
+
     pub fn query_view(
         &self,
         scope: &ScopeQuery,
@@ -867,6 +887,23 @@ impl<E: SqlEngine> CellRuntime<E> {
             return self.dispatch_issues(req, scope, params, actor);
         }
         if let Some(raw_view) = path.strip_prefix(VIEW_PREFIX) {
+            if let Some(id) = raw_view.strip_suffix("/lookup") {
+                if method != "POST" {
+                    return HttpResponse::method_not_allowed("POST");
+                }
+                if params
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "orgId" | "environmentId"))
+                {
+                    return HttpResponse::refusal(&Refusal::invalid(
+                        "unexpected view lookup parameter",
+                    ));
+                }
+                return match percent_decode_path(id) {
+                    Ok(id) => encode_json_result(self.lookup_view(scope, actor, &id, &req.body)),
+                    Err(err) => HttpResponse::refusal(&Refusal::invalid(err)),
+                };
+            }
             if let Some(id) = raw_view.strip_suffix("/decision") {
                 if method != "POST" {
                     return HttpResponse::method_not_allowed("POST");
