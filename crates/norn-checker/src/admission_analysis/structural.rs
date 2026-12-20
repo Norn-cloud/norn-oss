@@ -15,14 +15,49 @@ const NEAR_BPS: usize = 9_000;
 const EXACT_BPS: usize = 10_000;
 
 #[derive(Default)]
-pub(super) struct Index {
+struct Index {
     candidates: BTreeMap<String, Object>,
     base: BTreeMap<String, Object>,
     errors: Vec<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Sources {
+    objects: Vec<(EntityRootV2, bool)>,
+    extensions: BTreeMap<String, Vec<norn_ir::ObjectTypeExtension>>,
+}
+
+impl Sources {
+    pub(super) fn add(&mut self, root: EntityRootV2, base: bool) {
+        self.objects.push((root, base));
+    }
+
+    pub(super) fn extend(&mut self, extension: norn_ir::ObjectTypeExtension) {
+        self.extensions
+            .entry(extension.target.as_str().to_owned())
+            .or_default()
+            .push(extension);
+    }
+
+    pub(super) fn report(mut self) -> Value {
+        let mut index = Index::default();
+        for (mut root, base) in self.objects {
+            let object = &mut root.object_type;
+            if let Some(extensions) = self.extensions.remove(object.name.as_str()) {
+                for extension in extensions {
+                    object.properties.extend(extension.properties);
+                    object.links.extend(extension.links);
+                }
+            }
+            index.include(&root, base);
+        }
+        index.report()
+    }
+}
+
 struct Object {
-    shape: Shape,
+    entity: Shape,
+    refined: Option<Shape>,
     members: usize,
     extends: Option<String>,
     interfaces: BTreeSet<InterfaceName>,
@@ -42,11 +77,15 @@ impl Object {
         if name == target || (base && self.extends.as_deref() == Some(target)) {
             return Ok(None);
         }
-        let score = self.shape.similarity(&other.shape);
+        let (left, right) = match (&self.refined, &other.refined) {
+            (Some(left), Some(right)) => (left, right),
+            _ => (&self.entity, &other.entity),
+        };
+        let score = left.similarity(right);
         if score < NEAR_BPS {
             return Ok(None);
         }
-        let exact = score == EXACT_BPS && self.shape.equivalent(&other.shape)?;
+        let exact = score == EXACT_BPS && left.equivalent(right)?;
         if !exact
             && (self.members.min(other.members) < 4
                 || (base
@@ -68,23 +107,26 @@ impl Object {
             .get(target)
             .or_else(|| if base { None } else { other.waivers.get(name) });
         let mut row = json!({"kind":kind,"leftId":name,"rightId":target,"similarityBps":score,"waived":reason.is_some()});
-        if let Some(reason) = reason
-            && let Some(map) = row.as_object_mut()
-        {
-            map.insert("waiverReason".to_owned(), json!(reason));
+        if let Some(map) = row.as_object_mut() {
+            if self.refined.is_some() != other.refined.is_some() {
+                map.insert("comparisonBasis".to_owned(), json!("entity_ir"));
+            }
+            if let Some(reason) = reason {
+                map.insert("waiverReason".to_owned(), json!(reason));
+            }
         }
         Ok(Some(row))
     }
 }
 
 impl Index {
-    pub(super) fn include(&mut self, root: &EntityRootV2, base: bool) {
+    fn include(&mut self, root: &EntityRootV2, base: bool) {
         let object = &root.object_type;
         if !shape::nontrivial(object) {
             return;
         }
-        let shape = match shape::build(root) {
-            Ok(shape) => shape,
+        let (entity, refined) = match shape::shapes(root) {
+            Ok(shapes) => shapes,
             Err(error) => {
                 self.errors
                     .push(format!("{}: {error}", object.name.as_str()));
@@ -110,7 +152,8 @@ impl Index {
             })
             .collect();
         let entry = Object {
-            shape,
+            entity,
+            refined,
             members,
             waivers,
             immutable: object.immutable,
@@ -131,7 +174,7 @@ impl Index {
         }
     }
 
-    pub(super) fn report(&self) -> Value {
+    fn report(&self) -> Value {
         if !self.errors.is_empty() {
             return unavailable(&self.errors.join(", "));
         }

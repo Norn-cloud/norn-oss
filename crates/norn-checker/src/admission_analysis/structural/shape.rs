@@ -1,3 +1,5 @@
+mod identity;
+
 use std::collections::BTreeSet;
 
 use norn_ir::{EntityRootV2, ObjectTypeDef, Property, PropertyType};
@@ -228,42 +230,6 @@ fn add_columns(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Resu
     Ok(())
 }
 
-fn add_keys(graph: &mut Graph, object: &ObjectTypeDef) -> Result<(), String> {
-    for key in &object.identity {
-        let node = graph.node(&Value::Null);
-        let mut data = json!(key);
-        remove(&mut data, &["name"]);
-        if let Some(fields) = data.get_mut("properties").and_then(Value::as_array_mut) {
-            for (position, field) in fields.iter_mut().enumerate() {
-                if let Some(target) = field.as_str().and_then(|name| property(object, name)) {
-                    graph.edge(node, target, format!("key:{position}"))?;
-                    *field = Value::Null;
-                }
-            }
-        }
-        if let Some(series) = data.get_mut("namingSeries") {
-            remove(series, &["prefix"]);
-            reference(graph, object, node, series, "series")?;
-        }
-        if let Some(components) = data
-            .pointer_mut("/rule/normalize")
-            .and_then(Value::as_array_mut)
-        {
-            for (index, component) in components.iter_mut().enumerate() {
-                reference(
-                    graph,
-                    object,
-                    node,
-                    component,
-                    &format!("normalize:{index}"),
-                )?;
-            }
-        }
-        graph.replace(node, &json!(["key", data]))?;
-    }
-    Ok(())
-}
-
 fn add_links(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Result<(), String> {
     for (position, link) in object.links.iter().enumerate() {
         let node = object.properties.len().saturating_add(position);
@@ -315,8 +281,7 @@ fn add_links(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Result
     Ok(())
 }
 
-pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
-    let object = &root.object_type;
+pub(super) fn shapes(root: &EntityRootV2) -> Result<(Shape, Option<Shape>), String> {
     let typed = root
         .extensions
         .as_ref()
@@ -324,8 +289,14 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
         .and_then(norn_ir::JsonValue::as_object)
         .and_then(|extension| extension.get("object"))
         .map(norn_ir::JsonValue::decode::<Value>)
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()?;
+    let entity = build(root, &Value::Null)?;
+    let refined = typed.as_ref().map(|data| build(root, data)).transpose()?;
+    Ok((entity, refined))
+}
+
+fn build(root: &EntityRootV2, typed: &Value) -> Result<Shape, String> {
+    let object = &root.object_type;
     let mut graph = Graph::with_fields(object.properties.len().saturating_add(object.links.len()));
     let implements: BTreeSet<_> = object
         .implements
@@ -356,11 +327,13 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
             object.consumption,
             leg,
             root.mutation_authority
+                .as_ref()
+                .unwrap_or(&norn_ir::EntityMutationAuthority::GenericAction {})
         ]),
     )?;
-    add_columns(&mut graph, object, &typed)?;
-    add_links(&mut graph, object, &typed)?;
-    add_keys(&mut graph, object)?;
+    add_columns(&mut graph, object, typed)?;
+    add_links(&mut graph, object, typed)?;
+    identity::add_keys(&mut graph, object)?;
     for invariant in &object.invariants {
         let node = graph.node(&Value::Null);
         let mut rule = json!(invariant.rule);

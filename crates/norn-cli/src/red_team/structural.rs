@@ -39,6 +39,7 @@ fn rows(report: &Value) -> Result<&[Value], String> {
 
 pub(super) fn merge(scopes: &[Value]) -> Option<Value> {
     let mut duplicates = Vec::new();
+    let mut reported = BTreeSet::new();
     let mut errors = BTreeSet::new();
     let mut seen = false;
     for scope in scopes {
@@ -49,7 +50,11 @@ pub(super) fn merge(scopes: &[Value]) -> Option<Value> {
         };
         seen = true;
         match rows(report) {
-            Ok(items) => duplicates.extend_from_slice(items),
+            Ok(items) => duplicates.extend(
+                items
+                    .iter()
+                    .filter(|item| reported.insert(item.to_string())),
+            ),
             Err(error) => {
                 errors.insert(error);
             }
@@ -351,7 +356,11 @@ mod tests {
         let dup_a = json!({"checks":{"structural":{"status":"complete","nonTrivialDuplicates":[{"kind":"candidate_exact","leftId":"a.First","rightId":"a.Second","similarityBps":10000,"waived":false}],"decodeErrors":[]}}});
         let dup_b = json!({"checks":{"structural":{"status":"complete","nonTrivialDuplicates":[{"kind":"base_duplicate","leftId":"b.Item","rightId":"core.Item","similarityBps":9200,"waived":false}],"decodeErrors":[]}}});
         let mut merged_dups = serde_json::Map::new();
-        attach_scope_checks(&mut merged_dups, &[dup_a, dup_b], serde_json::Value::Null)?;
+        attach_scope_checks(
+            &mut merged_dups,
+            &[dup_a.clone(), dup_b, dup_a],
+            serde_json::Value::Null,
+        )?;
         let checked_dups = enforce(CommandOutput::ok(
             json!({"admitted":true,"structural":merged_dups["structural"]}).to_string(),
         ));

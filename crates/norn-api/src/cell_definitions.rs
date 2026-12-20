@@ -319,18 +319,17 @@ fn admission_diagnostics(
     tenant: &[ArtifactEnvelope],
     after_artifacts: &[ArtifactEnvelope],
     admitted: &AdmittedSet,
-) -> Vec<RefusalDiagnostic> {
-    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
-    let retained: Vec<_> = after_artifacts
+) -> Result<Vec<RefusalDiagnostic>, Refusal> {
+    let installed = kernel_set::base_ids(Some(&admitted.receipt)).map_err(Refusal::host)?;
+    let (base, project): (Vec<_>, Vec<_>) = after_artifacts
         .iter()
-        .filter(|a| !submitted.contains(&a.artifact_id))
         .cloned()
-        .collect();
+        .partition(|artifact| installed.contains(&artifact.artifact_id));
     let verification =
-        kernel_set::scope_reports(tenant, &retained, &std::collections::BTreeSet::new());
+        kernel_set::scope_reports(&project, &base, &std::collections::BTreeSet::new());
     let mut diagnostics = crate::provision::placed(&admitted.diagnostics, tenant);
     diagnostics.extend(kernel_set::verification_advice(verification));
-    diagnostics
+    Ok(diagnostics)
 }
 
 fn candidate<E: SqlEngine>(
@@ -395,7 +394,7 @@ fn prepare_change<E: SqlEngine>(
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
     let (added, changed, same) = diff(tenant, &before_artifacts)?;
     let diagnostics = if include_advisory {
-        admission_diagnostics(tenant, &after_artifacts, &admitted)
+        admission_diagnostics(tenant, &after_artifacts, &admitted)?
     } else {
         Vec::new()
     };
@@ -687,9 +686,50 @@ impl DefinitionInstall<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_body_size;
+    use super::{AdmittedSet, ArtifactEnvelope, admission_diagnostics, check_body_size};
     use crate::route_table::DEFINITION_CHANGE_MAX_BODY_BYTES;
     use http::StatusCode;
+    use serde_json::json;
+
+    #[test]
+    fn incremental_plan_distinguishes_installed_tenant_objects_from_the_receipted_base() {
+        let make = |name: &str, waivers: serde_json::Value| -> ArtifactEnvelope {
+            serde_json::from_value(json!({
+                "irVersion":"0.1","artifactId":format!("demo.{name}.entity"),"kind":"entity","name":name,"namespace":"demo",
+                "scope":{"orgId":"org_demo","environmentId":"dev"},"version":"1.0.0","lifecycle":"draft",
+                "provenance":{"source":"authoring_sdk"},"dependencies":[],
+                "payload":{"entityVersion":"2.0","objectType":{"name":format!("demo.{name}"),"distinctFrom":waivers,
+                    "properties":[{"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}]
+                }}
+            })).expect("entity")
+        };
+        let prior = make(
+            "Prior",
+            json!([{"target":"demo.New","reason":"Independently governed"}]),
+        );
+        let submitted = make("New", json!([]));
+        let after = [prior, submitted.clone()];
+        let compare = |base: serde_json::Value| {
+            let admitted = AdmittedSet {
+                canonical_set: String::new(),
+                diagnostics: vec![],
+                model: norn_cell::Model::from_definitions(&[], &[]).expect("empty model"),
+                receipt: json!({"artifactSet":{"base":base}}).to_string(),
+                receipt_sha256: String::new(),
+            };
+            admission_diagnostics(std::slice::from_ref(&submitted), &after, &admitted)
+                .expect("analyzable install")
+                .into_iter()
+                .filter_map(|row| row.witness)
+                .find(|witness| witness["check"] == "nonTrivialDuplicates")
+        };
+        assert_eq!(compare(json!([])), None);
+        let finding =
+            compare(json!([{"artifactId":"demo.Prior.entity"}])).expect("cannot use base waiver");
+        assert_eq!(finding["findings"][0]["kind"], "base_duplicate");
+        assert_eq!(finding["findings"][0]["leftId"], "demo.New");
+        assert_eq!(finding["findings"][0]["rightId"], "demo.Prior");
+    }
 
     #[test]
     fn definitions_change_body_bound_includes_the_limit_only() {

@@ -38,7 +38,7 @@ fn entity_reports(
     pool: &[ArtifactEnvelope],
 ) -> (Value, Value) {
     let mut ancestry = Ancestry::default();
-    let mut index = structural::Index::default();
+    let mut index = structural::Sources::default();
     let mut definitions = BTreeMap::new();
     let base_ids: BTreeSet<_> = base
         .iter()
@@ -78,18 +78,13 @@ fn entity_reports(
             EntityRoot::V2(root) => {
                 let name = root.object_type.name.as_str().to_owned();
                 let synthesized_stub = is_synthesized_stub(root.extensions.as_ref());
-                if !synthesized_stub
-                    && (is_base || candidate_ids.contains(artifact.artifact_id.as_str()))
-                {
-                    index.include(&root, is_base);
-                }
                 let mut parents: Vec<_> = root
                     .object_type
                     .implements
                     .iter()
                     .map(|name| name.as_str().to_owned())
                     .collect();
-                if let Some(parent) = root.object_type.extends {
+                if let Some(parent) = &root.object_type.extends {
                     parents.push(parent.as_str().to_owned());
                 }
                 if is_base && !synthesized_stub {
@@ -104,6 +99,9 @@ fn entity_reports(
                     ancestry
                         .candidates
                         .push((artifact.artifact_id.clone(), name));
+                    index.add(root, false);
+                } else if is_base && !synthesized_stub {
+                    index.add(root, true);
                 }
             }
             EntityRoot::V2Interface(root) => {
@@ -125,9 +123,8 @@ fn entity_reports(
                     );
                 }
             }
-            EntityRoot::V2Extension(_)
-            | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_) => {}
+            EntityRoot::V2Extension(root) => index.extend(root.object_type_extension),
+            EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {}
         }
     }
 
@@ -202,6 +199,9 @@ pub fn scope_reports(
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Vec<Value> {
+    if artifacts.is_empty() {
+        return vec![json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze(&[],&[],&[])})];
+    }
     let views = ScopedViews::new(artifacts, base, registry);
     let representatives: BTreeMap<_, _> =
         artifacts.iter().map(|a| (scope_key(&a.scope), a)).collect();
@@ -264,6 +264,79 @@ mod tests {
                 "objectType":{"name":name,"implements":implements},
             }),
         )
+    }
+
+    #[test]
+    fn visible_extensions_and_submitted_stub_flags_cannot_hide_a_duplicate() {
+        let first = artifact(
+            "sales.Item.entity",
+            "sales.Item",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"sales.Item","properties":[
+                    {"id":"sku","type":{"kind":"text"}},{"id":"product","type":{"kind":"text"}}
+                ]}
+            }),
+        );
+        let other = artifact(
+            "stock.Copy.entity",
+            "stock.Copy",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"stock.Copy","properties":[
+                    {"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}
+                ]},"extensions":{"norn.v2/1.0.0":{"synthesizedStub":true}}
+            }),
+        );
+        let extension = artifact(
+            "custom.Item.extension",
+            "custom.Item",
+            &json!({
+                "entityVersion":"2.0","objectTypeExtension":{"namespace":"custom","target":"sales.Item",
+                    "properties":[{"id":"custom__serial","type":{"kind":"text"}}]}
+            }),
+        );
+        let mut suite = [extension, first, other];
+        let report = |items: &[ArtifactEnvelope]| entity_reports(items, &[], items).1;
+        let result = report(&suite);
+        assert_eq!(
+            result["nonTrivialDuplicates"][0]["kind"], "candidate_exact",
+            "{result}"
+        );
+        suite.reverse();
+        assert_eq!(report(&suite), result);
+        let [one, two, _] = suite;
+        let objects = &[one, two];
+        assert_eq!(report(objects)["nonTrivialDuplicates"], json!([]));
+    }
+
+    #[test]
+    fn empty_project_has_a_completed_object_check_but_disjoint_scopes_do_not_compare() {
+        let reports = super::scope_reports(&[], &[], &std::collections::BTreeSet::new());
+        assert_eq!(reports[0]["checks"]["structural"]["status"], "complete");
+        assert_eq!(
+            reports[0]["checks"]["structural"]["nonTrivialDuplicates"],
+            json!([])
+        );
+        let entity = |name: &str| {
+            artifact(
+                &format!("{name}.entity"),
+                name,
+                &json!({
+                    "entityVersion":"2.0","objectType":{"name":name,"properties":[
+                        {"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}]}
+                }),
+            )
+        };
+        let left = entity("sales.Item");
+        let mut right = entity("stock.Copy");
+        right.scope.environment_id = Some("test".to_owned());
+        let reports = super::scope_reports(&[left, right], &[], &std::collections::BTreeSet::new());
+        assert_eq!(reports.len(), 2);
+        for report in reports {
+            assert_eq!(
+                report["checks"]["structural"]["nonTrivialDuplicates"],
+                json!([])
+            );
+        }
     }
 
     #[test]

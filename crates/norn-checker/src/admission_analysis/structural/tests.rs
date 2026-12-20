@@ -1,6 +1,7 @@
-use norn_ir::EntityRootV2;
-
 mod correspondence;
+mod keys;
+
+use norn_ir::EntityRootV2;
 use serde_json::{Value, json};
 
 use super::{Graph, Index, Shape};
@@ -56,6 +57,23 @@ fn exact_pairs_ignore_names_and_order_but_keep_keys_and_typed_widths() -> Test {
     ] {
         assert_eq!(report(&a, &other, false)?, json!([]));
     }
+    Ok(())
+}
+
+#[test]
+fn raw_entity_and_v2_compare_the_shared_shape_only_when_one_lacks_typed_details() -> Test {
+    let mut typed = fields("app.Invoice", "slot", 3);
+    typed["extensions"] = json!({"norn.v2/1.0.0":{"object":{
+        "properties":{"slot0":{"type":{"kind":"text","maxBytes":16}}}
+    }}});
+    let mut raw = fields("base.Material", "field", 3);
+    raw["mutationAuthority"] = json!({"kind":"generic_action"});
+    let base = report(&typed, &raw, true)?;
+    assert_eq!(base[0]["kind"], "base_duplicate");
+    assert_eq!(base[0]["comparisonBasis"], "entity_ir");
+    assert_eq!(report(&raw, &typed, false)?[0]["kind"], "candidate_exact");
+    raw["objectType"]["properties"][0]["type"] = json!({"kind":"date"});
+    assert_eq!(report(&typed, &raw, true)?, json!([]));
     Ok(())
 }
 
