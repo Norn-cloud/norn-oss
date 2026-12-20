@@ -5,14 +5,49 @@ use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::world::outbox::{OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::OutcomeSource;
 use norn_kernel::{
-    CellCommit, CellHost as _, Command, CommandId, Consumed, FreshnessPolicy, Generation,
+    CellCommit, CellHost as _, Command, Consumed, FreshnessPolicy, Generation, Performed,
 };
 use serde::Serialize;
 use serde_json::json;
 
 use super::source::{Item, WriteAccess};
 use super::{DriveHost, Intent, moved, unknown};
+use crate::enterprise_effect::{Patch, Receipt, Rename};
+use crate::principal::enterprise::Delegation;
 use crate::refusal::Refusal;
+
+pub(crate) struct ClaimedRename<'a> {
+    delegation: &'a Delegation<'a>,
+    change: Rename<'a>,
+}
+
+impl<'a> ClaimedRename<'a> {
+    pub(crate) fn for_delegation(self, caller: &Delegation<'_>) -> Result<Rename<'a>, Refusal> {
+        if !std::ptr::eq(caller, self.delegation) {
+            return Err(unknown());
+        }
+        Ok(self.change)
+    }
+}
+
+impl Intent {
+    fn patch(&self) -> Patch<'_> {
+        Patch {
+            revision: &self.revision,
+            name: &self.requested,
+        }
+    }
+}
+
+impl Item {
+    fn for_command<'a>(&'a self, command: &'a str) -> Receipt<'a> {
+        Receipt {
+            command,
+            revision: &self.revision,
+            name: &self.name,
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,11 +76,12 @@ fn evidence(key: &str, item: &Item) -> RuntimeObject {
 }
 
 fn require_command(
-    command: &Command<RuntimeObject>,
+    pending: Vec<Command<RuntimeObject>>,
     key: &str,
     item: &str,
     intent: &Intent,
-) -> Result<(), Refusal> {
+) -> Result<Command<RuntimeObject>, Refusal> {
+    let [command]: [_; 1] = pending.try_into().map_err(|_commands| unknown())?;
     let expected = json!({
         "type":CONNECTOR_COMMAND_PAYLOAD_TYPE,"connector":"drive","operation":"update",
         "doctype":"DriveItem","actionId":"drive.release","actionCall":format!("drive.release/{key}"),
@@ -60,7 +96,28 @@ fn require_command(
     {
         return Err(unknown());
     }
-    Ok(())
+    Ok(command)
+}
+
+fn recorded_fields(performed: &Performed<RuntimeObject>) -> Result<Receipt<'_>, Refusal> {
+    let field = |key: &str| {
+        performed
+            .input
+            .get(key)
+            .and_then(RuntimeValue::as_str)
+            .ok_or_else(unknown)
+    };
+    if performed.input.len() != 4
+        || performed.input.get("ok") != Some(&RuntimeValue::Bool(true))
+        || field("command")? != performed.command.0
+    {
+        return Err(unknown());
+    }
+    Ok(Receipt {
+        command: &performed.command.0,
+        revision: field("revision")?,
+        name: field("name")?,
+    })
 }
 
 impl DriveHost {
@@ -118,23 +175,20 @@ impl DriveHost {
         let session = observation.session(self)?;
         let observed = observation.item();
         let existing = self.delivery(key, observed)?;
+        let needs_write = existing.is_none();
         if let Some(complete) = existing.filter(|r| r.consumed) {
+            if observed.name != request.requested || observed.revision == request.revision {
+                return Err(moved());
+            }
             return Ok(complete);
         }
-        let command = CommandId(command_id(key));
-        session.require_current(self.current_time()?)?;
-        let claim = self
-            .cell
-            .host()
-            .cell()?
-            .claim_head(&command, Generation(0))
-            .map_err(|_err| unknown())?;
         let target = &self.config.target;
-        let new_item;
-        let (item, performed) = match claim {
-            ClaimOutcome::Fresh(ref staged) => {
-                require_command(staged, key, &target.item, request)?;
-                let change = crate::enterprise_effect::dispatch_version(
+        let mut cell = self.cell.host().cell()?;
+        let pending = cell.pending_commands().map_err(|_err| unknown())?;
+        let staged = require_command(pending, key, &target.item, request)?;
+        let change = if needs_write {
+            Some(
+                crate::enterprise_effect::dispatch_version(
                     &target.drive,
                     &target.item,
                     &observed.revision,
@@ -143,8 +197,29 @@ impl DriveHost {
                     &request.requested,
                     staged.generation.0,
                 )
-                .ok_or_else(unknown)?;
-                session.require_current(self.current_time()?)?;
+                .ok_or_else(unknown)?,
+            )
+        } else {
+            None
+        };
+        session.require_current(self.current_time()?)?;
+        let claim = cell
+            .claim_head(&staged.id, staged.generation)
+            .map_err(|_err| unknown())?;
+        drop(cell);
+        let new_item;
+        let (item, performed) = match claim {
+            ClaimOutcome::Fresh(ref claimed) => {
+                if claimed != &staged {
+                    return Err(unknown());
+                }
+                let change = ClaimedRename {
+                    delegation: session.graph(),
+                    change: change.ok_or_else(unknown)?,
+                };
+                self.current_time()
+                    .and_then(|now| session.require_current(now))
+                    .map_err(|_err| unknown())?;
                 new_item = target
                     .rename(session, &self.config.directory.tenant, request, change)
                     .map_err(|_err| unknown())?;
@@ -152,50 +227,38 @@ impl DriveHost {
                     .cell
                     .host()
                     .cell()?
-                    .complete_perform(staged, evidence(key, &new_item))
+                    .complete_perform(claimed, evidence(key, &new_item))
                     .map_err(|_err| unknown())?
                     .ok_or_else(unknown)?;
                 (&new_item, performed)
             }
-            ClaimOutcome::Recorded {
-                command: ref staged,
-                performed,
-            } => {
-                require_command(staged, key, &target.item, request)?;
+            ClaimOutcome::Recorded { command, performed } => {
+                if command != staged || change.is_some() {
+                    return Err(unknown());
+                }
                 (observed, performed)
             }
             ClaimOutcome::Empty
             | ClaimOutcome::HeadFenced { .. }
             | ClaimOutcome::OutcomeUnknown(_) => return Err(unknown()),
         };
-        let field = |key: &str| {
-            performed
-                .input
-                .get(key)
-                .and_then(RuntimeValue::as_str)
-                .ok_or_else(unknown)
-        };
-        if performed.input.len() != 4
-            || performed.input.get("ok") != Some(&RuntimeValue::Bool(true))
-            || field("command")? != performed.command.0
-            || !crate::enterprise_effect::consume_result(
-                &command.0,
-                &performed.command.0,
-                performed.generation.0,
-                &item.revision,
-                field("revision")?,
-                &item.name,
-                field("name")?,
-            )
-        {
+        let reviewed = request.patch();
+        let live = item.for_command(&staged.id.0);
+        let recorded = recorded_fields(&performed)?;
+        if !crate::enterprise_effect::consume_result(
+            &reviewed,
+            live,
+            recorded,
+            performed.generation.0,
+        ) {
             return Err(unknown());
         }
         self.cell
             .host()
             .cell()?
             .commit(CellCommit::empty().consuming(Consumed::Result {
-                command,
-                generation: Generation(0),
+                command: staged.id,
+                generation: staged.generation,
             }))
             .map_err(|_err| unknown())?;
         self.delivery(key, item)?

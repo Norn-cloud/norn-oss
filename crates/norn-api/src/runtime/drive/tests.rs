@@ -244,6 +244,8 @@ fn invalid_claims_and_headers_stop_before_provider_lookup() -> Test {
     for header in [
         json!({"alg":"RS256","typ":"other","kid":"sample"}),
         json!({"alg":"RS256","typ":"JWT"}),
+        json!({"alg":"RS256","typ":"JWT","kid":""}),
+        json!({"alg":"RS256","typ":"JWT","kid":"  "}),
         json!({"alg":"RS384","typ":"JWT","kid":"sample"}),
     ] {
         let token = fixture.state()?.sign_header(&header, &claims(MAKER));
@@ -274,6 +276,11 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         refused(&host.handle(&request(ITEM, &fixture.maker)));
     }
     assert_eq!(fixture.state()?.exchanges, 0);
+    for fault in [Fault::GroupRemoved, Fault::NoClearance] {
+        fixture.state()?.fault = fault;
+        refused(&host.handle(&request(ITEM, &fixture.maker)));
+    }
+    assert_eq!(fixture.state()?.file_reads, 0);
     for fault in [
         Fault::Scopes("User.Read"),
         Fault::Scopes("User.Read Files.ReadWrite"),
@@ -293,8 +300,6 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         Fault::Stale,
         Fault::Warning,
         Fault::PartialRange,
-        Fault::NoClearance,
-        Fault::GroupRemoved,
         Fault::PartialGroups,
         Fault::Link,
         Fault::PermissionRemoved,
@@ -318,9 +323,11 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
     assert_eq!(item["revision"], "\"v1\"");
     refused(&host.handle(&request(PROPOSE, &fixture.maker)));
     fixture.state()?.fault = Fault::None;
+    let file_reads = fixture.state()?.file_reads;
     for path in [PROPOSE, "/v2/actions/drive.propose/preflight"] {
         refused(&host.handle(&request(path, &fixture.reviewer)));
     }
+    assert_eq!(fixture.state()?.file_reads, file_reads);
     let auth = host
         .session(&fixture.maker)
         .map_err(|error| error.explanation)?;
@@ -415,7 +422,7 @@ fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
             NOW,
             &LocalCellPacks::default()
         )
-        .is_err()
+        .is_err_and(|error| error.explanation == "this cell requires its bound enterprise source")
     );
     let mut wrong = config();
     wrong["target"]["parent"] = json!("parent-b");
@@ -445,16 +452,86 @@ fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
 }
 
 #[test]
+fn pending_command_rejects_mismatched_dispatch_inputs_before_claim() -> Test {
+    let fixture = Fixture::new()?;
+    let host = fixture.ready("pending.db")?;
+    let release = request(RELEASE, &fixture.reviewer);
+    fixture.state()?.fault = Fault::RevokeAtDispatch;
+    refused(&host.handle(&release));
+    fixture.state()?.fault = Fault::None;
+    let session = host
+        .session(&fixture.reviewer)
+        .map_err(|error| error.explanation)?;
+    let access = host
+        .write_access(&session)
+        .map_err(|error| error.explanation)?;
+    let record = host
+        .record(access.observation())
+        .map_err(|error| error.explanation)?;
+    let key = super::operation::field(&record, "approval").map_err(|error| error.explanation)?;
+    let mut changed: super::Intent = serde_json::from_value(intent())?;
+    "other.txt".clone_into(&mut changed.requested);
+    assert!(host.deliver(&access, &changed, key).is_err());
+    assert_eq!(fixture.state()?.patches, 0);
+    let retry = approved(&host.handle(&release))?;
+    assert_eq!(retry["outcome"], "replayed");
+    let state = fixture.state()?;
+    assert_eq!((state.patches, state.effects), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn restored_pending_release_keeps_its_source_binding_and_dispatch_fence() -> Test {
+    let fixture = Fixture::new()?;
+    let release = request(RELEASE, &fixture.reviewer);
+    let host = fixture.ready("original.db")?;
+    fixture.state()?.fault = Fault::RevokeAtDispatch;
+    refused(&host.handle(&release));
+    drop(host);
+    let restored = fixture.path("restored.db");
+    let report = crate::cell_restore::restore_cell(
+        &fixture.path("original.db"),
+        &restored,
+        &fixture.path("staging"),
+        None,
+    )?;
+    assert_eq!(report["restored"]["fencedCommands"], 1);
+    assert!(
+        LocalCell::open_file(&restored, demo_scope(), NOW, &LocalCellPacks::default()).is_err_and(
+            |error| error.explanation == "this cell requires its bound enterprise source"
+        )
+    );
+    let host = fixture.open("restored.db", &config())?;
+    fixture.state()?.fault = Fault::None;
+    assert!(matches!(
+        host.cell
+            .host()
+            .cell()
+            .map_err(|error| error.explanation)?
+            .claim_perform()?,
+        norn_cell::ClaimOutcome::HeadFenced { .. }
+    ));
+    let retry = host.handle(&release);
+    refused(&retry);
+    assert!(retry.body.contains("drive.reconciliation_required"));
+    let state = fixture.state()?;
+    assert_eq!((state.patches, state.effects), (0, 0));
+    Ok(())
+}
+
+#[test]
 fn recorded_result_needs_current_authority_and_a_matching_new_version_after_restart() -> Test {
     use norn_cell::ClaimOutcome;
     use norn_ir::{RuntimeObject, RuntimeValue};
 
     let fixture = Fixture::new()?;
     let release = request(RELEASE, &fixture.reviewer);
-    for (db, evidence, file) in [
-        ("recorded.db", "\"v2\"", Fault::AlreadyRenamed),
-        ("other-tag.db", "\"v3\"", Fault::AlreadyRenamed),
-        ("old-tag.db", "\"v1\"", Fault::ReusedTag),
+    for (db, evidence, file, mutation) in [
+        ("recorded.db", "\"v2\"", Fault::AlreadyRenamed, None),
+        ("other-tag.db", "\"v3\"", Fault::AlreadyRenamed, None),
+        ("old-tag.db", "\"v1\"", Fault::ReusedTag, None),
+        ("failed.db", "\"v2\"", Fault::AlreadyRenamed, Some("ok")),
+        ("extra.db", "\"v2\"", Fault::AlreadyRenamed, Some("extra")),
     ] {
         let host = fixture.ready(db)?;
         fixture.state()?.fault = Fault::RevokeAtDispatch;
@@ -464,12 +541,15 @@ fn recorded_result_needs_current_authority_and_a_matching_new_version_after_rest
             let ClaimOutcome::Fresh(command) = cell.claim_perform()? else {
                 return Err("expected one staged command".into());
             };
-            let result = RuntimeObject::from([
+            let mut result = RuntimeObject::from([
                 ("ok".into(), RuntimeValue::Bool(true)),
                 ("command".into(), RuntimeValue::String(command.id.0.clone())),
                 ("name".into(), RuntimeValue::String("reviewed.txt".into())),
                 ("revision".into(), RuntimeValue::String(evidence.into())),
             ]);
+            if let Some(field) = mutation {
+                let _previous = result.insert(field.to_owned(), RuntimeValue::Bool(false));
+            }
             assert!(cell.complete_perform(&command, result)?.is_some());
         }
         drop(host);
@@ -479,7 +559,7 @@ fn recorded_result_needs_current_authority_and_a_matching_new_version_after_rest
         refused(&reopened.handle(&release));
         assert_eq!(before, reopened.cell.head_commit_seq());
         fixture.state()?.fault = file;
-        if evidence == "\"v2\"" {
+        if evidence == "\"v2\"" && mutation.is_none() {
             let receipt = approved(&reopened.handle(&release))?;
             assert_eq!(receipt["outcome"], "replayed");
             assert_eq!(receipt["delivery"]["revision"], evidence);
@@ -645,10 +725,20 @@ fn require_provisioned_marker(fixture: &Fixture, bound: &str) -> Test {
 
 fn require_closed_routes(host: &DriveHost, token: &str) {
     for route in crate::route_table::ROUTE_TABLE {
-        if route.template.contains('{') || (route.method == "GET" && route.template == ITEM) {
+        if route.method == "GET" && route.template == ITEM {
             continue;
         }
-        let mut req = request(route.template, token);
+        let path = route
+            .template
+            .replace("{type}", "drive.Rename")
+            .replace("{actionId}", "other")
+            .replace("{viewId}", "other")
+            .replace("{id}", "other")
+            .replace("{org}", "org_demo")
+            .replace("{env}", "dev")
+            .replace("{repo}", "other");
+        assert!(!path.contains('{'), "{route:?}");
+        let mut req = request(&path, token);
         route.method.clone_into(&mut req.method);
         req.body = if route.method == "GET" {
             String::new()
@@ -731,6 +821,10 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         vec![format!("Bearer {}", fixture.maker); 2],
     );
     refused(&host.handle(&repeated));
+    let mut anonymous = request(PROPOSE, "");
+    anonymous.headers.clear();
+    "{".clone_into(&mut anonymous.body);
+    assert_eq!(host.handle(&anonymous).status, 403);
     let mut mixed = request(ITEM, &fixture.maker);
     mixed.body = intent().to_string();
     refused(&host.handle(&mixed));

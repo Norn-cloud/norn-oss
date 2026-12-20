@@ -230,7 +230,11 @@ impl Directory {
             return None;
         }
         let candidate = self.bound_user(&payload)?;
-        let kid = token.header().key_id.as_deref()?;
+        let kid = token
+            .header()
+            .key_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())?;
         let VerifyingKeyKind::Rs256(key) = self.signing_key(client, kid)? else {
             return None;
         };

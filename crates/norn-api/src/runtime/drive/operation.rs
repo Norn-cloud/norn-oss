@@ -245,6 +245,12 @@ impl DriveHost {
         token: &str,
         action: &Action,
     ) -> Result<HttpResponse, Refusal> {
+        let id = session
+            .actor()
+            .roles
+            .iter()
+            .find_map(|role| crate::enterprise_guard::action_granted(action.id, role))
+            .ok_or_else(denied)?;
         let access = self.write_access(session)?;
         let item = access.observation().item();
         let key = action.key(session, self, action.id)?;
@@ -263,7 +269,7 @@ impl DriveHost {
                 v2::native::run(
                     self.cell.host(),
                     Some(&session.actor().user_id),
-                    action.id,
+                    id,
                     &body,
                     self.cell.clock_ms(),
                     true,
@@ -279,12 +285,6 @@ impl DriveHost {
                 json!({"admitted":true}).to_string(),
             ));
         }
-        let id = session
-            .actor()
-            .roles
-            .iter()
-            .find_map(|role| crate::enterprise_guard::action_granted(action.id, role))
-            .ok_or_else(denied)?;
         let receipt = self.commit(&access, id, &body)?;
         let delivery = if action.id == "drive.release" {
             Some(self.dispatch_release(session, token, action, &body, &receipt)?)

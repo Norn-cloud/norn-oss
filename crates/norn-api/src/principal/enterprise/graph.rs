@@ -225,10 +225,11 @@ impl Delegation<'_> {
         &self,
         drive: &str,
         item: &str,
-        change: crate::enterprise_effect::Rename<'_>,
+        claim: crate::runtime::drive::ClaimedRename<'_>,
     ) -> Result<Value, Refusal> {
         let crate::enterprise_effect::Patch { revision, name } =
-            crate::enterprise_effect::file_patch(change, drive, item).ok_or_else(denied)?;
+            crate::enterprise_effect::file_patch(claim.for_delegation(self)?, drive, item)
+                .ok_or_else(denied)?;
         if revision.is_empty() || name.is_empty() {
             return Err(denied());
         }

@@ -14,6 +14,14 @@ pub(crate) struct Patch<'a> {
     pub(crate) name: &'a str,
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Receipt<'a> {
+    pub(crate) command: &'a str,
+    pub(crate) revision: &'a str,
+    pub(crate) name: &'a str,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     pub(crate) closed spec fn pins(change: Rename, file: (Seq<char>, Seq<char>), tag: Seq<char>, name: Seq<char>) -> bool {
@@ -43,15 +51,22 @@ verus! {
         ensures a == b && expected == staged,
     {}
 
-    pub(crate) closed spec fn confirmed(expected: (Seq<char>, Seq<char>, Seq<char>),
-        observed: (Seq<char>, Seq<char>, Seq<char>), generation: u64) -> bool {
-        expected == observed && generation == 0
+    pub(crate) closed spec fn confirmed(reviewed: Patch, live: Receipt, recorded: Receipt, generation: u64) -> bool {
+        (live.command@, live.revision@, live.name@) == (recorded.command@, recorded.revision@, recorded.name@)
+            && (generation, live.name@) == (0u64, reviewed.name@)
+            && reviewed.revision@ != live.revision@
     }
 
-    proof fn confirmation_is_unique(a: (Seq<char>, Seq<char>, Seq<char>),
-        b: (Seq<char>, Seq<char>, Seq<char>), observed: (Seq<char>, Seq<char>, Seq<char>), generation: u64)
-        requires confirmed(a, observed, generation), confirmed(b, observed, generation),
-        ensures a == b,
+    proof fn confirmation_is_unique(reviewed: Patch, a: Receipt, b: Receipt, recorded: Receipt, generation: u64)
+        requires confirmed(reviewed, a, recorded, generation), confirmed(reviewed, b, recorded, generation),
+        ensures a.command@ == b.command@, a.revision@ == b.revision@, a.name@ == b.name@,
+            recorded.name@ == reviewed.name@, recorded.revision@ != reviewed.revision@,
+    {}
+
+    proof fn confirmation_cannot_authorize_successor(prior: Patch, next: Patch, live: Receipt,
+        later: Receipt, recorded: Receipt, generation: u64)
+        requires confirmed(prior, live, recorded, generation), next.revision@ == live.revision@,
+        ensures !confirmed(next, later, recorded, generation),
     {}
 }
 
@@ -114,16 +129,18 @@ pub(crate) fn dispatch_version<'a>(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result == confirmed((command@, revision@, name@), (performed@, destination@, written@), generation),
+    result == confirmed(*reviewed, live, recorded, generation),
 ))]
 pub(crate) fn consume_result(
-    command: &str,
-    performed: &str,
+    reviewed: &Patch<'_>,
+    live: Receipt<'_>,
+    recorded: Receipt<'_>,
     generation: u64,
-    revision: &str,
-    destination: &str,
-    name: &str,
-    written: &str,
 ) -> bool {
-    command == performed && generation == 0 && revision == destination && name == written
+    generation == 0
+        && live.command == recorded.command
+        && live.revision == recorded.revision
+        && live.name == recorded.name
+        && recorded.name == reviewed.name
+        && recorded.revision != reviewed.revision
 }

@@ -281,7 +281,7 @@ impl Target {
         session: &Session<'_>,
         tenant: &str,
         request: &super::Intent,
-        change: crate::enterprise_effect::Rename<'_>,
+        change: super::ClaimedRename<'_>,
     ) -> Result<Item, Refusal> {
         let answer = session.graph().update(&self.drive, &self.item, change)?;
         let item = self.file(&answer)?;
@@ -353,6 +353,9 @@ impl DriveHost {
                 cleared,
             )
         });
+        if local != NornAuthz::Allow || cleared.is_empty() {
+            return Err(denied());
+        }
         let item = target.selected_file(tenant, session)?;
         let acl = target.permissions(tenant, session)?;
         let now = self.current_time()?;

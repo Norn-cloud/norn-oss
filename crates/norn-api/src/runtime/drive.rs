@@ -22,6 +22,7 @@ use crate::scope::{CellScope, ScopeQuery};
 use operation::{Action, Intent};
 
 mod delivery;
+pub(crate) use delivery::ClaimedRename;
 mod operation;
 mod source;
 
@@ -220,6 +221,11 @@ impl DriveHost {
         {
             return Err(denied());
         }
+        let token = request
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(denied)?;
         let path = request.path.as_str();
         let action = match request.method.as_str() {
             "GET"
@@ -233,10 +239,6 @@ impl DriveHost {
             "POST" => Some(Action::parse(path, &request.body)?),
             _ => return Err(denied()),
         };
-        let token = request
-            .header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(denied)?;
         let _serial = self.serial.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -305,15 +307,18 @@ impl DriveHost {
     pub fn serve(self, addr: SocketAddr, ready: impl FnOnce(SocketAddr)) -> Result<(), String> {
         let actual = self.cell.scope();
         let configured = &self.config.directory.scope;
-        if !addr.ip().is_loopback()
-            || !crate::enterprise_delivery::local_listener(
-                &actual.org_id,
-                &actual.environment_id,
-                &configured.org_id,
-                &configured.environment_id,
-            )
-        {
+        if !addr.ip().is_loopback() {
             return Err("the drive listener requires a loopback address".into());
+        }
+        if !crate::enterprise_delivery::local_listener(
+            &actual.org_id,
+            &actual.environment_id,
+            &configured.org_id,
+            &configured.environment_id,
+        ) {
+            return Err(
+                "the drive listener requires the configured organization and environment".into(),
+            );
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

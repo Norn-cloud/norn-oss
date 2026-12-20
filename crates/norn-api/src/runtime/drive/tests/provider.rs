@@ -92,6 +92,7 @@ pub(super) struct Provider {
     pub(super) fault: Fault,
     pub(super) discoveries: usize,
     pub(super) exchanges: usize,
+    pub(super) file_reads: usize,
     pub(super) patches: usize,
     pub(super) effects: usize,
 }
@@ -113,6 +114,7 @@ impl Provider {
             fault: Fault::None,
             discoveries: 0,
             exchanges: 0,
+            file_reads: 0,
             patches: 0,
             effects: 0,
         }));
@@ -327,6 +329,7 @@ impl Provider {
             return self.groups(caller, body);
         }
         if method == Method::GET && path == PATH {
+            self.file_reads = self.file_reads.saturating_add(1);
             if uri.query()
                 != Some(
                     "$select=id,name,eTag,parentReference,sharepointIds,file,deleted,remoteItem,folder",

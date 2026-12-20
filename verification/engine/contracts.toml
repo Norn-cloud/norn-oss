@@ -372,7 +372,7 @@ guard = "crate::enterprise_delivery::scoped_request"
 [mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::route -> serde_json::to_string"]
 layer = "delivery"
 unit = "crates/norn-api/src/enterprise_delivery.rs"
-law = "response-redaction"
+law = "protocol-fidelity"
 guard = "crate::enterprise_delivery::pending_projection"
 
 [mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::serve -> tokio::net::TcpListener::bind"]
