@@ -67,6 +67,9 @@ fn only_an_exact_staging_view_change_can_be_submitted_under_a_live_preflight() -
         403,
     )?;
     let f = Fixture::open(&dir, "org_demo", "staging", true)?;
+    let mut restricted = f.customer();
+    restricted["norn"]["domainRoles"] = json!([]);
+    f.call(&restricted, GRANTS, Some(&approve(&scope(), expiry)), 403)?;
     let mut absent = scope();
     absent["viewId"] = json!("archive.other");
     f.call(&f.customer(), GRANTS, Some(&approve(&absent, expiry)), 403)?;
@@ -108,6 +111,9 @@ fn reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_r
     let mut mismatched = pending.clone();
     mismatched["preflight"] = json!("stale");
     f.call(&guest, SUBMIT, Some(&mismatched), 409)?;
+    let mut restricted = publisher(&f);
+    restricted["norn"]["domainRoles"] = json!([]);
+    f.call(&restricted, REVIEW, Some(selection), 403)?;
     let mut self_review = publisher(&f);
     self_review["norn"]["accountablePerson"] = json!("visitor");
     f.call(&self_review, REVIEW, Some(selection), 403)?;
@@ -119,6 +125,7 @@ fn reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_r
     let request =
         json!({"selection":selection,"expectedSnapshot":review["plan"]["impactSnapshot"]});
     f.call(&guest, PUBLISH, Some(&request), 403)?;
+    f.call(&restricted, PUBLISH, Some(&request), 403)?;
     f.call(&f.customer(), PUBLISH, Some(&request), 409)?;
     let mut wrong = request.clone();
     wrong["selection"]["digest"] = json!("0".repeat(64));

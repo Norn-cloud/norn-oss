@@ -121,7 +121,8 @@ A separate approval can name
 `{"kind":"proposal","artifactId":"archive.Record.entity","viewId":"archive.summary","version":2}`.
 Here `version` is the active definitions version in the environment named
 `staging`. This grants no record access. Only the sort order and default
-page size of that existing view may change. The customer supplies editable
+page size of that existing view may change. The sponsor and the reviewing
+customer must also have access to the named view. The customer supplies editable
 source through their own process. Compile the change with `norn compile`.
 
 1. Send `{proposalId, artifactJson}` to `POST /v1/guest/proposals:preflight`.

@@ -165,6 +165,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         data: &impl Serialize,
         live: impl Fn() -> bool,
     ) -> Result<u64, CellError> {
+        self.store.check_writable()?;
         if self.store.fork.is_some() {
             return Err(CellError::ForkEvidenceForbidden);
         }

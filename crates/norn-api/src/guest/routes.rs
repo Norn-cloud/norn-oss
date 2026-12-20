@@ -106,11 +106,8 @@ impl<E: SqlEngine> Request<'_, E> {
         let Authority::Customer(principal) = &self.identity.authority else {
             return Err(denied());
         };
-        if !principal
-            .roles
-            .iter()
-            .any(|role| matches!(role.as_str(), "admin" | "owner"))
-        {
+        let actor = LocalActor::from_principal(principal);
+        if !actor.has_any(&["admin", "owner"]) {
             return Err(denied());
         }
         let customer = Customer {
@@ -121,7 +118,6 @@ impl<E: SqlEngine> Request<'_, E> {
         if !self.journal.customer_matches(&customer) {
             return Err(denied());
         }
-        let actor = LocalActor::from_principal(principal);
         with_actor(Some(&actor), || {
             self.runtime.host().authorizer.authorize(&AccessRequest {
                 scope: self.runtime.scope(),
@@ -263,7 +259,10 @@ fn change<E: SqlEngine>(
                 }
                 evidence::project(request.runtime, &request.query, grant)?;
             }
-            GuestScope::Proposal { .. } => proposals::check_scope(request, grant)?,
+            GuestScope::Proposal { .. } => {
+                proposals::authorize_customer_view(request, grant, &actor)?;
+                proposals::check_scope(request, grant)?;
+            }
         }
     }
     let commit_seq = request.commit(

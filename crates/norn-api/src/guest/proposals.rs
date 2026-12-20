@@ -19,6 +19,7 @@ use crate::{
     LocalActor,
     cell_definitions::{DefinitionsApplied, refused},
     kernel_set,
+    policy::{PolicyObjectAccess, with_actor},
     provision::tenant_artifacts,
     refusal::Refusal,
     scope::ScopeQuery,
@@ -99,6 +100,26 @@ fn target<E: SqlEngine>(request: &Request<'_, E>, grant: &Grant) -> Result<Targe
         .ok_or_else(denied)?;
     let (rest, view) = split_view(&artifact, view_id).map_err(|_error| denied())?;
     Ok(Target { active, rest, view })
+}
+
+pub(super) fn authorize_customer_view<E: SqlEngine>(
+    request: &Request<'_, E>,
+    grant: &Grant,
+    actor: &LocalActor,
+) -> Result<(), Refusal> {
+    let GuestScope::Proposal { view_id, .. } = &grant.approval.scope else {
+        return Err(denied());
+    };
+    with_actor(Some(actor), || {
+        crate::view_routes::authorize_view(
+            request.runtime.host(),
+            (&request.query, Some(&actor.user_id)),
+            view_id,
+            &PolicyObjectAccess,
+        )
+        .map(drop)
+        .map_err(|_refusal| denied())
+    })
 }
 
 pub(super) fn check_scope<E: SqlEngine>(
@@ -350,6 +371,7 @@ fn reviewed<E: SqlEngine>(
     {
         return Err(denied());
     }
+    authorize_customer_view(request, &grant, &actor)?;
     let proposal = request
         .journal
         .proposal(selection)
