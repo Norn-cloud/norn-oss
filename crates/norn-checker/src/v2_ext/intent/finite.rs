@@ -480,6 +480,25 @@ fn check_writers(subject: &Subject<'_>) -> Result<()> {
     Ok(())
 }
 
+fn law_program(subject: &Subject<'_>, law: &str, raw: &Value, shape: &Shape) -> Result<Program> {
+    let alias = trigger(raw);
+    if alias.is_empty() || raw.get("onUnknown").is_some() {
+        return Err("expected one closed trigger row".into());
+    }
+    if subject.inherited.contains_key(law) {
+        Program::for_inherited(raw, &alias, subject.name, shape)
+    } else {
+        Program::for_row(
+            raw,
+            &alias,
+            subject.name,
+            &Shape::new(),
+            shape,
+            &CoreType::Bool,
+        )
+    }
+}
+
 struct Prepared {
     shape: Shape,
     laws: BTreeMap<String, Program>,
@@ -502,18 +521,7 @@ impl Prepared {
         .map(Rc::new);
         let mut laws = BTreeMap::new();
         for (law, raw) in subject.effective_laws() {
-            let alias = trigger(raw);
-            if alias.is_empty() || raw.get("onUnknown").is_some() {
-                return Err("expected one closed trigger row".into());
-            }
-            let program = Program::for_row(
-                raw,
-                &alias,
-                subject.name,
-                &Shape::new(),
-                &shape,
-                &CoreType::Bool,
-            )?;
+            let program = law_program(subject, law, raw, &shape)?;
             laws.insert(law.clone(), program);
         }
         let mut actions = BTreeMap::new();

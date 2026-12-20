@@ -60,6 +60,93 @@ pub(super) fn model(
         .collect())
 }
 
+pub(super) struct Component<'a> {
+    pub(super) fields: Shape,
+    pub(super) laws: BTreeMap<&'a str, &'a Program>,
+}
+
+impl Component<'_> {
+    pub(super) fn range_checks<'a>(&self, action: &'a Action) -> Result<Vec<&'a str>> {
+        let mut checks = Vec::new();
+        for (field, rule) in &action.writes {
+            if self.fields.contains_key(field) && rule.needs_output_check()? {
+                checks.push(field.as_str());
+            }
+        }
+        Ok(checks)
+    }
+}
+
+fn connect<'a>(groups: &mut Vec<BTreeSet<&'a str>>, mut fields: BTreeSet<&'a str>) {
+    if fields.is_empty() {
+        return;
+    }
+    groups.retain(|group| {
+        if group.is_disjoint(&fields) {
+            true
+        } else {
+            fields.extend(group);
+            false
+        }
+    });
+    groups.push(fields);
+}
+
+pub(super) fn components<'a>(
+    row: &Shape,
+    laws: &'a BTreeMap<String, Program>,
+    actions: &BTreeMap<String, Action>,
+) -> Result<Vec<Component<'a>>> {
+    let mut groups = Vec::new();
+    for law in laws.values() {
+        connect(&mut groups, law.read_fields().collect());
+    }
+    for action in actions.values() {
+        for (field, rule) in &action.writes {
+            if row.contains_key(field) {
+                let keys = std::iter::once(field.as_str()).chain(rule.read_fields());
+                connect(&mut groups, keys.collect());
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    for group in groups {
+        let mut fields = Shape::new();
+        for key in group {
+            let ty = row.get(key).ok_or("missing field in writer condition")?;
+            fields.insert(key.to_owned(), ty.clone());
+        }
+        parts.push(Component {
+            fields,
+            laws: BTreeMap::new(),
+        });
+    }
+    if parts.iter().map(|p| p.fields.len()).sum::<usize>() != row.len() {
+        return Err("unassigned field in writer condition".to_owned());
+    }
+    if laws.values().any(|law| law.read_fields().next().is_none()) {
+        parts.push(Component {
+            fields: Shape::new(),
+            laws: BTreeMap::new(),
+        });
+    }
+    for (name, law) in laws {
+        let first = law.read_fields().next();
+        let part = parts
+            .iter_mut()
+            .find(|p| match first {
+                None => p.fields.is_empty(),
+                Some(key) => p.fields.contains_key(key),
+            })
+            .ok_or("missing law component")?;
+        if law.read_fields().any(|k| !part.fields.contains_key(k)) {
+            return Err("disconnected law in writer condition".to_owned());
+        }
+        part.laws.insert(name, law);
+    }
+    Ok(parts)
+}
+
 fn type_scale(ty: &CoreType) -> Result<Option<u8>> {
     let ty = ty.non_optional();
     if matches!(

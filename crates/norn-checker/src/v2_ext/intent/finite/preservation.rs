@@ -12,7 +12,7 @@ use super::super::{Writer, program::FUEL_ERROR};
 use super::{
     Action, BindingMode, CoreType, EXT, MAX_RULES, Program, ResourceBinding, Result, Shape,
     Subject, array, at, check_writers, condition::proposal_condition, declared_fields, induction,
-    input_shape, limited, projection, trigger,
+    input_shape, law_program, limited, projection,
 };
 use crate::obligations::{GENERATOR_PROFILE, exact_commitment};
 use crate::receipt::ArtifactSetRef;
@@ -135,22 +135,7 @@ impl<'a> Context<'a> {
 
     fn prove(&self, law: &str, raw: &Value, fuel: &mut TurnFuel) -> Result<Value> {
         fuel.charge(STEPS).map_err(|_err| FUEL_ERROR)?;
-        let alias = trigger(raw);
-        if alias.is_empty() || raw.get("onUnknown").is_some() {
-            return Err("expected one closed trigger row".into());
-        }
-        let target = if self.subject.inherited.contains_key(law) {
-            Program::for_inherited(raw, &alias, self.subject.name, self.fields)?
-        } else {
-            Program::for_row(
-                raw,
-                &alias,
-                self.subject.name,
-                &Shape::new(),
-                self.fields,
-                &CoreType::Bool,
-            )?
-        };
+        let target = law_program(self.subject, law, raw, self.fields)?;
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
         if keys.is_empty() {

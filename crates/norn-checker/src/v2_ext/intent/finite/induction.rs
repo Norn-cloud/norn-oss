@@ -10,7 +10,10 @@ use super::super::{
     Assessment, CHECKED, Subject,
     program::{Analysis, FUEL_ERROR, Result},
 };
-use super::{condition::condition, projection, reach};
+use super::{
+    condition::{condition, storage_condition},
+    projection, reach,
+};
 use crate::obligations::{
     GENERATOR_PROFILE, exact_commitment,
     solver::{CoreProofOutcome, GoalContext, prove_core_program_metered},
@@ -82,6 +85,66 @@ pub(super) fn certify(
     )
 }
 
+#[derive(Default)]
+struct WriterEvidence<'a> {
+    laws: BTreeMap<&'a str, Value>,
+    storage: Vec<Value>,
+    retained: BTreeSet<usize>,
+}
+
+fn prove_writer<'a>(
+    name: &str,
+    action: &super::Action,
+    parts: &[projection::Component<'a>],
+    writers: [u8; 32],
+    fuel: &mut TurnFuel,
+) -> Result<WriterEvidence<'a>> {
+    let identity: [u8; 32] = Sha256::new()
+        .chain_update(b"norn.typed-writer/1")
+        .chain_update(writers)
+        .chain_update(name.as_bytes())
+        .finalize()
+        .into();
+    let mut evidence = WriterEvidence::default();
+    for part in parts {
+        let fields = &part.fields;
+        let checks = part.range_checks(action)?;
+        if part.laws.is_empty() && checks.is_empty() {
+            continue;
+        }
+        let laws = part.laws.values().copied();
+        let projection = projection::Projection::new(fields, action, laws.clone())?;
+        evidence
+            .retained
+            .extend(projection.refusals.iter().map(|(index, _)| *index));
+        if part.laws.is_empty() {
+            fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
+            let bytes =
+                norn_canonical::canonical_json_exact_of(&checks).map_err(|e| e.to_string())?;
+            let scope = Sha256::new()
+                .chain_update(b"norn.typed-storage/1")
+                .chain_update(identity)
+                .chain_update(bytes)
+                .finalize()
+                .into();
+            let core = storage_condition(fields, &projection)?;
+            let mut proof = certify("storage", core, scope, projection.scale, CERT_STEPS, fuel)?;
+            proof
+                .as_object_mut()
+                .ok_or("missing storage evidence")?
+                .insert("checkedFields".to_owned(), json!(checks));
+            evidence.storage.push(proof);
+        }
+        for (&law, &target) in &part.laws {
+            fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
+            let core = condition(fields, laws.clone(), target, &projection)?;
+            let proof = certify(law, core, identity, projection.scale, CERT_STEPS, fuel)?;
+            evidence.laws.insert(law, proof);
+        }
+    }
+    Ok(evidence)
+}
+
 pub(super) fn analyze(
     subject: &Subject<'_>,
     prepared: &super::Prepared,
@@ -99,33 +162,27 @@ pub(super) fn analyze(
     let direct = binding(subject)?;
     let writer_set_digest = peer.map_or(direct, |p| p.bind(direct));
     let mut evidence = BTreeMap::new();
+    let parts = projection::components(&row, laws, actions)?;
+    let mut storage = BTreeMap::new();
     for (name, action) in actions {
-        let projection = projection::Projection::new(&row, action, laws.values())
+        let proof = prove_writer(name, action, &parts, writer_set_digest, fuel)
             .map_err(|why| format!("{name}: {why}"))?;
-        let omitted = action
-            .refusals
-            .len()
-            .saturating_sub(projection.refusals.len());
+        if proof
+            .laws
+            .keys()
+            .copied()
+            .ne(laws.keys().map(String::as_str))
+        {
+            return Err(format!("{name}: incomplete law coverage").into());
+        }
+        let omitted = action.refusals.len().saturating_sub(proof.retained.len());
         if omitted != 0 {
             weakened.insert(name, omitted);
         }
-        let mut proofs = BTreeMap::new();
-        for (law, target) in laws {
-            fuel.charge(CERT_STEPS).map_err(|_err| FUEL_ERROR)?;
-            let condition = condition(&row, laws.values(), target, &projection)
-                .map_err(|why| format!("{name}: {why}"))?;
-            let proof = certify(
-                law,
-                condition,
-                writer_set_digest,
-                projection.scale,
-                CERT_STEPS,
-                fuel,
-            )
-            .map_err(|why| format!("{name}: {why}"))?;
-            proofs.insert(law, proof);
+        if !proof.storage.is_empty() {
+            storage.insert(name, proof.storage);
         }
-        evidence.insert(name, proofs);
+        evidence.insert(name, proof.laws);
     }
     let samples = reach::establish(
         laws,
@@ -141,6 +198,12 @@ pub(super) fn analyze(
         "writerCertificates":evidence,
         "witnessedWriters":actions.len()
     });
+    if !storage.is_empty() {
+        report
+            .as_object_mut()
+            .ok_or("missing evidence record")?
+            .insert("storageCertificates".to_owned(), json!(storage));
+    }
     if let Some(peer) = peer {
         report
             .as_object_mut()

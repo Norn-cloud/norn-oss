@@ -1,4 +1,5 @@
 mod proof;
+mod resource_induction;
 mod runtime;
 
 use std::error::Error;

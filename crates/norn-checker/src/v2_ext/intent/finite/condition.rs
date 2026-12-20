@@ -299,7 +299,7 @@ impl Formula {
         allow_read_conversions: bool,
     ) -> Result<Operand> {
         if !allow_read_conversions && rule.has_read_conversions() {
-            return Err("inherited read conversions require conditional preservation".into());
+            return Err("inherited read conversions are restricted to row laws".into());
         }
         let program = rule.total_program()?;
         let bindings = Bindings {
@@ -453,7 +453,11 @@ pub(super) fn condition<'a>(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    build(shape, laws, target, action, false)
+    build(shape, laws, Some(target), action)
+}
+
+pub(super) fn storage_condition(shape: &Shape, action: &Projection<'_>) -> Result<AdmittedCore> {
+    build(shape, std::iter::empty(), None, action)
 }
 
 pub(super) fn proposal_condition(
@@ -461,15 +465,14 @@ pub(super) fn proposal_condition(
     target: &Program,
     action: &Projection<'_>,
 ) -> Result<AdmittedCore> {
-    build(shape, std::iter::once(target), target, action, true)
+    condition(shape, std::iter::once(target), target, action)
 }
 
 fn build<'a>(
     shape: &Shape,
     laws: impl Iterator<Item = &'a Program>,
-    target: &Program,
+    target: Option<&Program>,
     action: &Projection<'_>,
-    allow_read_conversions: bool,
 ) -> Result<AdmittedCore> {
     let mut formula = Formula::default();
     let mut hypotheses = Vec::new();
@@ -479,11 +482,7 @@ fn build<'a>(
     } else {
         let row = formula.variables(shape)?;
         for law in laws {
-            hypotheses.push(
-                formula
-                    .append(law, &row, &empty, allow_read_conversions)?
-                    .scalar()?,
-            );
+            hypotheses.push(formula.append(law, &row, &empty, true)?.scalar()?);
         }
         row
     };
@@ -504,9 +503,16 @@ fn build<'a>(
     if after.keys().ne(shape.keys()) {
         return Err("constructor leaves a field uninitialized".into());
     }
-    let result = formula
-        .append(target, &after, &empty, allow_read_conversions)?
-        .scalar()?;
+    let result = match target {
+        Some(law) => formula.append(law, &after, &empty, true)?.scalar()?,
+        None if !formula.bounds.is_empty() => formula.bind(
+            CoreType::Bool,
+            Op::Const {
+                value: Literal::Bool(true),
+            },
+        )?,
+        None => return Err("no storage bound to prove".to_owned()),
+    };
     formula.imply(hypotheses, result)
 }
 
@@ -559,8 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_condition_accepts_inherited_resource_laws_while_full_condition_rejects()
-    -> Result<()> {
+    fn narrower_inherited_quantity_is_admitted_only_for_laws() -> Result<()> {
         let wide_dec = CoreType::Decimal(Box::new(widest_decimal(6)));
         let qty_ty = dec(6, "0.000000", "100.000000");
         let qty_shape = Shape::from([("quantity".to_owned(), qty_ty.clone())]);
@@ -615,7 +620,24 @@ mod tests {
         };
         let qty_core = proposal_condition(&qty_shape, &non_neg, &qty_proj)?;
         assert_eq!(qty_core.totality(), Totality::Total);
-        assert!(condition(&qty_shape, std::iter::once(&non_neg), &non_neg, &qty_proj).is_err());
+        assert!(
+            Program::for_row(
+                &non_neg_raw,
+                "self",
+                "core.Resource",
+                &Shape::new(),
+                &qty_shape,
+                &CoreType::Bool
+            )
+            .is_err()
+        );
+        let full = condition(&qty_shape, std::iter::once(&non_neg), &non_neg, &qty_proj)?;
+        assert_eq!(full.totality(), Totality::Total);
+        let invalid = Projection {
+            refusals: vec![(0, &non_neg)],
+            ..qty_proj
+        };
+        assert!(condition(&qty_shape, std::iter::once(&non_neg), &non_neg, &invalid).is_err());
         Ok(())
     }
 
@@ -673,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_condition_accepts_single_measure_and_rejects_full_condition() -> Result<()> {
+    fn currency_presence_substitution_is_restricted_to_inherited_laws() -> Result<()> {
         let (measure_shape, single) = single_measure_fixture()?;
         let unit_ty = opt(CoreType::Text { max_bytes: 16 });
         let cur_ty = opt(CoreType::Currency);
@@ -725,15 +747,18 @@ mod tests {
         };
         let update_core = proposal_condition(&measure_shape, &single, &update_proj)?;
         assert_eq!(update_core.totality(), Totality::Total);
-        assert!(
-            condition(
-                &measure_shape,
-                std::iter::once(&single),
-                &single,
-                &update_proj,
-            )
-            .is_err()
-        );
+        let full = condition(
+            &measure_shape,
+            std::iter::once(&single),
+            &single,
+            &update_proj,
+        )?;
+        assert_eq!(full.totality(), Totality::Total);
+        let invalid = Projection {
+            refusals: vec![(0, &single)],
+            ..update_proj
+        };
+        assert!(condition(&measure_shape, std::iter::once(&single), &single, &invalid).is_err());
         Ok(())
     }
 

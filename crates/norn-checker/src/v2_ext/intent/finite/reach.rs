@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, Date, Dec, TurnFuel, Value as Cell};
@@ -203,38 +206,135 @@ fn field_samples(name: &str, ty: &CoreType, hints: &[Cell]) -> Analysis<Vec<Cell
     Ok(out)
 }
 
+struct FieldSamples<'a> {
+    key: &'a str,
+    optional: bool,
+    values: Vec<Cell>,
+}
+
+fn push_unique(rows: &mut Vec<Row>, row: Row) {
+    if rows.len() < MAX_SAMPLES && !rows.contains(&row) {
+        rows.push(row);
+    }
+}
+
+fn push_variant(rows: &mut Vec<Row>, base: &Row, key: &str, value: &Cell) {
+    if rows.len() >= MAX_SAMPLES {
+        return;
+    }
+    let mut row = base.clone();
+    row.insert(key.to_owned(), value.clone());
+    push_unique(rows, row);
+}
+
+fn diagonal_row(fields: &[FieldSamples<'_>], idx: usize) -> Option<Row> {
+    fields
+        .iter()
+        .map(|field| {
+            let slot = idx.checked_rem(field.values.len())?;
+            Some((field.key.to_owned(), field.values.get(slot)?.clone()))
+        })
+        .collect()
+}
+
+fn vary_at(
+    rows: &mut Vec<Row>,
+    base: &Row,
+    fields: &[FieldSamples<'_>],
+    order: &[usize],
+    val_idx: usize,
+    optional_only: bool,
+) {
+    for &fi in order {
+        if rows.len() >= MAX_SAMPLES {
+            return;
+        }
+        if let Some(field) = fields.get(fi)
+            && (!optional_only || field.optional)
+            && let Some(val) = field.values.get(val_idx)
+        {
+            push_variant(rows, base, field.key, val);
+        }
+    }
+}
+
 fn sample_shape(shape: &Shape, hints: &[Cell]) -> Analysis<Vec<Row>> {
     if shape.is_empty() {
         return Ok(vec![Row::new()]);
     }
     let fields = shape
         .iter()
-        .map(|(k, ty)| Ok((k.as_str(), field_samples(k, ty, hints)?)))
+        .map(|(k, ty)| {
+            Ok(FieldSamples {
+                key: k.as_str(),
+                optional: matches!(ty, CoreType::Option { .. }),
+                values: field_samples(k, ty, hints)?,
+            })
+        })
         .collect::<Analysis<Vec<_>>>()?;
-    let max_len = fields.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
-    let mut rows = Vec::new();
-    for idx in 0..max_len.min(MAX_SAMPLES) {
-        let row = fields
+    if let [only] = fields.as_slice() {
+        return Ok(only
+            .values
             .iter()
-            .filter_map(|(k, v)| Some(((*k).to_owned(), v.get(idx.checked_rem(v.len())?)?.clone())))
-            .collect();
-        if !rows.contains(&row) {
-            rows.push(row);
+            .take(MAX_SAMPLES)
+            .map(|val| Row::from([(only.key.to_owned(), val.clone())]))
+            .collect());
+    }
+    let max_len = fields
+        .iter()
+        .map(|field| field.values.len())
+        .max()
+        .unwrap_or(0);
+    let order: Vec<usize> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.optional && field.values.len() > 1)
+        .chain(
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| !field.optional && field.values.len() > 1),
+        )
+        .map(|(idx, _)| idx)
+        .collect();
+    let diag_count = max_len.min(MAX_SAMPLES.saturating_sub(order.len()).clamp(2, 4));
+    let mut rows = Vec::new();
+    for idx in 0..diag_count {
+        if let Some(row) = diagonal_row(&fields, idx) {
+            push_unique(&mut rows, row);
         }
     }
-    if fields.len() > 1 {
-        for tpl in rows.clone() {
-            for (k, vals) in &fields {
-                for val in vals {
-                    if rows.len() >= MAX_SAMPLES {
-                        return Ok(rows);
-                    }
-                    let mut row = tpl.clone();
-                    row.insert((*k).to_owned(), val.clone());
-                    if !rows.contains(&row) {
-                        rows.push(row);
-                    }
+    let anchors = rows.clone();
+    if let Some(base) = anchors.first() {
+        vary_at(&mut rows, base, &fields, &order, 1, false);
+    }
+    if let Some(base) = anchors.get(1) {
+        vary_at(&mut rows, base, &fields, &order, 0, false);
+    }
+    for anchor in anchors.iter().skip(2) {
+        vary_at(&mut rows, anchor, &fields, &order, 0, true);
+    }
+    for val_idx in 2..max_len {
+        if rows.len() >= MAX_SAMPLES {
+            return Ok(rows);
+        }
+        if val_idx >= diag_count
+            && let Some(row) = diagonal_row(&fields, val_idx)
+        {
+            push_unique(&mut rows, row);
+        }
+        if let Some(base) = anchors.first() {
+            vary_at(&mut rows, base, &fields, &order, val_idx, false);
+        }
+    }
+    if rows.len() < MAX_SAMPLES {
+        let seed = rows.clone();
+        for val_idx in 0..max_len {
+            for tpl in &seed {
+                if rows.len() >= MAX_SAMPLES {
+                    return Ok(rows);
                 }
+                vary_at(&mut rows, tpl, &fields, &order, val_idx, false);
             }
         }
     }
