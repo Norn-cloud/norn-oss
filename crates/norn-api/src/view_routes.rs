@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use std::sync::Arc;
 
 use http::StatusCode;
 mod authority;
@@ -598,8 +600,11 @@ fn run_datafusion_view<E: SqlEngine>(
         check_key_projection(view, object, &request.key)?;
     }
     let grants = (index.markings(), clearance.as_slice(), &declassify_rules);
+    let catalog = Arc::new(norn_checker::ifc::v2::lattice::LabelCatalog::new(
+        index.markings(),
+    ));
     let scope = host.scope().key();
-    let publish_page = |version, table| execute(view, &scope, version, table);
+    let publish_page = |version, table| execute(view, &scope, Arc::clone(&catalog), version, table);
     let grouped = view
         .select
         .iter()
@@ -855,10 +860,12 @@ fn view_grants<'a, E: SqlEngine>(
 fn execute(
     view: &ViewIrV2,
     scope: &str,
+    catalog: Arc<norn_checker::ifc::v2::lattice::LabelCatalog>,
     version: u64,
     table: norn_olap_datafusion::snapshot_bus::SnapshotTable,
 ) -> Result<norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus, Refusal> {
-    let bus = norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus::scoped(scope, 0);
+    let bus = norn_olap_datafusion::snapshot_bus::ArrowSnapshotBus::scoped(scope, 0)
+        .with_catalog(catalog);
     bus.publish(version, &[table])
         .map_err(|error| view_refusal(&view.view_id, error.into()))?;
     Ok(bus)

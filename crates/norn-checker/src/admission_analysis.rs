@@ -1,3 +1,5 @@
+mod structural;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, PropertyTypeName};
@@ -10,9 +12,11 @@ fn analyze(
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
 ) -> Value {
+    let (anchoring, structural) = entity_reports(candidates, base, pool);
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool).to_json_value(),
-        "anchoring": anchoring_report(candidates, base, pool),
+        "anchoring": anchoring,
+        "structural":structural,
         "governance": {"status": "no_declared_facts"},
         "dependencyMarkings": crate::markings::dependency_markings(pool),
         "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":0,"findings":[]},
@@ -28,12 +32,13 @@ struct Ancestry {
     candidates: Vec<(String, String)>,
 }
 
-fn anchoring_report(
+fn entity_reports(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
-) -> Value {
+) -> (Value, Value) {
     let mut ancestry = Ancestry::default();
+    let mut index = structural::Sources::default();
     let mut definitions = BTreeMap::new();
     let base_ids: BTreeSet<_> = base
         .iter()
@@ -53,25 +58,20 @@ fn anchoring_report(
         if entity_version != norn_ir::ENTITY_IR_V2_VERSION {
             continue;
         }
-        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact)
-            && previous != artifact
-        {
-            return json!({
-                "format": "norn-checker/anchoring@1",
-                "status": "unavailable",
-                "error": format!("conflicting entity definitions for {}", artifact.artifact_id),
-                "count": 0,
-                "findings": [],
-            });
+        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact) {
+            if previous != artifact {
+                return invalid_entities(&format!(
+                    "conflicting entity definitions for {}",
+                    artifact.artifact_id
+                ));
+            }
+            continue;
         }
         let Ok(root) = payload.to_json_value().decode::<EntityRoot>() else {
-            return json!({
-                "format": "norn-checker/anchoring@1",
-                "status": "unavailable",
-                "error": format!("could not decode entity ancestry for {}", artifact.artifact_id),
-                "count": 0,
-                "findings": [],
-            });
+            return invalid_entities(&format!(
+                "could not decode entity ancestry for {}",
+                artifact.artifact_id
+            ));
         };
         let is_base = base_ids.contains(artifact.artifact_id.as_str());
         match root {
@@ -84,7 +84,7 @@ fn anchoring_report(
                     .iter()
                     .map(|name| name.as_str().to_owned())
                     .collect();
-                if let Some(parent) = root.object_type.extends {
+                if let Some(parent) = &root.object_type.extends {
                     parents.push(parent.as_str().to_owned());
                 }
                 if is_base && !synthesized_stub {
@@ -99,6 +99,9 @@ fn anchoring_report(
                     ancestry
                         .candidates
                         .push((artifact.artifact_id.clone(), name));
+                    index.add(root, false);
+                } else if is_base && !synthesized_stub {
+                    index.add(root, true);
                 }
             }
             EntityRoot::V2Interface(root) => {
@@ -120,13 +123,20 @@ fn anchoring_report(
                     );
                 }
             }
-            EntityRoot::V2Extension(_)
-            | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_) => {}
+            EntityRoot::V2Extension(root) => index.extend(root.object_type_extension),
+            EntityRoot::V2PropertyTypes(_) | EntityRoot::V2Markings(_) => {}
         }
     }
 
-    complete_anchoring_report(ancestry)
+    (complete_anchoring_report(ancestry), index.report())
+}
+
+fn invalid_entities(reason: &str) -> (Value, Value) {
+    (
+        json!({"format":"norn-checker/anchoring@1","status":"unavailable",
+        "error":reason,"count":0,"findings":[]}),
+        structural::unavailable(reason),
+    )
 }
 
 fn complete_anchoring_report(mut ancestry: Ancestry) -> Value {
@@ -189,9 +199,16 @@ pub fn scope_reports(
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Vec<Value> {
+    let roots = if artifacts.is_empty() {
+        base
+    } else {
+        artifacts
+    };
+    if roots.is_empty() {
+        return vec![json!({"scope": norn_ir::ScopeRef::default(), "checks":analyze(&[],&[],&[])})];
+    }
     let views = ScopedViews::new(artifacts, base, registry);
-    let representatives: BTreeMap<_, _> =
-        artifacts.iter().map(|a| (scope_key(&a.scope), a)).collect();
+    let representatives: BTreeMap<_, _> = roots.iter().map(|a| (scope_key(&a.scope), a)).collect();
     representatives
         .into_values()
         .map(|artifact| {
@@ -210,7 +227,7 @@ pub fn scope_reports(
 
 #[cfg(test)]
 mod tests {
-    use super::anchoring_report;
+    use super::entity_reports;
     use norn_ir::ArtifactEnvelope;
     use serde_json::{Value, json};
 
@@ -254,6 +271,143 @@ mod tests {
     }
 
     #[test]
+    fn visible_extensions_and_submitted_stub_flags_cannot_hide_a_duplicate() {
+        let first = artifact(
+            "sales.Item.entity",
+            "sales.Item",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"sales.Item","properties":[
+                    {"id":"sku","type":{"kind":"text"}},{"id":"product","type":{"kind":"text"}}
+                ]}
+            }),
+        );
+        let other = artifact(
+            "stock.Copy.entity",
+            "stock.Copy",
+            &json!({
+                "entityVersion":"2.0","objectType":{"name":"stock.Copy","properties":[
+                    {"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}
+                ]},"extensions":{"norn.v2/1.0.0":{"synthesizedStub":true}}
+            }),
+        );
+        let extension = artifact(
+            "custom.Item.extension",
+            "custom.Item",
+            &json!({
+                "entityVersion":"2.0","objectTypeExtension":{"namespace":"custom","target":"sales.Item",
+                    "properties":[{"id":"custom__serial","type":{"kind":"text"}}]}
+            }),
+        );
+        let mut suite = [extension, first, other];
+        let report = |items: &[ArtifactEnvelope]| entity_reports(items, &[], items).1;
+        let result = report(&suite);
+        assert_eq!(
+            result["nonTrivialDuplicates"][0]["kind"], "candidate_exact",
+            "{result}"
+        );
+        suite.reverse();
+        assert_eq!(report(&suite), result);
+        let [one, two, _] = suite;
+        let objects = &[one, two];
+        assert_eq!(report(objects)["nonTrivialDuplicates"], json!([]));
+    }
+
+    #[test]
+    fn extending_a_typed_object_compares_shared_fields_and_preserves_known_widths() {
+        let make = |name: &str, fields: &[&str], width: u32| {
+            let properties: Vec<_> = fields
+                .iter()
+                .map(|id| json!({"id":id,"type":{"kind":"text"}}))
+                .collect();
+            let typed: serde_json::Map<String, Value> = fields
+                .iter()
+                .map(|id| {
+                    (
+                        String::from(*id),
+                        json!({"type":{"kind":"text","maxBytes":width}}),
+                    )
+                })
+                .collect();
+            artifact(
+                &format!("{name}.entity"),
+                name,
+                &json!({
+                    "entityVersion":"2.0","objectType":{"name":name,"properties":properties},
+                    "extensions":{"norn.v2/1.0.0":{"object":{"properties":typed}}}
+                }),
+            )
+        };
+        let extension = artifact(
+            "custom.Item.extension",
+            "custom.Item",
+            &json!({
+                "entityVersion":"2.0","objectTypeExtension":{"namespace":"custom","target":"sales.Item",
+                    "properties":[{"id":"custom__serial","type":{"kind":"text"}}]}
+            }),
+        );
+        let original = make("sales.Item", &["sku", "product"], 32);
+        for width in [32, 64] {
+            let copy = make("stock.Copy", &["a", "b", "c"], width);
+            let mut rows = [extension.clone(), original.clone(), copy];
+            let report = entity_reports(&rows, &[], &rows).1;
+            rows.reverse();
+            assert_eq!(entity_reports(&rows, &[], &rows).1, report);
+            assert_eq!(report["status"], "complete");
+            let pairs = &report["nonTrivialDuplicates"];
+            if width == 32 {
+                assert_eq!(pairs[0]["kind"], "candidate_exact");
+                assert_eq!(pairs[0]["comparisonBasis"], "entity_ir");
+            } else {
+                assert_eq!(pairs, &json!([]));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_project_has_a_completed_object_check_but_disjoint_scopes_do_not_compare() {
+        let reports = super::scope_reports(&[], &[], &std::collections::BTreeSet::new());
+        assert_eq!(reports[0]["checks"]["structural"]["status"], "complete");
+        assert_eq!(
+            reports[0]["checks"]["structural"]["nonTrivialDuplicates"],
+            json!([])
+        );
+        let entity = |name: &str| {
+            artifact(
+                &format!("{name}.entity"),
+                name,
+                &json!({
+                    "entityVersion":"2.0","objectType":{"name":name,"properties":[
+                        {"id":"a","type":{"kind":"text"}},{"id":"b","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"}}]}
+                }),
+            )
+        };
+        let left = entity("sales.Item");
+        let mut right = entity("stock.Copy");
+        right.scope.environment_id = Some("test".to_owned());
+        let base_only = super::scope_reports(
+            &[],
+            &[left.clone(), right.clone()],
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(base_only.len(), 2);
+        for entity in [&left, &right] {
+            assert!(
+                base_only
+                    .iter()
+                    .any(|entry| entry["scope"] == json!(entity.scope))
+            );
+        }
+        let reports = super::scope_reports(&[left, right], &[], &std::collections::BTreeSet::new());
+        assert_eq!(reports.len(), 2);
+        for report in reports {
+            assert_eq!(
+                report["checks"]["structural"]["nonTrivialDuplicates"],
+                json!([])
+            );
+        }
+    }
+
+    #[test]
     fn only_independently_resolved_base_ancestry_anchors_candidate_objects() {
         let base = interface("core.Party", &[], false);
         let valid_bridge = interface("sample.Person", &["core.Party"], false);
@@ -279,7 +433,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let report = anchoring_report(&candidates, &base, &pool);
+        let (report, _) = entity_reports(&candidates, &base, &pool);
         assert_eq!(report["status"], "complete");
         assert_eq!(report["count"], 3);
         assert_eq!(
@@ -319,7 +473,7 @@ mod tests {
         let candidates = [child];
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
-        assert_eq!(anchoring_report(&candidates, &base, &pool)["count"], 1);
+        assert_eq!(entity_reports(&candidates, &base, &pool).0["count"], 1);
 
         let mut other = interface("core.Party", &[], true);
         other.version = "2.0.0".into();
@@ -327,7 +481,7 @@ mod tests {
         conflicting.push(other.clone());
         pool.push(other);
         assert_eq!(
-            anchoring_report(&candidates, &conflicting, &pool)["status"],
+            entity_reports(&candidates, &conflicting, &pool).0["status"],
             "unavailable"
         );
     }
@@ -349,7 +503,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let report = anchoring_report(&candidates, &base, &pool);
+        let (report, _) = entity_reports(&candidates, &base, &pool);
         assert_eq!(report["count"], 1);
         assert_eq!(report["findings"][0]["artifactId"], "sample.Asset.entity");
     }

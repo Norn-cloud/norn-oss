@@ -10,8 +10,10 @@ use datafusion::arrow::buffer::ScalarBuffer;
 use datafusion::arrow::compute::filter_record_batch;
 use datafusion::arrow::datatypes::{Field, Schema};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::entity_v2::object::PropertyId;
 use norn_ir::v2::core::{Footprint, ReadPath};
+use norn_ir::v2::integrity::{IntegrityLevel, integrity_flows_to, integrity_join};
 use norn_ir::v2::label::LabelSet;
 use transparency_sha2::{Digest as _, Sha256};
 
@@ -265,6 +267,7 @@ pub struct ArrowSnapshotBus {
     state: Mutex<BusState>,
     max_cache_entries: usize,
     scope_key: Arc<str>,
+    catalog: Option<Arc<LabelCatalog>>,
 }
 
 impl ArrowSnapshotBus {
@@ -279,7 +282,27 @@ impl ArrowSnapshotBus {
             state: Mutex::new(BusState::default()),
             max_cache_entries,
             scope_key: Arc::from(scope_key),
+            catalog: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<LabelCatalog>) -> Self {
+        self.catalog = Some(catalog);
+        if let Ok(state) = self.state.get_mut() {
+            state.cache.clear();
+            state.view_cache.clear();
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn catalog(&self) -> Option<&LabelCatalog> {
+        self.catalog.as_deref()
+    }
+
+    pub(crate) fn flows_to(&self, label: &LabelSet, clearance: &LabelSet) -> bool {
+        label_flows_to_in_catalog(self.catalog.as_deref(), label, clearance)
     }
 
     #[must_use]
@@ -380,6 +403,7 @@ impl ArrowSnapshotBus {
             digest,
             footprint.reads.union(&footprint.exists),
             clearance,
+            self.catalog.as_deref(),
         )?);
         state.stats.cache_misses = state.stats.cache_misses.saturating_add(1);
         if state.cache.len() >= self.max_cache_entries {
@@ -499,7 +523,7 @@ impl ArrowSnapshotBus {
         let mut count = 0_usize;
         let mut label = LabelSet::default();
         for row_label in &table.row_labels {
-            if label_flows_to(row_label, clearance) {
+            if self.flows_to(row_label, clearance) {
                 count = count.saturating_add(1);
                 label = label_join(&label, row_label);
             }
@@ -515,16 +539,47 @@ pub fn label_join(left: &LabelSet, right: &LabelSet) -> LabelSet {
         bits: left.bits | right.bits,
         overflow: left.overflow.union(&right.overflow).cloned().collect(),
         local_only: left.local_only || right.local_only,
-        integrity: norn_ir::v2::integrity::integrity_join(left.integrity, right.integrity),
+        integrity: integrity_join(left.integrity, right.integrity),
     }
 }
 
 #[must_use]
 pub fn label_flows_to(label: &LabelSet, clearance: &LabelSet) -> bool {
     label.level <= clearance.level
-        && label.bits & !clearance.bits == 0
-        && label.overflow.is_subset(&clearance.overflow)
         && (!label.local_only || clearance.local_only)
+        && integrity_flows_to(label.integrity, clearance.integrity)
+        && label.bits == 0
+        && label.overflow.is_empty()
+}
+
+#[must_use]
+pub fn label_flows_to_with_catalog(
+    label: &LabelSet,
+    clearance: &LabelSet,
+    catalog: &LabelCatalog,
+) -> bool {
+    catalog.flows_to(label, clearance)
+        && label.overflow.iter().all(|id| {
+            catalog
+                .label(std::iter::once(id))
+                .is_ok_and(|single| catalog.flows_to(&single, clearance))
+        })
+        && clearance
+            .overflow
+            .iter()
+            .all(|id| catalog.label(std::iter::once(id)).is_ok())
+}
+
+#[must_use]
+pub(crate) fn label_flows_to_in_catalog(
+    catalog: Option<&LabelCatalog>,
+    label: &LabelSet,
+    clearance: &LabelSet,
+) -> bool {
+    match catalog {
+        Some(catalog) => label_flows_to_with_catalog(label, clearance, catalog),
+        None => label_flows_to(label, clearance),
+    }
 }
 
 pub(crate) fn bottom_label_json() -> &'static str {
@@ -539,7 +594,7 @@ fn is_bottom_label(label: &LabelSet) -> bool {
         && label.bits == 0
         && !label.local_only
         && label.overflow.is_empty()
-        && label.integrity == norn_ir::v2::integrity::IntegrityLevel::default()
+        && label.integrity == IntegrityLevel::default()
 }
 
 pub(crate) fn label_json(label: &LabelSet) -> Result<String, String> {
@@ -550,15 +605,15 @@ pub(crate) fn label_json(label: &LabelSet) -> Result<String, String> {
 }
 
 fn clearance_digest(clearance: &LabelSet) -> [u8; 32] {
-    if clearance.level == 0
-        && !clearance.local_only
-        && clearance.bits == 0
-        && clearance.overflow.is_empty()
-    {
+    if is_bottom_label(clearance) {
         return BOTTOM_DIGEST;
     }
     let mut hasher = Sha256::new();
-    hasher.update([clearance.level, u8::from(clearance.local_only)]);
+    let integrity = match clearance.integrity {
+        IntegrityLevel::Trusted => 0_u8,
+        IntegrityLevel::Untrusted => 1_u8,
+    };
+    hasher.update([clearance.level, u8::from(clearance.local_only), integrity]);
     hasher.update(clearance.bits.to_le_bytes());
     for marking in &clearance.overflow {
         let len = u64::try_from(marking.as_str().len()).unwrap_or(u64::MAX);
@@ -667,6 +722,7 @@ fn project<'a>(
     clearance_digest: [u8; 32],
     paths: impl Iterator<Item = &'a ReadPath>,
     clearance: &LabelSet,
+    catalog: Option<&LabelCatalog>,
 ) -> Result<GovernedSlice, BusError> {
     let mut by_alias: BTreeMap<&str, Vec<&ReadPath>> = BTreeMap::new();
     for path in paths {
@@ -685,7 +741,9 @@ fn project<'a>(
         let table = tables
             .get(alias)
             .ok_or_else(|| BusError::UnknownTable(alias.to_owned()))?;
-        batches.push(project_table(alias, table, clearance, &reads, &mut slice)?);
+        batches.push(project_table(
+            alias, table, clearance, catalog, &reads, &mut slice,
+        )?);
     }
     slice.batches = Arc::from(batches);
     Ok(slice)
@@ -695,6 +753,7 @@ fn project_table(
     alias: &str,
     table: &ExtractedTable,
     clearance: &LabelSet,
+    catalog: Option<&LabelCatalog>,
     reads: &[&ReadPath],
     slice: &mut GovernedSlice,
 ) -> Result<RecordBatch, BusError> {
@@ -715,7 +774,7 @@ fn project_table(
                 table: alias.to_owned(),
                 column: column.to_owned(),
             })?;
-        if label_flows_to(label, clearance) {
+        if label_flows_to_in_catalog(catalog, label, clearance) {
             slice.label = label_join(&slice.label, label);
             indices.push(index);
         } else {
@@ -731,7 +790,7 @@ fn project_table(
         let mut keep = BooleanBuilder::with_capacity(table.row_labels.len());
         let mut all_kept = true;
         for row in &table.row_labels {
-            let allowed = label_flows_to(row, clearance);
+            let allowed = label_flows_to_in_catalog(catalog, row, clearance);
             keep.append_value(allowed);
             if allowed {
                 rows_label = label_join(&rows_label, row);
@@ -835,4 +894,361 @@ pub fn as_str_iter<'a>(
     Ok(Box::new(
         typed::<StringArray>(batch, column, "Utf8View or Utf8")?.iter(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use norn_checker::ifc::v2::lattice::LabelCatalog;
+    use norn_ir::entity_v2::object::PropertyId;
+    use norn_ir::v2::core::{Footprint, ReadPath};
+    use norn_ir::v2::integrity::IntegrityLevel;
+    use norn_ir::v2::label::LabelSet;
+    use norn_ir::{MarkingId, MarkingIr, MarkingSeverity, MaskPolicy};
+
+    use super::{
+        ArrowSnapshotBus, ColumnValues, SnapshotColumn, SnapshotTable, clearance_digest,
+        label_flows_to, label_flows_to_with_catalog,
+    };
+
+    fn marking(id: &str, severity: MarkingSeverity) -> MarkingIr {
+        MarkingIr {
+            id: MarkingId(id.to_owned()),
+            label: id.to_owned(),
+            severity,
+            category: id.split('.').next().unwrap_or_default().to_owned(),
+            mask: MaskPolicy::Redacted {},
+        }
+    }
+
+    fn test_catalog() -> LabelCatalog {
+        let mut markings: Vec<MarkingIr> = (0..60)
+            .map(|n| marking(&format!("a{n:02}"), MarkingSeverity::Low))
+            .collect();
+        for id in [
+            "pii",
+            "pii.contact",
+            "pii.contact.phone",
+            "pii_other",
+            "untrusted.feed",
+            "zz",
+            "zz.child",
+            "zz.child.leaf",
+            "zz_sibling",
+        ] {
+            markings.push(marking(id, MarkingSeverity::Low));
+        }
+        LabelCatalog::new(&markings)
+    }
+
+    fn read_path(alias: &str, prop: &str) -> ReadPath {
+        ReadPath {
+            alias: alias.to_owned(),
+            hops: Vec::new(),
+            property: PropertyId(prop.to_owned()),
+        }
+    }
+
+    #[test]
+    fn untrusted_source_never_flows_to_trusted_clearance() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let trusted = LabelSet::default();
+        let untrusted = LabelSet {
+            integrity: IntegrityLevel::Untrusted,
+            ..LabelSet::default()
+        };
+        let catalog = Arc::new(test_catalog());
+
+        assert!(!label_flows_to(&untrusted, &trusted));
+        assert!(label_flows_to(&untrusted, &untrusted));
+        assert!(label_flows_to(&trusted, &untrusted));
+        assert!(!label_flows_to_with_catalog(&untrusted, &trusted, &catalog));
+        assert!(label_flows_to_with_catalog(
+            &untrusted, &untrusted, &catalog
+        ));
+        assert!(label_flows_to_with_catalog(&trusted, &untrusted, &catalog));
+        assert_ne!(clearance_digest(&trusted), clearance_digest(&untrusted));
+
+        let bus = ArrowSnapshotBus::new(8).with_catalog(Arc::clone(&catalog));
+        let table = SnapshotTable::new(
+            "orders",
+            vec![trusted.clone(), untrusted.clone()],
+            vec![
+                SnapshotColumn::new(
+                    "safe",
+                    trusted.clone(),
+                    ColumnValues::Int(vec![Some(1), Some(2)]),
+                ),
+                SnapshotColumn::new(
+                    "raw_input",
+                    untrusted.clone(),
+                    ColumnValues::Int(vec![Some(10), Some(20)]),
+                ),
+            ],
+        );
+        bus.publish(1, &[table])?;
+
+        let footprint = Footprint {
+            reads: BTreeSet::from([
+                read_path("orders", "safe"),
+                read_path("orders", "raw_input"),
+            ]),
+            exists: BTreeSet::new(),
+        };
+
+        let untrusted_slice = bus.read(&untrusted, &footprint)?;
+        assert!(untrusted_slice.withheld_columns.is_empty());
+        assert_eq!(
+            untrusted_slice
+                .table("orders")
+                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+            Some(2)
+        );
+
+        let trusted_slice = bus.read(&trusted, &footprint)?;
+        assert!(
+            trusted_slice
+                .withheld_columns
+                .contains(&read_path("orders", "raw_input"))
+        );
+        assert_eq!(
+            trusted_slice
+                .table("orders")
+                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+            Some(1)
+        );
+
+        let (_, trusted_count, _) = bus.table_row_count("", "orders", &trusted)?;
+        let (_, untrusted_count, _) = bus.table_row_count("", "orders", &untrusted)?;
+        assert_eq!(trusted_count, 1);
+        assert_eq!(untrusted_count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn dotted_hierarchy_in_bits_and_overflow_follows_lattice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let catalog = Arc::new(test_catalog());
+        let label = |id: &str| -> Result<LabelSet, String> {
+            catalog
+                .label([&MarkingId(id.to_owned())])
+                .map_err(|err| format!("{err:?}"))
+        };
+
+        let pii = label("pii")?;
+        let pii_contact = label("pii.contact")?;
+        let pii_phone = label("pii.contact.phone")?;
+        let pii_other = label("pii_other")?;
+        assert_ne!(pii.bits, 0);
+        assert_ne!(pii_phone.bits, 0);
+
+        assert!(label_flows_to_with_catalog(&pii_phone, &pii, &catalog));
+        assert!(label_flows_to_with_catalog(
+            &pii_phone,
+            &pii_contact,
+            &catalog
+        ));
+        assert!(!label_flows_to_with_catalog(&pii, &pii_contact, &catalog));
+        assert!(!label_flows_to_with_catalog(&pii_other, &pii, &catalog));
+
+        let zz = label("zz")?;
+        let zz_child = label("zz.child")?;
+        let zz_leaf = label("zz.child.leaf")?;
+        let zz_sibling = label("zz_sibling")?;
+        assert!(!zz.overflow.is_empty());
+        assert!(!zz_leaf.overflow.is_empty());
+
+        assert!(label_flows_to_with_catalog(&zz_leaf, &zz, &catalog));
+        assert!(label_flows_to_with_catalog(&zz_leaf, &zz_child, &catalog));
+        assert!(!label_flows_to_with_catalog(&zz, &zz_child, &catalog));
+        assert!(!label_flows_to_with_catalog(&zz_sibling, &zz, &catalog));
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_bus_with_catalog_enforces_dotted_hierarchy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let catalog = Arc::new(test_catalog());
+        let label = |id: &str| -> Result<LabelSet, String> {
+            catalog
+                .label([&MarkingId(id.to_owned())])
+                .map_err(|err| format!("{err:?}"))
+        };
+        let pii = label("pii")?;
+        let pii_phone = label("pii.contact.phone")?;
+        let pii_other = label("pii_other")?;
+        let zz = label("zz")?;
+        let zz_leaf = label("zz.child.leaf")?;
+
+        let bus = ArrowSnapshotBus::new(4).with_catalog(Arc::clone(&catalog));
+        let table = SnapshotTable::new(
+            "contacts",
+            vec![pii_phone.clone(), pii_other.clone(), zz_leaf.clone()],
+            vec![
+                SnapshotColumn::new(
+                    "phone",
+                    pii_phone,
+                    ColumnValues::Int(vec![Some(1), Some(2), Some(3)]),
+                ),
+                SnapshotColumn::new(
+                    "other",
+                    pii_other,
+                    ColumnValues::Int(vec![Some(4), Some(5), Some(6)]),
+                ),
+                SnapshotColumn::new(
+                    "leaf",
+                    zz_leaf,
+                    ColumnValues::Int(vec![Some(7), Some(8), Some(9)]),
+                ),
+            ],
+        );
+        bus.publish(1, &[table])?;
+
+        let footprint = Footprint {
+            reads: BTreeSet::from([
+                read_path("contacts", "phone"),
+                read_path("contacts", "other"),
+                read_path("contacts", "leaf"),
+            ]),
+            exists: BTreeSet::new(),
+        };
+
+        let pii_slice = bus.read(&pii, &footprint)?;
+        assert!(
+            !pii_slice
+                .withheld_columns
+                .contains(&read_path("contacts", "phone"))
+        );
+        assert!(
+            pii_slice
+                .withheld_columns
+                .contains(&read_path("contacts", "other"))
+        );
+        assert!(
+            pii_slice
+                .withheld_columns
+                .contains(&read_path("contacts", "leaf"))
+        );
+        assert_eq!(
+            pii_slice
+                .table("contacts")
+                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+            Some(1)
+        );
+
+        let zz_slice = bus.read(&zz, &footprint)?;
+        assert!(
+            !zz_slice
+                .withheld_columns
+                .contains(&read_path("contacts", "leaf"))
+        );
+        assert!(
+            zz_slice
+                .withheld_columns
+                .contains(&read_path("contacts", "phone"))
+        );
+        assert_eq!(
+            zz_slice
+                .table("contacts")
+                .map(datafusion::arrow::record_batch::RecordBatch::num_rows),
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_bits_unknown_overflow_and_catalogless_markings_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let small_catalog = Arc::new(LabelCatalog::new(&[
+            marking("pii.phone", MarkingSeverity::Low),
+            marking("zz.child", MarkingSeverity::Low),
+        ]));
+
+        let unknown_bit = LabelSet {
+            level: 1,
+            bits: 1_u64 << 63,
+            ..LabelSet::default()
+        };
+        assert!(!label_flows_to(&unknown_bit, &unknown_bit));
+        assert!(!label_flows_to_with_catalog(
+            &unknown_bit,
+            &unknown_bit,
+            &small_catalog
+        ));
+
+        let unknown_overflow = LabelSet {
+            level: 1,
+            overflow: BTreeSet::from([MarkingId("unknown.secret".to_owned())]),
+            ..LabelSet::default()
+        };
+        assert!(!label_flows_to(&unknown_overflow, &unknown_overflow));
+        assert!(!label_flows_to_with_catalog(
+            &unknown_overflow,
+            &unknown_overflow,
+            &small_catalog
+        ));
+
+        let declared_child = LabelSet {
+            level: 1,
+            overflow: BTreeSet::from([MarkingId("zz.child".to_owned())]),
+            ..LabelSet::default()
+        };
+        let forged_parent = LabelSet {
+            level: 1,
+            overflow: BTreeSet::from([MarkingId("zz".to_owned())]),
+            ..LabelSet::default()
+        };
+        assert!(!label_flows_to_with_catalog(
+            &declared_child,
+            &forged_parent,
+            &small_catalog
+        ));
+
+        let bus_no_catalog = ArrowSnapshotBus::new(0);
+        let bit_col = LabelSet {
+            level: 1,
+            bits: 1,
+            ..LabelSet::default()
+        };
+        let table = SnapshotTable::new(
+            "items",
+            vec![LabelSet::default()],
+            vec![
+                SnapshotColumn::new("by_bit", bit_col, ColumnValues::Int(vec![Some(1)])),
+                SnapshotColumn::new(
+                    "by_overflow",
+                    unknown_overflow,
+                    ColumnValues::Int(vec![Some(2)]),
+                ),
+            ],
+        );
+        bus_no_catalog.publish(1, &[table])?;
+        let footprint = Footprint {
+            reads: BTreeSet::from([
+                read_path("items", "by_bit"),
+                read_path("items", "by_overflow"),
+            ]),
+            exists: BTreeSet::new(),
+        };
+        let matching_clearance = LabelSet {
+            level: 1,
+            bits: 1,
+            overflow: BTreeSet::from([MarkingId("unknown.secret".to_owned())]),
+            ..LabelSet::default()
+        };
+        let slice = bus_no_catalog.read(&matching_clearance, &footprint)?;
+        assert!(
+            slice
+                .withheld_columns
+                .contains(&read_path("items", "by_bit"))
+        );
+        assert!(
+            slice
+                .withheld_columns
+                .contains(&read_path("items", "by_overflow"))
+        );
+        Ok(())
+    }
 }
