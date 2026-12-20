@@ -53,6 +53,7 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
         .collect()
 }
 
+#[derive(Clone, Copy)]
 enum ViewRequest<'a> {
     Page(Option<&'a str>),
     Lookup(&'a NornViewLookup),
