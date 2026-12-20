@@ -1,7 +1,6 @@
-use super::{body, fail, parse, same_body};
+use super::{body, fail, has_call, parse, same_body};
 use crate::Violation;
 use std::path::Path;
-use syn::visit::{self, Visit};
 
 fn same_item(file: &syn::File, expected: &str, name: &str) -> bool {
     let Ok(expected) = syn::parse_file(expected) else {
@@ -252,13 +251,35 @@ fn projected_reader(file: &syn::File, name: &'static str, expected: &str) -> boo
     body(file, name).is_some_and(|block| block.stmts.contains(&wanted))
 }
 
-struct ProjectedScan {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for ProjectedScan {
-    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
-        let expected = r"for observed in checked.rows {
+fn projected_scan(file: &syn::File) -> bool {
+    let Some(block) = body(file, "scan_view_rows") else {
+        return false;
+    };
+    if !projected_reader(
+        file,
+        "scan_view_rows",
+        "let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };",
+    ) || !projected_reader(
+        file,
+        "scan_view_rows",
+        "let mut visibility_cache = RowVisibilityCache::new(host, access, actor);",
+    ) || !projected_reader(
+        file,
+        "run_datafusion_view",
+        "let scan = scan_view_rows(host, access, actor, object_type, lookup)?;",
+    ) || !has_call(block, "governed_objects_by_text_key")
+        || !has_call(block, "governed_objects_after")
+        || !has_call(block, "rows_with_sources")
+    {
+        return false;
+    }
+    let Some(syn::Stmt::Expr(syn::Expr::Loop(scan), _)) = block.stmts.last() else {
+        return false;
+    };
+    let expected = r"{
+        let seen = grid_visibility_cached(&mut visibility_cache, batch);
+        let checked = held_marked_disclosed(host, access, actor, seen, &mut start)?;
+        for observed in checked.rows {
             let ObservedRow::Projected(identity, values, markings) = observed else {
                 continue;
             };
@@ -273,20 +294,14 @@ impl<'ast> Visit<'ast> for ProjectedScan {
                     revision: revision.flatten(),
                 });
             }
-        }";
-        self.found |=
-            syn::parse_str::<syn::ExprForLoop>(expected).is_ok_and(|wanted| wanted == *node);
-        visit::visit_expr_for_loop(self, node);
-    }
-}
-
-fn projected_scan(file: &syn::File) -> bool {
-    let Some(block) = body(file, "scan_view_rows") else {
-        return false;
-    };
-    let mut scan = ProjectedScan { found: false };
-    scan.visit_block(block);
-    scan.found
+        }
+    }";
+    syn::parse_str::<syn::Block>(expected).is_ok_and(|wanted| {
+        scan.body
+            .stmts
+            .windows(wanted.stmts.len())
+            .any(|part| part == wanted.stmts)
+    })
 }
 
 fn point_read_closes_snapshot(file: &syn::File) -> bool {
@@ -611,6 +626,35 @@ mod tests {
                 !queried_withheld(&parsed(&source.replace(old, new))),
                 "{old}"
             );
+        }
+    }
+
+    #[test]
+    fn keyed_and_paged_scans_share_the_actor_and_disclosure() {
+        let view = include_str!("../../../../../../crates/norn-api/src/view_routes.rs");
+        for (original, changed) in [
+            ("governed_objects_by_text_key(", "objects_by_text_key("),
+            ("if lookup.is_some() { 1 }", "if lookup.is_some() { 2 }"),
+            ("governed_objects_after(", "objects_after("),
+            (
+                "RowVisibilityCache::new(host, access, actor)",
+                "RowVisibilityCache::new(host, access, other)",
+            ),
+            (
+                "scan_view_rows(host, access, actor, object_type, lookup)?",
+                "scan_view_rows(host, access, actor, object_type, None)?",
+            ),
+            (
+                "held_marked_disclosed(host, access, actor, seen",
+                "held_marked_disclosed(host, access, other, seen",
+            ),
+            (
+                "ObservedRow::Projected(identity, values, markings)",
+                "ObservedRow::Withheld(identity)",
+            ),
+        ] {
+            assert_eq!(view.matches(original).count(), 1);
+            assert!(!projected_scan(&parsed(&view.replace(original, changed))));
         }
     }
 

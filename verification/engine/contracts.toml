@@ -353,6 +353,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority"]
 entries = ["GET /v1/views/{viewId} CellAuthz Reads"]
 
+[features.view-lookup]
+role = "Authorized reader with a complete declared view key"
+when = "A row view projects the supplied text key directly and the caller can read its authorized projection"
+success = "Return zero or one matching row using the same snapshot, filtering and disclosure rules as a page"
+forbid = "Revealing hidden key membership, bypassing the view filter or reusing an unrelated page"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "derived", "authority"]
+entries = ["POST /v1/views/{viewId}/lookup CellAuthz Reads"]
+
 [features.capacity-plan]
 role = "Authorized planner"
 when = "An admitted view and an authorized observation window support the submitted capacity goal"
@@ -540,4 +549,4 @@ success = "Return the bounded view or the requested decision at the authorized r
 forbid = "Summing unsupported quantities, exposing hidden rows, or presenting a candidate as a committed optimum"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "derived", "authority", "execution", "simulation"]
-entries = ["sdk query_view", "sdk query_decision"]
+entries = ["sdk query_view", "sdk lookup_view", "sdk query_decision"]

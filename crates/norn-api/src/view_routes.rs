@@ -46,9 +46,11 @@ fn text_key<'de, D: serde::Deserializer<'de>>(
     };
     values
         .into_iter()
-        .map(|(name, value)| match value {
-            norn_ir::RuntimeValue::String(value) => Ok((name, value)),
-            _ => Err(D::Error::custom("expected a text key component")),
+        .map(|(name, value)| {
+            let norn_ir::RuntimeValue::String(value) = value else {
+                return Err(D::Error::custom("expected a text key component"));
+            };
+            Ok((name, value))
         })
         .collect()
 }
@@ -712,6 +714,7 @@ fn scan_view_rows<E: SqlEngine>(
     let mut rows = Vec::new();
     let mut row_keys = Vec::new();
     let mut cursor: Option<String> = None;
+    let max = if lookup.is_some() { 1 } else { MAX_QUERY_SCAN };
     let mut visibility_cache = RowVisibilityCache::new(host, access, actor);
     loop {
         let (batch, batch_rev) = locked(host, access, &mut start, |reader| {
@@ -757,7 +760,7 @@ fn scan_view_rows<E: SqlEngine>(
             };
             row_keys.push((identity.id, values.version));
             rows.push((values.values, Some(markings)));
-            if rows.len() > MAX_QUERY_SCAN {
+            if rows.len() > max {
                 return Ok(ViewScan {
                     rows,
                     row_keys,
