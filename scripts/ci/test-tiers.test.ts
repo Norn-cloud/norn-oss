@@ -360,40 +360,41 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     )
   })
 
-  test("insta snapshot tests and helpers calling them classify as heavy and stay out of PR fast tier", () => {
+  test("heavy patterns and helpers calling them classify as heavy and stay out of PR fast tier", () => {
     const fastFilter = buildRustNextestFilter(inventory, "fast")!
     const heavyFilter = buildRustNextestFilter(inventory, "heavy")!
     const active = inventory.rustTests.filter(t => !t.ignored)
-    for (const tc of active.filter(t => t.reasons.includes("insta"))) {
-      assert.equal(tc.bucket, "heavy")
-      assert.equal(evalNextestFilter(fastFilter, tc), false)
-      assert.equal(evalNextestFilter(heavyFilter, tc), true)
+    for (const tc of active.filter(t => t.reasons.includes("proptest") || t.reasons.includes("vopr-dst"))) {
+      assert.notEqual(tc.bucket, "fast")
+      if (tc.bucket === "heavy") {
+        assert.equal(evalNextestFilter(fastFilter, tc), false)
+        assert.equal(evalNextestFilter(heavyFilter, tc), true)
+      }
     }
 
-    const macroCases = [
-      'insta::assert_snapshot!(out, @"ok");',
-      'assert_snapshot!(out, @"ok");',
-      'insta::assert_json_snapshot!(out);',
-      'assert_debug_snapshot!(out);',
-      'insta::assert_yaml_snapshot! { out };',
-      'insta::allow_duplicates! { insta::assert_snapshot!(out, @"ok"); }',
+    const heavyCases = [
+      { call: "proptest!(|(x in 0..10u32)| { assert!(x < 10); });", reason: "proptest" },
+      { call: "proptest_state_machine! { fn run(); }", reason: "proptest" },
+      { call: "let _ = TestRunner::default();", reason: "proptest" },
+      { call: "run_vopr(VoprConfig::default());", reason: "vopr-dst" },
+      { call: "run_dpor(FaultedHost::new());", reason: "vopr-dst" },
     ] as const
 
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* checkProperty("direct and helper-wrapped insta macros classify as heavy", macroCases, call =>
+        yield* checkProperty("direct and helper-wrapped heavy patterns classify as heavy", heavyCases, kase =>
           Effect.sync(() => {
             const src = [
-              "fn check_snap(out: &str) {",
-              `    ${call}`,
+              "fn check_heavy() {",
+              `    ${kase.call}`,
               "}",
               "#[test]",
-              "fn direct_insta() {",
-              `    ${call}`,
+              "fn direct_heavy() {",
+              `    ${kase.call}`,
               "}",
               "#[test]",
               "fn via_helper() {",
-              '    check_snap("ok");',
+              "    check_heavy();",
               "}",
               "#[test]",
               "fn plain_unit() {",
@@ -402,10 +403,10 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
             ].join("\n")
             const classified = classifyRustSource(src)
             const byName = new Map(classified.map(c => [c.name, c]))
-            assert.equal(byName.get("direct_insta")?.heavy, true)
-            assert.ok(byName.get("direct_insta")?.reasons.includes("insta"))
+            assert.equal(byName.get("direct_heavy")?.heavy, true)
+            assert.ok(byName.get("direct_heavy")?.reasons.includes(kase.reason))
             assert.equal(byName.get("via_helper")?.heavy, true)
-            assert.ok(byName.get("via_helper")?.reasons.includes("helper:check_snap"))
+            assert.ok(byName.get("via_helper")?.reasons.includes("helper:check_heavy"))
             assert.equal(byName.get("plain_unit")?.heavy, false)
             assert.deepEqual(byName.get("plain_unit")?.reasons, [])
           }),

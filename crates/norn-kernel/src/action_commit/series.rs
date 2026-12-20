@@ -8,11 +8,11 @@ use crate::cell_host::{
 };
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::naming_series::{SeriesCandidate, prepare_candidate, scope_from_values, type_series};
-use crate::replay_decision::Recorded;
+use crate::replay_decision::{GeneratedTarget, Recorded, ReplayDecision, decide_generated_replay};
 
 use super::types::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord, ActionDenial,
-    ActionOutcome, ActionRefusal,
+    ActionOutcome, ActionRefusal, trace_identity,
 };
 use super::{host_failure, recorded_call};
 
@@ -108,22 +108,25 @@ pub(super) fn recorded_v2_generated_call<X>(
     trigger_type: &ObjectTypeName,
     fixed_trigger: Option<&FactKey>,
 ) -> Result<Option<ActionCallRecord>, ActionRefusal<X>> {
-    match recorded_call(recorded) {
-        Recorded::Empty => Ok(None),
-        Recorded::Record(record)
-            if record.effect_kind() == Some("v2")
-                && record.binds_same_generated_call(
-                    &call.action.action_id,
-                    trigger_type,
-                    &call.input,
-                    &call.actor,
-                    call.trace.as_ref(),
-                )
-                && fixed_trigger.is_none_or(|key| record.object == *key) =>
-        {
-            Ok(Some(record))
+    let stored = recorded_call(recorded);
+    let candidate = match &stored {
+        Recorded::Empty => Recorded::Empty,
+        Recorded::Unreadable => Recorded::Unreadable,
+        Recorded::Record(record) => {
+            Recorded::Record((record, record.generated_call(), record.input == call.input))
         }
-        Recorded::Record(_) | Recorded::Unreadable => Err(ActionRefusal::IdempotencyConflict {
+    };
+    let target = GeneratedTarget {
+        action: &call.action.action_id,
+        trigger_type: trigger_type.as_str(),
+        fixed_trigger: fixed_trigger.map(|key| (key.object_type.as_str(), key.key.as_str())),
+        actor: &call.actor,
+        trace: trace_identity(call.trace.as_ref()),
+    };
+    match decide_generated_replay(candidate, &target) {
+        ReplayDecision::Fresh => Ok(None),
+        ReplayDecision::Replay(record) => Ok(Some(record.clone())),
+        ReplayDecision::Conflict => Err(ActionRefusal::IdempotencyConflict {
             key: call.idempotency_key.clone(),
         }),
     }

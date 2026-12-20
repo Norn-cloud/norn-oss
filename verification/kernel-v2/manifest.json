@@ -158,8 +158,8 @@
     "nativeReplay": null,
     "sha256": {
       "crates/norn-kernel/src/commit_versions.rs": "f638d2b237b5f2699669fe775ebe5adfd6ad923f48b67e406b05852f535fa744",
-      "crates/norn-kernel/src/replay_decision.rs": "8c6a0f9cdfe437c51bcb2438f1eb6af279d21fe5dc0ef7168b13f72314a66b1c",
-      "crates/norn-kernel/src/action_commit/mod.rs": "a7de1e5374e3ee9daf4e04ad7d894d35e29e2298f76ec24116e9dad12714ad9e",
+      "crates/norn-kernel/src/replay_decision.rs": "5a4508e10311aefa57ba76b62775c6b6a0bb46854c35bcac2ecc960e03a4dc77",
+      "crates/norn-kernel/src/action_commit/mod.rs": "d7d4188e81696080ffaeb8ce557f513bfff606e5baea06a2e59d93c9553d8419",
       "verification/kernel-v2/models/commit-admission.spock": "dd88072bc5ac5d2288d06be76334504f06fa8e35e9f2c0f69c4486c6054711ad"
     }
   },
@@ -213,7 +213,7 @@
     "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
     "sha256": {
       "crates/norn-kernel/src/timer_schedule.rs": "2dd5a44e836c4b4f498c5b5db7e148cd7ce547baecd47204bfd1e07a077b7038",
-      "crates/norn-cell/src/due_retry.rs": "dd2c591d2d5448d5f59fc600eaee17574afad62f30157cb3cc19fa52574b7a4f",
+      "crates/norn-cell/src/due_retry.rs": "ebc3b8e292c88f7529fe4abcfb1606f6b063ca4b71b955dd0ad7b73d80afe5be",
       "verification/hosted-timers-v1/models/hosted-timers.qnt": "46d069260333891b2b6164a4f0bed9cafb9dc965fe58defb68440bd5f6b4fb24",
       "verification/hosted-timers-v1/models/HostedTimersProofs.lean": "5f23764096a8188ad41df48c2ada07e8adfe2116523b0631aff1b2388c46860c",
       "verification/hosted-timers-v1/models/HostedTimersProgressProofs.lean": "530b477bfa005d6e6e38a7bfb5002c93517cd457b9ec47c3eb2f39fa38022f55"
@@ -248,8 +248,8 @@
   },
   "retainedLeanClaims": {
     "kernel-l1/VersionProof.lean": "Norn.KernelL1.version_correspondence projects a successful Aeneas result to nextVersion, including successful None at MAX. See kernel-l1/version-contract.toml. Verus successor injectivity alone cannot establish that projection.",
-    "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_wake and eligible share timer_schedule::retry_deadline for decisions, approvals and questions. The earliest fold covers supplied deadlines. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",
-    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in run_due_in_cell. Production dispatch_window bounds the prefix and wake_after_turn selects immediate continuation on overflow in both hosted paths. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the kernel Spock timer model do not establish fairness across turns.",
+    "hosted-timers-v1/models/HostedTimersProofs.lean": "typeOk_holds, wakeCovers_holds, expiryRecoverable_holds, expiryAtomic_holds and timerRunsPinnedRule_holds remain hosted obligations. Production next_eligible_timer and next_eligible_action_timer combine SQL-selected fresh and retried timer deadlines via timer_schedule::earliest; timer_schedule::retry_deadline is retained as a verified kernel helper and is not called by SQL queries. These contracts assume accurate inputs. They do not prove that SQL returns all live timers, retries survive a crash, or alarms are durably armed. Kernel next_due only selects ready timers.",
+    "hosted-timers-v1/models/HostedTimersProgressProofs.lean": "typeOk_holds, dueProgress_holds and healthyNotStarved_holds concern bounded faults, recovery, fairness and dispatch budget in timer delivery. Production actions::timers::run_due uses timer_schedule::dispatch_window to bound the prefix and timer_schedule::wake_after_turn to select immediate continuation on overflow. The cell uses retry_attempt for incarnation reset and saturation, double_backoff for each capped doubling and deadline for checked addition. The loop count, SQL range, persistence and host queue are outside those contracts. These local contracts and the kernel Spock timer model do not establish fairness across turns.",
     "hosted-timers-v1/models/ApprovalFencingProofs.lean": "typeOk_holds and noStaleApprovedExecution_holds require hosted through_gate and approval_of, definition epochs and request-token authority. Kernel bind_approved_intent checks a prepared digest and refuses clock-dependent approval. It cannot replace those fences.",
     "exact-arith-v1/DecimalProof.lean and LedgerProof.lean": "canonical_parts_correct, canonical_parts_unique, checked_pow10_correct, rescale_correct, checked_add_correct, checked_sub_correct and checked_mul_correct belong to norn-ir/src/quantity_ledger/decimal.rs. Preserve exact refusal variants including scale loss and alignment overflow.",
     "exact-arith-v1/ScaledProof.lean and QuotientProof.lean": "to_decimal_correct, coefficient_correct, exact_result_scale_correct, rescale_correct, exact_compare_correct, exact_binary_correct, binary_correct, divide_correct, rounding_site_correct and rounded_quotient_correct target vendor/zen/core/expression/src/scaled.rs with decimal and core models.",
