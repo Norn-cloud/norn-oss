@@ -12,13 +12,25 @@ use tsrs_ast::Node;
 use tsrs_core::P;
 
 use super::dx::{Declared, Registry, local_id, name_error, object_ref, row_program};
-use super::model::{DomainDecl, ObjectDecl};
+use super::model::{DomainDecl, ObjectDecl, PropertyDecl};
 use super::syntax::{Namespace, Scope, is_dotted_id, is_member_id};
 use super::{DefinitionKind, Payload};
 use crate::compiler::types::CompileError;
 
-const MEMBERS: [&str; 8] = [
-    "id", "from", "where", "groupBy", "select", "orderBy", "limit", "access",
+const MEMBERS: [&str; 13] = [
+    "title",
+    "description",
+    "titleProperty",
+    "summaryColumns",
+    "fields",
+    "id",
+    "from",
+    "where",
+    "groupBy",
+    "select",
+    "orderBy",
+    "limit",
+    "access",
 ];
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 10_000;
@@ -88,24 +100,24 @@ pub(super) fn view(
         None => Vec::new(),
     };
     let (default_limit, max_limit) = limits(scope, record.get("limit"))?;
-    let access = match record.get("access") {
-        Some(node) => {
-            let policy = scope.string(node)?;
-            if !is_dotted_id(policy, 2) {
-                return Err(name_error(node, policy));
-            }
-            policy.to_owned()
-        }
-        None => domain.access.clone(),
-    };
+    let access = read_access(scope, domain, record.get("access"))?;
     let joins = joins(
         registry,
         &from,
         filter.iter().chain(rules(&select)),
         &select,
     );
-    let view = ViewIrV2 {
+    let presentation = super::dx_presentation::lower(
+        scope,
+        &record,
+        spec,
+        select
+            .iter()
+            .map(|column| (column.name.as_str(), &column.ty)),
+    )?;
+    let mut view = ViewIrV2 {
         view_id: id.clone(),
+        presentation,
         from,
         joins,
         filter,
@@ -116,12 +128,55 @@ pub(super) fn view(
         max_limit,
         access: Some(access),
     };
+    if view.uses_measure_sources() {
+        attach_currencies(&mut view.select, registry, object);
+    }
     Ok(Declared {
         kind: DefinitionKind::View,
         id,
         payload: Payload::View(Box::new(view)),
         cores,
     })
+}
+
+fn attach_currencies(columns: &mut [ViewColumn], registry: &Registry, object: &ObjectDecl) {
+    for column in columns {
+        column.currency_source = column.stored_path().and_then(|path| {
+            resolve_property(registry, object, path)?
+                .contract
+                .currency_source
+                .as_ref()
+                .map(|source| source.prefixed(&path.hops))
+        });
+    }
+}
+
+fn resolve_property<'a>(
+    registry: &'a Registry,
+    object: &'a ObjectDecl,
+    path: &ViewPath,
+) -> Option<&'a PropertyDecl> {
+    let mut current = object;
+    for hop in &path.hops {
+        let target = &current.link(hop.as_str())?.target;
+        current = registry.object(&target.0)?;
+    }
+    current.properties.get(path.property.as_str())
+}
+
+fn read_access(
+    scope: &Scope,
+    domain: &DomainDecl,
+    node: Option<P<Node>>,
+) -> Result<String, CompileError> {
+    let Some(node) = node else {
+        return Ok(domain.access.clone());
+    };
+    let policy = scope.string(node)?;
+    if !is_dotted_id(policy, 2) {
+        return Err(name_error(node, policy));
+    }
+    Ok(policy.to_owned())
 }
 
 fn where_rule(
@@ -212,6 +267,7 @@ fn column(
     Ok(ViewColumn {
         name: name.to_owned(),
         ty,
+        currency_source: None,
         value,
     })
 }
@@ -241,6 +297,7 @@ fn aggregate(
     let fun = match fun {
         "count" => AggFn::Count,
         "sum" => AggFn::Sum,
+        "avg" => AggFn::Avg,
         "min" => AggFn::Min,
         "max" => AggFn::Max,
         other => return Err(refused(call, format!("Agg.{other} is not an aggregate"))),
@@ -249,12 +306,13 @@ fn aggregate(
     let arity = || {
         refused(
             call,
-            "Agg.count() takes no column; Agg.sum, Agg.min and Agg.max take one",
+            "Agg.count() takes no column; Agg.sum, Agg.avg, Agg.min and Agg.max take one",
         )
     };
     let column = |ty: CoreType, path: Option<ViewPath>| ViewColumn {
         name: name.to_owned(),
         ty,
+        currency_source: None,
         value: ViewValue::Aggregate { fun, path },
     };
     if fun == AggFn::Count {
@@ -281,7 +339,7 @@ fn aggregate(
             refused(
                 *node,
                 format!(
-                    "Agg.sum takes a stored int or decimal property, Agg.min and Agg.max a stored scalar one; {property:?} of {} is neither",
+                    "Agg.sum and Agg.avg take a stored int or decimal property, Agg.min and Agg.max a stored scalar one; {property:?} of {} is neither",
                     object.name.0
                 ),
             )
@@ -327,6 +385,10 @@ fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
             | CoreType::Record { .. }
             | CoreType::JsonExt => None,
         },
+        AggFn::Avg => {
+            let (scale, unit) = super::core_ty::numeric(ty)?;
+            norn_ir::v2::view::average_type(scale, unit)
+        }
     }
 }
 
@@ -499,3 +561,6 @@ fn reads(core: &CoreProgram) -> Vec<ReadPath> {
     }
     out
 }
+
+#[cfg(test)]
+mod measure_tests;

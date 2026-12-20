@@ -1,13 +1,21 @@
 const RAW_COUNT: Bool;
+const DROP_MASK: Bool;
 const DROP_MARKING: Bool;
 type Policy = | Absent | Narrow | Wide
 struct State {
     rows: Int, low: Int, high: Int, visible: Bool, cleared: Bool,
     populated: Bool, marked: Bool, policy: Policy, widened: Bool, tightened: Bool, turns: Int,
 }
+fn mask_count(count: Int, secret: Bool, allowed: Bool) -> Int {
+    if !allowed { 0 } else if secret && !DROP_MASK { 0 } else { count }
+}
+fn visible_total(public: Int, secret: Int, visible: Bool) -> Int {
+    mask_count(public, false, visible) + mask_count(secret, true, visible)
+}
 fn page(public: Int, secret: Int, visible: Bool) -> (Int, Bool) {
-    let count = if visible { public } else { 0 };
-    (if count > 1 { 1 } else { count }, (if RAW_COUNT { public + secret } else { count }) > 1)
+    let shown = visible_total(public, secret, visible);
+    let total = if RAW_COUNT { public + secret } else { shown };
+    (if shown > 1 { 1 } else { shown }, total > 1)
 }
 impl State {
     action init() -> State {
@@ -57,6 +65,7 @@ impl State {
 }
 model visibility {
     const RAW_COUNT = false;
+    const DROP_MASK = false;
     const DROP_MARKING = false;
     init = State::init;
     next = State::next;
@@ -69,4 +78,5 @@ model visibility_paths {
     properties = [State::boundary, State::revealed, State::empty_path, State::populated_path];
 }
 model leaked_count { ..visibility; const RAW_COUNT = true; expect = invariant(State::indistinguishable); }
+model unmasked_secret { ..visibility; const DROP_MASK = true; expect = invariant(State::indistinguishable); }
 model lost_marking { ..visibility; const DROP_MARKING = true; expect = invariant(State::preserved); }

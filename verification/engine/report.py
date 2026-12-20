@@ -24,9 +24,434 @@ import upstream
 import providers
 
 
+SPOCK_OBLIGATIONS = "crates/norn-skeleton-guard/spock-obligations.json"
+ASCII_WS = " \t\n\r\x0c"
+ASCII_WS_RE = re.compile(r"[ \t\n\r\x0c]+")
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def _trim_ascii_ws(text):
+    return text.strip(ASCII_WS)
+
+
+def _canonical_ws(text):
+    return " ".join(part for part in ASCII_WS_RE.split(text) if part)
+
+
+def _skip_spock_string(source, start):
+    i, n = start + 1, len(source)
+    while i < n:
+        if source[i] == '"':
+            return i + 1
+        i += 2 if source[i] == "\\" else 1
+    return None
+
+
+def _strip_spock_comments(source):
+    out = []
+    i, n = 0, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n and source[i] != '"':
+                if source[i] == "\\" and i + 1 < n:
+                    out.append(source[i:i + 2])
+                    i += 2
+                else:
+                    out.append(source[i])
+                    i += 1
+            require(i < n, "unclosed Spock string literal")
+            out.append('"')
+            i += 1
+        elif source.startswith("//", i):
+            nl = source.find("\n", i)
+            i = n if nl < 0 else nl
+        elif source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            require(end >= 0, "unclosed Spock block comment")
+            out.append(" ")
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _find_matching(source, start, open_ch, close_ch):
+    depth = 0
+    i, n = start, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == '"':
+            nxt = _skip_spock_string(source, i)
+            require(nxt is not None, "unclosed Spock string literal")
+            i = nxt
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError(f"unclosed {open_ch}")
+
+
+def _peel_spock_wrappers(expr):
+    current = _trim_ascii_ws(expr)
+    while True:
+        if current.startswith("(") and current.endswith(")"):
+            pair = ("(", ")")
+        elif current.startswith("{") and current.endswith("}"):
+            pair = ("{", "}")
+        else:
+            break
+        try:
+            if _find_matching(current, 0, pair[0], pair[1]) == len(current) - 1:
+                current = _trim_ascii_ws(current[1:-1])
+                continue
+        except ValueError:
+            break
+        break
+    return current
+
+
+def _split_top_level_implies(expr):
+    depth = 0
+    found = None
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if ch == ";":
+                return None
+            if expr.startswith("==>", i):
+                if found is None:
+                    found = i
+                i += 3
+                continue
+        i += 1
+    if found is None:
+        return None
+    return expr[:found], expr[found + 3:]
+
+
+def _split_top_level_chain(expr, op):
+    depth = 0
+    parts = []
+    start = 0
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if ch == ";":
+                return None
+            if expr.startswith(op, i):
+                parts.append(expr[start:i])
+                i += len(op)
+                start = i
+                continue
+        i += 1
+    if not parts:
+        return None
+    parts.append(expr[start:])
+    return parts
+
+
+def _match_spock_cmp(expr, i, n):
+    prev_ch = expr[i - 1] if i > 0 else None
+    if expr.startswith("==", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"=", "!", "<", ">"} and next_ch not in {"=", ">"}:
+            return "==", 2
+    elif expr.startswith("!=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"=", "!", "<", ">"} and next_ch != "=":
+            return "!=", 2
+    elif expr.startswith("<=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {"<", "="} and next_ch != "=":
+            return "<=", 2
+    elif expr.startswith(">=", i):
+        next_ch = expr[i + 2] if i + 2 < n else None
+        if prev_ch not in {">", "="} and next_ch != "=":
+            return ">=", 2
+    elif expr[i] == "<":
+        next_ch = expr[i + 1] if i + 1 < n else None
+        if prev_ch != "<" and next_ch not in {"=", "<"}:
+            return "<", 1
+    elif expr[i] == ">":
+        next_ch = expr[i + 1] if i + 1 < n else None
+        if prev_ch not in {">", "=", "-"} and next_ch not in {"=", ">"}:
+            return ">", 1
+    return None
+
+
+def _split_top_level_cmp(expr):
+    depth = 0
+    found = None
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if expr.startswith(("&&", "||", "==>"), i) or ch == ";":
+                return None
+            matched = _match_spock_cmp(expr, i, n)
+            if matched is not None:
+                if found is not None:
+                    return None
+                op, width = matched
+                found = (op, i, width)
+                i += width
+                continue
+        i += 1
+    if found is None:
+        return None
+    op, pos, width = found
+    return op, expr[:pos], expr[pos + width:]
+
+
+def _trivial_spock_truth(body):
+    current = _peel_spock_wrappers(body)
+    if current in {"", "true"}:
+        return True
+    if current == "false":
+        return False
+    imp = _split_top_level_implies(current)
+    if imp is not None:
+        lhs, rhs = imp
+        lhs_val = _trivial_spock_truth(lhs)
+        rhs_val = _trivial_spock_truth(rhs)
+        if lhs_val is False or rhs_val is True:
+            return True
+        if lhs_val is True and rhs_val is False:
+            return False
+        left = _canonical_ws(_peel_spock_wrappers(lhs))
+        right = _canonical_ws(_peel_spock_wrappers(rhs))
+        return True if (left and left == right) else None
+    disj = _split_top_level_chain(current, "||")
+    if disj is not None:
+        all_false = True
+        for part in disj:
+            val = _trivial_spock_truth(part)
+            if val is True:
+                return True
+            if val is None:
+                all_false = False
+        return False if all_false else None
+    conj = _split_top_level_chain(current, "&&")
+    if conj is not None:
+        all_true = True
+        for part in conj:
+            val = _trivial_spock_truth(part)
+            if val is False:
+                return False
+            if val is None:
+                all_true = False
+        return True if all_true else None
+    cmp_parts = _split_top_level_cmp(current)
+    if cmp_parts is not None:
+        op, lhs, rhs = cmp_parts
+        left = _canonical_ws(_peel_spock_wrappers(lhs))
+        right = _canonical_ws(_peel_spock_wrappers(rhs))
+        if left and left == right:
+            return op in {"==", "<=", ">="}
+        return None
+    if current.startswith("!"):
+        inner = _trivial_spock_truth(current[1:])
+        return None if inner is None else (not inner)
+    return None
+
+
+def _is_trivial_spock_body(body):
+    return _trivial_spock_truth(body) is not None
+
+
+def _split_top_level_commas(expr):
+    depth = 0
+    parts = []
+    start = 0
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == '"':
+            nxt = _skip_spock_string(expr, i)
+            if nxt is None:
+                break
+            i = nxt
+            continue
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(expr[start:i])
+            i += 1
+            start = i
+            continue
+        i += 1
+    parts.append(expr[start:])
+    return parts
+
+
+def _is_trivial_spock_next(body):
+    current = _peel_spock_wrappers(body)
+    if current in {"", "self", "true", "false"}:
+        return True
+    if current.startswith("any"):
+        rest = _trim_ascii_ws(current[3:])
+        if rest.startswith("{") and rest.endswith("}"):
+            try:
+                if _find_matching(rest, 0, "{", "}") == len(rest) - 1:
+                    return all(_is_trivial_spock_next(item) for item in _split_top_level_commas(rest[1:-1]))
+            except ValueError:
+                pass
+    return False
+
+
+def _extract_model_binding(model_body, model, field):
+    found = None
+    pattern = re.compile(rf"(?<![A-Za-z0-9_:])({re.escape(field)})(?![A-Za-z0-9_])[ \t\n\r\x0c]*=", re.ASCII)
+    pos = 0
+    while True:
+        fm = pattern.search(model_body, pos)
+        if fm is None:
+            break
+        semi = model_body.find(";", fm.end())
+        require(semi >= 0, f"{model}: unterminated {field} binding")
+        target = _trim_ascii_ws(model_body[fm.end():semi])
+        require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", target, re.ASCII),
+                f"{model}: invalid {field} binding {target}")
+        require(found is None, f"{model}: duplicate {field} binding")
+        found = target.split("::", 1)[1]
+        pos = semi + 1
+    require(found is not None, f"{model}: missing {field} binding")
+    return found
+
+
+def _extract_spock_items(stripped, keyword, model):
+    items = {}
+    pattern = re.compile(rf"\b{keyword}[ \t\n\r\x0c]+([A-Za-z_][A-Za-z0-9_]*)[ \t\n\r\x0c]*\(", re.ASCII)
+    pos = 0
+    while True:
+        fm = pattern.search(stripped, pos)
+        if fm is None:
+            break
+        name = fm.group(1)
+        require(name not in items, f"{model}: duplicate {keyword} {name}")
+        paren_end = _find_matching(stripped, fm.end() - 1, "(", ")")
+        brace_open = stripped.find("{", paren_end + 1)
+        require(brace_open >= 0, f"{model}: missing body for {keyword} {name}")
+        brace_end = _find_matching(stripped, brace_open, "{", "}")
+        full = _canonical_ws(stripped[fm.start():brace_end + 1])
+        body = _canonical_ws(stripped[brace_open + 1:brace_end])
+        items[name] = (full, body)
+        pos = brace_end + 1
+    return items
+
+
+def extract_spock_obligations(source, model):
+    stripped = _strip_spock_comments(source)
+    matches = list(re.finditer(rf"\bmodel[ \t\n\r\x0c]+{re.escape(model)}[ \t\n\r\x0c]*\{{", stripped, re.ASCII))
+    require(len(matches) == 1, f"expected one model {model}")
+    match = matches[0]
+    m_end = _find_matching(stripped, match.end() - 1, "{", "}")
+    model_block = _canonical_ws(stripped[match.start():m_end + 1])
+    model_body = stripped[match.end():m_end]
+    init_binding = _extract_model_binding(model_body, model, "init")
+    next_binding = _extract_model_binding(model_body, model, "next")
+    require(init_binding == "init" and next_binding == "next",
+            f"{model}: init and next bindings must reference State::init and State::next")
+    obligations = set()
+    for field in ("invariants", "inductive", "step_properties"):
+        for fm in re.finditer(rf"\b{field}[ \t\n\r\x0c]*=[ \t\n\r\x0c]*\[([^\]]*)\]", model_body, re.ASCII):
+            for raw in fm.group(1).split(","):
+                item = _trim_ascii_ws(raw)
+                if not item:
+                    continue
+                require(re.fullmatch(r"State::[A-Za-z_][A-Za-z0-9_]*", item, re.ASCII),
+                        f"{model}: invalid obligation {item}")
+                obligations.add(item)
+    require(bool(obligations), f"{model}: no declared obligations")
+    fns = _extract_spock_items(stripped, "fn", model)
+    raw_actions = _extract_spock_items(stripped, "action", model)
+    require(init_binding in raw_actions and next_binding in raw_actions,
+            f"{model}: missing init or next action")
+    require(bool(_peel_spock_wrappers(raw_actions[init_binding][1])), f"{model}: empty init action body")
+    require(not _is_trivial_spock_next(raw_actions[next_binding][1]),
+            f"{model}: trivial or empty next action body")
+    statements = {}
+    for obl in sorted(obligations):
+        fn_name = obl.split("::", 1)[1]
+        require(fn_name in fns, f"{model}: missing obligation fn {obl}")
+        full, body = fns[fn_name]
+        require(not _is_trivial_spock_body(body), f"{model}: trivial obligation body for {obl}")
+        statements[obl] = sha(full.encode())
+    actions = {name: sha(full.encode()) for name, (full, _) in sorted(raw_actions.items())}
+    helpers = {name: sha(full.encode()) for name, (full, _) in sorted(fns.items())}
+    source_sha = sha(_canonical_ws(stripped).encode())
+    spec_sha = fingerprint({"actions": actions, "helpers": helpers,
+                            "model_sha256": sha(model_block.encode()),
+                            "obligations": statements, "source_sha256": source_sha})
+    return {"model": model, "obligation_statements": statements, "specification_sha256": spec_sha}
+
+
+def spock_obligation_contracts(check, unit, pins, source=None):
+    require(check.get("admission_sha256") == admission_digest("spock"),
+            f"{unit}: obsolete Spock admission code")
+    require(check.get("kind") == "spock-prove" and check.get("model") == pins["model"],
+            f"{unit}: mismatched Spock model")
+    if source is None:
+        source = (ROOT / check["dir"] / (check["spec"] + ".spock")).read_text()
+    extracted = extract_spock_obligations(source, pins["model"])
+    require(extracted == pins, f"{unit}: Spock source obligations drifted from pins")
+    require(check.get("obligation_statements") == pins["obligation_statements"]
+            and check.get("specification_sha256") == pins["specification_sha256"],
+            f"{unit}: unbound Spock obligation statements")
+    return {"obligation_statements": check["obligation_statements"],
+            "specification_sha256": check["specification_sha256"]}
 
 
 def read(path):
@@ -319,6 +744,9 @@ def check_units(binding, scopes, reports):
     pins = impact.parse_obligations((ROOT / impact.OBLIGATIONS).read_text())
     require(pins.keys() == {name for name, scope in scopes.items() if scope["kind"] == "implementation-contract"},
             "Verus module inventory differs from named proof obligations")
+    spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
+    require(spock_pins.keys() == {name for name, scope in scopes.items() if scope["kind"] == "protocol-model"},
+            "Spock model inventory differs from pinned Spock obligations")
     results = {}
     for backend, replay in reports.items():
         require(replay["binding"] == binding and replay["ok"] is True, f"stale or failed {backend}")
@@ -339,6 +767,8 @@ def check_units(binding, scopes, reports):
             results[name] = {"scope": kind, "evidence": evidence, "key": unit["key"]}
             if backend == "verus":
                 results[name].update(named_contracts(scopes[name]["check"], name, pins[name]))
+            elif kind == "protocol-model":
+                results[name].update(spock_obligation_contracts(scopes[name]["check"], name, spock_pins[name]))
     require(results.keys() == scopes.keys(), "partial replay")
     return results
 
@@ -874,6 +1304,45 @@ def combine(folder, revision, base, expected):
     require(totals["faults"]["required"] == totals["faults"]["rejected"], "missing rejection result")
     require(not totals["journeys"]["checked"] and not totals["handoffs"]["checked"],
             "local results promoted to complete proof")
+    spock_pins = read(ROOT / SPOCK_OBLIGATIONS)
+    qty_id = "spock:prove:quantity-ledger"
+    qty_check = scopes[qty_id]["check"]
+    qty_src = (ROOT / qty_check["dir"] / (qty_check["spec"] + ".spock")).read_text()
+    partial_re = re.compile(r"fn\s+partial\s*\(\s*self\s*\)\s*->\s*Bool\s*\{[^{}]*\}")
+    require(len(partial_re.findall(qty_src)) == 1, "expected unique partial invariant in quantity ledger")
+    reformatted_qty = partial_re.sub(
+        lambda m: m.group(0).replace("{", "{\n   ", 1),
+        qty_src,
+        count=1,
+    )
+    require(reformatted_qty != qty_src, "expected reformatted partial invariant to differ")
+    spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], reformatted_qty)
+    for trivial in (
+        "true", "{ true }", "!false", "1 == 1", "{ (1) == { 1 } }",
+        "true && true", "true || valid(self.data.gross)", "valid(self.data.gross) || true",
+        "valid(self.data.gross) ==> true", "self.data.now <= self.data.now",
+        "self.data.now >= self.data.now", "!(self.data.now != self.data.now)",
+    ):
+        gutted_qty, count = partial_re.subn(f"fn partial(self) -> Bool {{ {trivial} }}", qty_src, count=1)
+        require(count == 1 and gutted_qty != qty_src, f"failed to mutate partial invariant to {trivial}")
+        reject(lambda s=gutted_qty: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], s),
+               f"gutted Spock invariant set to {trivial}")
+    noop_next_qty = qty_src.replace(
+        "action next(self) -> State {",
+        "action next(self) -> State { self } action unused_next(self) -> State {",
+    )
+    reject(lambda: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], noop_next_qty),
+           "no-op Spock next transition")
+    idle_next_qty = qty_src.replace("next = State::next;", "next = State::idle;")
+    reject(lambda: spock_obligation_contracts(qty_check, qty_id, spock_pins[qty_id], idle_next_qty),
+           "redirected Spock next binding")
+    reject(lambda: spock_obligation_contracts({**qty_check, "specification_sha256": "0" * 64},
+                                              qty_id, spock_pins[qty_id], qty_src),
+           "tampered Spock specification digest")
+    trimmed_stmts = {k: v for k, v in qty_check["obligation_statements"].items() if k != "State::partial"}
+    reject(lambda: spock_obligation_contracts({**qty_check, "obligation_statements": trimmed_stmts},
+                                              qty_id, spock_pins[qty_id], qty_src),
+           "omitted Spock obligation statement")
     reject(lambda: partial_handoffs(controls, units, {**interfaces, "proof_inputs": {}}, network),
            "handoff proof without an interface binding")
     first_unit = CONTROLS[0][2]
@@ -1078,6 +1547,76 @@ class ReportTest(unittest.TestCase):
         check_lean(synthetic_lean, policy)
         reject(lambda: check_lean({**synthetic_lean, "checked_declarations": ["unrelated"]}, policy), "irrelevant")
         reject(lambda: check_lean({**synthetic_lean, "modules": {}}, policy), "missing modules")
+
+
+class TestSpockPins(unittest.TestCase):
+    def test_spock_pins_trivial_rejection_and_noop_next_drift(self):
+        pins = impact.parse_spock_obligations((ROOT / SPOCK_OBLIGATIONS).read_text())
+        specs = {
+            "spock:prove:commitment": ("formal/spock/commitment.spock", "transfer"),
+            "spock:prove:reconciliation": ("formal/spock/reconciliation.spock", "reconcile"),
+            "spock:prove:handoff": ("formal/spock/handoff.spock", "handoff"),
+            "spock:prove:quantity-ledger": ("verification/kernel-v2/models/quantity-ledger.spock", "quantity"),
+            "spock:prove:approval": ("verification/kernel-v2/models/approval.spock", "approval"),
+            "spock:prove:visibility": ("verification/kernel-v2/models/visibility.spock", "visibility"),
+            "spock:prove:timers": ("verification/kernel-v2/models/timers.spock", "timers"),
+            "spock:prove:overlay": ("verification/kernel-v2/models/overlay.spock", "overlay"),
+            "spock:prove:outbox": ("verification/kernel-v2/models/outbox.spock", "outbox"),
+        }
+        self.assertEqual(set(pins), set(specs))
+        for unit_id, (rel, model) in specs.items():
+            extracted = extract_spock_obligations((ROOT / rel).read_text(), model)
+            self.assertEqual(extracted, pins[unit_id], unit_id)
+        qty_src = (ROOT / "verification/kernel-v2/models/quantity-ledger.spock").read_text()
+        for trivial in (
+            "true", "(true)", "{ true }", "{ ( { true } ) }", "!false", "!{ (false) }",
+            "1 == 1", "{ (1) == { 1 } }", "true && true", "true || valid(self.data.gross)",
+            "valid(self.data.gross) || true", "valid(self.data.gross) ==> true",
+            "self.data.now <= self.data.now", "self.data.now >= self.data.now",
+            "!(self.data.now != self.data.now)",
+        ):
+            gutted = qty_src.replace(
+                "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
+                f"fn partial(self) -> Bool {{ {trivial} }}",
+            )
+            with self.assertRaises(ValueError, msg=trivial):
+                extract_spock_obligations(gutted, "quantity")
+        for mutated in (
+            qty_src.replace(
+                "action next(self) -> State {",
+                "action next(self) -> State { self } action unused_next(self) -> State {",
+            ),
+            qty_src.replace(
+                "action next(self) -> State {",
+                "action next(self) -> State { any { self } } action unused_next(self) -> State {",
+            ),
+            qty_src.replace("next = State::next;", "next = State::idle;"),
+            qty_src.replace("init = State::init;", "init = State::idle;"),
+        ):
+            with self.assertRaises(ValueError):
+                extract_spock_obligations(mutated, "quantity")
+        layers = impact.normalized(tomllib.loads((ROOT / impact.SPEC).read_text()))["layers"]
+        self.assertEqual(impact.changed_spock_obligation_domains(pins, pins, layers), set())
+        modified = {
+            **pins,
+            "spock:prove:visibility": {**pins["spock:prove:visibility"], "specification_sha256": "0" * 64},
+        }
+        self.assertEqual(impact.changed_spock_obligation_domains(pins, modified, layers), {"authority"})
+        removed_obl = {
+            **pins,
+            "spock:prove:visibility": {
+                **pins["spock:prove:visibility"],
+                "obligation_statements": {
+                    k: v for k, v in pins["spock:prove:visibility"]["obligation_statements"].items()
+                    if k != "State::preserved"
+                },
+            },
+        }
+        with self.assertRaises(ValueError):
+            impact.changed_spock_obligation_domains(pins, removed_obl, layers)
+        removed_model = {k: v for k, v in pins.items() if k != "spock:prove:visibility"}
+        with self.assertRaises(ValueError):
+            impact.changed_spock_obligation_domains(pins, removed_model, layers)
 
 
 if __name__ == "__main__":

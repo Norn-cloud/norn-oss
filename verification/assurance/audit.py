@@ -292,6 +292,18 @@ def parser_fixture_check():
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\nprivate theorem hidden : True := trivial\nend Norn.Assurance\n")],
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\nlemma alt : True := trivial\nend Norn.Assurance\n")],
         [(pathlib.Path("Bad.lean"), "namespace Norn.Assurance\ntheorem Sub.dotted : True := trivial\nend Norn.Assurance\n")],
+        [(pathlib.Path("Bad.lean"), "macro_rules | `(#print axioms $_) => `(())\n")],
+        [(pathlib.Path("Bad.lean"), "elab \"#print\" \"axioms\" id:ident : command => pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "syntax \"#print\" \"axioms\" ident : command\n")],
+        [(pathlib.Path("Bad.lean"), "run_cmd pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "run_elab pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "theorem t : True := by run_tac pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "def x := by_elab pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "initialize pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "set_option pp.all true\n")],
+        [(pathlib.Path("Bad.lean"), "#eval 1\n")],
+        [(pathlib.Path("Bad.lean"), "macro \"ok\" : term => `(true)\n")],
+        [(pathlib.Path("Bad.lean"), "notation \"ok\" => true\n")],
         [
             (pathlib.Path("A.lean"), "namespace Norn.Assurance\nnamespace Core\ntheorem dup : True := trivial\nend Core\nend Norn.Assurance\n"),
             (pathlib.Path("B.lean"), "namespace Norn.Assurance.Core\ntheorem dup : True := trivial\nend Norn.Assurance.Core\n"),
@@ -303,6 +315,39 @@ def parser_fixture_check():
         except ValueError:
             continue
         return False
+    if lean_code('def x\' := "open"\n') != 'def x\' := "open"\n':
+        return False
+    rejected_literals = (
+        'theorem x /- comment -/ : True := trivial\n',
+        'theorem x : True := trivial -- comment\n',
+        '/--/ " -/\naxiom bad : False\n',
+        'def T := { x : Int //-1 < x }\naxiom bad : False\ndef u : Nat := 1 -- -/\n',
+        'def g (s : S) : Nat := s.r"\\" "\naxiom bad : False\n-- "\n',
+        'def g (℘r : String → Nat) : Nat := ℘r"\\" "\naxiom bad : False\n-- "\n',
+        'def g : Nat := f `r"\\" "\naxiom bad : False\n-- "\n',
+        'def «q"» := 1\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := r#"a " \\ b"#\nelab "x" : command => pure ()\ndef tail := "ok"\n',
+        'def q := \'"\'\naxiom fake : False\n',
+        'def q := \'\\"\'\naxiom fake : False\n',
+        'def q := \'a\'\n',
+        'def s : String := s!"{"\\""}"\n',
+        'def s : String := s! "{"\\""}"\n',
+        'def s : String := "plain {x}"\n',
+        'def s : String := "a b"\n',
+        'def s := foo_r"ok"\n',
+        'def broken := "unclosed',
+        'def broken := «unclosed',
+        'def broken := r#"unclosed"',
+        'def bad := 1\r\ntheorem hidden : False := sorry\n',
+        'def bad := 1\u2028theorem hidden : False := sorry\n',
+    )
+    for sample in rejected_literals:
+        try:
+            lean_code(sample)
+            return False
+        except ValueError:
+            pass
     swap_spec = {3: ("AdmissionSoundness", "execution_refinement", "ExecutionRefinement")}
     good_swap = (
         "Swapped.lean:3:75: error: Type mismatch\n"
@@ -473,6 +518,18 @@ class AuditTest(unittest.TestCase):
             self.assertIn(row["consumer"], declared)
         for row in upstream.expected()["local_uses"]:
             self.assertIn(row["constant"], declared)
+
+
+class TestLeanAudit(unittest.TestCase):
+    def test_parser_fixtures_pass(self):
+        self.assertTrue(parser_fixture_check())
+
+    def test_audited_lean_files_have_no_false_positives(self):
+        root = pathlib.Path(__file__).resolve().parent
+        files = [root / (name + ".lean") for name in LEAN]
+        stripped = [(path, lean_code(path.read_text())) for path in files]
+        declared = extract_theorems(stripped)
+        self.assertTrue(declared)
 
 
 if __name__ == "__main__":

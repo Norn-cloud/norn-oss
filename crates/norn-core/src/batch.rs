@@ -62,6 +62,7 @@ fn eval_batch_inner(
     }
     let compiled = core.compiled();
     if inputs.len() >= COLUMNAR_MIN_ROWS
+        && core.report().cost_bound < u64::MAX
         && core.budget() >= core.report().cost_bound
         && let Some(flat) = &compiled.flat_vm
         && flat.columnar_eligible

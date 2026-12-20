@@ -10,4 +10,17 @@ mod review_journey;
 mod capacity_journey;
 
 #[cfg(feature = "native")]
+fn process_interface() -> serde_json::Result<norn_ir::ArtifactEnvelope> {
+    serde_json::from_str(include_str!(
+        "../../../registry/packs/rea/artifacts/core.Process.interface.json"
+    ))
+}
+
+#[cfg(feature = "native")]
+mod presentation;
+
+#[cfg(feature = "native")]
 mod temporal_views;
+
+#[cfg(feature = "native")]
+mod avg_views;

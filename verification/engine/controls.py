@@ -105,6 +105,91 @@ HANDOFF_FAULTS = {
 CONTROLS = [
     ("accept-wrong-certificate", "admission-soundness", CHECKER, "admit",
      "Evidence::Checked => binding_matches(claimed, expected)", "Evidence::Checked => true"),
+    ("accept-negative-farkas-multiplier", "admission-soundness", CHECKER, "verify_farkas_matrix",
+     "if !all_multipliers_nonneg(multipliers)", "if false"),
+    ("accept-uncancelled-farkas-column", "admission-soundness", CHECKER, "verify_farkas_matrix",
+     "if col_sum != 0_i128 {\n                    return false;",
+     "if col_sum != 0_i128 {\n                    return true;"),
+    ("accept-farkas-column-overflow", "admission-soundness", CHECKER, "verify_farkas_matrix",
+     "None => return false,", "None => return true,"),
+    ("accept-nonnegative-farkas-rhs", "admission-soundness", CHECKER, "verify_farkas_matrix",
+     "if rhs_sum >= 0_i128 {\n        return false;",
+     "if rhs_sum >= 0_i128 {\n        return true;"),
+    ("accept-farkas-rhs-overflow", "admission-soundness", CHECKER, "verify_farkas_matrix",
+     "let Some(rhs_sum) = farkas_weighted_sum(rhs, multipliers) else {\n        return false;",
+     "let Some(rhs_sum) = farkas_weighted_sum(rhs, multipliers) else {\n        return true;"),
+    ("reject-valid-farkas-matrix", "feature-completeness", CHECKER, "verify_farkas_matrix",
+     "matches!(farkas_evidence(0_u64, 0_u64, rhs_sum), Evidence::Checked)", "false"),
+    ("accept-farkas-weighted-mul-overflow", "admission-soundness", CHECKER, "farkas_weighted_sum",
+     "let Some(product) = m.checked_mul(v) else {\n"
+     "            #[cfg(verus_keep_ghost)]\n"
+     "            proof! {\n"
+     "                if weighted_sum_fits(multipliers@, values@, values@.len()) {\n"
+     "                    lemma_weighted_sum_fits_prefix(\n"
+     "                        multipliers@,\n"
+     "                        values@,\n"
+     "                        (i + 1) as nat,\n"
+     "                        values@.len(),\n"
+     "                    );\n"
+     "                    assert(false);\n"
+     "                }\n"
+     "            }\n"
+     "            return None;",
+     "let Some(product) = m.checked_mul(v) else {\n"
+     "            return Some(0_i128);"),
+    ("accept-farkas-weighted-add-overflow", "admission-soundness", CHECKER, "farkas_weighted_sum",
+     "let Some(next) = acc.checked_add(product) else {\n"
+     "            #[cfg(verus_keep_ghost)]\n"
+     "            proof! {\n"
+     "                if weighted_sum_fits(multipliers@, values@, values@.len()) {\n"
+     "                    lemma_weighted_sum_fits_prefix(\n"
+     "                        multipliers@,\n"
+     "                        values@,\n"
+     "                        (i + 1) as nat,\n"
+     "                        values@.len(),\n"
+     "                    );\n"
+     "                    assert(false);\n"
+     "                }\n"
+     "            }\n"
+     "            return None;",
+     "let Some(next) = acc.checked_add(product) else {\n"
+     "            return Some(acc);"),
+    ("accept-farkas-column-mul-overflow", "admission-soundness", CHECKER, "farkas_column_sum",
+     "let Some(product) = m.checked_mul(coeff) else {\n"
+     "            #[cfg(verus_keep_ghost)]\n"
+     "            proof! {\n"
+     "                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {\n"
+     "                    lemma_column_sum_fits_prefix(\n"
+     "                        multipliers@,\n"
+     "                        rows_view(rows@),\n"
+     "                        (i + 1) as nat,\n"
+     "                        rows@.len(),\n"
+     "                        col as int,\n"
+     "                    );\n"
+     "                    assert(false);\n"
+     "                }\n"
+     "            }\n"
+     "            return None;",
+     "let Some(product) = m.checked_mul(coeff) else {\n"
+     "            return Some(0_i128);"),
+    ("accept-farkas-column-add-overflow", "admission-soundness", CHECKER, "farkas_column_sum",
+     "let Some(next) = acc.checked_add(product) else {\n"
+     "            #[cfg(verus_keep_ghost)]\n"
+     "            proof! {\n"
+     "                if column_sum_fits(multipliers@, rows_view(rows@), rows@.len(), col as int) {\n"
+     "                    lemma_column_sum_fits_prefix(\n"
+     "                        multipliers@,\n"
+     "                        rows_view(rows@),\n"
+     "                        (i + 1) as nat,\n"
+     "                        rows@.len(),\n"
+     "                        col as int,\n"
+     "                    );\n"
+     "                    assert(false);\n"
+     "                }\n"
+     "            }\n"
+     "            return None;",
+     "let Some(next) = acc.checked_add(product) else {\n"
+     "            return Some(acc);"),
     ("admit-out-of-range-edge", "admission-soundness", RANK, "build_rank_targets",
      "return None;", "return Some(targets);"),
     ("erase-declared-nodes", "feature-completeness", RANK, "build_rank_targets",

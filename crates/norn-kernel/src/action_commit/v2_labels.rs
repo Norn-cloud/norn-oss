@@ -234,6 +234,22 @@ pub fn instantiate<S: SnapshotMarkings + ?Sized>(
     }
 }
 
+fn bounded_refusal<E>(stage: ClearanceStage, label: LabelSet, bound: &LabelSet) -> LabelRefusal<E> {
+    if integrity_flows_to(label.integrity, bound.integrity) {
+        LabelRefusal::Uncleared {
+            stage,
+            label,
+            bound: bound.clone(),
+        }
+    } else {
+        LabelRefusal::Unendorsed {
+            stage,
+            label,
+            bound: bound.clone(),
+        }
+    }
+}
+
 fn bounded<E>(
     catalog: &LabelCatalog,
     stage: ClearanceStage,
@@ -242,19 +258,83 @@ fn bounded<E>(
 ) -> Result<LabelSet, LabelRefusal<E>> {
     if catalog.flows_to(&label, bound) {
         Ok(label)
-    } else if integrity_flows_to(label.integrity, bound.integrity) {
-        Err(LabelRefusal::Uncleared {
-            stage,
-            label,
-            bound: bound.clone(),
-        })
     } else {
-        Err(LabelRefusal::Unendorsed {
-            stage,
-            label,
-            bound: bound.clone(),
-        })
+        Err(bounded_refusal(stage, label, bound))
     }
+}
+
+pub(crate) fn check_link_edge_visible<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &LabelCatalog,
+    clearance: &LabelSet,
+    endpoint_label: &LabelSet,
+    (edge, path): (&LinkKey, &ReadPath),
+    declared_markings: bool,
+) -> Result<(), LabelRefusal<H::Error>> {
+    let endpoints_visible = catalog.flows_to(endpoint_label, clearance);
+    let (edge_mask, actor_bits, overflow_visible, edge_label) =
+        match host.link_markings(edge).map_err(LabelRefusal::Host)? {
+            LinkMarkingsLookup::Known(found) => {
+                let mut edge_bits = 0_u64;
+                let mut actor_bits = 0_u64;
+                let mut overflow_visible = true;
+                let mut edge_label = endpoint_label.clone();
+                for (idx, marking) in found.into_iter().enumerate() {
+                    let mark_label = catalog
+                        .label([&MarkingId(marking)])
+                        .map_err(|unknown| LabelRefusal::UnknownMarking { marking: unknown.0 })?;
+                    let cleared = catalog.flows_to(&mark_label, clearance);
+                    edge_label = catalog.join(&edge_label, &mark_label);
+                    if let Some(bit) = u32::try_from(idx)
+                        .ok()
+                        .and_then(|shift| 1_u64.checked_shl(shift))
+                    {
+                        edge_bits |= bit;
+                        if cleared {
+                            actor_bits |= bit;
+                        }
+                    } else if !cleared {
+                        overflow_visible = false;
+                    }
+                }
+                (
+                    super::ifc_core::EdgeMarkingsMask::Known(edge_bits),
+                    actor_bits,
+                    overflow_visible,
+                    edge_label,
+                )
+            }
+            LinkMarkingsLookup::Unavailable => {
+                let mask = if declared_markings {
+                    super::ifc_core::EdgeMarkingsMask::Unavailable
+                } else {
+                    super::ifc_core::EdgeMarkingsMask::Known(0_u64)
+                };
+                (mask, 0_u64, true, endpoint_label.clone())
+            }
+        };
+    if super::ifc_core::link_edge_visible(
+        actor_bits,
+        edge_mask,
+        endpoints_visible && overflow_visible,
+    ) {
+        return Ok(());
+    }
+    if !endpoints_visible {
+        return Err(bounded_refusal(
+            ClearanceStage::CommitPc,
+            endpoint_label.clone(),
+            clearance,
+        ));
+    }
+    if matches!(edge_mask, super::ifc_core::EdgeMarkingsMask::Unavailable) {
+        return Err(LabelRefusal::LineageUnavailable { path: path.clone() });
+    }
+    Err(bounded_refusal(
+        ClearanceStage::CommitPc,
+        edge_label,
+        clearance,
+    ))
 }
 
 pub fn clear<S: SnapshotMarkings + ?Sized>(

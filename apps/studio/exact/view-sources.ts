@@ -22,7 +22,9 @@ export function viewSource(raw: unknown, from: string): ViewSource {
   if (value.kind !== "aggregate" || typeof value.fun !== "string") return unknown
   if (value.fun === "count" && exactKeys(value, ["kind", "fun"]))
     return { kind: "count", field: "" }
-  if ((value.fun === "sum" || value.fun === "min" || value.fun === "max") &&
+  const average = value.fun === "avg" && raw.ty.kind === "option" && record(raw.ty.inner) &&
+    (raw.ty.inner.kind === "decimal" || raw.ty.inner.kind === "quantity")
+  if ((value.fun === "sum" || average || value.fun === "min" || value.fun === "max") &&
       exactKeys(value, ["kind", "fun", "path"]) && record(value.path) &&
       exactKeys(value.path, ["property"]) && identifier(value.path.property))
     return { kind: value.fun, field: value.path.property }

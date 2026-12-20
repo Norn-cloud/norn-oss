@@ -51,7 +51,20 @@ pub fn envelopes_with_base(
     let module = Module::collect(output);
     let mut out = Vec::new();
     let mut envelope = |kind: &str, id: String, version: &str, payload: Value| {
-        let dependencies = module.dependencies(&id);
+        let mut dependencies = module.dependencies(&id);
+        if payload
+            .pointer("/objectType/properties")
+            .and_then(Value::as_array)
+            .is_some_and(|properties| {
+                properties
+                    .iter()
+                    .any(|property| property.pointer("/type/unit").is_some())
+            })
+        {
+            dependencies.push(json!({
+                "artifactId":"core.units", "kind":"entity", "version":"1.0.0", "required":true
+            }));
+        }
         let namespace = namespace_of(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {

@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::Stages;
 use super::obligations::{self, Obligation};
+use super::spock_obligations;
 use super::tools::{Resolved, capture_with};
 use crate::ci::cache::{lint_summaries, resolve_mod_tree};
 use crate::production_ast::normalize;
@@ -80,6 +81,8 @@ pub(super) enum Check {
         spec: &'static str,
         model: &'static str,
         obligations: u64,
+        obligation_statements: BTreeMap<String, String>,
+        specification_sha256: String,
         admission_sha256: String,
         version: &'static str,
     },
@@ -229,11 +232,22 @@ const VERUS_ADMISSION_FILES: [(&str, &str); 8] = [
     ),
 ];
 
+const SPOCK_ADMISSION_FILES: [(&str, &str); 2] = [
+    (
+        "crates/norn-skeleton-guard/spock-obligations.json",
+        include_str!("../../spock-obligations.json"),
+    ),
+    (
+        "crates/norn-skeleton-guard/src/proofs/spock_obligations.rs",
+        include_str!("spock_obligations.rs"),
+    ),
+];
+
 fn admission_digest(tool: Tool) -> String {
     let mut files = BTreeMap::from(SHARED_ADMISSION_FILES);
     match tool {
         Tool::Verus => files.extend(VERUS_ADMISSION_FILES),
-        Tool::Spock => {}
+        Tool::Spock => files.extend(SPOCK_ADMISSION_FILES),
     }
     let mut digest = Sha256::new();
     for (path, source) in files {
@@ -291,6 +305,11 @@ pub(super) fn plan(
         let admission_sha256 = admission_digest(Tool::Spock);
         let traces = tree(root, TRACES)?;
         let kernel = tree(root, KERNEL)?;
+        let protocol_ids: Vec<String> = PROTOCOLS
+            .iter()
+            .map(|(_, spec, _, _)| format!("spock:prove:{spec}"))
+            .collect();
+        let spock_registry = spock_obligations::Registry::read(root, &protocol_ids)?;
         units.push(Unit {
             id: "spock:traces".to_owned(),
             tool: Tool::Spock,
@@ -301,18 +320,24 @@ pub(super) fn plan(
             inputs: traces,
         });
         for (dir, spec, model, obligations) in PROTOCOLS {
+            let id = format!("spock:prove:{spec}");
+            let rel = format!("{dir}/{spec}.spock");
+            let source = crate::workspace_policy::read(&root.join(&rel))?;
+            let pinned = spock_registry.check(&id, model, &source)?;
             units.push(Unit {
-                id: format!("spock:prove:{spec}"),
+                id,
                 tool: Tool::Spock,
                 check: Check::SpockProve {
                     dir,
                     spec,
                     model,
                     obligations,
+                    obligation_statements: pinned.obligation_statements,
+                    specification_sha256: pinned.specification_sha256,
                     admission_sha256: admission_sha256.clone(),
                     version: SPOCK_VERSION,
                 },
-                inputs: vec![PathBuf::from(format!("{dir}/{spec}.spock"))],
+                inputs: vec![PathBuf::from(rel)],
             });
         }
         for script in SCRIPTS {
