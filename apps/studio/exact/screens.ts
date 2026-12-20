@@ -6,8 +6,7 @@ import {
   gallery,
   roster,
   timeline,
-  viewChart,
-  viewMetrics,
+  boundWidget,
   type ChartOptions,
   type ChartWidget,
   type ExactMetricsOptions,
@@ -85,7 +84,7 @@ export function metrics<
 export function metrics(...args: unknown[]): Block | ViewWidget {
   if (!args.length || typeof args[0] === "string") return row(...args as Binding[])
   if (args.length !== 2) throw Error("Invalid view widget")
-  return viewMetrics(args[0] as never, args[1] as never)
+  return boundWidget("metrics", args[0], args[1])
 }
 export function chart(): Block
 export function chart<
@@ -100,7 +99,7 @@ export function chart<
 export function chart(...args: unknown[]): Block | ViewWidget {
   if (!args.length) return { kind: "chart" }
   if (args.length !== 2) throw Error("Invalid view widget")
-  return viewChart(args[0] as never, args[1] as never)
+  return boundWidget("chart", args[0], args[1])
 }
 export function review(): Block { return { kind: "review" } }
 

@@ -38,10 +38,6 @@ const scheduleFields = {
   group: Schema.optionalKey(Column),
 }
 
-const CalendarWidgetSchema = Schema.Struct({ kind: Schema.Literal("calendar"), ...scheduleFields })
-const RosterWidgetSchema = Schema.Struct({ kind: Schema.Literal("roster"), ...scheduleFields })
-const TimelineWidgetSchema = Schema.Struct({ kind: Schema.Literal("timeline"), ...scheduleFields })
-
 const GalleryWidgetSchema = Schema.Struct({
   kind: Schema.Literal("gallery"),
   view: ViewId,
@@ -53,13 +49,17 @@ const GalleryWidgetSchema = Schema.Struct({
 export const ViewWidgetSchema = Schema.Union([
   MetricsWidgetSchema,
   ChartWidgetSchema,
-  CalendarWidgetSchema,
-  RosterWidgetSchema,
-  TimelineWidgetSchema,
+  Schema.Struct({ kind: Schema.Literal("calendar"), ...scheduleFields }),
+  Schema.Struct({ kind: Schema.Literal("roster"), ...scheduleFields }),
+  Schema.Struct({ kind: Schema.Literal("timeline"), ...scheduleFields }),
   GalleryWidgetSchema,
 ])
 
 export type ViewWidget = typeof ViewWidgetSchema.Type
+
+export function isWidgetKind(kind:string):kind is ViewWidget["kind"] {
+  return ViewWidgetSchema.members.some(member=>member.fields.kind.literal===kind)
+}
 
 const decodeWidget = Schema.decodeUnknownSync(ViewWidgetSchema, Strict)
 
@@ -242,117 +242,50 @@ function readView(raw: unknown): { readonly viewId: string; readonly select: Rea
   return { viewId: viewId.value, select: select.value }
 }
 
-function readOptions(raw: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  if (!isPlainObject(raw)) throw Error("Invalid view widget options")
-  for (const key of required) {
-    if (!Object.hasOwn(raw, key)) throw Error("Missing view widget option: " + key)
+export function widgetDefinition(kind:ViewWidget["kind"],view:string,options:unknown): ViewWidget {
+  if (!isPlainObject(options)) throw Error("Invalid view widget options")
+  const raw:Record<string,unknown> = {kind,view}
+  for (const [key,value] of Object.entries(options)) {
+    if (key==="view" || key==="chartKind" || (key==="kind" && kind!=="chart") || value===undefined)
+      throw Error("Unexpected view widget option: "+key)
+    raw[key==="kind" ? "chartKind" : key]=value
   }
-  for (const key of Object.keys(raw)) {
-    if (!required.includes(key) && !optional.includes(key)) throw Error("Unexpected view widget option: " + key)
-    if (raw[key] === undefined) throw Error("Invalid view widget option: " + key)
+  return viewWidget(raw)
+}
+
+export function boundWidget(kind:ViewWidget["kind"],view:unknown,options:unknown): ViewWidget {
+  const {viewId,select}=readView(view)
+  const widget=widgetDefinition(kind,viewId,options)
+  for (const [key,field] of Object.entries(widget)) {
+    if (key==="kind" || key==="view" || key==="chartKind") continue
+    for (const column of Array.isArray(field) ? field : [field]) {
+      if (!Object.hasOwn(select,column)) throw Error("Unknown view column: "+column)
+    }
   }
-  return raw
+  return widget
 }
 
-function requireColumn(select: Readonly<Record<string, unknown>>, column: unknown): string {
-  if (typeof column !== "string") throw Error("Invalid view widget column")
-  const descriptor = Object.getOwnPropertyDescriptor(select, column)
-  if (!descriptor || !Object.hasOwn(descriptor, "value")) throw Error("Unknown view column: " + column)
-  return column
-}
-
-export function viewMetrics<
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends MetricsOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  view: StrictView<Id, D, S>,
-  options: ExactMetricsOptions<O, ViewColumnKey<NoInfer<S>>>,
-): MetricsWidget<LiteralViewId<Id>, O["columns"]> {
-  const { viewId, select } = readView(view)
-  const parsed = readOptions(options, ["columns"])
-  if (!isDenseArray(parsed.columns)) throw Error("Invalid view widget columns")
-  const columns = parsed.columns.map(col => requireColumn(select, col))
-  return viewWidget({ kind: "metrics", view: viewId, columns }) as MetricsWidget<LiteralViewId<Id>, O["columns"]>
-}
-
-export function viewChart<
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends ChartOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  view: StrictView<Id, D, S>,
-  options: ExactOptions<O, ChartOptions<ViewColumnKey<NoInfer<S>>>>,
-): ChartWidget<LiteralViewId<Id>, O> {
-  const { viewId, select } = readView(view)
-  const parsed = readOptions(options, ["label", "value"], ["kind"])
-  const label = requireColumn(select, parsed.label)
-  const value = requireColumn(select, parsed.value)
-  const style = Object.hasOwn(parsed, "kind") ? { chartKind: parsed.kind } : {}
-  return viewWidget({ kind: "chart", view: viewId, label, value, ...style }) as ChartWidget<LiteralViewId<Id>, O>
-}
-
-function makeSchedule<
-  const Kind extends "calendar" | "roster" | "timeline",
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends ScheduleOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  kind: Kind,
-  view: StrictView<Id, D, S>,
-  options: ExactOptions<O, ScheduleOptions<ViewColumnKey<NoInfer<S>>>>,
-): ScheduleWidget<Kind, LiteralViewId<Id>, O> {
-  const { viewId, select } = readView(view)
-  const parsed = readOptions(options, ["title", "start"], ["end", "group"])
-  const built: Record<string, unknown> = {
-    kind,
-    view: viewId,
-    title: requireColumn(select, parsed.title),
-    start: requireColumn(select, parsed.start),
+function schedule<const Kind extends "calendar" | "roster" | "timeline">(kind:Kind) {
+  function create<
+    const Id extends QualifiedId,
+    D extends ObjectDef,
+    S extends Readonly<Record<string, ViewColumn<D>>>,
+    const O extends ScheduleOptions<ViewColumnKey<NoInfer<S>>>,
+  >(
+    view: StrictView<Id, D, S>,
+    options: ExactOptions<O, ScheduleOptions<ViewColumnKey<NoInfer<S>>>>,
+  ): ScheduleWidget<Kind, LiteralViewId<Id>, O>
+  function create(view:unknown,options:unknown) {
+    const widget=boundWidget(kind,view,options)
+    if (!("start" in widget)) throw Error("Expected a schedule widget")
+    return {...widget,kind}
   }
-  if (Object.hasOwn(parsed, "end")) built.end = requireColumn(select, parsed.end)
-  if (Object.hasOwn(parsed, "group")) built.group = requireColumn(select, parsed.group)
-  return viewWidget(built) as unknown as ScheduleWidget<Kind, LiteralViewId<Id>, O>
+  return create
 }
 
-export function calendar<
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends ScheduleOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  view: StrictView<Id, D, S>,
-  options: ExactOptions<O, ScheduleOptions<ViewColumnKey<NoInfer<S>>>>,
-): ScheduleWidget<"calendar", LiteralViewId<Id>, O> {
-  return makeSchedule("calendar", view, options)
-}
-
-export function roster<
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends ScheduleOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  view: StrictView<Id, D, S>,
-  options: ExactOptions<O, ScheduleOptions<ViewColumnKey<NoInfer<S>>>>,
-): ScheduleWidget<"roster", LiteralViewId<Id>, O> {
-  return makeSchedule("roster", view, options)
-}
-
-export function timeline<
-  const Id extends QualifiedId,
-  D extends ObjectDef,
-  S extends Readonly<Record<string, ViewColumn<D>>>,
-  const O extends ScheduleOptions<ViewColumnKey<NoInfer<S>>>,
->(
-  view: StrictView<Id, D, S>,
-  options: ExactOptions<O, ScheduleOptions<ViewColumnKey<NoInfer<S>>>>,
-): ScheduleWidget<"timeline", LiteralViewId<Id>, O> {
-  return makeSchedule("timeline", view, options)
-}
+export const calendar=schedule("calendar")
+export const roster=schedule("roster")
+export const timeline=schedule("timeline")
 
 export function gallery<
   const Id extends QualifiedId,
@@ -362,15 +295,7 @@ export function gallery<
 >(
   view: StrictView<Id, D, S>,
   options: ExactOptions<O, GalleryOptions<ViewColumnKey<NoInfer<S>>>>,
-): GalleryWidget<LiteralViewId<Id>, O> {
-  const { viewId, select } = readView(view)
-  const parsed = readOptions(options, ["title", "image"], ["subtitle"])
-  const built: Record<string, unknown> = {
-    kind: "gallery",
-    view: viewId,
-    title: requireColumn(select, parsed.title),
-    image: requireColumn(select, parsed.image),
-  }
-  if (Object.hasOwn(parsed, "subtitle")) built.subtitle = requireColumn(select, parsed.subtitle)
-  return viewWidget(built) as unknown as GalleryWidget<LiteralViewId<Id>, O>
+): GalleryWidget<LiteralViewId<Id>, O>
+export function gallery(view:unknown,options:unknown): ViewWidget {
+  return boundWidget("gallery",view,options)
 }

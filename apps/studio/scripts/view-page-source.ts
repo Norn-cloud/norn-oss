@@ -1,6 +1,6 @@
 import ts from "typescript"
 import { memberCall } from "./page-source.ts"
-import { viewWidget, type ViewWidget } from "../exact/view-widgets.ts"
+import { isWidgetKind, widgetDefinition, type ViewWidget } from "../exact/view-widgets.ts"
 
 const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const sourceNamePattern = /^[A-Z][A-Za-z0-9_]{0,63}$/
@@ -12,17 +12,6 @@ const requiredKeys = {
   action: new Set(["id","scope"]),
   view: new Set(["id","from"]),
 }
-
-type WidgetKind = ViewWidget["kind"]
-
-const widgetOptionKeys: ReadonlyMap<WidgetKind, ReadonlySet<string>> = new Map([
-  ["metrics", new Set(["columns"])],
-  ["chart", new Set(["label", "value", "kind"])],
-  ["calendar", new Set(["title", "start", "end", "group"])],
-  ["roster", new Set(["title", "start", "end", "group"])],
-  ["timeline", new Set(["title", "start", "end", "group"])],
-  ["gallery", new Set(["title", "image", "subtitle"])],
-])
 
 function bump(counts: Map<string, number>, name: string) {
   counts.set(name, (counts.get(name) ?? 0) + 1)
@@ -301,8 +290,7 @@ export function viewExports(code:string, namespace:string, source:string):Readon
 
 export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, string>): ViewWidget {
   const { name, args } = memberCall(node, "UI")
-  const allowedKeys = widgetOptionKeys.get(name as WidgetKind)
-  if (!allowedKeys) throw Error("Unsupported view widget: " + name)
+  if (!isWidgetKind(name)) throw Error("Unsupported view widget: " + name)
   if (args.length !== 2) throw Error("Expected a view reference and literal options")
   const viewArg = args[0]
   const optionsArg = args[1]
@@ -316,8 +304,6 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
   }
 
   const raw: Record<string, unknown> = Object.create(null)
-  raw.kind = name
-  raw.view = viewId
   const seen = new Set<string>()
 
   for (const prop of optionsArg.properties) {
@@ -326,8 +312,6 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
       throw Error("Expected explicit literal widget options")
     }
     const key = literalPropertyName(prop.name)
-    if ((key === "kind" && name !== "chart") || key === "view") throw Error("Cannot override widget " + key)
-    if (!allowedKeys.has(key)) throw Error("Unexpected view widget option: " + key)
     if (seen.has(key)) throw Error("Duplicate view widget option: " + key)
     seen.add(key)
 
@@ -341,9 +325,9 @@ export function widgetCall(node: ts.Expression, imports: ReadonlyMap<string, str
       raw[key] = columns
     } else {
       if (!ts.isStringLiteral(prop.initializer)) throw Error("Expected string literal for widget option: " + key)
-      raw[key === "kind" ? "chartKind" : key] = prop.initializer.text
+      raw[key] = prop.initializer.text
     }
   }
 
-  return viewWidget(raw)
+  return widgetDefinition(name,viewId,raw)
 }
