@@ -1,15 +1,15 @@
 import { member, readDocument } from "../src/lib/exact.ts"
 import { requirePresentation } from "./cardinality.ts"
-import { workspace } from "./dashboard.ts"
-import { purchasingRead, scopedPath } from "./installed.ts"
-import { objectPageLimit, scopedArtifacts } from "./objects.ts"
-import { viewSource } from "./view-sources.ts"
+import { dashboardIndex, workspace } from "./dashboard.ts"
+import { IncompletePurchase, purchasingRead, purchasingSummary, scopedPath } from "./installed.ts"
+import { admittedCatalog, objectPageLimit } from "./objects.ts"
+import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
 type Column = { name: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
-type View = { id: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown }
+type View = { id: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
 const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][\w-]*$/.test(v)
@@ -27,14 +27,12 @@ function column(raw: unknown, from: string): Column {
   return { name: raw.name, kind: type.kind, nullable, schema: type, source: viewSource(raw, from) }
 }
 
-function catalog(text: string, org: string, env: string) {
+export function installedCatalog(text: string, org: string, env: string) {
   const {document:doc} = readDocument<unknown>(text, "live")
-  if (!record(doc) || doc.admitted !== true || !integer(doc.version) || !Array.isArray(doc.artifacts) ||
-      typeof doc.receiptSha256 !== "string" || !/^[a-f0-9]{64}$/.test(doc.receiptSha256))
-    throw Error("Installed catalog unavailable")
+  const catalog = admittedCatalog(doc,org,env)
   const views = new Map<string, View>()
   const definitions: Array<{scope:unknown;ext:unknown}> = []
-  for (const raw of scopedArtifacts(doc,org,env)) {
+  for (const raw of catalog.artifacts) {
     const artifact = record(raw.artifact) ? raw.artifact : raw
     const payload = artifact.payload
     if (!record(payload) || !record(payload.extensions)) continue
@@ -54,12 +52,13 @@ function catalog(text: string, org: string, env: string) {
       const from = v.from
       const columns = v.select.map((item: unknown) => column(item, from))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
-      views.set(v.viewId, { id: v.viewId, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access })
+      views.set(v.viewId, { id: v.viewId, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
+        purchasing: !purchasingIssue(v) })
     }
   }
   const caseStatus = views.get(caseView)
   const review = !!caseStatus && reviewProjection(caseStatus) && reviewBinding(definitions,org,env)
-  return { views, version: String(doc.version), receipt: doc.receiptSha256, review }
+  return { ...catalog, views, review }
 }
 
 function labels(raw: unknown, columns: Column[]) {
@@ -109,26 +108,31 @@ function projection(text: string, view: View) {
 
 const host = "/api/host/v1/"
 
-async function openCatalog(send: Transport, identity: string, expected: string, requested:readonly string[] = []) {
+type Installed = ReturnType<typeof installedCatalog>
+
+export function requireCurrentViews(defs:Installed, current:Installed, ids:readonly string[]) {
+  if (current.version !== defs.version || current.receipt !== defs.receipt || current.review !== defs.review ||
+      ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
+}
+
+async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
   const denied = Error("View read denied")
   const { active, query, request, pin, confirm, duties } = await workspace(async (path, init) => {
     const response = await send(path, init)
-    if (response.status === 403 && (path.startsWith(host + "views/") || path.startsWith(host + "objects/"))) {
+    const dataRead = path.startsWith(host + "views/") || path.startsWith(host + "objects/")
+    if ((dataRead && (response.status === 403 || (optional && [409,413,422].includes(response.status)))) ||
+        (optional && path.startsWith(host) && [403,404,501].includes(response.status))) {
       await response.body?.cancel()
       throw denied
     }
     return response
   }, expected, requested)
-  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
-  const read = async () => catalog(await request(host + "definitions?" + query), active.org, active.env)
-  const defs = await read()
-  async function recheck(ids: string[]) {
-    const current = await read()
-    if (current.version !== defs.version || current.receipt !== defs.receipt || current.review !== defs.review ||
-        ids.some(id => JSON.stringify(current.views.get(id)) !== JSON.stringify(defs.views.get(id)))) throw Error("View definitions changed")
+  const read = async () => installedCatalog(await request(host + "definitions?" + query), active.org, active.env)
+  async function recheck(defs:Installed, ids: readonly string[]) {
+    requireCurrentViews(defs,await read(),ids)
     await confirm()
   }
-  return { active, query, request, pin, confirm, defs, denied, recheck, duties }
+  return { active, query, request, pin, confirm, read, denied, recheck, duties }
 }
 
 export async function installedReport(send:Transport, pin:string, id:string) {
@@ -147,25 +151,37 @@ export async function installedReport(send:Transport, pin:string, id:string) {
   return envelope.values
 }
 
-export async function installedPurchases(send: Transport, identity: string) {
-  const { active, query, request, confirm, defs, denied, recheck } = await openCatalog(send, identity, "")
-  const required = { "purchasing.balances": ["orders", "total", "received"], "purchasing.outstanding": ["unpaid"] }
-  const available = Object.entries(required).every(([id, fields]) => {
-    const view = defs.views.get(id)
-    return view?.from === "purchasing.Order" && fields.every(field =>
-      view.columns.some(c => c.name === field && c.kind === "int" && !c.nullable))
-  })
-  if (!available) {
-    await confirm()
+export function purchasingViews(defs:Installed) {
+  return purchasingViewIds.every(id=>defs.views.get(id)?.purchasing) ? purchasingViewIds : undefined
+}
+
+export async function purchasingAvailable(get:(path:string)=>Promise<string>, defs:Installed) {
+  return !!purchasingViews(defs) && await purchasingSummary(get).then(()=>true,()=>false)
+}
+
+export async function installedWork(send:Transport, expected:string, dashboardSupport:boolean, details = true) {
+  if (!expected) throw Error("Missing workspace scope")
+  const { active, query, request, confirm, read, denied, recheck } = await catalogSession(send,expected,[],true)
+  const unavailable = (error:unknown) => {
+    if (error !== denied && !(error instanceof IncompletePurchase)) throw error
     return undefined
   }
-  const snapshot = await purchasingRead(path => request("/api/host" + scopedPath(path, query)), active.org + "/" + active.env)
-    .catch((error: unknown) => {
-      if (error !== denied) throw error
-      return undefined
-    })
-  await recheck(Object.keys(required))
-  return snapshot
+  const defs = await read().catch(unavailable)
+  const saved = dashboardSupport && await dashboardIndex(request,query).then(index=>index.choices.length > 0,()=>false)
+  const required = defs && purchasingViews(defs)
+  if (!defs || !required) {
+    await confirm()
+    return {catalog:!!defs,saved,snapshot:undefined}
+  }
+  const get = (path:string) => request("/api/host" + scopedPath(path, query))
+  if (!details) {
+    const purchases = await purchasingAvailable(get,defs)
+    await recheck(defs,required)
+    return {catalog:true,saved,snapshot:undefined,purchases}
+  }
+  const snapshot = await purchasingRead(get,active.org + "/" + active.env).catch(unavailable)
+  await recheck(defs,required)
+  return {catalog:true,saved,snapshot}
 }
 
 export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {
@@ -175,8 +191,10 @@ export async function installedViews(send: Transport, id: string, expected: stri
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
   if (workspacePin && workspacePin !== selection[0]) throw Error("Workspace changed")
   const route = host + "views/" + encodeURIComponent(id) + "?"
-  const { active, query, request, pin, confirm, defs, denied, recheck, duties } =
-    await openCatalog(send, identity, selection[0], id === caseView ? reportDuties : [])
+  const { active, query, request, pin, confirm, read, denied, recheck, duties } =
+    await catalogSession(send, selection[0], id === caseView ? reportDuties : [])
+  if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
+  const defs = await read()
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
   if (!id) {
@@ -193,7 +211,7 @@ export async function installedViews(send: Transport, id: string, expected: stri
     return null
   })
   const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
-  await recheck([id])
+  await recheck(defs,[id])
   return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, ...result,
     ...(text === null ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {

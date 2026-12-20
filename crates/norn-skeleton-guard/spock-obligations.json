@@ -7,7 +7,7 @@
       "State::retry_frame": "930ea6e5aa6e4b064f241da6928fee883b913a2f616fc99fe4b67af86306efd5",
       "State::stale": "311d284921ebc5f34dc3e5c4a2ef709cb260790ee5be549adbd21b2faed8d861"
     },
-    "specification_sha256": "3a026f7fdcac9870c33cb0656dc77535d990ccbdeee4e7b066424643d8e728d1"
+    "specification_sha256": "ee604d20aed60b068815b905508988c744a7096c3c99a6889ed57f1e572eb661"
   },
   "spock:prove:commitment": {
     "model": "transfer",
@@ -17,7 +17,7 @@
       "State::drained": "d159087e31bf09b1e909a3e76688d144550aff29ea2b0f4839a3f96b62acb0c9",
       "State::fenced": "38b7817e748e29ab3f9619bf7fb1d109057b87a27a6c5b580d80e236e08c0d1a"
     },
-    "specification_sha256": "2faa8a95db1bb0cbad91ddfb5ae4b224b71ac38921ccb2ec4b11201793fac53e"
+    "specification_sha256": "e950bb8366e7c474d9ce7d5d16b4873ba2fa693723efa69f07c9a8d8a9e8acee"
   },
   "spock:prove:handoff": {
     "model": "handoff",
@@ -28,7 +28,7 @@
       "State::once": "66c897fa0523e2f12e7b9c260a7b751c37ed68f09414cb489c4fe7d16720709f",
       "State::ordered": "964db1d809d7110f3bd2f630a92f7898364c73d22bbd15c63e452511495ce73d"
     },
-    "specification_sha256": "6c97fd48893f0b6e53a9fe740feb1e3d54510264cbdd0ebb954e8879e05c2c1e"
+    "specification_sha256": "dfa46e5b27e77b5c19c3b90698562b57f53c298a5bf28fa333830136c28d4cbc"
   },
   "spock:prove:outbox": {
     "model": "outbox",
@@ -38,7 +38,7 @@
       "State::reissue": "f4c150fe94daea333440a64bb983097e7bf7d8dad1fc28ada6f73d0a5b1d612f",
       "State::stable": "b3e108bcf319c3583ce208a7540ea1385760dda134176d1028abe4db9502f6de"
     },
-    "specification_sha256": "f29710b829002c9b85c68dd3fc7b3f843bdce7023dfd5d1bb0a03ee5454be21b"
+    "specification_sha256": "9225ab4e7751894cad76368d0565b80b202825f818010f0348cafb727b9414cd"
   },
   "spock:prove:overlay": {
     "model": "overlay",
@@ -47,7 +47,7 @@
       "State::own_writes": "bf915664b807a96ac418a5d8365cc21046628fac0a383d6193b50f9d64cffcbe",
       "State::selectors": "eb64faf154a9f7ccaa6f36bcc2950db4190c57648d75af0571d246d53c20beb3"
     },
-    "specification_sha256": "66b259d8b9800054f53fc5736b47f3583b408af4f60f49da58f2ad6b8782e3b9"
+    "specification_sha256": "576056a3a8bc628fc4a7e9ffde4d2753fe1b60d971076e64ee65bdc3dadfc426"
   },
   "spock:prove:quantity-ledger": {
     "model": "quantity",
@@ -61,7 +61,7 @@
       "State::transparent": "96ac50f8b7812fba93c4d990fafb7a9b46040865b39b1da4289645266de1f45c",
       "State::versions": "09d4389423ca6452da9fc2d25fe5b468da6a7134d239e7a3073b37fd2c4b9bb4"
     },
-    "specification_sha256": "8180ea18798077585eb4f7e8db3b01fe3ff5e9e880c5df1ff7b41baf93131783"
+    "specification_sha256": "5f32c2d342a7dccf68f00de0484f8be2a0ff0189c23d5e5a8a8eb56de3e68d89"
   },
   "spock:prove:reconciliation": {
     "model": "reconcile",
@@ -70,7 +70,7 @@
       "State::reviewed_change": "6e638a7e2b137921c768ef7d73603a91449b6cc8695d97c4e659164005ee6a0b",
       "State::valid_review": "650bb27654aeb81061e2f8467ea5de211a33cc86ffd830d418f8cb579b082d57"
     },
-    "specification_sha256": "b9c07b497e0e5826eb98fd967fa2f840fe4a61fde1cd7cd132237ab9dbec4a48"
+    "specification_sha256": "65b27332c83dd0c26bd77aff8427465debfc82d1764c254379dcdc7998ff7567"
   },
   "spock:prove:timers": {
     "model": "timers",
@@ -82,7 +82,7 @@
       "State::pending_only": "8816e7751a81da543b8481cb137496cb82f2cfb95f2332ca42646fb3fd66e212",
       "State::refused": "c07feb7950bcb54d66b9bd146fe0d25a5ba0987649e8de9acd31e3023b9b3196"
     },
-    "specification_sha256": "d2ad37f665c492975a02b4bf7a93b4e5faeaf0458ccccad91a5c2007f9fb6b2a"
+    "specification_sha256": "41c232488b3dd7988de18f2317bc255fd117c0131c84939d1886e8184aba44ce"
   },
   "spock:prove:visibility": {
     "model": "visibility",
@@ -90,6 +90,6 @@
       "State::indistinguishable": "2a5ed13adc9231ecd7ff58a4bbb482d36c8ab84c874e96bca5eb8940bc84ea6f",
       "State::preserved": "6edfc50948d379ba35127cc1523842e39a662632c87c50dceb1a7c3c2f0fdc02"
     },
-    "specification_sha256": "7b3563be35206e94371c03bc56ba50c70a5dc3942eea08e55e2f71da4a424462"
+    "specification_sha256": "f10576b0ff995fcc3e1a12ed4454668b97b4e242dbffaca0a496ce2d4c5308ef"
   }
 }

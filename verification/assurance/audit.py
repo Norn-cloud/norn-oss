@@ -4,12 +4,17 @@ import pathlib
 import re
 import subprocess
 import sys
+import unittest
 
 import upstream
 from snapshot import LEAN, capture
 
 
 ALLOWED_AXIOMS = frozenset({"Classical.choice", "propext", "Quot.sound"})
+
+
+def _is_ident_char(ch):
+    return ch.isalnum() or ch in "_'?!»"
 
 
 def lean_code(text):
@@ -32,7 +37,29 @@ def lean_code(text):
         elif text.startswith("--", pos):
             end = text.find("\n", pos)
             pos = len(text) if end < 0 else end
-        elif text[pos] == "'" and (pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] in "_'")):
+        elif text[pos] == "«":
+            end = text.find("»", pos + 1)
+            if end < 0:
+                raise ValueError("unclosed guillemet identifier")
+            inner = text[pos + 1:end]
+            code.append("«»" + "\n" * inner.count("\n"))
+            pos = end + 1
+        elif text[pos] == "r" and (pos == 0 or not _is_ident_char(text[pos - 1])):
+            hash_end = pos + 1
+            while hash_end < len(text) and text[hash_end] == "#":
+                hash_end += 1
+            if hash_end < len(text) and text[hash_end] == '"':
+                closer = '"' + "#" * (hash_end - pos - 1)
+                end = text.find(closer, hash_end + 1)
+                if end < 0:
+                    raise ValueError("unclosed raw string")
+                inner = text[hash_end + 1:end]
+                code.append('""' + "\n" * inner.count("\n"))
+                pos = end + len(closer)
+            else:
+                code.append(text[pos])
+                pos += 1
+        elif text[pos] == "'" and (pos == 0 or not _is_ident_char(text[pos - 1])):
             end = pos + 1
             if end < len(text) and text[end] == "\\":
                 end += 2
@@ -50,12 +77,20 @@ def lean_code(text):
             pos += 1
         elif text[pos] == '"':
             pos += 1
+            newlines = 0
             while pos < len(text) and text[pos] != '"':
-                pos += 2 if text[pos] == "\\" else 1
+                if text[pos] == "\\":
+                    if pos + 1 < len(text) and text[pos + 1] == "\n":
+                        newlines += 1
+                    pos += 2
+                else:
+                    if text[pos] == "\n":
+                        newlines += 1
+                    pos += 1
             if pos >= len(text):
                 raise ValueError("unclosed string")
             pos += 1
-            code.append('""')
+            code.append('""' + "\n" * newlines)
         else:
             code.append(text[pos])
             pos += 1
@@ -70,9 +105,9 @@ FORBIDDEN_DECL_RE = re.compile(
     r"@\[|#eval\b|\b(?:"
     r"attribute|private|protected|unsafe|partial|scoped|local|meta|mutual|lemma|"
     r"macro|macro_rules|elab|elab_rules|syntax|declare_syntax_cat|notation|"
-    r"prefix|infix|infixl|infixr|postfix|run_cmd|run_meta|initialize|"
-    r"builtin_initialize|builtin_syntax|builtin_elab|builtin_macro|builtin_macro_rules|"
-    r"set_option|command_rules|tactic_rules"
+    r"prefix|infix|infixl|infixr|postfix|run_cmd|run_meta|run_elab|run_tac|by_elab|"
+    r"initialize|builtin_initialize|builtin_syntax|builtin_elab|builtin_macro|"
+    r"builtin_macro_rules|set_option|command_rules|tactic_rules"
     r")\b"
 )
 NONCOMPUTABLE_DEF_RE = re.compile(rf"^noncomputable def {IDENT}(?:\s|:|$)")
@@ -274,6 +309,9 @@ def parser_fixture_check():
         [(pathlib.Path("Bad.lean"), "elab \"#print\" \"axioms\" id:ident : command => pure ()\n")],
         [(pathlib.Path("Bad.lean"), "syntax \"#print\" \"axioms\" ident : command\n")],
         [(pathlib.Path("Bad.lean"), "run_cmd pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "run_elab pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "theorem t : True := by run_tac pure ()\n")],
+        [(pathlib.Path("Bad.lean"), "def x := by_elab pure ()\n")],
         [(pathlib.Path("Bad.lean"), "initialize pure ()\n")],
         [(pathlib.Path("Bad.lean"), "set_option pp.all true\n")],
         [(pathlib.Path("Bad.lean"), "#eval 1\n")],
@@ -294,11 +332,28 @@ def parser_fixture_check():
     stripped_spoof = lean_code(char_spoof)
     if "axiom fake" not in stripped_spoof or lean_code("def x' := '\\''\n") != "def x' := ''\n":
         return False
-    try:
-        lean_code('def broken := "unclosed')
+    lexer_spoofs = (
+        'def s := f?\'"\'"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := f!\'"\'"\nelab "x" : command => pure ()\ndef tail := "ok"\n',
+        'def «q"» := 1\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := r"\\"\nmacro_rules | `(#print axioms $_) => `(())\ndef tail := "ok"\n',
+        'def s := r#"a " \\ b"#\nelab "x" : command => pure ()\ndef tail := "ok"\n',
+    )
+    for sample in lexer_spoofs:
+        stripped = lean_code(sample)
+        if "macro_rules" not in stripped and "elab" not in stripped:
+            return False
+        try:
+            extract_theorems([(pathlib.Path("Spoof.lean"), stripped)])
+        except ValueError:
+            continue
         return False
-    except ValueError:
-        pass
+    for broken in ('def broken := "unclosed', 'def broken := «unclosed', 'def broken := r#"unclosed"'):
+        try:
+            lean_code(broken)
+            return False
+        except ValueError:
+            pass
     swap_spec = {3: ("AdmissionSoundness", "execution_refinement", "ExecutionRefinement")}
     good_swap = (
         "Swapped.lean:3:75: error: Type mismatch\n"
@@ -440,6 +495,18 @@ def main():
         print(build, file=sys.stderr)
         print(audit, file=sys.stderr)
         raise SystemExit(1)
+
+
+class TestLeanAudit(unittest.TestCase):
+    def test_parser_fixtures_pass(self):
+        self.assertTrue(parser_fixture_check())
+
+    def test_audited_lean_files_have_no_false_positives(self):
+        root = pathlib.Path(__file__).resolve().parent
+        files = [root / (name + ".lean") for name in LEAN]
+        stripped = [(path, lean_code(path.read_text())) for path in files]
+        declared = extract_theorems(stripped)
+        self.assertTrue(declared)
 
 
 if __name__ == "__main__":

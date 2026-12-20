@@ -14,9 +14,11 @@ pub(super) struct PinnedSpockModel {
 
 #[derive(Serialize)]
 struct SpecPayload<'a> {
+    actions: &'a BTreeMap<String, String>,
     helpers: &'a BTreeMap<String, String>,
     model_sha256: &'a str,
     obligations: &'a BTreeMap<String, String>,
+    source_sha256: &'a str,
 }
 
 pub(super) struct Registry(BTreeMap<String, PinnedSpockModel>);
@@ -43,7 +45,7 @@ fn word_boundary_before(bytes: &[u8], idx: usize) -> bool {
         .is_none_or(|&byte| !is_ident_continue(byte))
 }
 
-fn slice<'a>(text: &'a str, range: std::ops::Range<usize>) -> Result<&'a str, String> {
+fn slice(text: &str, range: std::ops::Range<usize>) -> Result<&str, String> {
     text.get(range)
         .ok_or_else(|| "invalid Spock slice bounds".to_owned())
 }
@@ -143,23 +145,110 @@ fn find_matching(source: &str, start: usize, open: u8, close: u8) -> Result<usiz
     Err(format!("unclosed {}", char::from(open)))
 }
 
-fn is_trivial_body(body: &str) -> bool {
-    let mut current = body.trim();
-    while current.starts_with('(') && current.ends_with(')') {
+fn peel_wrappers(expr: &str) -> &str {
+    let mut current = expr.trim();
+    loop {
+        let pair = if current.starts_with('(') && current.ends_with(')') {
+            Some((b'(', b')'))
+        } else if current.starts_with('{') && current.ends_with('}') {
+            Some((b'{', b'}'))
+        } else {
+            None
+        };
+        let Some((open, close)) = pair else {
+            break;
+        };
         let Some(last) = current.len().checked_sub(1) else {
             break;
         };
-        if find_matching(current, 0, b'(', b')').ok() == Some(last) {
-            if let Some(inner) = current.get(1..last) {
-                current = inner.trim();
-            } else {
-                break;
-            }
+        if find_matching(current, 0, open, close).ok() == Some(last)
+            && let Some(inner) = current.get(1..last)
+        {
+            current = inner.trim();
         } else {
             break;
         }
     }
-    matches!(current, "" | "true" | "false")
+    current
+}
+
+fn split_top_level_eq(expr: &str) -> Option<(&str, &str)> {
+    let bytes = expr.as_bytes();
+    let mut depth = 0_usize;
+    let mut eq_pos = None;
+    let mut i = 0_usize;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'"' {
+            i = i.checked_add(1)?;
+            while let Some(&inner) = bytes.get(i) {
+                if inner == b'"' {
+                    break;
+                }
+                i = i.checked_add(if inner == b'\\' { 2 } else { 1 })?;
+            }
+            if bytes.get(i) != Some(&b'"') {
+                return None;
+            }
+            i = i.checked_add(1)?;
+            continue;
+        }
+        match byte {
+            b'(' | b'{' | b'[' => depth = depth.checked_add(1)?,
+            b')' | b'}' | b']' => depth = depth.checked_sub(1)?,
+            _ if depth == 0 => {
+                let rest = expr.get(i..)?;
+                if rest.starts_with("&&")
+                    || rest.starts_with("||")
+                    || rest.starts_with("==>")
+                    || byte == b';'
+                {
+                    return None;
+                }
+                if rest.starts_with("==") {
+                    let prev = i.checked_sub(1).and_then(|idx| bytes.get(idx));
+                    let next = i.checked_add(2).and_then(|idx| bytes.get(idx));
+                    if !matches!(prev, Some(b'=' | b'!' | b'<' | b'>'))
+                        && !matches!(next, Some(b'=' | b'>'))
+                    {
+                        if eq_pos.is_some() {
+                            return None;
+                        }
+                        eq_pos = Some(i);
+                        i = i.checked_add(2)?;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i = i.checked_add(1)?;
+    }
+    let pos = eq_pos?;
+    let rhs_start = pos.checked_add(2)?;
+    Some((expr.get(..pos)?, expr.get(rhs_start..)?))
+}
+
+fn is_trivial_body(body: &str) -> bool {
+    let current = peel_wrappers(body);
+    if matches!(current, "" | "true" | "false") {
+        return true;
+    }
+    if let Some(rest) = current.strip_prefix('!') {
+        let inner = rest.trim();
+        if inner.starts_with('(')
+            || inner.starts_with('{')
+            || inner.starts_with('!')
+            || matches!(inner, "true" | "false")
+        {
+            return is_trivial_body(inner);
+        }
+    }
+    if let Some((lhs, rhs)) = split_top_level_eq(current) {
+        let left = canonical_ws(peel_wrappers(lhs));
+        let right = canonical_ws(peel_wrappers(rhs));
+        return !left.is_empty() && left == right;
+    }
+    false
 }
 
 fn skip_ws(bytes: &[u8], mut idx: usize) -> usize {
@@ -267,18 +356,22 @@ fn extract_obligations(model_body: &str, model: &str) -> Result<BTreeSet<String>
     Ok(obligations)
 }
 
-fn extract_fns(stripped: &str) -> Result<BTreeMap<String, (String, String)>, String> {
+fn extract_items(
+    stripped: &str,
+    keyword: &str,
+) -> Result<BTreeMap<String, (String, String)>, String> {
     let bytes = stripped.as_bytes();
-    let mut fns = BTreeMap::new();
+    let kw = keyword.as_bytes();
+    let mut items = BTreeMap::new();
     let mut i = 0_usize;
     while let Some(rest) = bytes.get(i..) {
-        if rest.starts_with(b"fn")
+        if rest.starts_with(kw)
             && word_boundary_before(bytes, i)
             && bytes
-                .get(i.saturating_add(2))
+                .get(next_idx(i, kw.len())?)
                 .is_some_and(u8::is_ascii_whitespace)
         {
-            let name_start = skip_ws(bytes, i.saturating_add(2));
+            let name_start = skip_ws(bytes, next_idx(i, kw.len())?);
             if let Some((name, after_name)) = read_ident(bytes, name_start) {
                 let paren = skip_ws(bytes, after_name);
                 if bytes.get(paren) == Some(&b'(') {
@@ -286,15 +379,15 @@ fn extract_fns(stripped: &str) -> Result<BTreeMap<String, (String, String)>, Str
                     let after_paren = next_idx(paren_end, 1)?;
                     let brace_rel = slice_from(stripped, after_paren)?
                         .find('{')
-                        .ok_or_else(|| format!("missing body for fn {name}"))?;
+                        .ok_or_else(|| format!("missing body for {keyword} {name}"))?;
                     let brace_open = next_idx(after_paren, brace_rel)?;
                     let brace_end = find_matching(stripped, brace_open, b'{', b'}')?;
                     let after_brace = next_idx(brace_end, 1)?;
                     let body_start = next_idx(brace_open, 1)?;
                     let full = canonical_ws(slice(stripped, i..after_brace)?);
                     let body = canonical_ws(slice(stripped, body_start..brace_end)?);
-                    if fns.insert(name.to_owned(), (full, body)).is_some() {
-                        return Err(format!("duplicate fn {name}"));
+                    if items.insert(name.to_owned(), (full, body)).is_some() {
+                        return Err(format!("duplicate {keyword} {name}"));
                     }
                     i = after_brace;
                     continue;
@@ -303,14 +396,18 @@ fn extract_fns(stripped: &str) -> Result<BTreeMap<String, (String, String)>, Str
         }
         i = next_idx(i, 1)?;
     }
-    Ok(fns)
+    Ok(items)
 }
 
 pub(super) fn extract(source: &str, model: &str) -> Result<PinnedSpockModel, String> {
     let stripped = strip_comments(source)?;
     let (model_block, model_body) = extract_model_block(&stripped, model)?;
     let obligations = extract_obligations(&model_body, model)?;
-    let fns = extract_fns(&stripped)?;
+    let fns = extract_items(&stripped, "fn")?;
+    let raw_actions = extract_items(&stripped, "action")?;
+    if !raw_actions.contains_key("init") || !raw_actions.contains_key("next") {
+        return Err(format!("{model}: missing init or next action"));
+    }
     let mut obligation_statements = BTreeMap::new();
     for obligation in obligations {
         let fn_name = obligation
@@ -324,15 +421,22 @@ pub(super) fn extract(source: &str, model: &str) -> Result<PinnedSpockModel, Str
         }
         obligation_statements.insert(obligation, sha256(full));
     }
+    let actions: BTreeMap<String, String> = raw_actions
+        .into_iter()
+        .map(|(name, (full, _))| (name, sha256(&full)))
+        .collect();
     let helpers: BTreeMap<String, String> = fns
         .into_iter()
         .map(|(name, (full, _))| (name, sha256(&full)))
         .collect();
     let model_sha256 = sha256(&model_block);
+    let source_sha256 = sha256(&canonical_ws(&stripped));
     let payload = super::canonical_json(&SpecPayload {
+        actions: &actions,
         helpers: &helpers,
         model_sha256: &model_sha256,
         obligations: &obligation_statements,
+        source_sha256: &source_sha256,
     })?;
     Ok(PinnedSpockModel {
         model: model.to_owned(),
@@ -410,16 +514,22 @@ mod tests {
                 .check("spock:prove:quantity-ledger", "quantity", &source)
                 .is_ok()
         );
-        let gutted = source.replace(
-            "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
-            "fn partial(self) -> Bool { true }",
-        );
-        assert!(extract(&gutted, "quantity").is_err());
-        let parenthesized = source.replace(
-            "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
-            "fn partial(self) -> Bool { (true) }",
-        );
-        assert!(extract(&parenthesized, "quantity").is_err());
+        for trivial in [
+            "true",
+            "(true)",
+            "{ true }",
+            "{ ( { true } ) }",
+            "!false",
+            "!{ (false) }",
+            "1 == 1",
+            "{ (1) == { 1 } }",
+        ] {
+            let gutted = source.replace(
+                "fn partial(self) -> Bool { valid(self.data.gross) && valid(self.data.net) }",
+                &format!("fn partial(self) -> Bool {{ {trivial} }}"),
+            );
+            assert!(extract(&gutted, "quantity").is_err(), "{trivial}");
+        }
         let gutted_helper = source.replace(
             "fn valid(r: Reservation) -> Bool {",
             "fn valid(r: Reservation) -> Bool { true } fn unused_orig(r: Reservation) -> Bool {",
@@ -427,6 +537,15 @@ mod tests {
         assert!(
             registry
                 .check("spock:prove:quantity-ledger", "quantity", &gutted_helper)
+                .is_err()
+        );
+        let noop_next = source.replace(
+            "action next(self) -> State {",
+            "action next(self) -> State { self } action unused_next(self) -> State {",
+        );
+        assert!(
+            registry
+                .check("spock:prove:quantity-ledger", "quantity", &noop_next)
                 .is_err()
         );
         let dropped = source.replace(

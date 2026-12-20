@@ -95,7 +95,9 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
   if (process.argv[4] === "--include-samples") {
     const adapter = await import("../exact/objects.ts")
     const fixtureRoot = new URL("../../../fixtures/demo/explorer/", import.meta.url)
-    const artifacts = await Bun.file(new URL("three-systems.definitions.json", fixtureRoot)).json()
+    const sample = Bun.file(new URL("three-systems.definitions.json", fixtureRoot))
+    const sampleDigest = new Bun.CryptoHasher("sha256").update(await sample.arrayBuffer()).digest("hex")
+    const artifacts = await sample.json()
     if (!Array.isArray(artifacts)) throw Error("Invalid sample definitions")
     maps = adapter.projectMaps(artifacts)
     ontology = adapter.projectOntology(artifacts)
@@ -107,7 +109,7 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     const source = async (path: string) => {
       if (path === "/api/me") return Response.json({ user: { id: "sample-reader" },
         organization: { id: "org_demo", role: "member" }, environmentId: "dev" })
-      if (path.startsWith("/api/host/v1/definitions?")) return Response.json({ admitted: true, artifacts })
+      if (path.startsWith("/api/host/v1/definitions?")) return Response.json({ admitted: true, version:1, receiptSha256:sampleDigest, artifacts })
       const request = new URL(path, "http://sample.invalid")
       const match = request.pathname.match(/^\/api\/host\/v1\/objects\/([^/]+)$/)
       if (!match) throw Error("Unexpected sample read")

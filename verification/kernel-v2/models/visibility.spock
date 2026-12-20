@@ -6,11 +6,11 @@ struct State {
     rows: Int, low: Int, high: Int, visible: Bool, cleared: Bool,
     populated: Bool, marked: Bool, policy: Policy, widened: Bool, tightened: Bool, turns: Int,
 }
-fn mask_row(secret: Bool, allowed: Bool) -> Int {
-    if !allowed { 0 } else if secret && !DROP_MASK { 0 } else { 1 }
+fn mask_count(count: Int, secret: Bool, allowed: Bool) -> Int {
+    if !allowed { 0 } else if secret && !DROP_MASK { 0 } else { count }
 }
 fn visible_total(public: Int, secret: Int, visible: Bool) -> Int {
-    public * mask_row(false, visible) + secret * mask_row(true, visible)
+    mask_count(public, false, visible) + mask_count(secret, true, visible)
 }
 fn page(public: Int, secret: Int, visible: Bool) -> (Int, Bool) {
     let shown = visible_total(public, secret, visible);

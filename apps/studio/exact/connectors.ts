@@ -16,27 +16,36 @@ function list(value: unknown) {
   return value as Record<string, unknown>[]
 }
 
+export function connectorGateway(status:unknown) {
+  if (!record(status) || typeof status.gateway !== "string" ||
+      !/^https:\/\/[^/?#\\]/.test(status.gateway) || /[\s\\?#]/.test(status.gateway)) return
+  let url:URL
+  try { url = new URL(status.gateway) } catch { return }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return
+  return { origin:url.origin, linked:status.linked === true && (status.refreshRequired === false || status.refreshRequired === undefined) }
+}
+
 async function connection(send: Send, pin: string) {
   const state = await workspace(send,pin)
   const { org, env } = state.active
   async function call(path: string, method = "GET", data?: object) {
     const response = await send("/api/connectors" + path, { method, credentials:"same-origin", redirect:"error", cache:"no-store",
       headers:{ "x-norn-expected-org":org, "x-norn-expected-env":env, ...(data ? {"content-type":"application/json"} : {}) },
-      body:data ? JSON.stringify(data) : undefined })
+      ...(data ? {body:JSON.stringify(data)} : {}) })
     if (!response.ok) throw Error("Connector unavailable")
     const result:unknown = await response.json()
     if (!record(result)) throw Error("Invalid connector result")
     return result
   }
-  return {...state,call}
+  const gateway = connectorGateway(await call("/status"))
+  return {...state,call,gateway}
 }
 
 export async function connectors(send: Send, expected: string) {
   if (!expected) throw Error("Missing Studio scope")
-  const {call,active,pin,confirm} = await connection(send,expected)
-  const status = await call("/status")
-  const enabled = typeof status.gateway === "string" && status.gateway.startsWith("https://")
-  const linked = enabled && status.linked === true && !status.refreshRequired
+  const {call,active,pin,confirm,gateway} = await connection(send,expected)
+  const enabled = !!gateway
+  const linked = gateway?.linked === true
   const apps = []
   if (linked) {
     const inventory = await call("/inventory")
@@ -58,9 +67,16 @@ export async function connectors(send: Send, expected: string) {
 
 export async function requirements(send: Send, pin:string, id:string) {
   if (!pin) throw Error("No workspace")
-  const {call,confirm} = await connection(send,pin)
+  const session = await connection(send,pin)
+  const rows = await accountRows(session,id)
+  await session.confirm()
+  return rows
+}
+
+async function accountRows({call,gateway}: Awaited<ReturnType<typeof connection>>, id:string) {
+  if (!gateway?.linked) throw Error("Connector unavailable")
   const result = await call("/apps/"+segment(id)+"/accounts")
-  const rows = list(result.requirements).map(row=>{
+  return list(result.requirements).map(row=>{
     const account = row.account === null ? "" : text(row.account)
     const ready = !!account && row.state === "connected"
     const name = text(row.requirement)
@@ -70,20 +86,22 @@ export async function requirements(send: Send, pin:string, id:string) {
         new Date(row.lastSuccessfulSync).toISOString() : "Not reported",
       permissions: Array.isArray(row.permissions) ? row.permissions.map(text).join(", ") : "Review at sign-in" }
   })
-  await confirm()
-  return rows
 }
 
 export async function manage(send:Send, pin:string, operation:string, id:string, name:string, account:string) {
   if (!pin) throw Error("No workspace")
-  const {call,confirm} = await connection(send,pin)
-  const status = await call("/status")
-  if (typeof status.gateway !== "string" || !status.gateway.startsWith("https://")) throw Error("No gateway")
+  const session = await connection(send,pin)
+  const {call,confirm,gateway} = session
+  if (!gateway) throw Error("No gateway")
   let url:unknown
-  if (operation === "link") url = (await call("/link","POST")).url
-  else {
-    if (!["connect","disconnect"].includes(operation) || !(await requirements(send,pin,id)).some(r=>r.name===name && r.account===account))
+  if (operation === "link") {
+    if (gateway.linked || id || name || account) throw Error("Account changed")
+    await confirm()
+    url = (await call("/link","POST")).url
+  } else {
+    if (!["connect","disconnect"].includes(operation) || !(await accountRows(session,id)).some(r=>r.name===name && r.account===account))
       throw Error("Account changed")
+    await confirm()
     const base = "/apps/"+segment(id)+"/accounts/"+segment(name)
     if (operation === "disconnect") {
       const removed = await call(base+"/"+segment(account),"DELETE")
@@ -95,7 +113,7 @@ export async function manage(send:Send, pin:string, operation:string, id:string,
   }
   await confirm()
   const target = new URL(textUrl(url))
-  if (target.origin !== new URL(status.gateway).origin || target.username || target.password) throw Error("Invalid gateway")
+  if (target.protocol !== "https:" || target.origin !== gateway.origin || target.username || target.password) throw Error("Invalid gateway")
   return {url:target.href,removed:false}
 }
 

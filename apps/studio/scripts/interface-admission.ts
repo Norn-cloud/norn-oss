@@ -29,7 +29,8 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
   const decisions = {shell,explorer,bindings,panels,agents,controls}
   const evidence = Object.fromEntries(Object.entries(decisions).map(([name,{policy,receipt,laws}]) =>
     [name,{policy,receipt,laws}]))
-  const pages = shell.projection.spaces.flatMap(s => workspaceNavigation(shell.projection.spaces,s.id,false,{}).pages
-    .map(({id,owner}) => ({id,owner})))
+  const pages = shell.projection.spaces.flatMap(space => space.apps.flatMap(app => app.pages
+    .filter(page => page.audience !== "preview")
+    .map(({id,source}) => ({id,owner:app.id,source}))))
   return {contract,faces,remote:{pages,tools:remote},evidence,shell:shell.projection,explorer:explorer.projection,bindings:bindings.projection}
 }

@@ -16,22 +16,29 @@ fn catalog_paths(file: &File) -> bool {
         file,
         "project_ancestry",
         "{
-        let mut chain = Vec::new();
-        let mut next = self.types.get(object_type.as_str());
-        while let Some(current) = next {
-            if chain.len() >= self.types.len() { break; }
-            chain.push(project(current));
-            next = current.extends.as_ref().and_then(|parent| self.types.get(parent.as_str()));
-        }
-        chain
+        crate::counter_identity::walk_ancestry(object_type.as_str(), self.types.len(), |name| {
+            self.types.get(name).map(|def| {
+                (
+                    project(def),
+                    (
+                        def.name.as_str(),
+                        def.extends.as_ref().map(ObjectTypeName::as_str),
+                    ),
+                )
+            })
+        })
     }",
     ) && same_body(
         file,
         "counter_path",
         "{
         self.project_ancestry(object_type, |def| {
-            (def.name.as_str(), def.extends.as_ref().map(ObjectTypeName::as_str),)
+            (
+                def.name.as_str(),
+                def.extends.as_ref().map(ObjectTypeName::as_str),
+            )
         })
+        .unwrap_or_default()
     }",
     ) && same_body(
         file,
@@ -214,15 +221,16 @@ mod tests {
                     "ObjectTypeIndex::default()",
                 ),
                 (
-                    "self.types.get(parent.as_str())",
+                    "self.types.get(name)",
                     "self.types.get(object_type.as_str())",
                 ),
-                ("chain.len() >= self.types.len()", "chain.len() >= 1"),
-                (
-                    "chain.push(project(current));",
-                    "chain.insert(0, project(current));",
-                ),
+                ("self.types.len()", "1"),
+                ("def.name.as_str(),", "object_type.as_str(),"),
                 ("def.extends.as_ref().map(ObjectTypeName::as_str)", "None"),
+                (
+                    "})\n        .unwrap_or_default()",
+                    "})\n        .unwrap_or_else(Vec::new)",
+                ),
                 ("&self.counter_path(object_type)", "&[]"),
             ],
         );

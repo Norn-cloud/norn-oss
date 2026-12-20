@@ -133,6 +133,27 @@ fn supports(entry: &str, profile: &str) -> bool {
     }
 }
 
+fn validate_dispatch_chain(id: &str, dispatch_chain: &Names, root: &Path) -> Result<(), String> {
+    for site in dispatch_chain {
+        let Some((path, symbol)) = site.split_once("::") else {
+            return Err(bad(&format!(
+                "journey certificate {id}: invalid dispatch site {site}"
+            )));
+        };
+        if symbol.trim().is_empty()
+            || !Path::new(path)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+            || !root.join(path).is_file()
+        {
+            return Err(bad(&format!(
+                "journey certificate {id}: missing dispatch source {site}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Contracts {
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         let result: Self = toml::from_str(text).map_err(|e| bad(&e.to_string()))?;
@@ -239,7 +260,12 @@ impl Contracts {
         self.validate_features()?;
         let mut used = BTreeSet::new();
         for (id, l) in &self.layers {
-            if !valid_strings(&[id, &l.gap]) || !valid_set(&l.laws) || !valid_set(&l.sources) {
+            if !valid_strings(&[id])
+                || l.gap != l.gap.trim()
+                || (l.gap.is_empty() && l.units.is_empty())
+                || !valid_set(&l.laws)
+                || !valid_set(&l.sources)
+            {
                 return Err(bad(&format!("incomplete layer {id}")));
             }
             for path in &l.sources {
@@ -261,12 +287,126 @@ impl Contracts {
         self.validate_journey_certificates(root, units)
     }
 
+    fn validate_certificate_links(
+        &self,
+        id: &str,
+        cert: &JourneyCertificate,
+    ) -> Result<(), String> {
+        for edge in &cert.active_links {
+            let Some((left, right)) = edge.split_once("->") else {
+                return Err(bad(&format!(
+                    "journey certificate {id}: invalid active link {edge}"
+                )));
+            };
+            if left == right
+                || !cert.active_layers.contains(left)
+                || !cert.active_layers.contains(right)
+            {
+                return Err(bad(&format!(
+                    "journey certificate {id}: active link {edge} outside active_layers"
+                )));
+            }
+        }
+        for layer in &cert.active_layers {
+            if let Some(spec) = self.layers.get(layer) {
+                for dep in &spec.requires {
+                    if cert.active_layers.contains(dep) {
+                        let edge = format!("{dep}->{layer}");
+                        if !cert.active_links.contains(&edge) {
+                            return Err(bad(&format!(
+                                "journey certificate {id}: active_links omits handoff {edge}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_certificate_units(
+        &self,
+        id: &str,
+        cert: &JourneyCertificate,
+        units: &BTreeMap<String, crate::proofs::Scope>,
+    ) -> Result<(), String> {
+        for unit in &cert.proof_units {
+            let scope = units.get(unit).ok_or_else(|| {
+                bad(&format!(
+                    "journey certificate {id}: unknown proof unit {unit}"
+                ))
+            })?;
+            if scope.kind != "implementation-contract" {
+                return Err(bad(&format!(
+                    "journey certificate {id}: non-implementation unit {unit} ({}) cannot certify a journey",
+                    scope.kind
+                )));
+            }
+            let in_active_layer = cert.active_layers.iter().any(|layer| {
+                self.layers
+                    .get(layer)
+                    .is_some_and(|spec| spec.units.contains(unit))
+            });
+            if !in_active_layer {
+                return Err(bad(&format!(
+                    "journey certificate {id}: proof unit {unit} is not declared in active_layers"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_journey_certificate(
+        &self,
+        id: &str,
+        cert: &JourneyCertificate,
+        root: &Path,
+        units: &BTreeMap<String, crate::proofs::Scope>,
+    ) -> Result<(), String> {
+        let feature = self
+            .features
+            .get(&cert.feature)
+            .ok_or_else(|| bad(&format!("journey certificate {id}: unknown feature")))?;
+        if !feature.entries.contains(&cert.entry) || !feature.profiles.contains(&cert.profile) {
+            return Err(bad(&format!(
+                "journey certificate {id}: entry or profile not declared by {}",
+                cert.feature
+            )));
+        }
+        let closure = self.closure(feature)?;
+        if !cert.active_layers.is_subset(&closure) {
+            return Err(bad(&format!(
+                "journey certificate {id}: active_layers outside feature closure"
+            )));
+        }
+        let healthz_short_circuit = cert.feature == "health"
+            && cert.entry == "GET /healthz PublicHealth Reads"
+            && cert.profile == "cell"
+            && cert.active_layers.len() == 1
+            && cert.active_layers.contains("delivery")
+            && cert.active_links.is_empty();
+        if cert.active_layers != closure && !healthz_short_circuit {
+            return Err(bad(&format!(
+                "journey certificate {id}: narrowed active_layers lack a verified short-circuit guard"
+            )));
+        }
+        self.validate_certificate_links(id, cert)?;
+        let core_laws: BTreeSet<&str> = super::CORE_LAWS.iter().copied().collect();
+        let laws: BTreeSet<&str> = cert.required_laws.iter().map(String::as_str).collect();
+        if laws != core_laws {
+            return Err(bad(&format!(
+                "journey certificate {id}: required_laws must cover all core laws"
+            )));
+        }
+        self.validate_certificate_units(id, cert, units)?;
+        validate_dispatch_chain(id, &cert.dispatch_chain, root)
+    }
+
     fn validate_journey_certificates(
         &self,
         root: &Path,
         units: &BTreeMap<String, crate::proofs::Scope>,
     ) -> Result<(), String> {
-        let core_laws: BTreeSet<&str> = super::CORE_LAWS.iter().copied().collect();
         let mut covered = BTreeSet::new();
         for (id, cert) in &self.journey_certificates {
             if !valid_strings(&[id, &cert.feature, &cert.entry, &cert.profile, &cert.scope])
@@ -275,16 +415,6 @@ impl Contracts {
                 || !valid_set(&cert.dispatch_chain)
             {
                 return Err(bad(&format!("incomplete journey certificate {id}")));
-            }
-            let feature = self
-                .features
-                .get(&cert.feature)
-                .ok_or_else(|| bad(&format!("journey certificate {id}: unknown feature")))?;
-            if !feature.entries.contains(&cert.entry) || !feature.profiles.contains(&cert.profile) {
-                return Err(bad(&format!(
-                    "journey certificate {id}: entry or profile not declared by {}",
-                    cert.feature
-                )));
             }
             for observer in &cert.observers {
                 if !self.observers.contains_key(observer) {
@@ -302,70 +432,7 @@ impl Contracts {
                     return Err(bad(&format!("duplicate journey certificate for {tuple:?}")));
                 }
             }
-            let closure = self.closure(feature)?;
-            if !cert.active_layers.is_subset(&closure) {
-                return Err(bad(&format!(
-                    "journey certificate {id}: active_layers outside feature closure"
-                )));
-            }
-            let healthz_short_circuit = cert.feature == "health"
-                && cert.entry == "GET /healthz PublicHealth Reads"
-                && cert.profile == "cell"
-                && cert.active_layers.len() == 1
-                && cert.active_layers.contains("delivery")
-                && cert.active_links.is_empty();
-            if cert.active_layers != closure && !healthz_short_circuit {
-                return Err(bad(&format!(
-                    "journey certificate {id}: narrowed active_layers lack a verified short-circuit guard"
-                )));
-            }
-            for edge in &cert.active_links {
-                let Some((left, right)) = edge.split_once("->") else {
-                    return Err(bad(&format!(
-                        "journey certificate {id}: invalid active link {edge}"
-                    )));
-                };
-                if !cert.active_layers.contains(left) || !cert.active_layers.contains(right) {
-                    return Err(bad(&format!(
-                        "journey certificate {id}: active link {edge} outside active_layers"
-                    )));
-                }
-            }
-            let laws: BTreeSet<&str> = cert.required_laws.iter().map(String::as_str).collect();
-            if laws != core_laws {
-                return Err(bad(&format!(
-                    "journey certificate {id}: required_laws must cover all core laws"
-                )));
-            }
-            for unit in &cert.proof_units {
-                let scope = units.get(unit).ok_or_else(|| {
-                    bad(&format!(
-                        "journey certificate {id}: unknown proof unit {unit}"
-                    ))
-                })?;
-                if scope.kind == "trace-or-script" {
-                    return Err(bad(&format!(
-                        "journey certificate {id}: sampled unit {unit} cannot certify a journey"
-                    )));
-                }
-            }
-            for site in &cert.dispatch_chain {
-                let Some((path, symbol)) = site.split_once("::") else {
-                    return Err(bad(&format!(
-                        "journey certificate {id}: invalid dispatch site {site}"
-                    )));
-                };
-                if symbol.trim().is_empty()
-                    || !Path::new(path)
-                        .components()
-                        .all(|component| matches!(component, Component::Normal(_)))
-                    || !root.join(path).is_file()
-                {
-                    return Err(bad(&format!(
-                        "journey certificate {id}: missing dispatch source {site}"
-                    )));
-                }
-            }
+            self.validate_journey_certificate(id, cert, root, units)?;
         }
         Ok(())
     }

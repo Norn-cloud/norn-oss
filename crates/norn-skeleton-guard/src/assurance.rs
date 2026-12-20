@@ -110,78 +110,205 @@ fn is_path_eq_healthz(expr: &syn::Expr, expected_var: &str, expected_field: Opti
     lhs_ok && rhs_ok
 }
 
+fn is_self_field(expr: &syn::Expr, field_name: &str) -> bool {
+    matches!(
+        expr,
+        syn::Expr::Field(field)
+            if matches!(&*field.base, syn::Expr::Path(p) if p.path.is_ident("self"))
+            && matches!(&field.member, syn::Member::Named(id) if name(id) == field_name)
+    )
+}
+
+fn is_clock_advance_stmt(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
+        return false;
+    };
+    if branch.else_branch.is_some() {
+        return false;
+    }
+    let syn::Expr::Binary(cond) = &*branch.cond else {
+        return false;
+    };
+    if !matches!(cond.op, syn::BinOp::And(_)) || !is_self_field(&cond.left, "live_clock") {
+        return false;
+    }
+    let syn::Expr::Let(expr_let) = &*cond.right else {
+        return false;
+    };
+    let syn::Pat::TupleStruct(pat) = &*expr_let.pat else {
+        return false;
+    };
+    if pat.qself.is_some() || !pat.path.is_ident("Some") || pat.elems.len() != 1 {
+        return false;
+    }
+    let Some(syn::Pat::Ident(binding)) = pat.elems.first() else {
+        return false;
+    };
+    if binding.subpat.is_some() {
+        return false;
+    }
+    let clock_var = name(&binding.ident);
+    let wall_call = matches!(
+        &*expr_let.expr,
+        syn::Expr::Call(call)
+            if matches!(&*call.func, syn::Expr::Path(p) if p.path.is_ident("wall_clock_ms"))
+            && call.args.is_empty()
+    );
+    if !wall_call {
+        return false;
+    }
+    let [syn::Stmt::Local(local)] = branch.then_branch.stmts.as_slice() else {
+        return false;
+    };
+    if !matches!(local.pat, syn::Pat::Ident(_) | syn::Pat::Wild(_)) {
+        return false;
+    }
+    let Some(init) = &local.init else {
+        return false;
+    };
+    if init.diverge.is_some() {
+        return false;
+    }
+    let syn::Expr::MethodCall(call) = &*init.expr else {
+        return false;
+    };
+    is_self_field(&call.receiver, "runtime")
+        && name(&call.method) == "advance_clock_to"
+        && call.args.len() == 1
+        && matches!(call.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident(clock_var.as_str()))
+}
+
+fn is_req_str_binding(stmt: &syn::Stmt, var_name: &str, field_name: &str) -> bool {
+    let syn::Stmt::Local(local) = stmt else {
+        return false;
+    };
+    let syn::Pat::Ident(binding) = &local.pat else {
+        return false;
+    };
+    if name(&binding.ident) != var_name || binding.subpat.is_some() {
+        return false;
+    }
+    let Some(init) = &local.init else {
+        return false;
+    };
+    if init.diverge.is_some() {
+        return false;
+    }
+    let syn::Expr::MethodCall(call) = &*init.expr else {
+        return false;
+    };
+    name(&call.method) == "as_str"
+        && call.args.is_empty()
+        && matches!(
+            &*call.receiver,
+            syn::Expr::Field(field)
+                if matches!(&*field.base, syn::Expr::Path(p) if p.path.is_ident("req"))
+                && matches!(&field.member, syn::Member::Named(id) if name(id) == field_name)
+        )
+}
+
+fn is_healthz_handle_branch(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
+        return false;
+    };
+    if !is_path_eq_healthz(&branch.cond, "req", Some("path")) || branch.else_branch.is_some() {
+        return false;
+    }
+    let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice() else {
+        return false;
+    };
+    let Some(syn::Expr::MethodCall(call)) = ret.expr.as_deref() else {
+        return false;
+    };
+    is_self_field(&call.receiver, "runtime")
+        && name(&call.method) == "dispatch"
+        && call.args.len() == 2
+        && matches!(call.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident("req"))
+        && matches!(call.args.get(1), Some(syn::Expr::Path(p)) if p.path.is_ident("None"))
+}
+
+fn is_healthz_dispatch_branch(stmt: &syn::Stmt) -> bool {
+    let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
+        return false;
+    };
+    if !is_path_eq_healthz(&branch.cond, "path", None) || branch.else_branch.is_some() {
+        return false;
+    }
+    let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice() else {
+        return false;
+    };
+    let Some(syn::Expr::If(method_branch)) = ret.expr.as_deref() else {
+        return false;
+    };
+    let method_get = matches!(
+        &*method_branch.cond,
+        syn::Expr::Binary(bin)
+            if matches!(bin.op, syn::BinOp::Eq(_))
+            && matches!(&*bin.left, syn::Expr::Path(p) if p.path.is_ident("method"))
+            && matches!(
+                &*bin.right,
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(lit), .. })
+                    if lit.value() == "GET"
+            )
+    );
+    let then_json = matches!(
+        method_branch.then_branch.stmts.as_slice(),
+        [syn::Stmt::Expr(syn::Expr::Call(call), None)]
+            if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "json"))
+    );
+    let else_405 = matches!(
+        method_branch.else_branch.as_ref().map(|(_, expr)| &**expr),
+        Some(syn::Expr::Block(block))
+            if matches!(
+                block.block.stmts.as_slice(),
+                [syn::Stmt::Expr(syn::Expr::Call(call), None)]
+                    if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "method_not_allowed"))
+            )
+    );
+    method_get && then_json && else_405
+}
+
+fn verify_healthz_ast(server_file: &syn::File, runtime_file: &syn::File) -> bool {
+    let Some(handle) = find_impl_method(server_file, "ServerState", "handle") else {
+        return false;
+    };
+    let Some(dispatch) = find_impl_method(runtime_file, "CellRuntime", "dispatch") else {
+        return false;
+    };
+    let handle_ok = handle
+        .block
+        .stmts
+        .first()
+        .is_some_and(is_clock_advance_stmt)
+        && handle
+            .block
+            .stmts
+            .get(1)
+            .is_some_and(is_healthz_handle_branch);
+    let dispatch_ok = dispatch
+        .block
+        .stmts
+        .first()
+        .is_some_and(|stmt| is_req_str_binding(stmt, "method", "method"))
+        && dispatch
+            .block
+            .stmts
+            .get(1)
+            .is_some_and(|stmt| is_req_str_binding(stmt, "path", "path"))
+        && dispatch
+            .block
+            .stmts
+            .get(2)
+            .is_some_and(is_healthz_dispatch_branch);
+    handle_ok && dispatch_ok
+}
+
 fn verify_healthz_short_circuit(root: &Path) -> Result<bool, String> {
     let server_src = read(&root.join("crates/norn-api/src/http_server.rs"))?;
     let runtime_src = read(&root.join("crates/norn-api/src/runtime.rs"))?;
     let server_file = syn::parse_file(&server_src).map_err(|e| format!("http_server.rs: {e}"))?;
     let runtime_file = syn::parse_file(&runtime_src).map_err(|e| format!("runtime.rs: {e}"))?;
-    let Some(handle) = find_impl_method(&server_file, "ServerState", "handle") else {
-        return Ok(false);
-    };
-    let Some(dispatch) = find_impl_method(&runtime_file, "CellRuntime", "dispatch") else {
-        return Ok(false);
-    };
-    let handle_ok = handle.block.stmts.get(1).is_some_and(|stmt| {
-        let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
-            return false;
-        };
-        if !is_path_eq_healthz(&branch.cond, "req", Some("path")) || branch.else_branch.is_some() {
-            return false;
-        }
-        let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice()
-        else {
-            return false;
-        };
-        let Some(syn::Expr::MethodCall(call)) = ret.expr.as_deref() else {
-            return false;
-        };
-        name(&call.method) == "dispatch"
-            && call.args.len() == 2
-            && matches!(call.args.first(), Some(syn::Expr::Path(p)) if p.path.is_ident("req"))
-            && matches!(call.args.get(1), Some(syn::Expr::Path(p)) if p.path.is_ident("None"))
-    });
-    let dispatch_ok = dispatch.block.stmts.get(2).is_some_and(|stmt| {
-        let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
-            return false;
-        };
-        if !is_path_eq_healthz(&branch.cond, "path", None) || branch.else_branch.is_some() {
-            return false;
-        }
-        let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = branch.then_branch.stmts.as_slice()
-        else {
-            return false;
-        };
-        let Some(syn::Expr::If(method_branch)) = ret.expr.as_deref() else {
-            return false;
-        };
-        let method_get = matches!(
-            &*method_branch.cond,
-            syn::Expr::Binary(bin)
-                if matches!(bin.op, syn::BinOp::Eq(_))
-                && matches!(&*bin.left, syn::Expr::Path(p) if p.path.is_ident("method"))
-                && matches!(
-                    &*bin.right,
-                    syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(lit), .. })
-                        if lit.value() == "GET"
-                )
-        );
-        let then_json = matches!(
-            method_branch.then_branch.stmts.as_slice(),
-            [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-                if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "json"))
-        );
-        let else_405 = matches!(
-            method_branch.else_branch.as_ref().map(|(_, expr)| &**expr),
-            Some(syn::Expr::Block(block))
-                if matches!(
-                    block.block.stmts.as_slice(),
-                    [syn::Stmt::Expr(syn::Expr::Call(call), None)]
-                        if matches!(&*call.func, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| name(&s.ident) == "method_not_allowed"))
-                )
-        );
-        method_get && then_json && else_405
-    });
-    Ok(handle_ok && dispatch_ok)
+    Ok(verify_healthz_ast(&server_file, &runtime_file))
 }
 
 fn check_journey_certificates(
@@ -195,10 +322,21 @@ fn check_journey_certificates(
             .feature_links
             .get(&cert.feature)
             .ok_or_else(|| format!("journey certificate {id}: missing feature links"))?;
-        if !cert.active_links.is_subset(feature_links) {
+        let expected_links: BTreeSet<String> = network
+            .links
+            .iter()
+            .filter(|(_, link)| {
+                cert.active_layers.contains(&link.provider)
+                    && cert.active_layers.contains(&link.consumer)
+            })
+            .map(|(edge, _)| edge.clone())
+            .collect();
+        if !cert.active_links.is_subset(feature_links) || cert.active_links != expected_links {
             findings.push(violation(
                 GUARD,
-                format!("journey certificate {id}: active_links outside feature handoffs"),
+                format!(
+                    "journey certificate {id}: active_links must equal all declared handoffs between active_layers"
+                ),
             ));
         }
         for site in &cert.dispatch_chain {
@@ -405,6 +543,7 @@ fn open_edges(review: &Review) -> Vec<String> {
         .contracts
         .layers
         .iter()
+        .filter(|(_, l)| !l.gap.is_empty())
         .map(|(id, l)| format!("{id}: {}", l.gap))
         .collect();
     open.extend(
@@ -643,6 +782,110 @@ fn matching_certificate<'a>(
     })
 }
 
+fn expected_active_links<'a>(
+    network: &'a domains::Network,
+    cert: &JourneyCertificate,
+) -> BTreeSet<&'a str> {
+    network
+        .links
+        .iter()
+        .filter(|(_, link)| {
+            cert.active_layers.contains(&link.provider)
+                && cert.active_layers.contains(&link.consumer)
+        })
+        .map(|(edge, _)| edge.as_str())
+        .collect()
+}
+
+fn evaluate_certified_journey<'a>(
+    review: &'a Review,
+    proof_units: &BTreeMap<&'a str, Evidence<'a>>,
+    structural_ok: bool,
+    dirty_paths: usize,
+    cert: &'a JourneyCertificate,
+) -> (BTreeSet<&'a str>, BTreeSet<&'a str>, &'static str) {
+    let contracts = &review.contracts;
+    let expected_links = expected_active_links(&review.network, cert);
+    let links_match = cert.active_links.len() == expected_links.len()
+        && cert
+            .active_links
+            .iter()
+            .all(|edge| expected_links.contains(edge.as_str()));
+    let open_links: BTreeSet<&'a str> = expected_links
+        .iter()
+        .copied()
+        .chain(cert.active_links.iter().map(String::as_str))
+        .filter(|edge| {
+            review
+                .network
+                .links
+                .get(*edge)
+                .is_none_or(|link| link.status != "checked-proof")
+        })
+        .collect();
+    let is_verified_impl = |id: &str| {
+        review
+            .units
+            .get(id)
+            .is_some_and(|scope| scope.kind == "implementation-contract")
+            && proof_units
+                .get(id)
+                .is_some_and(|item| item.kind == "checked-proof")
+    };
+    let all_units_valid = cert.proof_units.iter().all(|id| {
+        review
+            .units
+            .get(id)
+            .is_some_and(|scope| scope.kind == "implementation-contract")
+            && cert.active_layers.iter().any(|layer| {
+                contracts
+                    .layers
+                    .get(layer)
+                    .is_some_and(|spec| spec.units.contains(id))
+            })
+    });
+    let all_units_fresh = cert.proof_units.iter().all(|id| {
+        proof_units
+            .get(id.as_str())
+            .is_some_and(|item| item.kind == "checked-proof")
+    });
+    let unclosed_layers: BTreeSet<&'a str> = cert
+        .active_layers
+        .iter()
+        .map(String::as_str)
+        .filter(|layer| {
+            contracts.layers.get(*layer).is_none_or(|spec| {
+                !spec.gap.is_empty()
+                    || !cert
+                        .proof_units
+                        .iter()
+                        .any(|id| spec.units.contains(id) && is_verified_impl(id.as_str()))
+            })
+        })
+        .collect();
+    if structural_ok
+        && dirty_paths == 0
+        && links_match
+        && open_links.is_empty()
+        && all_units_valid
+        && all_units_fresh
+        && !cert.proof_units.is_empty()
+        && unclosed_layers.is_empty()
+    {
+        return (BTreeSet::new(), open_links, "checked-proof");
+    }
+    let status = if links_match
+        && open_links.is_empty()
+        && all_units_valid
+        && (cert.proof_units.is_empty() || (all_units_fresh && structural_ok && dirty_paths == 0))
+    {
+        "awaiting-composition"
+    } else {
+        "unknown"
+    };
+    (unclosed_layers, open_links, status)
+}
+
 fn evaluate_journey<'a>(
     review: &'a Review,
     closure: &'a BTreeSet<String>,
@@ -652,53 +895,31 @@ fn evaluate_journey<'a>(
     dirty_paths: usize,
     cert: Option<&'a JourneyCertificate>,
 ) -> (BTreeSet<&'a str>, BTreeSet<&'a str>, &'static str) {
-    let contracts = &review.contracts;
-    let unproved_links = |links: &'a BTreeSet<String>| {
-        links
-            .iter()
-            .map(String::as_str)
-            .filter(|edge| {
-                review
-                    .network
-                    .links
-                    .get(*edge)
-                    .is_none_or(|link| link.status != "checked-proof")
-            })
-            .collect::<BTreeSet<_>>()
-    };
-    let open_from = |layers: &'a BTreeSet<String>| {
-        layers
-            .iter()
-            .map(String::as_str)
-            .filter(|layer| {
-                contracts
-                    .layers
-                    .get(*layer)
-                    .is_none_or(|l| !l.gap.is_empty())
-            })
-            .collect::<BTreeSet<_>>()
-    };
     if let Some(cert) = cert {
-        let open_links = unproved_links(&cert.active_links);
-        let units_proved = !cert.proof_units.is_empty()
-            && cert.proof_units.iter().all(|id| {
-                proof_units
-                    .get(id.as_str())
-                    .is_some_and(|item| item.kind == "checked-proof")
-            });
-        if structural_ok && dirty_paths == 0 && open_links.is_empty() && units_proved {
-            return (BTreeSet::new(), open_links, "checked-proof");
-        }
-        let active_open = open_from(&cert.active_layers);
-        let status = if open_links.is_empty() && cert.proof_units.is_empty() {
-            "awaiting-composition"
-        } else {
-            "unknown"
-        };
-        return (active_open, open_links, status);
+        return evaluate_certified_journey(review, proof_units, structural_ok, dirty_paths, cert);
     }
-    let open_layers = open_from(closure);
-    let open_links = unproved_links(feature_links);
+    let contracts = &review.contracts;
+    let open_layers: BTreeSet<&'a str> = closure
+        .iter()
+        .map(String::as_str)
+        .filter(|layer| {
+            contracts
+                .layers
+                .get(*layer)
+                .is_none_or(|l| !l.gap.is_empty())
+        })
+        .collect();
+    let open_links: BTreeSet<&'a str> = feature_links
+        .iter()
+        .map(String::as_str)
+        .filter(|edge| {
+            review
+                .network
+                .links
+                .get(*edge)
+                .is_none_or(|link| link.status != "checked-proof")
+        })
+        .collect();
     let status = if open_layers.is_empty() && open_links.is_empty() {
         "awaiting-composition"
     } else {

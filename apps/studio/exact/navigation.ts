@@ -54,11 +54,27 @@ export function studioModule(expected: string, access: StudioAccess | null, ...a
   }
 }
 
+export function sessionSources(active: {
+  catalog:boolean; purchases?:boolean; saved?:boolean; automation?:boolean; connectors?:boolean
+}) {
+  const sources = new Set<string>()
+  if (active.catalog) {
+    sources.add("ontology")
+    sources.add("workspaceMaps")
+    sources.add("installedViews")
+    if (active.purchases) sources.add("orderBook")
+    if (active.automation) sources.add("automationCatalog")
+  }
+  if (active.saved) sources.add("saved")
+  if (active.connectors) sources.add("connectorCatalog")
+  return sources
+}
+
 export type ShellSpace = {
   id:string; title:string; label:string; short:string; icon:string; tone:string
   apps:readonly {
     id:string; label:string; icon:string; tone:string; summary:string
-    pages:readonly {id:string; label:string; short:string; icon:string; tone:string; audience:string}[]
+    pages:readonly {id:string; label:string; short:string; icon:string; tone:string; audience:string; source:string}[]
   }[]
 }
 
