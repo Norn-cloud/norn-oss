@@ -203,6 +203,13 @@ fn invalid_affine_formula_refutes_with_ample_fuel_and_unknown_when_short() -> Te
     let repeat = prove_core_program_metered(&core, &ctx, &budget, &mut repeat_fuel);
     assert_eq!(repeat, outcome);
     assert_eq!(repeat_fuel.spent(), spent);
+    let mut exact_fuel = TurnFuel::new(spent);
+    assert_eq!(
+        prove_core_program_metered(&core, &ctx, &budget, &mut exact_fuel),
+        outcome
+    );
+    assert_eq!(exact_fuel.spent(), spent);
+    assert!(exact_fuel.charge(0).is_ok());
 
     for cap in [0_u64, spent.saturating_sub(1)] {
         let mut short_fuel = TurnFuel::new(cap);
@@ -211,7 +218,8 @@ fn invalid_affine_formula_refutes_with_ample_fuel_and_unknown_when_short() -> Te
             matches!(short, CoreProofOutcome::Unknown(_)),
             "expected Unknown at fuel {cap}, got {short:?}"
         );
-        assert!(short_fuel.spent() <= cap);
+        assert_eq!(short_fuel.spent(), cap);
+        assert!(short_fuel.charge(0).is_err());
     }
     Ok(())
 }

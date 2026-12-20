@@ -11,8 +11,8 @@ use crate::residual_slicer::{CertBudget, LinearInequality, VerifiedCertificate};
 
 use super::super::explicit::expr::Compare;
 use super::{
-    Affine, BUDGET, GoalContext, debit, extract_integer_witness, metered_farkas, overflow,
-    verify_infeasible,
+    Affine, BUDGET, GoalContext, WitnessOutcome, bounded, debit,
+    decide_and_extract_integer_witness, metered_farkas, overflow, verify_infeasible,
 };
 
 mod branches;
@@ -355,6 +355,12 @@ fn lower_core_to_dag<'a>(
         symbols: Symbols::for_program(program, fuel)?,
     };
     for param in program.params.iter() {
+        let labels = match &param.ty {
+            CoreType::Currency => norn_ir::ISO_4217.len(),
+            CoreType::Enum { values } => values.len(),
+            _ => 0,
+        };
+        fuel.charge_sort(labels).map_err(|_err| BUDGET.to_owned())?;
         let domain = param_domain(&param.ty, &dag.symbols)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
         if domain.kind.numeric_scale().is_some_and(|s| s != scale) {
@@ -554,28 +560,34 @@ fn replay_violation(
     symbols: &Symbols<'_>,
     steps: u64,
     fuel: &mut TurnFuel,
-) -> Option<Vec<Value>> {
-    let limit = steps.min(500_000).min(fuel.remaining());
-    let mut remaining = limit;
-    let witness = extract_integer_witness(branch, domains.len(), bounds, &mut remaining);
-    fuel.charge(limit.saturating_sub(remaining)).ok()?;
-    let raw = witness?;
-    debit(fuel, domains.len()).ok()?;
-    let model = model_values(&raw, domains, symbols)?;
-    let inputs = ValidatedInputs::new(core, model.clone(), BTreeMap::new()).ok()?;
-    let budget = core.budget().min(fuel.remaining());
-    let report = eval_with_budget(core, &inputs, budget).ok()?;
-    let used = if report.exit == EvalExit::OutOfFuel {
-        budget
-    } else {
-        report.fuel_used.max(1)
+) -> Result<Vec<Value>, String> {
+    let incomplete =
+        || "negated law branch neither certified infeasible nor replayed as violation".to_owned();
+    let witness = bounded(fuel, steps.min(500_000), |work| {
+        decide_and_extract_integer_witness(branch, domains.len(), bounds, work)
+    })?;
+    let WitnessOutcome::Open(Some(raw)) = witness else {
+        return Err(incomplete());
     };
-    fuel.charge(used).ok()?;
+    debit(fuel, domains.len())?;
+    let model = model_values(&raw, domains, symbols).ok_or_else(incomplete)?;
+    let inputs =
+        ValidatedInputs::new(core, model.clone(), BTreeMap::new()).map_err(|_err| incomplete())?;
+    let budget = core.budget().min(fuel.remaining());
+    let report = eval_with_budget(core, &inputs, budget).map_err(|_err| incomplete())?;
+    if report.exit == EvalExit::OutOfFuel {
+        fuel.charge(budget.saturating_add(1))
+            .map_err(|_err| BUDGET.to_owned())?;
+        return Err(BUDGET.to_owned());
+    }
+    fuel.charge(report.fuel_used.max(1))
+        .map_err(|_err| BUDGET.to_owned())?;
     matches!(
         report.exit,
         EvalExit::Value(Value::Bool(false)) | EvalExit::Trap(_)
     )
     .then_some(model)
+    .ok_or_else(incomplete)
 }
 
 fn certify_branch(
@@ -599,7 +611,10 @@ fn certify_branch(
         .map(|affine| affine_to_inequality(affine, n))
         .collect::<Option<Vec<_>>>()
         .ok_or("linear constraint exceeds i64 certificate range")?;
-    let Some(certificate) = metered_farkas(variables, &rows, fuel)? else {
+    let Some(certificate) = bounded(fuel, budget.steps, |local| {
+        metered_farkas(variables, &rows, local)
+    })?
+    else {
         return Ok(None);
     };
     debit(fuel, cells)?;
@@ -678,7 +693,7 @@ pub(crate) fn prove_core_program_metered(
                     BranchStep::Overflow => return CoreProofOutcome::Unknown(overflow()),
                     BranchStep::Leaf => {}
                 }
-                if let Some(model) = replay_violation(
+                return match replay_violation(
                     core,
                     &branch.constraints,
                     &domains,
@@ -687,12 +702,9 @@ pub(crate) fn prove_core_program_metered(
                     budget.steps,
                     branch_budget.fuel,
                 ) {
-                    return CoreProofOutcome::Refuted { model };
-                }
-                return CoreProofOutcome::Unknown(
-                    "negated law branch neither certified infeasible nor replayed as violation"
-                        .to_owned(),
-                );
+                    Ok(model) => CoreProofOutcome::Refuted { model },
+                    Err(why) => CoreProofOutcome::Unknown(why),
+                };
             }
             Err(why) => return CoreProofOutcome::Unknown(why),
         }

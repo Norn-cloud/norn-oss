@@ -518,7 +518,7 @@ fn solve_smt_script(script: &str) -> Result<String, String> {
         );
     }
     let dnf = linear::dnf_pruned(&root, false, &substitution)?;
-    let mut work = SOLVER_WORK_BUDGET;
+    let mut work = norn_core::TurnFuel::new(SOLVER_WORK_BUDGET);
     let mut all_infeasible = true;
 
     for disjunct in &dnf {

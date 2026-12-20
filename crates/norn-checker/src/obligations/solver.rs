@@ -25,10 +25,19 @@ fn debit(fuel: &mut TurnFuel, count: usize) -> Result<(), String> {
         .map_err(|_err| BUDGET.to_owned())
 }
 
-pub(crate) fn spend(work: &mut u64, units: usize) -> Result<(), String> {
-    let units = u64::try_from(units).unwrap_or(u64::MAX);
-    *work = work.checked_sub(units).ok_or_else(|| BUDGET.to_owned())?;
-    Ok(())
+fn bounded<T>(
+    fuel: &mut TurnFuel,
+    limit: u64,
+    run: impl FnOnce(&mut TurnFuel) -> Result<T, String>,
+) -> Result<T, String> {
+    if fuel.remaining() <= limit {
+        return run(fuel);
+    }
+    let mut local = TurnFuel::new(limit);
+    let result = run(&mut local);
+    fuel.charge(local.spent())
+        .map_err(|_err| BUDGET.to_owned())?;
+    result
 }
 
 #[must_use]
@@ -425,7 +434,10 @@ pub fn certify_infeasible(
     rows: &[LinearInequality],
     budget: &CertBudget,
 ) -> Result<VerifiedCertificate, FarkasFailure> {
-    let certificate = farkas_certificate(variables, rows).ok_or(FarkasFailure::NoCertificate)?;
+    let mut fuel = TurnFuel::new(budget.steps);
+    let certificate = metered_farkas(variables, rows, &mut fuel)
+        .map_err(|_err| FarkasFailure::NoCertificate)?
+        .ok_or(FarkasFailure::NoCertificate)?;
     verify_infeasible(context, variables, rows, certificate, budget)
         .map_err(FarkasFailure::Rejected)
 }
@@ -452,11 +464,12 @@ type EliminationHistory = Vec<(usize, Vec<Affine>)>;
 
 fn eliminate_conjunction(
     constraints: &BTreeSet<Affine>,
-    work: &mut u64,
+    work: &mut TurnFuel,
 ) -> Result<Option<EliminationHistory>, String> {
-    spend(work, constraints.len())?;
+    debit(work, constraints.len())?;
     let mut current: BTreeSet<Affine> = BTreeSet::new();
     for constraint in constraints {
+        debit(work, constraint.terms.len())?;
         let reduced = constraint.clone().reduce();
         if reduced.is_infeasible_constant() {
             return Ok(None);
@@ -465,9 +478,10 @@ fn eliminate_conjunction(
     }
     let mut history = Vec::new();
     loop {
-        spend(work, current.len().saturating_add(1))?;
+        debit(work, current.len().saturating_add(1))?;
         let mut counts: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
         for constraint in &current {
+            debit(work, constraint.terms.len())?;
             for (&slot, &coeff) in &constraint.terms {
                 let entry = counts.entry(slot).or_default();
                 match coeff.cmp(&0) {
@@ -505,7 +519,7 @@ fn eliminate_conjunction(
         history.push((variable, active));
         for (p, upper) in &positive {
             for (n, lower) in &negative {
-                spend(work, upper.terms.len().saturating_add(lower.terms.len()))?;
+                debit(work, upper.terms.len().saturating_add(lower.terms.len()))?;
                 let combined = upper
                     .scale(n.checked_neg().ok_or_else(overflow)?)?
                     .add_scaled(lower, *p)?
@@ -590,22 +604,21 @@ pub(crate) fn decide_and_extract_integer_witness(
     disjunct: &BTreeSet<Affine>,
     num_vars: usize,
     bounds: &[(i128, i128)],
-    work: &mut u64,
+    work: &mut TurnFuel,
 ) -> Result<WitnessOutcome, String> {
     match eliminate_conjunction(disjunct, work)? {
         None => Ok(WitnessOutcome::Infeasible),
-        Some(history) => Ok(WitnessOutcome::Open(back_substitute_integer_witness(
-            history, num_vars, bounds,
-        ))),
+        Some(history) => {
+            debit(work, num_vars.saturating_add(bounds.len()))?;
+            for (_, constraints) in &history {
+                debit(work, constraints.len().saturating_add(1))?;
+                for constraint in constraints {
+                    debit(work, constraint.terms.len())?;
+                }
+            }
+            Ok(WitnessOutcome::Open(back_substitute_integer_witness(
+                history, num_vars, bounds,
+            )))
+        }
     }
-}
-
-pub(crate) fn extract_integer_witness(
-    disjunct: &BTreeSet<Affine>,
-    num_vars: usize,
-    bounds: &[(i128, i128)],
-    work: &mut u64,
-) -> Option<Vec<i128>> {
-    let history = eliminate_conjunction(disjunct, work).ok()??;
-    back_substitute_integer_witness(history, num_vars, bounds)
 }
