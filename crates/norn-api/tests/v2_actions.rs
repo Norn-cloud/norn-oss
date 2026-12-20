@@ -259,7 +259,7 @@ mod confidential_outcome {
         host::DevHost,
         refusal::Refusal,
     };
-    use norn_cell::{HostStore, Model, SqliteCell, engine::NativeEngine};
+    use norn_cell::{HostStore, SqliteCell, engine::NativeEngine};
     use norn_ir::{ActionRoot, ArtifactEnvelope, RuntimeObject, RuntimeValue};
     use norn_kernel::action_commit::v2_exec::V2Policy;
     use norn_kernel::{
@@ -361,9 +361,7 @@ mod confidential_outcome {
         let make_store = || {
             let mut s: HostStore<NativeEngine> =
                 super::super::action_cell::admitted_store(&docs, |m| {
-                    let mut defs: Vec<_> = m.object_types().cloned().collect();
-                    defs.extend(norn_cell::kernel_record_types_recording_claim_deltas());
-                    Model::from_definitions(&defs, &[]).map_err(|e| e.to_string())
+                    norn_api::kernel_set::prepare_action_model_for(m, &arts)
                 });
             let rows = vec![
                 put_row("treasury.Ledger", "l1", [("note", "ops".into())]),
@@ -489,6 +487,17 @@ mod confidential_outcome {
             .saturating_mul(2)
             .saturating_add(tc.draw(crate::ints::<i64>(20, 200)));
         let lo = tc.draw(crate::ints::<i64>(1, amt.saturating_sub(1)));
+        check_opaque_and_cleared_outcomes(imp, amt, hi, lo);
+    }
+
+    #[test]
+    fn checked_treasury_hides_both_explicit_and_implicit_refusals() {
+        for implicit in [false, true] {
+            check_opaque_and_cleared_outcomes(implicit, 20, 80, 19);
+        }
+    }
+
+    fn check_opaque_and_cleared_outcomes(imp: bool, amt: i64, hi: i64, lo: i64) {
         let want = if imp {
             "core.out_of_range"
         } else {

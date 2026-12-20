@@ -431,7 +431,18 @@ mod tests {
         fn admit() -> Self {
             let src =
                 include_str!("../../../fixtures/demo/explorer/three-systems.definitions.json");
-            let arts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(src).unwrap();
+            let (widgets, arts): (Vec<_>, Vec<_>) =
+                serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(src)
+                    .unwrap()
+                    .into_iter()
+                    .partition(|a| a.kind() == norn_ir::ArtifactKind::Widget);
+            assert_eq!(widgets.len(), 1);
+            assert!(
+                norn_ui_checker::check_artifact(&widgets[0])
+                    .iter()
+                    .any(|d| d.is_error()
+                        && d.code.as_str() == norn_checker::envelope::WIDGET_RING1_REQUIRED)
+            );
             let val = |a: &norn_ir::ArtifactEnvelope| {
                 RuntimeValue::from_json(serde_json::to_value(a).unwrap()).unwrap()
             };
@@ -484,7 +495,24 @@ mod tests {
         let ops = tc.draw(gs::vecs(gs::booleans()).min_size(4).max_size(4));
         let version = tc.draw(gs::from_regex("0[.]0[.]1|9[.][1-9][.][1-9]"));
         tc.assume(ops.contains(&true));
+        assert_base_changes_refused(&OverBase::admit(), &ops, &version);
+    }
+
+    #[test]
+    fn retained_base_accepts_original_and_refuses_each_individual_change() {
         let adm = OverBase::admit();
+        assert_eq!(adm.verify(adm.artifacts.clone()).unwrap(), adm.base_ids);
+        for ops in [
+            [true, false, false, false],
+            [false, true, false, false],
+            [false, false, true, false],
+            [false, false, false, true],
+        ] {
+            assert_base_changes_refused(&adm, &ops, "9.1.1");
+        }
+    }
+
+    fn assert_base_changes_refused(adm: &OverBase, ops: &[bool], version: &str) {
         let a = adm.position(&adm.base_ids[0]);
         let b = adm.position(&adm.base_ids[1]);
         let mut arts = adm.artifacts.clone();
@@ -492,7 +520,7 @@ mod tests {
             arts[a]["lifecycle"] = "deprecated".into();
         }
         if ops[1] {
-            arts[a]["version"] = version.as_str().into();
+            arts[a]["version"] = version.into();
         }
         if ops[2] {
             arts[b] = arts[a].clone();
