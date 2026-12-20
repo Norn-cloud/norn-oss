@@ -102,6 +102,7 @@ tasks:
     command: "bun scripts/ci/rust-nextest.ts shard-1"
     inputs:
       - "group://rust"
+      - "/scripts/ci/crash_recovery.py"
       - "/scripts/ci/rust-nextest.ts"
       - "/scripts/ci/test-tiers.ts"
       - "/scripts/ci/affected.ts"

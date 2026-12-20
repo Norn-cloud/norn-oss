@@ -28,6 +28,13 @@ impl AcyclicRoles {
         if self.0.is_empty() {
             return Ok(());
         }
+        let mut edits = BTreeMap::new();
+        for (edge, add) in changes {
+            edits
+                .entry((&edge.source, edge.link.as_str()))
+                .or_insert_with(Vec::new)
+                .push((&edge.target, *add));
+        }
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
         let mut records = usize::try_from(limits.max_records).unwrap_or(usize::MAX);
         let mut bytes = limits.max_canonical_bytes;
@@ -74,12 +81,12 @@ impl AcyclicRoles {
                         .into_iter()
                         .map(|r| model.canonical(&r.key.target))
                         .collect();
-                    for (edge, add) in changes {
-                        if edge.source == node && edge.link == link {
-                            if *add {
-                                targets.insert(edge.target.clone());
+                    if let Some(changes) = edits.get(&(&node, link.as_str())) {
+                        for &(target, add) in changes {
+                            if add {
+                                targets.insert(target.clone());
                             } else {
-                                targets.remove(&edge.target);
+                                targets.remove(target);
                             }
                         }
                     }

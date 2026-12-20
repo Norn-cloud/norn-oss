@@ -13,6 +13,13 @@ use norn_testkit::dpor::{DporExplorer, DporReport, DporStep, Footprint};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+#[path = "dpor_cell_interleavings/acyclic.rs"]
+pub(super) mod acyclic;
+#[path = "dpor_cell_interleavings/equivalence.rs"]
+pub(super) mod equivalence;
+#[path = "dpor_cell_interleavings/oracle_defects.rs"]
+mod oracle_defects;
+
 type MemHost = MemoryCell<FactEvent, JsonObject, JsonObject>;
 type SqlHost = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type Commit = CellCommit<FactEvent, JsonObject, JsonObject>;
