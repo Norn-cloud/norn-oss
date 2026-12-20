@@ -74,9 +74,9 @@ pub(crate) struct ProjectedField<K, V> {
 verus! {
     pub(crate) closed spec fn mask_strength_spec(policy: MaskKind) -> u8 {
         match policy {
-            MaskKind::LastN(_) => 1u8,
-            MaskKind::Pseudonym(_) => 2u8,
-            MaskKind::Redacted => 3u8,
+            MaskKind::LastN(_) => 0u8,
+            MaskKind::Pseudonym(_) => 1u8,
+            MaskKind::Redacted => 2u8,
             MaskKind::Null => 3u8,
             MaskKind::Refuse => 4u8,
         }
@@ -95,9 +95,9 @@ verus! {
 
     pub(crate) closed spec fn mode_strength(mode: MaskMode) -> u8 {
         match mode {
-            MaskMode::LastN => 1u8,
-            MaskMode::Pseudonym => 2u8,
-            MaskMode::Redacted => 3u8,
+            MaskMode::LastN => 0u8,
+            MaskMode::Pseudonym => 1u8,
+            MaskMode::Redacted => 2u8,
             MaskMode::Null => 3u8,
             MaskMode::Refuse => 4u8,
         }
@@ -1033,6 +1033,54 @@ verus! {
             );
         }
     }
+    #[verifier::verify]
+    pub(crate) proof fn null_strictly_dominates_redacted(
+        redacted_reveal: bool,
+        null_reveal: bool,
+    )
+        ensures
+            mask_strength_spec(MaskKind::Null) > mask_strength_spec(MaskKind::Redacted),
+            mode_strength(MaskMode::Null) > mode_strength(MaskMode::Redacted),
+            is_stronger_spec(MaskKind::Redacted, MaskKind::Null),
+            !is_stronger_spec(MaskKind::Null, MaskKind::Redacted),
+            select_strongest_spec(seq![
+                MarkingEvidence {
+                    policy: Some(MaskKind::Redacted),
+                    reveal_granted: redacted_reveal,
+                },
+                MarkingEvidence {
+                    policy: Some(MaskKind::Null),
+                    reveal_granted: null_reveal,
+                },
+            ]) == Some(MaskKind::Null),
+            select_strongest_spec(seq![
+                MarkingEvidence {
+                    policy: Some(MaskKind::Null),
+                    reveal_granted: null_reveal,
+                },
+                MarkingEvidence {
+                    policy: Some(MaskKind::Redacted),
+                    reveal_granted: redacted_reveal,
+                },
+            ]) == Some(MaskKind::Null),
+    {
+        let redacted = MarkingEvidence {
+            policy: Some(MaskKind::Redacted),
+            reveal_granted: redacted_reveal,
+        };
+        let null = MarkingEvidence {
+            policy: Some(MaskKind::Null),
+            reveal_granted: null_reveal,
+        };
+        let rn = seq![redacted, null];
+        let nr = seq![null, redacted];
+        assert(rn.drop_last() =~= seq![redacted]);
+        assert(nr.drop_last() =~= seq![null]);
+        assert(select_strongest_spec(seq![redacted]) == Some(MaskKind::Redacted));
+        assert(select_strongest_spec(seq![null]) == Some(MaskKind::Null));
+        assert(select_strongest_spec(rn) == Some(MaskKind::Null));
+        assert(select_strongest_spec(nr) == Some(MaskKind::Null));
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
@@ -1040,9 +1088,10 @@ verus! {
 ))]
 pub(crate) const fn mask_strength(policy: MaskKind) -> u8 {
     match policy {
-        MaskKind::LastN(_) => 1_u8,
-        MaskKind::Pseudonym(_) => 2_u8,
-        MaskKind::Redacted | MaskKind::Null => 3_u8,
+        MaskKind::LastN(_) => 0_u8,
+        MaskKind::Pseudonym(_) => 1_u8,
+        MaskKind::Redacted => 2_u8,
+        MaskKind::Null => 3_u8,
         MaskKind::Refuse => 4_u8,
     }
 }

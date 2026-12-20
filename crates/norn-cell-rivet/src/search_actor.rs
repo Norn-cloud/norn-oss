@@ -367,20 +367,6 @@ impl SearchActorService {
         })
     }
 
-    #[doc = "`pub async fn query(&self, req: &SearchQueryRequest) -> Result<SearchResponse, SearchError>`\n\n# Errors\n\n`Result<SearchResponse, SearchError>`"]
-    pub async fn query(&self, req: &SearchQueryRequest) -> Result<SearchResponse, SearchError> {
-        let _reader = self.coordination.gate.read().await;
-        let Some(loaded) = self.load_manifest().await? else {
-            return Ok(SearchResponse {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        };
-        let visibility = build_visibility_set(req);
-        self.query_against_manifest(&loaded.manifest, &visibility, &req.query)
-            .await
-    }
-
     async fn query_against_manifest(
         &self,
         manifest: &SearchManifest,
@@ -1538,15 +1524,6 @@ fn resolve_pins(
             req.embedding.clone(),
         ))
     }
-}
-
-fn build_visibility_set(req: &SearchQueryRequest) -> VisibilitySet {
-    let mut visibility = VisibilitySet::from_pairs(req.visibility.iter().cloned());
-    for mask in &req.field_masks {
-        let fields: BTreeSet<String> = mask.fields.iter().cloned().collect();
-        visibility.set_allowed_fields(&mask.object_type, &mask.object_id, fields);
-    }
-    visibility
 }
 
 fn resolve_live_doc_refs(

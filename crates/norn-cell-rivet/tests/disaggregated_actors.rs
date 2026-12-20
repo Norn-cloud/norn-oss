@@ -35,8 +35,8 @@ use norn_cell_rivet::git_actor::{
 };
 use norn_cell_rivet::router::{RouteTarget, parse_route_target};
 use norn_cell_rivet::search_actor::{
-    FieldVisibilityMask, SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest,
-    SearchIndexRequest, SearchQueryRequest, SearchTombstone,
+    SEARCH_DEFAULT_CACHE_BYTES, SearchActorService, SearchCompactRequest, SearchIndexRequest,
+    SearchQueryRequest, SearchTombstone,
 };
 use norn_cell_rivet::services::StorageServices;
 
@@ -631,16 +631,8 @@ async fn search_rejects_unqueryable_world_and_reclaims_replaced_segments() -> Re
     Ok(())
 }
 
-#[tokio::test]
-async fn hybrid_count_includes_matches_beyond_fusion_window() -> Result<()> {
-    let docs: Vec<_> = (0..65)
-        .map(|i| make_search_doc(i, &format!("note-{i}"), 1, 1, "ledger", "ledger"))
-        .collect();
-    let visibility = docs
-        .iter()
-        .map(|doc| (doc.object_type.clone(), doc.object_id.clone()))
-        .collect();
-    let svc = build_search_service_with_docs(demo_scope(), docs).await?;
+#[test]
+fn wire_search_query_request_drops_untrusted_visibility() -> Result<()> {
     let request = SearchQueryRequest {
         query: SearchQuery {
             mode: SearchMode::HybridRrf,
@@ -651,25 +643,51 @@ async fn hybrid_count_includes_matches_beyond_fusion_window() -> Result<()> {
             top_k: 1,
             include_snippets: false,
         },
-        visibility,
+        visibility: vec![("doc.Note".to_owned(), "note-0".to_owned())],
         field_masks: Vec::new(),
     };
-    let response = svc.query(&request).await?;
-    assert_eq!(response.hits.len(), 1);
-    assert_eq!(response.total_hits, 65);
-    let mut single = request.clone();
-    single.query.text = None;
-    let single_response = svc.query(&single).await?;
-    assert_eq!(single_response.total_hits, 65);
-    assert_eq!(single_response.hits.len(), 1);
     let untrusted: SearchQueryRequest = serde_json::from_value(serde_json::to_value(&request)?)?;
     assert_eq!(untrusted.visibility, Vec::<(String, String)>::new());
-    assert_eq!(svc.query(&untrusted).await?.total_hits, 0);
     Ok(())
 }
 
-#[tokio::test]
-async fn search_actor_service_non_interference_warm_revocation_and_compaction() -> Result<()> {
+async fn assert_hybrid_count_beyond_fusion_window(
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
+) -> Result<()> {
+    let docs: Vec<_> = (0..65)
+        .map(|i| make_search_doc(i, &format!("note-{i}"), 1, 1, "ledger", "ledger"))
+        .collect();
+    let svc = build_search_service_with_docs(demo_scope(), docs).await?;
+    let query = SearchQuery {
+        mode: SearchMode::HybridRrf,
+        text: Some("ledger".to_owned()),
+        vector: None,
+        substring: Some("ledger".to_owned()),
+        filters: Vec::new(),
+        top_k: 1,
+        include_snippets: false,
+    };
+    let mut authorized = headers.clone();
+    authorized.insert("authorization", issue("viewer").parse()?);
+    let response = svc.governed_query(&query, &authorized).await?;
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(response.total_hits, 65);
+    let mut single = query;
+    single.text = None;
+    let single_response = svc.governed_query(&single, &authorized).await?;
+    assert_eq!(single_response.total_hits, 65);
+    assert_eq!(single_response.hits.len(), 1);
+    let mut denied = headers.clone();
+    denied.insert("authorization", issue("member").parse()?);
+    assert_eq!(svc.governed_query(&single, &denied).await?.total_hits, 0);
+    Ok(())
+}
+
+async fn assert_search_non_interference_warm_revocation_and_compaction(
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
+) -> Result<()> {
     let scope = demo_scope();
     let public_docs = vec![
         make_search_doc(0, "pub-1", 1, 1, "Quantum Ledger", "alpha beta ledger"),
@@ -696,10 +714,6 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
     let svc_a = build_search_service_with_docs(scope.clone(), public_docs).await?;
     let svc_b = build_search_service_with_docs(scope, mixed_docs).await?;
 
-    let vis = vec![
-        ("doc.Note".to_owned(), "pub-1".to_owned()),
-        ("doc.Note".to_owned(), "pub-2".to_owned()),
-    ];
     let query = SearchQuery {
         mode: SearchMode::Bm25Wand,
         text: Some("alpha ledger".to_owned()),
@@ -709,21 +723,13 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
         top_k: 5,
         include_snippets: true,
     };
+    let mut viewer = headers.clone();
+    viewer.insert("authorization", issue("viewer").parse()?);
+    let mut limited_headers = headers.clone();
+    limited_headers.insert("authorization", issue("limited").parse()?);
 
-    let resp_a = svc_a
-        .query(&SearchQueryRequest {
-            query: query.clone(),
-            visibility: vis.clone(),
-            field_masks: Vec::new(),
-        })
-        .await?;
-    let resp_b = svc_b
-        .query(&SearchQueryRequest {
-            query: query.clone(),
-            visibility: vis,
-            field_masks: Vec::new(),
-        })
-        .await?;
+    let resp_a = svc_a.governed_query(&query, &viewer).await?;
+    let resp_b = svc_b.governed_query(&query, &viewer).await?;
 
     assert_eq!(resp_a.total_hits, 2);
     assert_eq!(resp_b.total_hits, resp_a.total_hits);
@@ -731,22 +737,32 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
         serde_json::to_value(&resp_a)?,
         serde_json::to_value(&resp_b)?
     );
-    let mut limited = SearchQueryRequest {
-        query: query.clone(),
-        visibility: vec![("doc.Note".into(), "pub-1".into())],
-        field_masks: vec![FieldVisibilityMask {
-            object_type: "doc.Note".into(),
-            object_id: "pub-1".into(),
-            fields: vec!["title".into()],
-        }],
-    };
-    assert_eq!(svc_b.query(&limited).await?.total_hits, 0);
-    limited.query.mode = SearchMode::Trigram;
-    limited.query.text = None;
-    limited.query.substring = Some("quantum".into());
-    assert_eq!(svc_b.query(&limited).await?.total_hits, 1);
-    limited.query.substring = Some("alpha".into());
-    assert_eq!(svc_b.query(&limited).await?.total_hits, 0);
+    let mut limited = query.clone();
+    assert_eq!(
+        svc_b
+            .governed_query(&limited, &limited_headers)
+            .await?
+            .total_hits,
+        0
+    );
+    limited.mode = SearchMode::Trigram;
+    limited.text = None;
+    limited.substring = Some("quantum".into());
+    assert_eq!(
+        svc_b
+            .governed_query(&limited, &limited_headers)
+            .await?
+            .total_hits,
+        1
+    );
+    limited.substring = Some("alpha".into());
+    assert_eq!(
+        svc_b
+            .governed_query(&limited, &limited_headers)
+            .await?
+            .total_hits,
+        0
+    );
     assert_eq!(resp_a.hits.len(), 2);
     assert_eq!(resp_b.hits.len(), 2);
     for (hit_a, hit_b) in resp_a.hits.iter().zip(&resp_b.hits) {
@@ -754,22 +770,20 @@ async fn search_actor_service_non_interference_warm_revocation_and_compaction() 
         assert!((hit_a.score - hit_b.score).abs() < 1e-12);
     }
 
-    assert_search_revocation_and_compaction(&svc_b, &query).await?;
+    assert_search_revocation_and_compaction(&svc_b, &query, headers, issue).await?;
     Ok(())
 }
 
 async fn assert_search_revocation_and_compaction(
     svc: &SearchActorService,
     query: &SearchQuery,
+    headers: &HeaderMap,
+    issue: &impl Fn(&str) -> String,
 ) -> Result<()> {
     assert!(svc.cache().stats().cached_bytes > 0);
-    let revoked_resp = svc
-        .query(&SearchQueryRequest {
-            query: query.clone(),
-            visibility: vec![("doc.Note".to_owned(), "pub-2".to_owned())],
-            field_masks: Vec::new(),
-        })
-        .await?;
+    let mut revoked_headers = headers.clone();
+    revoked_headers.insert("authorization", issue("revoked").parse()?);
+    let revoked_resp = svc.governed_query(query, &revoked_headers).await?;
     assert_eq!(revoked_resp.total_hits, 1);
     assert_eq!(revoked_resp.hits.len(), 1);
     assert_eq!(revoked_resp.hits[0].object_id, "pub-2");
@@ -821,18 +835,16 @@ async fn assert_search_revocation_and_compaction(
     assert_eq!(compacted.generation, 3);
     assert_eq!(compacted.segment_count, 1);
     assert_eq!(compacted.live_doc_count, 4);
+    let mut secret_headers = headers.clone();
+    secret_headers.insert("authorization", issue("secret_reader").parse()?);
     let private = svc
-        .query(&SearchQueryRequest {
-            query: SearchQuery {
+        .governed_query(
+            &SearchQuery {
                 text: Some("ledger".to_owned()),
                 ..query.clone()
             },
-            visibility: vec![
-                ("doc.Note".to_owned(), "secret-1".to_owned()),
-                ("doc.Note".to_owned(), "secret-2".to_owned()),
-            ],
-            field_masks: Vec::new(),
-        })
+            &secret_headers,
+        )
         .await?;
     assert_eq!(private.total_hits, 1);
     assert_eq!(private.hits[0].object_id, "secret-2");
@@ -844,17 +856,10 @@ async fn assert_search_revocation_and_compaction(
             .is_tombstoned("doc.Note", "secret-1", 1)
     );
 
-    let after_compact = svc
-        .query(&SearchQueryRequest {
-            query: query.clone(),
-            visibility: vec![
-                ("doc.Note".to_owned(), "pub-1".to_owned()),
-                ("doc.Note".to_owned(), "pub-3".to_owned()),
-            ],
-            field_masks: Vec::new(),
-        })
-        .await?;
-    assert_eq!(after_compact.total_hits, 2);
+    let mut viewer_headers = headers.clone();
+    viewer_headers.insert("authorization", issue("viewer").parse()?);
+    let after_compact = svc.governed_query(query, &viewer_headers).await?;
+    assert_eq!(after_compact.total_hits, 3);
     Ok(())
 }
 
@@ -1083,6 +1088,70 @@ async fn local_fs_blob_store_cas_and_range_reads() -> Result<()> {
     Ok(())
 }
 
+fn note_fixture(id: &str, role: &str) -> serde_json::Value {
+    use serde_json::json;
+    let (withheld, restricted_partial, values) = match id {
+        "pub-1" => (
+            role != "viewer" && role != "limited",
+            role == "limited",
+            if role == "limited" {
+                json!({"title": "Quantum Ledger"})
+            } else {
+                json!({"title": "Quantum Ledger", "body": "alpha beta ledger", "status": "active"})
+            },
+        ),
+        "pub-2" => (
+            role != "viewer" && role != "revoked",
+            false,
+            json!({"title": "Ordinary Note", "body": "alpha ordinary note", "status": "active"}),
+        ),
+        "pub-3" => (
+            role != "viewer" && role != "revoked",
+            false,
+            json!({"title": "Corrected Ledger", "body": "alpha ledger third", "status": "active"}),
+        ),
+        "secret-1" => (
+            role != "secret_reader",
+            false,
+            json!({"title": "Secret Ledger", "body": "alpha alpha alpha ledger secret", "status": "active"}),
+        ),
+        "secret-2" => (
+            role != "secret_reader",
+            false,
+            json!({"title": "Hidden Ledger", "body": "beta ledger classified", "status": "active"}),
+        ),
+        other if other.starts_with("note-") => (
+            role != "viewer",
+            false,
+            json!({"title": "ledger", "body": "ledger", "status": "active"}),
+        ),
+        "partial" => (
+            role == "member",
+            true,
+            json!({"title": "Visible Public Title"}),
+        ),
+        _ => (
+            id == "secret" || role == "member",
+            false,
+            json!({"title": "alpha", "body": "ledger", "status": "active"}),
+        ),
+    };
+    json!({
+        "objectType": "doc.Note",
+        "id": id,
+        "scope": "org_acme/prod",
+        "version": if id == "stale" { 2 } else { 1 },
+        "withheld": withheld,
+        "withheldProperties": if restricted_partial { vec!["body", "status"] } else { vec![] },
+        "masked": if restricted_partial {
+            json!({"body": {"mode": "refuse", "markings": ["doc.private"], "revealable": false}, "status": {"mode": "refuse", "markings": ["doc.private"], "revealable": false}})
+        } else {
+            json!({})
+        },
+        "values": values
+    })
+}
+
 async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json::Value> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
     use serde_json::json;
@@ -1113,13 +1182,7 @@ async fn cell_fixture(request: axum::extract::Request) -> axum::Json<serde_json:
         let claims: serde_json::Value =
             serde_json::from_slice(&B64.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
         let role = claims["norn"]["role"].as_str().unwrap();
-        return axum::Json(
-            json!({"objectType":"doc.Note","id":id,"scope":"org_acme/prod",
-            "version":if id=="stale"{2}else{1},"withheld":id=="secret" || role=="member",
-            "withheldProperties":if id=="partial"{vec!["body","status"]}else{vec![]},
-            "masked":if id=="partial"{json!({"body":{"mode":"refuse","markings":["doc.private"],"revealable":false},"status":{"mode":"refuse","markings":["doc.private"],"revealable":false}})}else{json!({})},
-            "values":if id=="partial"{json!({"title":"Visible Public Title"})}else{json!({"title":"alpha","body":"ledger","status":"active"})}}),
-        );
+        return axum::Json(note_fixture(&id, role));
     }
     let bytes = axum::body::to_bytes(request.into_body(), 65536)
         .await
@@ -1194,6 +1257,8 @@ async fn scoped_storage_authority_and_cell_judgments() -> Result<()> {
     headers.insert("authorization", issue("member").parse()?);
     assert_member_storage_reads(&headers).await?;
     assert_governed_search(&headers, &issue).await?;
+    assert_hybrid_count_beyond_fusion_window(&headers, &issue).await?;
+    assert_search_non_interference_warm_revocation_and_compaction(&headers, &issue).await?;
     let outcome = assert_cell_push_fencing(client, headers).await;
     server.abort();
     outcome

@@ -299,7 +299,7 @@ verus! {
     ) -> bool {
         match expected {
             Some(bound) => exact_binding(bound, actual),
-            None => true,
+            None => false,
         }
     }
 
@@ -327,6 +327,17 @@ verus! {
                 || bound.version != actual.version,
         ensures
             !permitted_binding(access, predicate_visible, fieldwise, Some(bound), actual),
+    {}
+
+    #[verifier::verify]
+    proof fn unbound_document_is_rejected(
+        access: Access,
+        predicate_visible: bool,
+        fieldwise: bool,
+        actual: DocumentBinding,
+    )
+        ensures
+            !permitted_binding(access, predicate_visible, fieldwise, None, actual),
     {}
 }
 
@@ -404,7 +415,7 @@ pub(crate) const fn include_document(
         Some(bound) => bound.segment_idx == actual.segment_idx
             && bound.doc_id == actual.doc_id
             && bound.version == actual.version,
-        None => true,
+        None => false,
     },
 ))]
 pub(crate) const fn matches_document_binding(
@@ -417,7 +428,7 @@ pub(crate) const fn matches_document_binding(
                 && bound.doc_id == actual.doc_id
                 && bound.version == actual.version
         }
-        None => true,
+        None => false,
     }
 }
 
@@ -428,7 +439,7 @@ pub(crate) const fn matches_document_binding(
             Some(bound) => bound.segment_idx == actual.segment_idx
                 && bound.doc_id == actual.doc_id
                 && bound.version == actual.version,
-            None => true,
+            None => false,
         }),
     r ==> predicate_visible && access != Access::Denied,
     r && access == Access::Limited ==> fieldwise,
@@ -439,7 +450,7 @@ pub(crate) const fn matches_document_binding(
                 && bound.version == actual.version
         )
     ),
-    expected is None ==> (r == permitted(access, predicate_visible, fieldwise)),
+    expected is None ==> !r,
 ))]
 pub(crate) const fn include_bound_document(
     access: Access,

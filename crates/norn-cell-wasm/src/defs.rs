@@ -245,6 +245,8 @@ pub struct RefusalDef {
 #[derive(Deserialize)]
 struct ObjectWire {
     name: ObjectTypeName,
+    #[serde(default)]
+    extends: Option<ObjectTypeName>,
     properties: BTreeMap<String, PropertyWire>,
 }
 
@@ -319,6 +321,7 @@ pub struct Definitions {
     pub refusals: BTreeMap<String, RefusalDef>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
+    pub(crate) object_parents: BTreeMap<ObjectTypeName, ObjectTypeName>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
     pub catalog: LabelCatalog,
@@ -355,12 +358,16 @@ impl Definitions {
         };
         let mut properties = BTreeMap::new();
         let mut types = BTreeMap::new();
+        let mut object_parents = BTreeMap::new();
         let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
         for definition in wire.authoring.definitions {
             match definition {
                 DefinitionWire::Object(object) => {
+                    if let Some(parent) = object.extends {
+                        object_parents.insert(object.name.clone(), parent);
+                    }
                     let references = core_references.entry(object.name.clone()).or_default();
                     for (name, property) in object.properties {
                         if let Some(reference) = property.named {
@@ -392,6 +399,7 @@ impl Definitions {
             refusals,
             properties,
             types,
+            object_parents,
             core_references,
             catalog,
             declassify,
@@ -407,6 +415,20 @@ impl Definitions {
                 .insert(action.def.contract.action_id.clone(), action);
         }
         Ok(defs)
+    }
+
+    #[must_use]
+    pub fn canonical_type(&self, object_type: &ObjectTypeName) -> ObjectTypeName {
+        let mut current = object_type;
+        let mut steps = 0_usize;
+        while let Some(parent) = self.object_parents.get(current) {
+            if steps >= self.object_parents.len() {
+                break;
+            }
+            current = parent;
+            steps = steps.saturating_add(1);
+        }
+        current.clone()
     }
 
     #[must_use]
