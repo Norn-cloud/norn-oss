@@ -981,11 +981,18 @@ mod tests {
     fn count_eligibility_excludes_marked_metadata_from_the_authority_identity()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
-        let private = source.replace(
+        let disclosed = source.replace(
             "governance_note: text256,",
             r#"governance_note: marking("survey.private", text256),"#,
         );
-        assert_ne!(private, source);
+        assert_ne!(disclosed, source);
+        let (report, admitted) = count_fixture_admission(&disclosed)?;
+        assert!(
+            !admitted && report.contains("v2.ifc.flow") && report.contains("governance_note"),
+            "{report}"
+        );
+        let private = disclosed.replace(", note: row => row.governance_note", "");
+        assert_ne!(private, disclosed);
         let (report, admitted) = count_fixture_admission(&private)?;
         assert!(admitted, "{report}");
         let identity = private.replace(

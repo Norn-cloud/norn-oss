@@ -59,10 +59,14 @@ impl SignedCell {
         body: &str,
     ) -> Test<HttpResponse> {
         let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
-        *claims.pointer_mut("/norn/role").ok_or("no role")? = json!("member");
+        let (role, domains) = match roles {
+            ["owner", rest @ ..] => ("owner", rest),
+            _ => ("member", roles),
+        };
+        *claims.pointer_mut("/norn/role").ok_or("no role")? = json!(role);
         *claims
             .pointer_mut("/norn/domainRoles")
-            .ok_or("no domain roles")? = json!(roles);
+            .ok_or("no domain roles")? = json!(domains);
         *claims.get_mut("sub").ok_or("no subject")? = json!(user);
         let auth = format!("Bearer {}", self.issuer.sign_jwt(&claims));
         let verb = if body.is_empty() { "GET" } else { "POST" };

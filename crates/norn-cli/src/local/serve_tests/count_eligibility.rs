@@ -14,6 +14,16 @@ const READING: &str = "/v1/objects/survey.Reading/evidence";
 const VISIT: &str = "/v1/objects/survey.Visit/v";
 
 fn seed(cell: &SignedCell, note: &str) -> Test {
+    seed_as(cell, note, "issuer", &["registrar"], ROLE)
+}
+
+fn seed_as(
+    cell: &SignedCell,
+    note: &str,
+    issuer: &str,
+    grant_roles: &[&str],
+    counter_roles: &[&str],
+) -> Test {
     let drawer = json!({"ids":{"drawer":"d"},"idempotencyKey":"drawer",
         "input":{"code":"drawer","label":"Desk","company":"co","branch":"east"}});
     cell.call(
@@ -29,8 +39,8 @@ fn seed(cell: &SignedCell, note: &str) -> Test {
             "grant_scope":"staff","valid_from":null,"valid_to":null,"governance_note":note
         }});
         cell.call(
-            "issuer",
-            &["registrar"],
+            issuer,
+            grant_roles,
             "/v2/actions/authority.grant_authority",
             &permit.to_string(),
             200,
@@ -39,7 +49,7 @@ fn seed(cell: &SignedCell, note: &str) -> Test {
     let open = json!({"ids":{"drawer":"d","visit":"v"},"idempotencyKey":"open","input":{"visit_ref":"ref"}});
     cell.call(
         USER,
-        ROLE,
+        counter_roles,
         "/v2/actions/survey.open_visit",
         &open.to_string(),
         200,
@@ -234,6 +244,151 @@ fn signed_counts_need_current_eligibility_without_grant_read_access() -> Test {
     let second = exercise("An entirely different private annotation")?;
     assert_eq!(first, second);
     Ok(())
+}
+
+#[test]
+fn owners_may_count_for_each_other_but_extra_roles_do_not_replace_an_issuer() -> Test {
+    let approved = TempWorkspace::new("two-owners")?;
+    let owner = &["owner"];
+    let cell = SignedCell::open(&approved, Some(MODEL))?;
+    seed_as(&cell, "issued independently", "issuer", owner, owner)?;
+    for path in [BEGIN, RECORD] {
+        let body = count(path, "own");
+        let commit = cell.call(USER, owner, path, &body, 200)?;
+        let replay = cell.call(USER, owner, path, &body, 200)?;
+        let receipt = commit.get("receiptHash").ok_or("owner count receipt")?;
+        assert_eq!(replay.get("receiptHash"), Some(receipt));
+    }
+    drop(cell);
+
+    let isolated = TempWorkspace::new("multiple-roles")?;
+    let permissive = MODEL.replace("ctx.input.principal === ctx.actor.id ||", "");
+    assert_ne!(permissive, MODEL);
+    let cell = SignedCell::open(&isolated, Some(&permissive))?;
+    let roles = &["registrar", "cashier"];
+    seed_as(&cell, "self-issued", USER, roles, roles)?;
+    let own = cell.call(
+        USER,
+        roles,
+        "/v1/objects/authority.Authorization/own",
+        "",
+        200,
+    )?;
+    for field in ["/values/issued_by", "/values/principal"] {
+        assert_eq!(own.pointer(field), Some(&json!("user:counter")));
+    }
+    for path in [BEGIN, "/v2/actions/survey.begin_count/preflight"] {
+        let absent = cell.call(USER, roles, path, &count(BEGIN, "missing"), 404)?;
+        assert_eq!(
+            absent.pointer("/refusal/code"),
+            Some(&json!("action.target_not_found"))
+        );
+        let denied = cell.call(USER, roles, path, &count(BEGIN, "own"), 404)?;
+        assert_eq!(denied, absent);
+    }
+    let visit = cell.call(USER, roles, VISIT, "", 200)?;
+    assert_eq!(visit.get("version"), Some(&json!(1)));
+    assert_eq!(visit.pointer("/values/status"), Some(&json!("open")));
+    Ok(())
+}
+
+#[test]
+fn the_persisted_day_applies_to_fresh_counts_preflight_and_retries() -> Test {
+    use super::{LocalCell, PackInput, boot_durable_cell, boot_err, prepare_data_dir};
+    use norn_api::{LocalActor, PolicyObjectAccess, actions::v2, policy::with_actor};
+    const BEFORE: u64 = 1_768_521_599_999;
+    const MIDNIGHT: u64 = 1_768_521_600_000;
+
+    let dir = TempWorkspace::new("authority-day")?;
+    let db = prepare_data_dir(&dir.path().join("data"))?;
+    let open = |pack| {
+        boot_durable_cell(
+            ("org_demo", "dev"),
+            Some(BEFORE),
+            &db,
+            &["foundation".into()],
+            pack,
+            None,
+        )
+        .map_err(boot_err)
+    };
+    let send = |cell: &LocalCell,
+                actor: &LocalActor,
+                path: &str,
+                body: &str,
+                now: u64,
+                status: u16|
+     -> Test<Value> {
+        let (actual, reply) = with_actor(Some(actor), || {
+            v2::serve(
+                cell.host(),
+                Some(&actor.user_id),
+                &PolicyObjectAccess,
+                ("POST", path, body),
+                now,
+            )
+        })
+        .ok_or("unhandled action")?;
+        assert_eq!(actual.as_u16(), status, "{path}: {reply}");
+        Ok(reply)
+    };
+    let issuer = LocalActor::new("issuer", vec!["registrar".into()]);
+    let counter = LocalActor::new("counter", vec!["cashier".into()]);
+    let pack = PackInput::Source(dir.write("model.ts", MODEL)?);
+    let cell = open(Some(&pack))?;
+    let drawer = json!({"ids":{"drawer":"d"},"idempotencyKey":"drawer",
+        "input":{"code":"drawer","label":"Desk","company":"co","branch":"east"}});
+    send(
+        &cell,
+        &issuer,
+        "/v2/actions/survey.register_drawer",
+        &drawer.to_string(),
+        BEFORE,
+        200,
+    )?;
+    let grant = json!({"ids":{"auth":"own"},"idempotencyKey":"permit","input":{
+        "principal":"counter","company":"co","branch":"east","role":"cashier",
+        "grant_scope":"staff","valid_from":null,"valid_to":"2026-01-15","governance_note":"private"
+    }});
+    send(
+        &cell,
+        &issuer,
+        "/v2/actions/authority.grant_authority",
+        &grant.to_string(),
+        BEFORE,
+        200,
+    )?;
+    let visit = |id| {
+        json!({"ids":{"drawer":"d","visit":id},"idempotencyKey":id,"input":{"visit_ref":id}})
+            .to_string()
+    };
+    let path = "/v2/actions/survey.open_visit";
+    send(&cell, &counter, path, &visit("v"), BEFORE, 200)?;
+    let body = count(BEGIN, "own");
+    let accepted = send(&cell, &counter, BEGIN, &body, BEFORE, 200)?;
+    assert!(accepted.get("receiptHash").is_some());
+    send(&cell, &counter, path, &visit("next"), MIDNIGHT, 200)?;
+    let fresh =
+        json!({"ids":{"visit":"next","mandate":"own"},"idempotencyKey":"next-begin","input":{}})
+            .to_string();
+    let expired = |cell: &LocalCell| -> Test {
+        for request in [&body, &fresh] {
+            for endpoint in [BEGIN, "/v2/actions/survey.begin_count/preflight"] {
+                let denied = send(cell, &counter, endpoint, request, BEFORE, 404)?;
+                assert_eq!(
+                    denied.pointer("/refusal/code"),
+                    Some(&json!("action.target_not_found"))
+                );
+                assert!(denied.get("receiptHash").is_none());
+            }
+        }
+        Ok(())
+    };
+    expired(&cell)?;
+    drop(cell);
+    let reopened = open(None)?;
+    assert_eq!(reopened.clock_ms(), MIDNIGHT);
+    expired(&reopened)
 }
 
 fn ordinary_authority() -> Test<String> {
