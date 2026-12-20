@@ -1,6 +1,6 @@
 import { Data, Effect, Option, Result } from "effect"
-import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
-import type { Consumption } from "../v2/define.ts"
+
+import { type CalendarDate, type Consumption, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
 import { currencies } from "./currencies.ts"
 import {
   type ActionHookState,
