@@ -343,15 +343,15 @@ fn read_instance_pin<'a>(
 
 impl RetainedActions {
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
-        if host
-            .authorizer
-            .authority_version()
-            .is_some_and(|v| v != self.version)
-            || host
-                .authorizer
-                .authority_identity()
-                .is_some_and(|(ver, receipt)| ver != self.version || receipt != self.receipt_sha256)
-        {
+        let identity = host.authorizer.authority_identity();
+        if !crate::privacy::read_binding::retained_authority_matches(
+            self.version,
+            &self.receipt_sha256,
+            host.authorizer.authority_version(),
+            identity
+                .as_ref()
+                .map(|(version, receipt)| (*version, receipt.as_str())),
+        ) {
             return Err(Refusal::host("action authority is stale"));
         }
         Ok(())

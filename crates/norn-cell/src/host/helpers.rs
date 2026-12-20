@@ -49,7 +49,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
     pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
     pub(crate) action_call_markings: BTreeSet<String>,
-    pub(crate) claim_fences: &'a [norn_kernel::action_commit::v2_claims::ClaimFence],
+    pub(crate) admission: Option<&'a norn_kernel::action_commit::v2_commit::V2Admitted>,
 }
 
 impl<'a> CommitOptions<'a> {

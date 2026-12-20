@@ -172,3 +172,29 @@ pub(crate) fn policy_read_matches(
         && action == "norn.read"
         && requested == read_capability_name(capability)
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == ((match version {
+        None => true,
+        Some(revision) => revision == installed_version,
+    }) && (match identity {
+        None => true,
+        Some((active, receipt)) => active == installed_version && receipt@ == installed_receipt@,
+    })),
+))]
+pub(crate) fn retained_authority_matches(
+    installed_version: u64,
+    installed_receipt: &str,
+    version: Option<u64>,
+    identity: Option<(u64, &str)>,
+) -> bool {
+    let valid = match version {
+        Some(revision) => revision == installed_version,
+        None => true,
+    };
+    valid
+        && match identity {
+            Some((active, receipt)) => active == installed_version && receipt == installed_receipt,
+            None => true,
+        }
+}

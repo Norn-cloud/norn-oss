@@ -1,4 +1,5 @@
 #![deny(clippy::default_numeric_fallback)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -48,6 +49,24 @@ pub(crate) struct CallIdentity<'a> {
     pub(crate) rule_binding: Option<&'a str>,
     pub(crate) trace: Option<TraceIdentity<'a>>,
     pub(crate) claim_binding: ClaimDigest<'a>,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum SourceCheck {
+    Incomplete,
+    Changed(usize, u64, u64),
+    Current,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct AuthorizedCall<'a> {
+    pub(crate) identity: CallIdentity<'a>,
+    pub(crate) slot: &'a str,
+    pub(crate) turn: &'a str,
+    pub(crate) artifact: Option<&'a str>,
+    pub(crate) version: Option<&'a str>,
 }
 
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
@@ -146,6 +165,70 @@ verus! {
             && claim_digest_eq(recorded.claim_binding, call.claim_binding)
             && same_payload
     }
+
+    spec fn authorized_call_matches(
+        approved: AuthorizedCall, submitted: AuthorizedCall, same_inputs: bool,
+    ) -> bool {
+        same_call_spec(submitted.identity, approved.identity, same_inputs)
+            && approved.slot@ == submitted.slot@
+            && approved.turn@ == submitted.turn@
+            && optional_text_eq(approved.artifact, submitted.artifact)
+            && optional_text_eq(approved.version, submitted.version)
+    }
+
+    spec fn source_prefix<K>(sources: Seq<(K, u64)>, live: Seq<u64>, end: int) -> bool {
+        0 <= end <= sources.len() && end <= live.len()
+            && forall |i: int| 0 <= i < end ==> #[trigger] live[i] == sources[i].1
+    }
+
+    spec fn publication_check<K>(
+        sources: Seq<(K, u64)>, live: Seq<u64>, result: SourceCheck,
+    ) -> bool {
+        match result {
+            SourceCheck::Incomplete => sources.len() != live.len(),
+            SourceCheck::Changed(i, expected, actual) =>
+                sources.len() == live.len() && (i as int) < sources.len()
+                && source_prefix(sources, live, i as int)
+                && sources[i as int].1 == expected && live[i as int] == actual && actual != expected,
+            SourceCheck::Current => sources.len() == live.len()
+                && source_prefix(sources, live, sources.len() as int),
+        }
+    }
+
+    #[verifier::verify]
+    proof fn publication_requires_every_current_source<K>(
+        sources: Seq<(K, u64)>, live: Seq<u64>, result: SourceCheck,
+    )
+        requires publication_check(sources, live, result),
+        ensures (result == SourceCheck::Current)
+            <==> (sources.len() == live.len()
+                && (forall |i: int| 0 <= i < sources.len() ==> #[trigger] live[i] == sources[i].1)),
+    {
+        if let SourceCheck::Changed(i, expected, actual) = result {
+            assert(live[i as int] != sources[i as int].1);
+        }
+    }
+
+    #[verifier::verify]
+    proof fn published_request_replays_its_record<'a, 'b, 'c, R>(
+        approved: AuthorizedCall<'a>, submitted: AuthorizedCall<'b>, same_inputs: bool,
+        delta: ClaimDeltaShape, computed: ComputedDigest<'c>, record: R,
+    )
+        requires
+            authorized_call_matches(approved, submitted, same_inputs),
+            delta_bound_spec(approved.identity.claim_binding, computed, delta),
+        ensures
+            approved.identity.actor@ == submitted.identity.actor@,
+            approved.identity.action_id@ == submitted.identity.action_id@,
+            approved.identity.object_type@ == submitted.identity.object_type@,
+            approved.identity.object_key@ == submitted.identity.object_key@,
+            approved.turn@ == submitted.turn@,
+            approved.slot@ == submitted.slot@,
+            same_inputs,
+            decide_replay_spec(approved.identity, computed, delta, StoredCall::Present {
+                record, identity: submitted.identity, same_payload: same_inputs,
+            }) == V2ReplayDecision::Replayed(record),
+    {}
 
     spec fn decide_replay_spec<'a, 'b, 'c, R>(
         call: CallIdentity<'a>,
@@ -408,4 +491,55 @@ pub(crate) fn decide_v2_replay<R>(
             }
         }
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == authorized_call_matches(*approved, *submitted, same_inputs),
+))]
+pub(crate) fn same_authorized_call(
+    approved: &AuthorizedCall<'_>,
+    submitted: &AuthorizedCall<'_>,
+    same_inputs: bool,
+) -> bool {
+    same_call_identity(&submitted.identity, &approved.identity, same_inputs)
+        && approved.slot == submitted.slot
+        && approved.turn == submitted.turn
+        && same_optional_text(approved.artifact, submitted.artifact)
+        && same_optional_text(approved.version, submitted.version)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    publication_check(sources@, live@, result),
+))]
+pub(crate) fn check_publication_sources<K>(sources: &[(K, u64)], live: &[u64]) -> SourceCheck {
+    if sources.len() != live.len() {
+        return SourceCheck::Incomplete;
+    }
+    let mut i = 0_usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            sources@.len() == live@.len(),
+            source_prefix(sources@, live@, i as int),
+        decreases sources.len() - i,
+    ))]
+    while i < sources.len() {
+        let (Some((_, expected)), Some(actual)) = (sources.get(i), live.get(i)) else {
+            return SourceCheck::Incomplete;
+        };
+        if *expected != *actual {
+            return SourceCheck::Changed(i, *expected, *actual);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < (i as int) + 1
+                implies #[trigger] live@[j] == sources@[j].1 by {
+                if j == i as int {
+                    assert(live@[j] == *actual);
+                    assert(sources@[j].1 == *expected);
+                }
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    SourceCheck::Current
 }

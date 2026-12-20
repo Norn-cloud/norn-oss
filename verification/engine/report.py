@@ -390,7 +390,7 @@ def check_lean(lean, policy):
 
 def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
-    require(set(BRIDGES) == {"grid", "search"} and controls["handoffs"] == {
+    require(set(BRIDGES) == {"grid", "fields", "search"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
     require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
@@ -404,7 +404,7 @@ def check_controls(controls, units):
     disclosure = units["crates/norn-api/src/privacy/row_visibility.rs"]
     caller = units["crates/norn-api/src/privacy/read_binding.rs"]
     require({"mapped_read_matches", "policy_read_matches", "scoped_read_matches",
-             "same_scope_fields", "same_optional_text", "read_capability_name"}
+             "same_scope_fields", "same_optional_text", "read_capability_name", "retained_authority_matches"}
             <= caller["executable_contracts"].keys()
             and "capabilities_do_not_alias" in caller["theorem_statements"], "unbound caller or capability")
     require({"disclose", "disclose_reversed_rows", "disclose_matching_rows", "bind_row"}
@@ -420,10 +420,12 @@ def check_controls(controls, units):
                  "secret_value_independent_when_non_value_masked"}
             <= projection["theorem_statements"].keys(), "missing field masking or release theorem")
     replay = units["crates/norn-kernel/src/action_commit/v2_replay_core.rs"]
-    require({"claim_delta_bound", "same_call_identity", "decide_v2_replay"}
+    require({"claim_delta_bound", "same_call_identity", "decide_v2_replay", "same_authorized_call",
+             "check_publication_sources"}
             <= replay["executable_contracts"].keys()
             and {"unbound_delta_always_refuses", "fresh_iff_bound_and_empty_slot",
-                 "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay"}
+                 "replayed_binds_same_delta_and_identity", "different_identity_refuses_replay",
+                 "publication_requires_every_current_source", "published_request_replays_its_record"}
             <= replay["theorem_statements"].keys(), "unbound V2 replay decision")
     revisions = units["crates/norn-cell/src/search/revision_core.rs"]
     visibility = units["crates/norn-cell/src/search/visibility_core.rs"]

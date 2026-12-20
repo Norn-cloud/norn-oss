@@ -31,6 +31,7 @@ commit = [
   "verification/assurance/CashProof.lean",
 ]
 "durable->authority" = [
+  "verification/engine/grid_to_fields.rs",
   "verification/assurance/CheckpointSwap.lean",
   "verification/assurance/StorageLink.lean",
   "verification/engine/marking_to_grid.rs",

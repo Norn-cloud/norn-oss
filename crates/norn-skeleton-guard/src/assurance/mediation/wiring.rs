@@ -11,6 +11,7 @@ mod catalog;
 mod disclosure;
 mod flow;
 mod frontier;
+mod projection;
 mod quantity;
 mod ranks;
 mod read;
@@ -151,6 +152,7 @@ pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), St
     read::check(root, findings)?;
     ranks::check(root, findings)?;
     frontier::check(root, findings)?;
+    projection::check(root, findings)?;
     capacity::check(root, findings)?;
     replay::check(root, findings)
 }

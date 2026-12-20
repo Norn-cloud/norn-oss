@@ -361,7 +361,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             open_or_provision_store(engine, seal.as_ref(), &scope, &base, clock_ms)?;
         let policy = PolicyEngine::new();
         if let Some(pack) = &compiled_pack {
-            policy.set_snapshot(pack.policy_snapshot())?;
+            policy.use_compiled(&store, pack)?;
         } else {
             policy.refresh(&store)?;
         }
@@ -468,7 +468,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn refresh_policies(&self) -> Result<(), Refusal> {
         let cell = self.host.cell()?;
         if let Some(pack) = intern_active_pack(cell.owner()) {
-            self.policy.set_snapshot(pack.policy_snapshot())?;
+            self.policy.use_compiled(cell.owner(), &pack)?;
             self.host.set_compiled_pack(Some(pack));
             return Ok(());
         }

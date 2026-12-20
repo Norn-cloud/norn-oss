@@ -173,7 +173,18 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
             assert_eq!((&admitted.labels().commit_pc, &admitted.labels().writes), (&public, &sinks.to_vec()));
             assert_eq!(admitted.fences(), [ClaimFence { claim: claim.clone(), mode: BindingMode::Consume, expected_version: 1 }]);
             assert_ne!(admitted.contract_digest(), stale_pin.contract_digest());
+            let mut swapped = first.clone();
+            swapped.actor = "different-cashier".to_owned();
+            let refused = cell.commit_v2(commit(&swapped, Some(FactVersion(1))), &admitted, None, None, None);
+            assert!(matches!(refused, Err(CommitError::ObservationAuthorization)));
+            let mut wrong_slot = commit(&first, Some(FactVersion(1)));
+            wrong_slot.writes.first_mut().ok_or("missing replay slot")?.key.key.push_str("-other");
+            assert!(matches!(cell.commit_v2(wrong_slot, &admitted, None, None, None), Err(CommitError::ObservationAuthorization)));
+            let no_claim = ClaimDelta::default();
+            let audit = record("audit", &no_claim);
+            let auditing = check(&cell, &total, None, &audit, &no_claim, &[], 1).map_err(|stop| format!("{stop:?}"))?;
             cell.commit_v2(commit(&first, Some(FactVersion(1))), &admitted, None, None, None)?;
+            assert!(conflicted(cell.commit_v2(commit(&audit, None), &auditing, None, None, None), 1, 2));
 
             let after = seen(&cell)?;
             assert_eq!(before, ["counted", "status"]);

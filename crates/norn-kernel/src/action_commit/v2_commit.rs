@@ -24,6 +24,10 @@ use super::v2_witness::{
     VersionsChecked, certify, sealed, with_snapshot,
 };
 
+#[path = "v2_publication.rs"]
+mod publication;
+pub(super) use publication::Publication;
+
 #[path = "v2_replay_core.rs"]
 mod replay_core;
 
@@ -122,8 +126,38 @@ struct Checks<'p, 'a, H: ?Sized> {
     plan: &'p V2CommitPlan<'a, H>,
     declassify: &'p LabelSet,
     outcome: Option<&'p LabelSet>,
+    idempotency_key: &'p str,
     labels: ClearedLabels,
     fences: Vec<ClaimFence>,
+}
+
+fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
+    let FactKey { object_type, key } = &record.object;
+    CallIdentity {
+        action_id: record.action_id.as_str(),
+        object_type: object_type.as_str(),
+        object_key: key.as_str(),
+        actor: record.actor.as_str(),
+        rule_binding: record.attribution.rule_binding.as_deref(),
+        trace: record.trace.as_ref().map(|trace| {
+            let norn_ir::TraceContext {
+                trace_id,
+                intent_ref,
+                session_digest,
+            } = trace;
+            TraceIdentity {
+                trace_id: trace_id.as_str(),
+                intent_ref: intent_ref.as_deref(),
+                session_digest: session_digest
+                    .as_ref()
+                    .map(norn_ir::function::Digest::as_str),
+            }
+        }),
+        claim_binding: match &record.claim_binding {
+            ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
+            ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
+        },
+    }
 }
 
 impl<H: ?Sized> sealed::Sealed for Checks<'_, '_, H> {}
@@ -132,34 +166,6 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
     type Refusal = V2Stop<H::Error>;
 
     fn replay(&mut self, _snap: Snap<'id>) -> Result<(), Self::Refusal> {
-        fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
-            let FactKey { object_type, key } = &record.object;
-            CallIdentity {
-                action_id: record.action_id.as_str(),
-                object_type: object_type.as_str(),
-                object_key: key.as_str(),
-                actor: record.actor.as_str(),
-                rule_binding: record.attribution.rule_binding.as_deref(),
-                trace: record.trace.as_ref().map(|trace| {
-                    let norn_ir::TraceContext {
-                        trace_id,
-                        intent_ref,
-                        session_digest,
-                    } = trace;
-                    TraceIdentity {
-                        trace_id: trace_id.as_str(),
-                        intent_ref: intent_ref.as_deref(),
-                        session_digest: session_digest
-                            .as_ref()
-                            .map(norn_ir::function::Digest::as_str),
-                    }
-                }),
-                claim_binding: match &record.claim_binding {
-                    ClaimBinding::Unclaimed => ClaimDigest::Unclaimed,
-                    ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
-                },
-            }
-        }
         let bound = claim_delta_digest(self.plan.delta).ok();
         let computed = match &bound {
             Some(digest) => ComputedDigest::Digest(digest.as_str()),
@@ -301,6 +307,7 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
             .ok()
             .ok_or(V2Stop::DeltaDigestUnbound)?;
         Ok(CertifiedParts {
+            publication: Publication::capture(plan.record, self.idempotency_key, plan.rows),
             labels: std::mem::take(&mut self.labels),
             fences: std::mem::take(&mut self.fences),
             contract_digest,
@@ -326,13 +333,14 @@ pub fn check_v2_commit_with_declassify<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
-    check_v2_commit_with_outcome(plan, declassify, None)
+    check_v2_commit_with_outcome(plan, declassify, None, &plan.record.turn)
 }
 
 pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
     plan: &V2CommitPlan<'_, H>,
     declassify: &LabelSet,
     outcome: Option<&LabelSet>,
+    idempotency_key: &str,
 ) -> Result<V2Admitted, V2Stop<H::Error>> {
     if !plan.host.supports_v2_commit() {
         return Err(V2Stop::Unwired);
@@ -341,6 +349,7 @@ pub(crate) fn check_v2_commit_with_outcome<H: CellHost + ?Sized>(
         plan,
         declassify,
         outcome,
+        idempotency_key,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };

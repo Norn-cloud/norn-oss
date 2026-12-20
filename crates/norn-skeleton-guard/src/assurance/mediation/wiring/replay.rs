@@ -5,6 +5,8 @@ use syn::visit::{self, Visit};
 use super::{fail, parse};
 use crate::Violation;
 
+mod preflight;
+
 const V2_COMMIT: &str = "crates/norn-kernel/src/action_commit/v2_commit.rs";
 const V2_REPLAY_CORE: &str = "crates/norn-kernel/src/action_commit/v2_replay_core.rs";
 const V2_WITNESS: &str = "crates/norn-kernel/src/action_commit/v2_witness.rs";
@@ -32,8 +34,7 @@ const REQUIRED_IMPORTS: &[(&str, &[&str])] = &[
     ("decide_v2_replay", &["replay_core", "decide_v2_replay"]),
 ];
 
-const REPLAY_BODY: &str = r"{
-    fn call_identity(record: &ActionCallRecord) -> CallIdentity<'_> {
+const CALL_IDENTITY_BODY: &str = r"{
         let FactKey { object_type, key } = &record.object;
         CallIdentity {
             action_id: record.action_id.as_str(),
@@ -60,7 +61,9 @@ const REPLAY_BODY: &str = r"{
                 ClaimBinding::Delta(digest) => ClaimDigest::Digest(digest.as_str()),
             },
         }
-    }
+}";
+
+const REPLAY_BODY: &str = r"{
     let bound = claim_delta_digest(self.plan.delta).ok();
     let computed = match &bound {
         Some(digest) => ComputedDigest::Digest(digest.as_str()),
@@ -110,6 +113,7 @@ const CHECK_OUTCOME_BODY: &str = r"{
         plan,
         declassify,
         outcome,
+        idempotency_key,
         labels: ClearedLabels::default(),
         fences: Vec::new(),
     };
@@ -294,6 +298,8 @@ fn commit_checks_method<'a>(
 fn valid_v2_commit(file: &syn::File) -> bool {
     imports_shipped_replay_core(file)
         && required_imports(file)
+        && top_fn(file, "call_identity", &["record"])
+            .is_some_and(|block| same_block(block, CALL_IDENTITY_BODY))
         && commit_checks_method(file, "replay", "Snap")
             .is_some_and(|block| same_block(block, REPLAY_BODY))
         && commit_checks_method(file, "authorize", "ReplayChecked")
@@ -312,13 +318,13 @@ fn valid_v2_commit(file: &syn::File) -> bool {
         .is_some_and(|block| {
             same_block(
                 block,
-                "{ check_v2_commit_with_outcome(plan, declassify, None) }",
+                "{ check_v2_commit_with_outcome(plan, declassify, None, &plan.record.turn) }",
             )
         })
         && top_fn(
             file,
             "check_v2_commit_with_outcome",
-            &["plan", "declassify", "outcome"],
+            &["plan", "declassify", "outcome", "idempotency_key"],
         )
         .is_some_and(|block| same_block(block, CHECK_OUTCOME_BODY))
 }
@@ -452,6 +458,7 @@ fn valid_witness_ordering(file: &syn::File) -> bool {
 }
 
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    preflight::check(root, findings)?;
     let commit = parse(root, V2_COMMIT)?;
     let core = parse(root, V2_REPLAY_CORE)?;
     let witness = parse(root, V2_WITNESS)?;
@@ -548,7 +555,7 @@ mod tests {
                 ),
                 (
                     "drop session_digest extraction",
-                    "session_digest: session_digest\n                            .as_ref()\n                            .map(norn_ir::function::Digest::as_str),",
+                    "session_digest: session_digest\n                    .as_ref()\n                    .map(norn_ir::function::Digest::as_str),",
                     "session_digest: None,",
                 ),
                 (

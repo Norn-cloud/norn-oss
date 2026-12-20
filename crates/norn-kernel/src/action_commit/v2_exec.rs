@@ -733,6 +733,7 @@ where
             },
             declassify_clearance,
             outcome_label,
+            &call.idempotency_key,
         )
         .map_err(stopped)
     };

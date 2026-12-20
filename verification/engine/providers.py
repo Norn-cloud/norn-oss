@@ -113,6 +113,27 @@ PROVIDERS = [
         "open": "Extraction of occurrence, identity-property and action-call required labels, actor clearance issuance, compartment ancestor normalization, disclosure role enforcement (Read vs Export/Mirror) and completeness of the active marking catalog and declared identity properties remain open.",
     },
     {
+        "id": "GRID-FIELD-POLICIES",
+        "bridge": "fields",
+        "link": "durable->authority",
+        "assumption": "the pending fields and mask policies describe the same classified row, caller and revision supplied to grid disclosure",
+        "claim": "Prove the current policy and grants for every property are applied to exactly the selected row.",
+        "producers": [
+            {"domain": "durable", "path": "crates/norn-cell/src/read/markings_batch.rs", "symbol": "HostReader::classified_records"},
+            {"domain": "authority", "path": "crates/norn-cell/src/disclosure/mod.rs", "symbol": "HostStore::classified_for_read"},
+            {"domain": "authority", "path": "crates/norn-api/src/object_routes.rs", "symbol": "held_marked_disclosed"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/disclosure.rs", "symbol": "project_listed_row"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "resolve_markings"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "mask_kind"},
+            {"domain": "authority", "path": "crates/norn-api/src/host.rs", "symbol": "DevHost::reveals"},
+            {"domain": "authority", "path": "crates/norn-api/src/host.rs", "symbol": "DevHost::pseudonym_key"},
+            {"domain": "authority", "path": "crates/norn-api/src/privacy/projection_core.rs", "symbol": "project_fields"},
+        ],
+        "consumer": {"domain": "authority", "path": "crates/norn-api/src/privacy.rs", "symbol": "project"},
+        "model": {"path": "verification/engine/grid_to_fields.rs", "symbol": "exact_grid_field_release"},
+        "open": "Row and property iteration, the active catalog, key and grant provenance, formatting and wire assembly still require correspondence proofs.",
+    },
+    {
         "id": "SEARCH-CURRENT-DISCLOSURE",
         "bridge": "search",
         "link": "authority->derived",
@@ -227,6 +248,17 @@ REQUIRED_PRODUCERS = {
         ("durable", "crates/norn-cell/src/read/objects.rs", "HostReader::identity_properties"),
         ("durable", "crates/norn-cell/src/review_subjects.rs", "contains_exact"),
     },
+    "GRID-FIELD-POLICIES": {
+        ("durable", "crates/norn-cell/src/read/markings_batch.rs", "HostReader::classified_records"),
+        ("authority", "crates/norn-cell/src/disclosure/mod.rs", "HostStore::classified_for_read"),
+        ("authority", "crates/norn-api/src/object_routes.rs", "held_marked_disclosed"),
+        ("authority", "crates/norn-api/src/privacy/disclosure.rs", "project_listed_row"),
+        ("authority", "crates/norn-api/src/privacy.rs", "resolve_markings"),
+        ("authority", "crates/norn-api/src/privacy.rs", "mask_kind"),
+        ("authority", "crates/norn-api/src/host.rs", "DevHost::reveals"),
+        ("authority", "crates/norn-api/src/host.rs", "DevHost::pseudonym_key"),
+        ("authority", "crates/norn-api/src/privacy/projection_core.rs", "project_fields"),
+    },
     "SEARCH-CURRENT-DISCLOSURE": {
         ("authority", "crates/norn-cell-rivet/src/access.rs", "read_projection"),
         ("authority", "crates/norn-cell-rivet/src/access.rs", "search_disclosure"),
@@ -246,6 +278,7 @@ REQUIRED_PRODUCERS = {
 
 
 REQUIRED_BINDINGS = {
+    "GRID-FIELD-POLICIES": ("crates/norn-api/src/privacy.rs", "project", "exact_grid_field_release"),
     "GRID-CLASSIFICATION-REVISION": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
     "GRID-CURRENT-AUTHORITY": ("crates/norn-api/src/object_routes.rs", "held_marked_disclosed", "exact_grid_observations"),
     "GRID-DISCLOSURE-INPUTS": ("crates/norn-cell/src/disclosure/mod.rs", "HostStore::classified_for_read", "occurrence_permitted"),

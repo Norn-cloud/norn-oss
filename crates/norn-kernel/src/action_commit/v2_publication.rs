@@ -1,0 +1,125 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use norn_ir::v2::core::ReadPath;
+
+use super::replay_core::{
+    AuthorizedCall, SourceCheck, check_publication_sources, same_authorized_call,
+};
+use super::{ActionCallRecord, call_identity};
+use crate::action_commit::ACTION_CALL_TYPE;
+use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, FactVersion, FactWrite};
+
+#[derive(PartialEq, Eq)]
+pub(in crate::action_commit) struct Publication {
+    record: ActionCallRecord,
+    slot: String,
+    sources: Vec<(FactKey, u64)>,
+}
+
+impl fmt::Debug for Publication {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Publication")
+            .finish_non_exhaustive()
+    }
+}
+
+fn identity<'a>(record: &'a ActionCallRecord, slot: &'a str) -> AuthorizedCall<'a> {
+    AuthorizedCall {
+        identity: call_identity(record),
+        slot,
+        turn: &record.turn,
+        artifact: record.action_artifact_id(),
+        version: record.action_version(),
+    }
+}
+
+impl Publication {
+    pub(super) fn capture(
+        record: &ActionCallRecord,
+        idempotency_key: &str,
+        rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    ) -> Box<Self> {
+        let sources = rows
+            .values()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(key, version)| (key.clone(), version.0))
+            .collect();
+        Box::new(Self {
+            record: record.clone(),
+            slot: format!("{}/{}", record.action_id, idempotency_key),
+            sources,
+        })
+    }
+
+    fn matches_slot(&self, writes: &[FactWrite]) -> bool {
+        let mut calls = writes
+            .iter()
+            .filter(|write| write.key.object_type.as_str() == ACTION_CALL_TYPE);
+        let Some(write) = calls.next() else {
+            return false;
+        };
+        if calls.next().is_some() || write.expected != FactVersion::ABSENT {
+            return false;
+        }
+        let FactMutation::Put { values } = &write.mutation else {
+            return false;
+        };
+        let Some(submitted) = ActionCallRecord::from_values(values) else {
+            return false;
+        };
+        same_authorized_call(
+            &identity(&self.record, &self.slot),
+            &identity(&submitted, &write.key.key),
+            self.record.input == submitted.input
+                && self.record.effective_input == submitted.effective_input
+                && self.record.principal_inputs == submitted.principal_inputs,
+        )
+    }
+
+    pub(in crate::action_commit) fn check<E, C, T, X>(
+        &self,
+        commit: &CellCommit<E, C, T>,
+        mut version: impl FnMut(&FactKey) -> Result<FactVersion, CommitError<X>>,
+    ) -> Result<(), CommitError<X>> {
+        if !self.matches_slot(&commit.writes) {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        let compared: BTreeMap<_, _> = commit
+            .reads
+            .iter()
+            .map(|read| (&read.key, read.expected))
+            .chain(
+                commit
+                    .writes
+                    .iter()
+                    .map(|write| (&write.key, write.expected)),
+            )
+            .collect();
+        let mut observed = Vec::with_capacity(self.sources.len());
+        for (key, expected) in &self.sources {
+            let current = match compared.get(key) {
+                Some(held) if held.0 == *expected => *held,
+                Some(_) | None => version(key)?,
+            };
+            observed.push(current.0);
+        }
+        match check_publication_sources(&self.sources, &observed) {
+            SourceCheck::Current => Ok(()),
+            SourceCheck::Incomplete => Err(CommitError::ObservationAuthorization),
+            SourceCheck::Changed(index, expected, actual) => {
+                let (key, _) = self
+                    .sources
+                    .get(index)
+                    .ok_or(CommitError::ObservationAuthorization)?;
+                Err(CommitError::Conflict {
+                    key: key.clone(),
+                    expected: FactVersion(expected),
+                    current: FactVersion(actual),
+                })
+            }
+        }
+    }
+}
