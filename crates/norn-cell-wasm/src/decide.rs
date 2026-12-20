@@ -243,11 +243,17 @@ fn run<H: CellHost + ?Sized>(
         .iter()
         .map(|(_, rule)| evaluate(rule, &inputs, &rows))
         .collect();
-    let key_scope = catalog.map_or(
-        KeyScope::Parents(&ctx.defs.object_parents),
-        KeyScope::Catalog,
-    );
-    let (delta, claim_reads) = claims(&bound, ctx.consumed, key_scope)?;
+    let merged_parents;
+    let key_scope = match catalog {
+        Some(catalog) => {
+            let mut combined = ctx.defs.object_parents.clone();
+            combined.extend(catalog.object_parents());
+            merged_parents = combined;
+            KeyScope::Parents(&merged_parents)
+        }
+        None => KeyScope::Parents(&ctx.defs.object_parents),
+    };
+    let (delta, claim_reads) = claims(ctx.defs, catalog, &bound, ctx.consumed, key_scope)?;
     let trigger = action
         .trigger()
         .and_then(|name| rows.get(name))
@@ -556,6 +562,8 @@ fn bind<H: CellHost + ?Sized>(
 type Claims = (ClaimDelta, Vec<ClaimRead>);
 
 fn claims(
+    defs: &Definitions,
+    catalog: Option<&TypeCatalog<'_>>,
     bound: &[Bound],
     consumed: &BTreeSet<ClaimRef>,
     key_scope: KeyScope<'_>,
@@ -564,7 +572,16 @@ fn claims(
     for row in bound {
         let claim = key_scope
             .try_canonical_key(&row.key)
-            .ok_or_else(|| Box::new(invalid("claim.type", "unknown object type")))?
+            .ok_or_else(|| {
+                if catalog.is_none() && !defs.core_references.contains_key(&row.key.object_type) {
+                    Box::new(invalid(
+                        "v2.wasm.unsupported_clause",
+                        "registry-dependent writes require server preflight",
+                    ))
+                } else {
+                    Box::new(invalid("claim.type", "unknown object type"))
+                }
+            })?
             .into_claim_ref();
         refs.push((row.mode, claim));
     }

@@ -207,7 +207,7 @@ fn valid(file: &File) -> bool {
         && same_body(file, "check_fact_version", FACT_VER)
         && fn_params(file, "check_commit", &["commit", "model", "view"]);
     let read =
-        "check_fact_version(&read.key, read.expected, view.version(canonical.as_fact_key()))?";
+        "check_fact_version(&read.key, read.expected, view.version(canonical.as_fact_key()),)?";
     sigs && body(file, "check_commit").is_some_and(|c| {
         let writes = only_loop(c, "write", "&commit.writes").and_then(writes_ok);
         !shadows(c, &["commit", "model", "view", "check_fact_version"])

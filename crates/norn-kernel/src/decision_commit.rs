@@ -229,6 +229,14 @@ impl<'a> TypeCatalog<'a> {
             .unwrap_or_default()
     }
 
+    #[must_use]
+    pub fn object_parents(&self) -> BTreeMap<ObjectTypeName, Option<ObjectTypeName>> {
+        self.types
+            .values()
+            .map(|def| (def.name.clone(), def.extends.clone()))
+            .collect()
+    }
+
     pub(crate) fn checked_counter_path(
         &self,
         object_type: &ObjectTypeName,
