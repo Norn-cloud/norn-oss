@@ -1,0 +1,161 @@
+use norn_ir::EntityRootV2;
+use serde_json::{Value, json};
+
+use super::{Graph, Index, Shape};
+
+type Test = Result<(), Box<dyn std::error::Error>>;
+
+fn fields(name: &str, prefix: &str, size: usize) -> Value {
+    let columns = (0..size)
+        .map(|i| json!({"id":format!("{prefix}{i}"),"type":{"kind":"text"}}))
+        .collect::<Vec<_>>();
+    json!({"entityVersion":"2.0","objectType":{"name":name,"properties":columns}})
+}
+
+fn report(a: &Value, b: &Value, base: bool) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut index = Index::default();
+    for (definition, installed) in [(a, false), (b, base)] {
+        let root: EntityRootV2 = serde_json::from_value(definition.clone())?;
+        index.include(&root, installed);
+    }
+    let report = index.report();
+    assert_eq!(report["status"], "complete", "{report}");
+    Ok(report["nonTrivialDuplicates"].clone())
+}
+
+#[test]
+fn exact_pairs_ignore_names_and_order_but_keep_keys_and_typed_widths() -> Test {
+    let make = |name: &str, label: &str, limit: usize, primary: &str| {
+        let mut root = fields(name, label, 3);
+        root["objectType"]["identity"] = json!([{"name":"lookup","properties":[primary]}]);
+        root["extensions"] = json!({"norn.v2/1.0.0":{"object":{
+        "name":name,"presentation":{"title":name},"properties":{
+            (format!("{label}0")):{"type":{"kind":"text","maxBytes":limit}},
+            (format!("{label}1")):{"type":{"kind":"text","maxBytes":8}},
+            (format!("{label}2")):{"type":{"kind":"text","maxBytes":64}}
+        }}}});
+        root
+    };
+    let a = make("alpha.First", "key", 32, "key0");
+    let mut b = make("beta.Second", "slot", 32, "slot0");
+    b["objectType"]["properties"]
+        .as_array_mut()
+        .ok_or("properties")?
+        .reverse();
+    let result = report(&b, &a, false)?;
+    assert_eq!(
+        result,
+        json!([{"kind":"candidate_exact","leftId":"alpha.First","rightId":"beta.Second","similarityBps":10_000,"waived":false}])
+    );
+    assert_eq!(result, report(&a, &b, false)?);
+    for other in [
+        make("beta.Other", "x", 33, "x0"),
+        make("beta.Other", "x", 32, "x1"),
+    ] {
+        assert_eq!(report(&a, &other, false)?, json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+fn waivers_are_peer_symmetric_but_an_installed_type_cannot_waive_a_copy() -> Test {
+    let a = fields("alpha.First", "value", 4);
+    let mut b = fields("beta.Second", "other", 4);
+    b["objectType"]["distinctFrom"] =
+        json!([{"target":"alpha.First","reason":"  Records have different owners.  "}]);
+    let peers = report(&a, &b, false)?;
+    assert_eq!(peers[0]["waiverReason"], "Records have different owners.");
+    assert_eq!(peers[0]["waived"], true);
+    let base = report(&a, &b, true)?;
+    assert_eq!(base[0]["kind"], "base_duplicate");
+    assert_eq!(base[0]["waived"], false);
+    assert_eq!(report(&b, &a, true)?[0]["waived"], true);
+    for (target, reason) in [
+        ("alpha.First", "  "),
+        ("beta.Second", "self"),
+        ("elsewhere.Third", "other pair"),
+    ] {
+        b["objectType"]["distinctFrom"] = json!([{"target":target,"reason":reason}]);
+        assert_eq!(report(&a, &b, false)?[0]["waived"], false);
+    }
+    b["objectType"]["extends"] = json!("alpha.First");
+    assert_eq!(report(&b, &a, true)?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn large_renames_and_near_matches_keep_member_multiplicity_and_the_contract() -> Test {
+    let small = fields("sample.Small", "a", 2);
+    assert_eq!(
+        report(&small, &fields("sample.Key", "b", 2), false)?,
+        json!([])
+    );
+    let large = fields("sample.Large", "p", 160);
+    let mut near = fields("sample.Similar", "q", 159);
+    assert_eq!(
+        report(&large, &fields("sample.Clone", "z", 160), false)?[0]["kind"],
+        "candidate_exact"
+    );
+    assert_eq!(report(&near, &large, false)?[0]["kind"], "candidate_near");
+    assert_eq!(report(&near, &large, true)?[0]["kind"], "base_duplicate");
+    near["objectType"]["immutable"] = json!(true);
+    assert_eq!(report(&near, &large, true)?, json!([]));
+    assert_eq!(
+        report(
+            &fields("sample.Odd", "f", 4),
+            &fields("sample.Even", "g", 5),
+            false
+        )?,
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn state_machine_spelling_is_local_but_its_direction_and_endpoints_matter() -> Test {
+    let machine = |name: &str, first: &str, last: &str, reversed: bool| {
+        let (from, to) = if reversed {
+            (last, first)
+        } else {
+            (first, last)
+        };
+        json!({"entityVersion":"2.0","objectType":{"name":name,
+          "properties":[{"id":"status","type":{"kind":"enum","values":[{"value":first},{"value":last}]}}],
+          "lifecycles":[{"property":"status","initial":[first],"terminal":[last],
+            "transitions":[{"id":format!("enter_{last}"),"from":[from],"to":to}]}]}})
+    };
+    let left = machine("first.Request", "draft", "accepted", false);
+    let right = machine("second.Form", "waiting", "approved", false);
+    assert_eq!(report(&left, &right, false)?[0]["kind"], "candidate_exact");
+    assert_eq!(
+        report(
+            &left,
+            &machine("second.Form", "waiting", "approved", true),
+            false
+        )?,
+        json!([])
+    );
+    Ok(())
+}
+
+fn cycle(successors: &[usize]) -> Result<Shape, String> {
+    let mut graph = Graph::default();
+    for _ in successors {
+        graph.node(json!("item"));
+    }
+    for (from, &to) in successors.iter().enumerate() {
+        graph.edge(from, to, "next")?;
+    }
+    graph.finish()
+}
+
+#[test]
+fn exact_matching_requires_edge_correspondence_even_when_neighborhoods_match() -> Test {
+    let ring = cycle(&[1, 2, 3, 4, 5, 0])?;
+    let renamed = cycle(&[3, 4, 5, 2, 0, 1])?;
+    let triangles = cycle(&[1, 2, 0, 4, 5, 3])?;
+    assert_eq!(ring.similarity(&triangles), 10_000);
+    assert!(ring.equivalent(&renamed)?);
+    assert!(!ring.equivalent(&triangles)?);
+    Ok(())
+}

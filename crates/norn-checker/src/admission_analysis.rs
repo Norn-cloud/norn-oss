@@ -1,3 +1,5 @@
+mod structural;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot, PropertyTypeName};
@@ -10,9 +12,11 @@ fn analyze(
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
 ) -> Value {
+    let (anchoring, structural) = entity_reports(candidates, base, pool);
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool).to_json_value(),
-        "anchoring": anchoring_report(candidates, base, pool),
+        "anchoring": anchoring,
+        "structural":structural,
         "governance": {"status": "no_declared_facts"},
         "dependencyMarkings": crate::markings::dependency_markings(pool),
         "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":0,"findings":[]},
@@ -28,12 +32,13 @@ struct Ancestry {
     candidates: Vec<(String, String)>,
 }
 
-fn anchoring_report(
+fn entity_reports(
     candidates: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     pool: &[ArtifactEnvelope],
-) -> Value {
+) -> (Value, Value) {
     let mut ancestry = Ancestry::default();
+    let mut index = structural::Index::default();
     let mut definitions = BTreeMap::new();
     let base_ids: BTreeSet<_> = base
         .iter()
@@ -53,31 +58,31 @@ fn anchoring_report(
         if entity_version != norn_ir::ENTITY_IR_V2_VERSION {
             continue;
         }
-        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact)
-            && previous != artifact
-        {
-            return json!({
-                "format": "norn-checker/anchoring@1",
-                "status": "unavailable",
-                "error": format!("conflicting entity definitions for {}", artifact.artifact_id),
-                "count": 0,
-                "findings": [],
-            });
+        if let Some(previous) = definitions.insert(&artifact.artifact_id, artifact) {
+            if previous != artifact {
+                return invalid_entities(&format!(
+                    "conflicting entity definitions for {}",
+                    artifact.artifact_id
+                ));
+            }
+            continue;
         }
         let Ok(root) = payload.to_json_value().decode::<EntityRoot>() else {
-            return json!({
-                "format": "norn-checker/anchoring@1",
-                "status": "unavailable",
-                "error": format!("could not decode entity ancestry for {}", artifact.artifact_id),
-                "count": 0,
-                "findings": [],
-            });
+            return invalid_entities(&format!(
+                "could not decode entity ancestry for {}",
+                artifact.artifact_id
+            ));
         };
         let is_base = base_ids.contains(artifact.artifact_id.as_str());
         match root {
             EntityRoot::V2(root) => {
                 let name = root.object_type.name.as_str().to_owned();
                 let synthesized_stub = is_synthesized_stub(root.extensions.as_ref());
+                if !synthesized_stub
+                    && (is_base || candidate_ids.contains(artifact.artifact_id.as_str()))
+                {
+                    index.include(&root, is_base);
+                }
                 let mut parents: Vec<_> = root
                     .object_type
                     .implements
@@ -126,7 +131,15 @@ fn anchoring_report(
         }
     }
 
-    complete_anchoring_report(ancestry)
+    (complete_anchoring_report(ancestry), index.report())
+}
+
+fn invalid_entities(reason: &str) -> (Value, Value) {
+    (
+        json!({"format":"norn-checker/anchoring@1","status":"unavailable",
+        "error":reason,"count":0,"findings":[]}),
+        structural::unavailable(reason),
+    )
 }
 
 fn complete_anchoring_report(mut ancestry: Ancestry) -> Value {
@@ -210,7 +223,7 @@ pub fn scope_reports(
 
 #[cfg(test)]
 mod tests {
-    use super::anchoring_report;
+    use super::entity_reports;
     use norn_ir::ArtifactEnvelope;
     use serde_json::{Value, json};
 
@@ -279,7 +292,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let report = anchoring_report(&candidates, &base, &pool);
+        let (report, _) = entity_reports(&candidates, &base, &pool);
         assert_eq!(report["status"], "complete");
         assert_eq!(report["count"], 3);
         assert_eq!(
@@ -319,7 +332,7 @@ mod tests {
         let candidates = [child];
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
-        assert_eq!(anchoring_report(&candidates, &base, &pool)["count"], 1);
+        assert_eq!(entity_reports(&candidates, &base, &pool).0["count"], 1);
 
         let mut other = interface("core.Party", &[], true);
         other.version = "2.0.0".into();
@@ -327,7 +340,7 @@ mod tests {
         conflicting.push(other.clone());
         pool.push(other);
         assert_eq!(
-            anchoring_report(&candidates, &conflicting, &pool)["status"],
+            entity_reports(&candidates, &conflicting, &pool).0["status"],
             "unavailable"
         );
     }
@@ -349,7 +362,7 @@ mod tests {
         let mut pool = base.to_vec();
         pool.extend(candidates.iter().cloned());
 
-        let report = anchoring_report(&candidates, &base, &pool);
+        let (report, _) = entity_reports(&candidates, &base, &pool);
         assert_eq!(report["count"], 1);
         assert_eq!(report["findings"][0]["artifactId"], "sample.Asset.entity");
     }
