@@ -53,7 +53,8 @@
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
   "crates/norn-cell/src/history_selection.rs": {
-    "@specification": "72633b1c634950d9a0e31333dd0369bc6ad0451bb23fd92906f4f4fd52bcc4c8",
+    "@specification": "29427dbc4c458ffd00e0be24cf42a2bdc6f616a6988d079c00b2a90b4fffc410",
+    "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",
     "next_known_slice": "r => ensures\n    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),",
     "next_visible_slice": "r => ensures\n    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),",
     "receipt_last_sequence": "r => ensures\n    receipt_last_spec(first, count, r),",
@@ -258,7 +259,7 @@
     "slice_complete": "r => ensures r == spec_closed(closure)"
   },
   "crates/norn-kernel/src/action_commit/v2_replay_core.rs": {
-    "@specification": "c17f922abaa23b1ff72d82bd6c73318cad297388d4f32aa448f90339f14a693d",
+    "@specification": "b230b7a4b69b80b8cf18fd5f3f8ea35e54987aaf25aca2009774fff85ba32281",
     "check_publication_sources": "result => ensures\n    publication_check(sources@, live@, result),",
     "claim_delta_bound": "result => ensures\n    result == delta_bound_spec(claimed, computed, delta),",
     "decide_v2_replay": "result => ensures\n    result == decide_replay_spec(*call, computed, delta, stored),",
@@ -269,6 +270,7 @@
     "proof:published_request_replays_its_record": "proof fn published_request_replays_its_record<'a, 'b, 'c, R>(\n        approved: AuthorizedCall<'a>, submitted: AuthorizedCall<'b>, same_inputs: bool,\n        delta: ClaimDeltaShape, computed: ComputedDigest<'c>, record: R,\n    )\n        requires\n            authorized_call_matches(approved, submitted, same_inputs),\n            delta_bound_spec(approved.identity.claim_binding, computed, delta),\n        ensures\n            approved.identity.actor@ == submitted.identity.actor@,\n            approved.identity.action_id@ == submitted.identity.action_id@,\n            approved.identity.object_type@ == submitted.identity.object_type@,\n            approved.identity.object_key@ == submitted.identity.object_key@,\n            approved.turn@ == submitted.turn@,\n            approved.slot@ == submitted.slot@,\n            same_inputs,\n            decide_replay_spec(approved.identity, computed, delta, StoredCall::Present {\n                record, identity: submitted.identity, same_payload: same_inputs,\n            }) == V2ReplayDecision::Replayed(record),",
     "proof:replayed_binds_same_delta_and_identity": "proof fn replayed_binds_same_delta_and_identity<'a, 'b, 'c, R>(\n        call: CallIdentity<'a>,\n        computed: ComputedDigest<'b>,\n        delta: ClaimDeltaShape,\n        record: R,\n        identity: CallIdentity<'c>,\n        same_payload: bool,\n    )\n        requires\n            decide_replay_spec(\n                call,\n                computed,\n                delta,\n                StoredCall::Present {\n                    record,\n                    identity,\n                    same_payload,\n                },\n            ) == V2ReplayDecision::Replayed(record),\n        ensures\n            delta_bound_spec(call.claim_binding, computed, delta),\n            same_call_spec(identity, call, same_payload),\n            delta_bound_spec(identity.claim_binding, computed, delta),",
     "proof:unbound_delta_always_refuses": "proof fn unbound_delta_always_refuses<'a, 'b, 'c, R>(\n        call: CallIdentity<'a>,\n        computed: ComputedDigest<'b>,\n        delta: ClaimDeltaShape,\n        stored: StoredCall<'c, R>,\n    )\n        requires !delta_bound_spec(call.claim_binding, computed, delta),\n        ensures\n            decide_replay_spec(call, computed, delta, stored)\n                == V2ReplayDecision::DeltaDigestUnbound,",
+    "reusable_source_version": "result => ensures\n    result == (if staged == Some(expected) { Some(expected) } else { None }),",
     "same_authorized_call": "result => ensures\n    result == authorized_call_matches(*approved, *submitted, same_inputs),",
     "same_call_identity": "result => ensures\n    result == same_call_spec(*recorded, *call, same_payload),",
     "same_claim_digest": "result => ensures\n    result == claim_digest_eq(left, right),",
@@ -281,7 +283,7 @@
     "resolve": "r => ensures\n    #![verifier::proof_note(\"resolve\")]\n    row_after(puts@, change, r),"
   },
   "crates/norn-kernel/src/commit_versions.rs": {
-    "@specification": "a551623ce20424fb6c47a8866b3a681466a993531831d9ec53e5f9e1e5effe37",
+    "@specification": "f547584f12666fac82187f81a088470b5520e8a4af899f5ea7d65bcdc3b7fe53",
     "compare_version": "r => ensures\n    observation(key, expected, observed, r),",
     "proof:cas_safe": "proof fn cas_safe<K, E>(key: K, expected: u64, observed: Result<u64, E>)\n        ensures observation(key, expected, observed, Ok(None)) <==> observed == Ok(expected),"
   },

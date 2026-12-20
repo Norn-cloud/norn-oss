@@ -103,6 +103,14 @@ Consider an actor confirming a report after reviewing a source revision. An appr
 
 The remaining obligations include source completeness, policy and grant continuity, the exact authorized effects applied in one transaction, recovery after a crash, and the response delivered after a lost acknowledgment. For example, a comparison of the recorded duplicate count cannot establish whether ingestion missed a duplicate in the original reports. Keep that application claim separate from the engine contract.
 
+### Source versions at commit
+
+[The version check](version_handoff.rs) composes the actual Rust decisions for decoding storage counters, reusing a matching staged expectation, checking the publication batch and comparing a staged version. The report awards a checked result only for that decision over supplied rows. It requires the exact source digests, prover queries, fault controls and production callers.
+
+If a captured source expects version 7 and a staged write expects 7, publication can defer its read. The staged comparison must still see 7. A stored 8, a failed read or an invalid counter refuses. If no matching staged expectation exists, publication reads the counter directly. A missing counter means zero. Two type names resolving to the same root and ID cannot both pass at different versions in a consistent snapshot.
+
+The Rust wiring checks are structural. The proof assumes the correct canonical keys, staging data and one snapshot. The SQLite host rejects duplicate canonical keys separately. This check covers the version conditions only. It leaves the authority grant, the contents of the effects, the database transaction, recovery and delivery open.
+
 ## Capacity decisions
 
 The [membership check](../../crates/norn-checker/src/decision/frontier_core.rs) considers every scored, feasible alternative in the submission. A competitor must be at least as good in all five coordinates and strictly better in at least one to remove another entry. Lower cost, fewer changes, less uncovered demand, smaller worst shortfall and greater path coverage are preferred. Ties keep their individual indices. The contract handles arbitrary slice lengths. The request validator admits at most 256 plans. A different set of submitted plans can change the result.

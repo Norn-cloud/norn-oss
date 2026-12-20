@@ -100,6 +100,20 @@ pub(crate) const fn select_known_version(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == match raw {
+        None => Some(0u64),
+        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },
+    },
+))]
+pub(crate) fn decode_high_water(raw: Option<i64>, limit: i64) -> Option<u64> {
+    match raw {
+        None => Some(0_u64),
+        Some(stored) if stored <= limit => u64::try_from(stored).ok(),
+        Some(_) => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     receipt_last_spec(first, count, r),
 ))]
 pub(crate) const fn receipt_last_sequence(first: u64, count: u64) -> Option<u64> {

@@ -15,12 +15,12 @@ use norn_ir::v2::label::{IfcSummary, LabelSet};
 use norn_ir::{MarkingId, ObjectTypeDef, RuntimeValue};
 use norn_kernel::action_commit::v2_claims::{ClaimFence, claim_delta_digest};
 use norn_kernel::action_commit::v2_claims::{ClaimRead, ClaimSnapshotState as St};
-use norn_kernel::action_commit::v2_commit::{V2CommitPlan, V2Stop, check_v2_commit};
+use norn_kernel::action_commit::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, check_v2_commit};
 use norn_kernel::action_commit::v2_labels::{ClearanceStage, LabelRefusal};
 use norn_kernel::action_commit::{ActionCallRecord, ClaimBinding};
 use norn_kernel::{
-    ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactKey, FactMutation, FactVersion,
-    FactWrite,
+    ACTION_CALL_TYPE, CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation,
+    FactVersion, FactWrite,
 };
 use serde_json::{Value, from_value, json};
 
@@ -123,6 +123,27 @@ fn conflicted<T>(result: Result<T, CommitError<CellError>>, expected: u64, curre
         if key == FactKey::new(SHIFT, "s1") && e == FactVersion(expected) && c == FactVersion(current))
 }
 
+fn check_stale_publication(
+    cell: &mut Cell,
+    audit: &ActionCallRecord,
+    admission: &V2Admitted,
+) -> Result<(), CellError> {
+    let published = cell.owner().image()?;
+    for staged in [None, Some(1), Some(2)] {
+        let mut submission = commit(audit, &ClaimDelta::default(), None);
+        if let Some(version) = staged {
+            submission.reads.push(FactExpectation {
+                key: FactKey::new(SHIFT, "s1"),
+                expected: FactVersion(version),
+            });
+        }
+        let refused = cell.commit_v2(submission, admission, None, None, None);
+        assert!(conflicted(refused, 1, 2), "staged {staged:?}");
+        assert_eq!(cell.owner().image()?, published);
+    }
+    Ok(())
+}
+
 #[test]
 #[rustfmt::skip]
 fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
@@ -191,7 +212,7 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() {
             let missing = cell.commit_v2(commit(&first, &no_claim, Some(FactVersion(1))), &admitted, None, None, None);
             assert!(matches!(missing, Err(CommitError::ObservationAuthorization)));
             cell.commit_v2(commit(&first, &consume, Some(FactVersion(1))), &admitted, None, None, None)?;
-            assert!(conflicted(cell.commit_v2(commit(&audit, &no_claim, None), &auditing, None, None, None), 1, 2));
+            check_stale_publication(&mut cell, &audit, &auditing)?;
 
             let after = seen(&cell)?;
             assert_eq!(before, ["counted", "status"]);

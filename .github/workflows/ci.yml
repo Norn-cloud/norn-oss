@@ -832,6 +832,8 @@ jobs:
             "### End-to-end evidence",
             "Complete journeys \($p.journeys.checked)/\($p.journeys.required). Complete handoffs \($p.handoffs.checked)/\($p.handoffs.required).",
             "### Registered checks",
+            (.upstream | "- Compiled proof references — \(.direct_uses | length) upstream and \(.local_uses | length) local. Replayed with \(.kernel_replay)."),
+            (.source_versions | "- Source revision decision over supplied counters — \(.decision). Caller wiring — \(.caller_wiring). Snapshot correspondence — \(.snapshot_correspondence). Whole commit — \(.whole_commit)."),
             "Verus counts apply to the listed Rust contracts. Spock proofs apply to protocol models.",
             (["rust_modules", "executable_contracts", "named_theorems", "spock_models"][] as $name |
               "- \($name | gsub("_"; " ")) — \($p[$name].checked) freshly proved, \($p[$name].cached) cached, \($p[$name].required) required"),

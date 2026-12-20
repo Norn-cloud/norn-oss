@@ -181,7 +181,7 @@ verus! {
             && forall |i: int| 0 <= i < end ==> #[trigger] live[i] == sources[i].1
     }
 
-    spec fn publication_check<K>(
+    pub(crate) closed spec fn publication_check<K>(
         sources: Seq<(K, u64)>, live: Seq<u64>, result: SourceCheck,
     ) -> bool {
         match result {
@@ -196,7 +196,7 @@ verus! {
     }
 
     #[verifier::verify]
-    proof fn publication_requires_every_current_source<K>(
+    pub(crate) proof fn publication_requires_every_current_source<K>(
         sources: Seq<(K, u64)>, live: Seq<u64>, result: SourceCheck,
     )
         requires publication_check(sources, live, result),
@@ -506,6 +506,16 @@ pub(crate) fn same_authorized_call(
         && approved.turn == submitted.turn
         && same_optional_text(approved.artifact, submitted.artifact)
         && same_optional_text(approved.version, submitted.version)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (if staged == Some(expected) { Some(expected) } else { None }),
+))]
+pub(crate) fn reusable_source_version(expected: u64, staged: Option<u64>) -> Option<u64> {
+    match staged {
+        Some(held) if held == expected => Some(held),
+        Some(_) | None => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

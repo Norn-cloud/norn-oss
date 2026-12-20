@@ -32,6 +32,7 @@ PROJECTION = "crates/norn-api/src/privacy/projection_core.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
 SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
+VERSION_HANDOFF = "verification/engine/version_handoff.rs"
 BRIDGE = "verification/engine/marking_to_grid.rs"
 SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
 FIELDS_BRIDGE = "verification/engine/grid_to_fields.rs"
@@ -127,6 +128,16 @@ CONTROLS = [
      "None => None", "None => Some(count)"),
     ("ignore-receipt-events", "execution-refinement", HISTORY, "receipt_last_sequence",
      "prior.checked_add(count)", "Some(prior)"),
+    ("invent-first-fact-version", "execution-refinement", HISTORY, "decode_high_water",
+     "None => Some(0_u64)", "None => Some(1_u64)"),
+    ("ignore-counter-bound", "execution-refinement", HISTORY, "decode_high_water",
+     "stored <= limit", "true"),
+    ("discard-valid-fact-version", "feature-completeness", HISTORY, "decode_high_water",
+     "u64::try_from(stored).ok()", "None"),
+    ("reuse-other-source-version", "execution-refinement", REPLAY, "reusable_source_version",
+     "held == expected", "true"),
+    ("skip-unfenced-source-read", "execution-refinement", REPLAY, "reusable_source_version",
+     "Some(_) | None => None", "Some(_) | None => Some(expected)"),
     ("accept-stale-commit", "execution-refinement", CAS, "compare_version",
      "current != expected", "current < expected"),
     ("reject-current-commit", "feature-completeness", CAS, "compare_version",
@@ -492,6 +503,32 @@ class Bridge(NamedTuple):
 
 
 BRIDGES = {
+    "versions": Bridge(
+        VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, VERSION_HANDOFF),
+        "For arbitrary captured source lists, the two version checks together accept exactly when each captured version and any staged expectation agree with its supplied storage counter. A missing counter decodes as zero. Read errors and invalid counters refuse.",
+        {"read_for_publication": ("exec", {
+            "assume-captured-source-live": ("decode_high_water(raw, limit)", "Some(row.expected)"),
+            "reuse-source-on-failure": ("Err(()) => None", "Err(()) => Some(row.expected)"),
+            "discard-reused-source": ("Some(held) => Some(held)", "Some(_) => None"),
+        }),
+         "staged_version_matches": ("exec", {
+            "skip-staged-comparison": ("matches!(compare_version(row.key, expected, observed), Ok(None))", "true"),
+            "echo-expected-at-commit": ("Some(version) => Ok(version)", "Some(_) => Ok(expected)"),
+            "invent-unstaged-conflict": ("None => return true,", "None => return false,"),
+         }),
+         "source_versions_permit_commit": ("exec", {
+            "reject-current-version-batch": ("\n        true", "\n        false"),
+            "accept-staged-source-conflict": ("if !staged_version_matches(&rows[j], limit) {\n                return false;",
+                                               "if !staged_version_matches(&rows[j], limit) {\n                return true;"),
+            "accept-unreadable-version-batch": ("return false;\n                },\n            };\n            sources.push",
+                                                 "return true;\n                },\n            };\n            sources.push"),
+         }),
+         "source_check_equivalence": ("proof", {}),
+         "consistent_aliases_have_one_version": ("proof", {})},
+        ("every captured source is paired with its actual staged expectation and the same canonical fact in one SQL snapshot",),
+        ("prove the key mapping and completeness of the staged commit",
+         "bind the policy revision and all submitted effects to authorization",
+         "prove publication, crash recovery and response correspondence")),
     "grid": Bridge(
         BRIDGE, "durable->authority", (STORE, SUBJECTS, FLOW, CALLER, VISIBILITY, BRIDGE),
         "same-caller population and value requests with scoped authority, exact reveal grants and typed label-flow occurrence disclosure, inherited review holds and versioned snapshots to typed disclosure for arbitrary slot, required-label and review subject sequences",
