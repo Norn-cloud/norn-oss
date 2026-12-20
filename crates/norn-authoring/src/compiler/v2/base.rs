@@ -4,7 +4,7 @@ use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
     ConsumptionMode, DecimalLiteral, InterfaceName, Invariant, LinkCardinality, MarkingId,
-    ObjectTypeName, PropertyId, Rounding,
+    ObjectTypeName, PropertyAdditivity, PropertyId, PropertyType, PropertyTypeDef, Rounding,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -12,8 +12,11 @@ use serde_json::Value;
 use super::envelope::EXTENSION_KEY;
 use super::model::{
     CollaborativeDecl, InheritedMembers, LifecycleDecl, LinkDecl, NamingSeriesDecl, ObjectDecl,
-    OwnedRowsDecl, PropertyDecl,
+    OwnedRowsDecl, PropertyContract, PropertyDecl,
 };
+
+#[cfg(test)]
+mod measure_tests;
 
 const DEFAULT_INT_LO: i64 = -9_007_199_254_740_991;
 const DEFAULT_INT_HI: i64 = 9_007_199_254_740_991;
@@ -92,7 +95,19 @@ pub fn base_objects_from_envelopes(
     resolve_inheritance(&raw)
 }
 
-fn collect_property_types(envelopes: &[Value]) -> BTreeMap<String, Value> {
+enum CatalogEntry {
+    Unique(Value),
+    Ambiguous,
+}
+
+struct ResolvedContract<'a> {
+    contract: PropertyContract,
+    markings: Vec<MarkingId>,
+    terminal: &'a Value,
+    constraints: Option<Value>,
+}
+
+fn collect_property_types(envelopes: &[Value]) -> BTreeMap<String, CatalogEntry> {
     let mut catalog = BTreeMap::new();
     for envelope in envelopes {
         if envelope.get("kind").and_then(Value::as_str) != Some("entity") {
@@ -105,9 +120,13 @@ fn collect_property_types(envelopes: &[Value]) -> BTreeMap<String, Value> {
             continue;
         };
         for item in items {
-            if let Some(name) = item.get("name").and_then(Value::as_str) {
-                catalog.insert(name.to_owned(), item.clone());
-            }
+            let Some(name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            catalog
+                .entry(name.to_owned())
+                .and_modify(|slot| *slot = CatalogEntry::Ambiguous)
+                .or_insert_with(|| CatalogEntry::Unique(item.clone()));
         }
     }
     catalog
@@ -115,7 +134,7 @@ fn collect_property_types(envelopes: &[Value]) -> BTreeMap<String, Value> {
 
 fn parse_base_object(
     payload: &Value,
-    catalog: &BTreeMap<String, Value>,
+    catalog: &BTreeMap<String, CatalogEntry>,
 ) -> Option<BaseObjectSchema> {
     let obj = payload.get("objectType")?;
     let invariants = obj
@@ -135,7 +154,7 @@ fn parse_base_object(
         if v2.get("invariants").is_some() {
             return None;
         }
-        let mut schema = parse_v2_extension_object(v2, invariants)?;
+        let mut schema = parse_v2_extension_object(v2, invariants, catalog)?;
         for property in obj
             .get("properties")
             .and_then(Value::as_array)
@@ -145,7 +164,17 @@ fn parse_base_object(
             if let Some(id) = property.get("id").and_then(Value::as_str)
                 && let Some(field) = schema.properties.get_mut(id)
             {
-                field.contract = serde_json::from_value(property.get("type")?.clone()).ok()?;
+                let resolved = resolve_property_contract(property.get("type")?, None, catalog)?;
+                if let Some(v2_named) = &field.contract.named
+                    && resolved.contract.named.as_ref() != Some(v2_named)
+                {
+                    return None;
+                }
+                if resolved.contract.currency_source.is_some() && !is_decimal_core(&field.ty) {
+                    return None;
+                }
+                field.contract = resolved.contract;
+                extend_markings(&mut field.markings, resolved.markings);
             }
         }
         return Some(schema);
@@ -167,7 +196,7 @@ fn parse_base_object(
         .into_iter()
         .map(MarkingId)
         .collect();
-    let properties = parse_entity_properties(obj.get("properties"), catalog);
+    let properties = parse_entity_properties(obj.get("properties"), catalog)?;
     let links = parse_entity_links(obj.get("links"));
     let lifecycle = parse_entity_lifecycle(obj.get("lifecycles"));
     let unique = parse_entity_unique(obj.get("identity"));
@@ -187,13 +216,10 @@ fn parse_base_object(
     })
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "existing v2 base extension parser preserved intact"
-)]
 fn parse_v2_extension_object(
     v2: &Value,
     invariants: Vec<RulePayloadV3>,
+    catalog: &BTreeMap<String, CatalogEntry>,
 ) -> Option<BaseObjectSchema> {
     let name = ObjectTypeName(v2.get("name")?.as_str()?.to_owned());
     let extends = v2
@@ -212,30 +238,7 @@ fn parse_v2_extension_object(
         .into_iter()
         .map(MarkingId)
         .collect();
-    let mut properties = BTreeMap::new();
-    if let Some(map) = v2.get("properties").and_then(Value::as_object) {
-        for (id, prop) in map {
-            let Some(ty) = prop
-                .get("type")
-                .and_then(|t| serde_json::from_value::<CoreType>(t.clone()).ok())
-            else {
-                continue;
-            };
-            let prop_markings = string_list(prop.get("markings"))
-                .into_iter()
-                .map(MarkingId)
-                .collect();
-            properties.insert(
-                id.clone(),
-                PropertyDecl {
-                    contract: super::PropertyContract::default(),
-                    ty,
-                    markings: prop_markings,
-                    collaborative: parse_v2_collaborative(prop),
-                },
-            );
-        }
-    }
+    let properties = parse_v2_properties(v2, catalog)?;
     let mut links = BTreeMap::new();
     if let Some(map) = v2.get("links").and_then(Value::as_object) {
         for (id, link) in map {
@@ -306,6 +309,49 @@ fn parse_v2_extension_object(
     })
 }
 
+fn parse_v2_properties(
+    v2: &Value,
+    catalog: &BTreeMap<String, CatalogEntry>,
+) -> Option<BTreeMap<String, PropertyDecl>> {
+    let mut properties = BTreeMap::new();
+    let Some(map) = v2.get("properties").and_then(Value::as_object) else {
+        return Some(properties);
+    };
+    for (id, prop) in map {
+        let Some(ty) = prop
+            .get("type")
+            .and_then(|t| serde_json::from_value::<CoreType>(t.clone()).ok())
+        else {
+            continue;
+        };
+        let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
+            .into_iter()
+            .map(MarkingId)
+            .collect();
+        let contract = if let Some(named_val) = prop.get("named") {
+            let reference = serde_json::json!({"kind":"ref","name":named_val.as_str()?});
+            let resolved = resolve_property_contract(&reference, None, catalog)?;
+            if resolved.contract.currency_source.is_some() && !is_decimal_core(&ty) {
+                return None;
+            }
+            extend_markings(&mut markings, resolved.markings);
+            resolved.contract
+        } else {
+            PropertyContract::default()
+        };
+        properties.insert(
+            id.clone(),
+            PropertyDecl {
+                contract,
+                ty,
+                markings,
+                collaborative: parse_v2_collaborative(prop),
+            },
+        );
+    }
+    Some(properties)
+}
+
 fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
     let spec = prop.get("collaborative")?;
     let driver = spec.get("driver")?.as_str()?.to_owned();
@@ -326,11 +372,11 @@ fn parse_v2_collaborative(prop: &Value) -> Option<CollaborativeDecl> {
 
 fn parse_entity_properties(
     raw: Option<&Value>,
-    catalog: &BTreeMap<String, Value>,
-) -> BTreeMap<String, PropertyDecl> {
+    catalog: &BTreeMap<String, CatalogEntry>,
+) -> Option<BTreeMap<String, PropertyDecl>> {
     let mut out = BTreeMap::new();
     let Some(items) = raw.and_then(Value::as_array) else {
-        return out;
+        return Some(out);
     };
     for prop in items {
         let Some(id) = prop.get("id").and_then(Value::as_str) else {
@@ -339,34 +385,131 @@ fn parse_entity_properties(
         let Some(ty_val) = prop.get("type") else {
             continue;
         };
-        let Ok(contract) = serde_json::from_value(ty_val.clone()) else {
-            continue;
-        };
+        let resolved = resolve_property_contract(ty_val, prop.get("constraints"), catalog)?;
         let mut markings: Vec<MarkingId> = string_list(prop.get("markings"))
             .into_iter()
             .map(MarkingId)
             .collect();
-        let ty = entity_type_to_core(ty_val, prop.get("constraints"), catalog, &mut markings, 0);
+        extend_markings(&mut markings, resolved.markings);
+        let ty = entity_type_to_core(resolved.terminal, resolved.constraints.as_ref());
         out.insert(
             id.to_owned(),
             PropertyDecl {
-                contract,
+                contract: resolved.contract,
                 ty,
                 markings,
                 collaborative: None,
             },
         );
     }
-    out
+    Some(out)
 }
 
-fn entity_type_to_core(
-    ty: &Value,
+fn resolve_property_contract<'a>(
+    mut terminal: &'a Value,
     constraints: Option<&Value>,
-    catalog: &BTreeMap<String, Value>,
-    markings: &mut Vec<MarkingId>,
-    depth: usize,
-) -> CoreType {
+    catalog: &'a BTreeMap<String, CatalogEntry>,
+) -> Option<ResolvedContract<'a>> {
+    let mut contract = PropertyContract::default();
+    let mut markings = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut has_unit_source = false;
+    let mut constraints = constraints.cloned();
+    let mut current = serde_json::from_value::<PropertyType>(terminal.clone()).ok()?;
+    loop {
+        if !current.additivity().is_undeclared() {
+            if !contract.additivity.is_undeclared() {
+                return None;
+            }
+            contract.additivity.clone_from(current.additivity());
+        }
+        if let PropertyType::Ref { unit_source, .. } | PropertyType::Decimal { unit_source, .. } =
+            &current
+            && !unit_source.is_empty()
+        {
+            if has_unit_source {
+                return None;
+            }
+            has_unit_source = true;
+        }
+        let PropertyType::Ref { name, .. } = &current else {
+            if let PropertyType::Decimal {
+                scale,
+                unit,
+                currency_source,
+                per_unit,
+                ..
+            } = current
+            {
+                if scale.0 > u64::from(super::types::MAX_DECIMAL_SCALE)
+                    || (has_unit_source
+                        && (unit.is_some() || currency_source.is_some() || per_unit.is_some()))
+                    || (currency_source.is_some() && unit.is_some())
+                {
+                    return None;
+                }
+                contract.currency_source = currency_source;
+            } else if has_unit_source
+                || (!contract.additivity.is_undeclared()
+                    && !matches!(current, PropertyType::Integer { .. }))
+            {
+                return None;
+            }
+            break;
+        };
+        if visited.len() >= MAX_REF_DEPTH || !visited.insert(name.clone()) {
+            return None;
+        }
+        contract.named.get_or_insert_with(|| name.clone());
+        let Some(entry) = catalog.get(name.as_str()) else {
+            break;
+        };
+        let CatalogEntry::Unique(entry) = entry else {
+            return None;
+        };
+        let definition = serde_json::from_value::<PropertyTypeDef>(entry.clone()).ok()?;
+        extend_markings(&mut markings, definition.markings);
+        constraints = merge_constraints(entry.get("constraints"), constraints.as_ref());
+        terminal = entry.get("type")?;
+        current = definition.property_type;
+    }
+    Some(ResolvedContract {
+        contract,
+        markings,
+        terminal,
+        constraints,
+    })
+}
+
+fn is_decimal_core(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Decimal(_) => true,
+        CoreType::Option { inner } => matches!(inner.as_ref(), CoreType::Decimal(_)),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
+fn extend_markings(markings: &mut Vec<MarkingId>, incoming: impl IntoIterator<Item = MarkingId>) {
+    let mut seen: BTreeSet<MarkingId> = markings.iter().cloned().collect();
+    for marking in incoming {
+        if seen.insert(marking.clone()) {
+            markings.push(marking);
+        }
+    }
+}
+
+fn entity_type_to_core(ty: &Value, constraints: Option<&Value>) -> CoreType {
     let nullable = constraints
         .and_then(|c| c.get("nullable"))
         .and_then(Value::as_bool)
@@ -415,33 +558,6 @@ fn entity_type_to_core(
             "date" => CoreType::Date,
             "timestamp" => CoreType::Instant,
             "duration" => CoreType::Duration,
-            "ref" if depth < MAX_REF_DEPTH => {
-                let resolved = ty
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(|name| catalog.get(name));
-                if let Some(entry) = resolved {
-                    let mut seen: BTreeSet<MarkingId> = markings.iter().cloned().collect();
-                    for id in string_list(entry.get("markings")) {
-                        let m = MarkingId(id);
-                        if seen.insert(m.clone()) {
-                            markings.push(m);
-                        }
-                    }
-                    let merged = merge_constraints(entry.get("constraints"), constraints);
-                    entry.get("type").map_or(CoreType::JsonExt, |base_ty| {
-                        entity_type_to_core(
-                            base_ty,
-                            merged.as_ref(),
-                            catalog,
-                            markings,
-                            depth.saturating_add(1),
-                        )
-                    })
-                } else {
-                    CoreType::JsonExt
-                }
-            }
             _ => CoreType::JsonExt,
         },
     };
@@ -653,11 +769,15 @@ fn resolve_one(
                 contract.named = prop.contract.named;
             }
             if contract.currency_source.is_none() {
+                if prop.contract.currency_source.is_some() && !is_decimal_core(&inherited.ty) {
+                    return None;
+                }
                 contract.currency_source = prop.contract.currency_source;
             }
             if contract.additivity.is_undeclared() {
                 contract.additivity = prop.contract.additivity;
             }
+            extend_markings(&mut inherited.markings, prop.markings);
         } else {
             schema.properties.insert(id, prop);
         }
@@ -730,6 +850,9 @@ fn merge_constraints(base: Option<&Value>, own: Option<&Value>) -> Option<Value>
             let mut merged = base_map.clone();
             for (key, value) in own_map {
                 merged.insert(key.clone(), value.clone());
+            }
+            if base_map.get("nullable").and_then(Value::as_bool) == Some(true) {
+                merged.insert("nullable".to_owned(), Value::Bool(true));
             }
             Some(Value::Object(merged))
         }
