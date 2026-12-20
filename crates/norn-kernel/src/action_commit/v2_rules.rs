@@ -572,7 +572,7 @@ pub(super) fn footprint(
                 footprint(otherwise, program, reads, declassify);
             }
             Op::Fold { step, .. } | Op::AgreeBy { step, .. } => {
-                footprint(step, program, reads, declassify)
+                footprint(step, program, reads, declassify);
             }
             Op::Match { table, .. } => {
                 for arm in program
