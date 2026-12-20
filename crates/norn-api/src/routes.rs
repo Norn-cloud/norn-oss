@@ -438,7 +438,7 @@ mod tests {
                     .partition(|a| a.kind() == norn_ir::ArtifactKind::Widget);
             assert_eq!(widgets.len(), 1);
             assert!(
-                norn_ui_checker::check_artifact(&widgets[0])
+                norn_ui_checker::check_artifact(widgets.first().unwrap())
                     .iter()
                     .any(|d| d.is_error()
                         && d.code.as_str() == norn_checker::envelope::WIDGET_RING1_REQUIRED)
@@ -495,7 +495,7 @@ mod tests {
         let ops = tc.draw(gs::vecs(gs::booleans()).min_size(4).max_size(4));
         let version = tc.draw(gs::from_regex("0[.]0[.]1|9[.][1-9][.][1-9]"));
         tc.assume(ops.contains(&true));
-        assert_base_changes_refused(&OverBase::admit(), &ops, &version);
+        assert_base_changes_refused(&OverBase::admit(), ops.try_into().unwrap(), &version);
     }
 
     #[test]
@@ -508,25 +508,37 @@ mod tests {
             [false, false, true, false],
             [false, false, false, true],
         ] {
-            assert_base_changes_refused(&adm, &ops, "9.1.1");
+            assert_base_changes_refused(&adm, ops, "9.1.1");
         }
     }
 
-    fn assert_base_changes_refused(adm: &OverBase, ops: &[bool], version: &str) {
-        let a = adm.position(&adm.base_ids[0]);
-        let b = adm.position(&adm.base_ids[1]);
+    fn assert_base_changes_refused(
+        adm: &OverBase,
+        [deprecate, revise, duplicate, remove]: [bool; 4],
+        version: &str,
+    ) {
+        let first = adm.position(adm.base_ids.first().unwrap());
+        let second = adm.position(adm.base_ids.get(1).unwrap());
         let mut arts = adm.artifacts.clone();
-        if ops[0] {
-            arts[a]["lifecycle"] = "deprecated".into();
+        let original = arts.get_mut(first).unwrap();
+        if deprecate {
+            original
+                .as_object_mut()
+                .unwrap()
+                .insert("lifecycle".into(), "deprecated".into());
         }
-        if ops[1] {
-            arts[a]["version"] = version.into();
+        if revise {
+            original
+                .as_object_mut()
+                .unwrap()
+                .insert("version".into(), version.into());
         }
-        if ops[2] {
-            arts[b] = arts[a].clone();
+        if duplicate {
+            let replaced = original.clone();
+            *arts.get_mut(second).unwrap() = replaced;
         }
-        if ops[3] {
-            arts.remove(b);
+        if remove {
+            arts.remove(second);
         }
         assert!(adm.verify(arts).is_err());
     }

@@ -350,12 +350,16 @@ impl Served {
     fn call_scoped(
         &self,
         cell: &LocalCell,
-        q: &str,
-        (m, p): (&str, &str),
-        h: &[(&str, &str)],
-        b: &str,
+        query: &str,
+        (method, path): (&str, &str),
+        headers: &[(&str, &str)],
+        body: &str,
     ) -> HttpResponse {
-        dispatch_serve(cell, &self.state, &make_http_request(m, p, q, h, b))
+        dispatch_serve(
+            cell,
+            &self.state,
+            &make_http_request(method, path, query, headers, body),
+        )
     }
 
     fn call(
@@ -372,17 +376,21 @@ impl Served {
     fn parity_scoped(
         &self,
         cell: &LocalCell,
-        q: &str,
-        (m, p): (&str, &str),
-        h: &[(&str, &str)],
-        b: &str,
+        query: &str,
+        (method, path): (&str, &str),
+        headers: &[(&str, &str)],
+        body: &str,
     ) -> u16 {
-        let served = self.call_scoped(cell, q, (m, p), h, b);
-        let local = dispatch_http_request(cell, &self.dev, &make_http_request(m, p, q, h, b));
+        let served = self.call_scoped(cell, query, (method, path), headers, body);
+        let local = dispatch_http_request(
+            cell,
+            &self.dev,
+            &make_http_request(method, path, query, headers, body),
+        );
         assert_eq!(
             (served.status, &served.body),
             (local.status, &local.body),
-            "{m} {p}?{q} {h:?}"
+            "{method} {path}?{query} {headers:?}"
         );
         served.status
     }

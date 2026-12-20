@@ -285,7 +285,9 @@ fn pack_json_manifest_scope_and_lazy_standalone_questions() {
         assert_eq!(compiled.exit_code, 0, "{compiled:?}");
         let artifacts: Value = serde_json::from_str(&std::fs::read_to_string(&compiled_path)?)?;
         let items = artifacts.as_array().ok_or("compiled artifacts array")?;
-        assert!(!items.is_empty());
+        assert!(items.iter().any(
+            |item| item.get("artifactId").and_then(Value::as_str) == Some("ops.Ticket.entity")
+        ));
         for item in items {
             assert_eq!(
                 (
