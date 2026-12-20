@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+use std::sync::Arc;
 
 use http::StatusCode;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
