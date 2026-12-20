@@ -5,7 +5,8 @@ use norn_ir::v2::claims::ClaimDelta;
 use norn_ir::v2::core::ReadPath;
 
 use super::replay_core::{
-    AuthorizedCall, SourceCheck, check_publication_sources, same_authorized_call,
+    AuthorizedCall, SourceCheck, check_publication_sources, reusable_source_version,
+    same_authorized_call,
 };
 use super::{ActionCallRecord, call_identity};
 use crate::action_commit::ACTION_CALL_TYPE;
@@ -120,11 +121,12 @@ impl Publication {
             .collect();
         let mut observed = Vec::with_capacity(self.sources.len());
         for (key, expected) in &self.sources {
-            let current = match compared.get(key) {
-                Some(held) if held.0 == *expected => *held,
-                Some(_) | None => version(key)?,
+            let staged = compared.get(key).map(|version| version.0);
+            let current = match reusable_source_version(*expected, staged) {
+                Some(held) => held,
+                None => version(key)?.0,
             };
-            observed.push(current.0);
+            observed.push(current);
         }
         match check_publication_sources(&self.sources, &observed) {
             SourceCheck::Current => Ok(()),

@@ -5,7 +5,7 @@ pub(crate) type Conflict<K> = (K, u64, u64);
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn observation<K, E>(
+    pub open spec fn observation<K, E>(
         key: K, expected: u64, observed: Result<u64, E>, result: Result<Option<(K, u64, u64)>, E>,
     ) -> bool {
         match observed {

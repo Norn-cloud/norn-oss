@@ -49,15 +49,13 @@ theorem positive_has_path
       ∃ prior, step prior state ∧ (initial prior ∨ (positive prior ∧ rank prior < rank state)))
     (state : State) (member : positive state) :
     PositivePath step initial state := by
-  let goal := fun n => ∀ x, rank x = n → positive x → PositivePath step initial x
-  suffices goal (rank state) from this state rfl member
-  refine Nat.lt_wfRel.wf.induction (C := goal) (rank state) ?_
-  intro n smaller x rankIsN positiveState
+  refine (measure rank).wf.induction
+    (C := fun x => positive x → PositivePath step initial x) state ?_ member
+  intro x smaller positiveState
   obtain ⟨prior, edge, origin⟩ := predecessor x positiveState
   rcases origin with start | ⟨positivePrior, priorRank⟩
   · exact ⟨prior, start, Relation.TransGen.single edge⟩
-  · rw [rankIsN] at priorRank
-    obtain ⟨root, rootInitial, path⟩ := smaller (rank prior) priorRank prior rfl positivePrior
+  · obtain ⟨root, rootInitial, path⟩ := smaller prior priorRank positivePrior
     exact ⟨root, rootInitial, Relation.TransGen.tail path edge⟩
 
 theorem positive_is_exact

@@ -108,14 +108,81 @@ fn loop_ok(c: &Block, pat: &str, field: &str, canon: &str, chk: &str) -> bool {
     })
 }
 
+#[derive(Default)]
+struct SeenFacts(usize);
+
+impl<'ast> syn::visit::Visit<'ast> for SeenFacts {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        if ident == "seen_facts" {
+            self.0 = self.0.saturating_add(1);
+        }
+    }
+}
+
+fn unique_facts(c: &Block) -> bool {
+    let mut uses = SeenFacts::default();
+    syn::visit::Visit::visit_block(&mut uses, c);
+    if uses.0 != 3 {
+        return false;
+    }
+    let Some((init, ())) = only_stmt(c, |s| {
+        let Stmt::Local(l) = s else { return None };
+        (pat_has(&l.pat, &["seen_facts"])
+            && syn::parse_str::<Stmt>("let mut seen_facts = BTreeSet::new();")
+                .is_ok_and(|wanted| *s == wanted))
+        .then_some(())
+    }) else {
+        return false;
+    };
+    let mut previous = init;
+    for (name, field) in [("read", "reads"), ("write", "writes")] {
+        let Some((position, block)) = only_stmt(c, |s| {
+            let Stmt::Expr(Expr::ForLoop(n), _) = s else {
+                return None;
+            };
+            (plain(&n.pat, name) && expr_eq(&n.expr, &format!("&commit.{field}")))
+                .then_some(&n.body)
+        }) else {
+            return false;
+        };
+        let refusal = format!(
+            "if !seen_facts.insert(canonical.clone()) {{
+             return Err(CommitError::DuplicateKey {{ key: {name}.key.clone(), }});
+        }}"
+        );
+        if previous >= position
+            || shadows(block, &["seen_facts"])
+            || stmt_pos(block, &refusal) != Some(1)
+        {
+            return false;
+        }
+        previous = position;
+    }
+    true
+}
+
+fn selects_root(file: &File) -> bool {
+    same_body(
+        file,
+        "canonical",
+        "{
+        let root = self.catalog.ancestry(&key.object_type).last()
+            .map_or_else(|| key.object_type.clone(), |def| def.name.clone());
+        FactKey { object_type: root, key: key.key.clone(), }
+    }",
+    )
+}
+
 fn valid(file: &File) -> bool {
-    let sigs = fn_params(file, "check_fact_version", &["key", "expected", "observed"])
+    let sigs = selects_root(file)
+        && fn_params(file, "check_fact_version", &["key", "expected", "observed"])
         && same_body(file, "check_fact_version", FACT_VER)
         && fn_params(file, "check_commit", &["commit", "model", "view"]);
     let read = "check_fact_version(&read.key, read.expected, view.version(&canonical))?";
     sigs && body(file, "check_commit").is_some_and(|c| {
         let writes = only_loop(c, "write", "&commit.writes").and_then(writes_ok);
         !shadows(c, &["commit", "model", "view", "check_fact_version"])
+            && unique_facts(c)
             && loop_ok(c, "read", "reads", "canonical", read)
             && writes.is_some()
             && loop_ok(c, "link", "links", "canonical_link", LINK_VER)
@@ -136,6 +203,10 @@ fn commit_version_checks_cover_reads_writes_and_links() {
     let ok = src.replacen("has_deletes = true;", "has_deletes = true; let _ = ();", 1);
     assert!(valid(&super::parsed(src)) && src != ok && valid(&super::parsed(&ok)));
     for (old, new) in [
+        (
+            ".ancestry(&key.object_type)\n            .last()",
+            ".ancestry(&key.object_type)\n            .first()",
+        ),
         ("observed.map(|version| version.0)", "Ok(expected.0)"),
         ("CommitError::Conflict", "CommitError::LinkConflict"),
         ("let mut seen_facts", "let view = view; let mut seen_facts"),
@@ -146,6 +217,15 @@ fn commit_version_checks_cover_reads_writes_and_links() {
         (
             "} else {\n            check_fact_version(&write.key, write.expected, Ok(current))?;",
             "} else {",
+        ),
+        (
+            "let mut written = Vec::with_capacity(commit.writes.len());",
+            "seen_facts.clear(); let mut written = Vec::with_capacity(commit.writes.len());",
+        ),
+        ("if !seen_facts.insert(canonical.clone())", "if false"),
+        (
+            "key: write.key.clone(),\n            });\n        }\n        let current",
+            "key: canonical.clone(),\n            });\n        }\n        let current",
         ),
         ("link_version(&canonical)", "link_version(&link.key)"),
         (

@@ -7,6 +7,7 @@ use crate::Violation;
 
 mod preflight;
 mod publication;
+mod sources;
 
 const V2_COMMIT: &str = "crates/norn-kernel/src/action_commit/v2_commit.rs";
 const V2_REPLAY_CORE: &str = "crates/norn-kernel/src/action_commit/v2_replay_core.rs";
@@ -225,25 +226,25 @@ fn item_name(item: &syn::Item) -> Option<&syn::Ident> {
     }
 }
 
-fn imports_shipped_replay_core(file: &syn::File) -> bool {
+fn imports_shipped_module(file: &syn::File, name: &str, filename: &str) -> bool {
     only(file.items.iter().filter_map(|item| {
         let syn::Item::Mod(module) = item else {
             return None;
         };
-        (module.ident == "replay_core").then_some(module)
+        (module.ident == name).then_some(module)
     }))
     .is_some_and(|module| {
         module.content.is_none()
             && crate::production_ast::extract_path_attrs_raw(&module.attrs).is_ok_and(
                 |(direct, conditional)| {
-                    matches!(direct.as_slice(), [path] if path == "v2_replay_core.rs")
+                    matches!(direct.as_slice(), [path] if path == filename)
                         && conditional.is_empty()
                 },
             )
     })
 }
 
-fn required_imports(file: &syn::File) -> bool {
+fn required_imports(file: &syn::File, required: &[(&str, &[&str])]) -> bool {
     let mut bindings: Vec<(String, Vec<String>)> = Vec::new();
     for item in &file.items {
         if let syn::Item::Use(use_item) = item {
@@ -251,12 +252,12 @@ fn required_imports(file: &syn::File) -> bool {
                 bindings.push((alias.to_owned(), path.to_vec()));
             });
         } else if let Some(ident) = item_name(item)
-            && REQUIRED_IMPORTS.iter().any(|&(alias, _)| ident == alias)
+            && required.iter().any(|&(alias, _)| ident == alias)
         {
             return false;
         }
     }
-    REQUIRED_IMPORTS.iter().all(|&(alias, expected)| {
+    required.iter().all(|&(alias, expected)| {
         let mut matched = 0usize;
         for (bound, path) in &bindings {
             if bound.as_str() == alias {
@@ -296,8 +297,9 @@ fn commit_checks_method<'a>(
 }
 
 fn valid_v2_commit(file: &syn::File) -> bool {
-    imports_shipped_replay_core(file)
-        && required_imports(file)
+    imports_shipped_module(file, "replay_core", "v2_replay_core.rs")
+        && imports_shipped_module(file, "publication", "v2_publication.rs")
+        && required_imports(file, REQUIRED_IMPORTS)
         && top_fn(file, "call_identity", &["record"])
             .is_some_and(|block| same_block(block, CALL_IDENTITY_BODY))
         && commit_checks_method(file, "replay", "Snap")
@@ -449,7 +451,8 @@ fn valid_witness_ordering(file: &syn::File) -> bool {
     }
     let mut total = StageProbe::new();
     total.visit_block(certify);
-    before_authz.replay_calls == 1
+    sources::forwarded(file)
+        && before_authz.replay_calls == 1
         && before_authz.authorize_calls == 0
         && before_authz.later_stage_calls == 0
         && before_authz.returns == 0
@@ -460,6 +463,7 @@ fn valid_witness_ordering(file: &syn::File) -> bool {
 pub(super) fn check(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
     preflight::check(root, findings)?;
     publication::check(root, findings)?;
+    sources::check(root, findings)?;
     let commit = parse(root, V2_COMMIT)?;
     let core = parse(root, V2_REPLAY_CORE)?;
     let witness = parse(root, V2_WITNESS)?;
@@ -669,6 +673,11 @@ mod tests {
                     "V2ReplayDecision::ReplayMismatch => Ok(()),",
                 ),
                 (
+                    "redirect publication module path",
+                    "#[path = \"v2_publication.rs\"]",
+                    "#[path = \"other.rs\"]",
+                ),
+                (
                     "redirect replay_core module path",
                     "#[path = \"v2_replay_core.rs\"]",
                     "#[path = \"other.rs\"]",
@@ -750,6 +759,11 @@ mod tests {
         rejects(
             V2_WITNESS_SOURCE,
             &[
+                (
+                    "skip publication at the witness",
+                    "self.publication.check(commit, version)",
+                    "Ok(())",
+                ),
                 (
                     "authorize before replay",
                     "checks.replay(snap)?;\n    checks.authorize(ReplayChecked(PhantomData))?;",

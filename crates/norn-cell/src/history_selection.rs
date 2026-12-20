@@ -5,7 +5,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn select_known_spec(
+    pub(crate) closed spec fn select_known_spec(
         cutoff: u64,
         selected: Option<u64>,
         version: u64,
@@ -21,7 +21,7 @@ verus! {
         }
     }
 
-    spec fn receipt_last_spec(first: u64, count: u64, result: Option<u64>) -> bool {
+    pub(crate) closed spec fn receipt_last_spec(first: u64, count: u64, result: Option<u64>) -> bool {
         let wide = first as int - 1 + count as int;
         match result {
             Some(last) => first >= 1 && wide <= u64::MAX as int && last as int == wide,
@@ -29,7 +29,7 @@ verus! {
         }
     }
 
-    spec fn next_known_spec(
+    pub(crate) closed spec fn next_known_spec(
         old_frontier: u64,
         old_clock: u64,
         new_frontier: u64,
@@ -40,7 +40,7 @@ verus! {
             && new_clock >= old_clock
     }
 
-    spec fn next_visible_spec(
+    pub(crate) closed spec fn next_visible_spec(
         old_frontier: u64,
         old_clock: u64,
         next_frontier: Option<u64>,
@@ -96,6 +96,20 @@ pub(crate) const fn select_known_version(
         }
     } else {
         selected
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == match raw {
+        None => Some(0u64),
+        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },
+    },
+))]
+pub(crate) fn decode_high_water(raw: Option<i64>, limit: i64) -> Option<u64> {
+    match raw {
+        None => Some(0_u64),
+        Some(stored) if stored <= limit => u64::try_from(stored).ok(),
+        Some(_) => None,
     }
 }
 
