@@ -86,6 +86,20 @@ struct AddOptions {
         help = "Directory for the copy, relative to the project (default packs/<pack>)"
     )]
     to: Option<String>,
+    #[arg(long, value_name = "NAME", requires_all = ["org", "env"], help = "Start a scoped project in an empty directory and check this first source pack")]
+    init: Option<String>,
+    #[arg(
+        long,
+        requires = "init",
+        help = "Organization for the new project's local scope"
+    )]
+    org: Option<String>,
+    #[arg(
+        long,
+        requires = "init",
+        help = "Environment for the new project's local scope"
+    )]
+    env: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -138,14 +152,14 @@ enum PackCommand {
 
 pub(crate) fn execute(args: &PackArgs) -> CommandOutput {
     let result = upstream::cache_root().and_then(|cache| {
+        if let PackCommand::Add(options) = &args.command
+            && let Some(name) = options.init.as_deref()
+        {
+            return initialize(&args.project, &cache, name, options);
+        }
         let root = store::project_root(&args.project)?;
         match &args.command {
-            PackCommand::Add(AddOptions {
-                pack,
-                from,
-                reference,
-                to,
-            }) => add(&root, &cache, pack, from, reference, to.as_deref()),
+            PackCommand::Add(options) => add(&root, &cache, root.path(), options),
             PackCommand::Diff { pack, reference } => {
                 diff(&root, &cache, pack, reference.as_deref())
             }
@@ -176,14 +190,58 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-fn add(
-    root: &Root,
+fn initialize(
+    directory: &Path,
     cache: &Path,
-    pack: &str,
-    from: &str,
-    reference: &str,
-    to: Option<&str>,
+    name: &str,
+    options: &AddOptions,
 ) -> Result<String, String> {
+    let org = options.org.as_deref().ok_or("--init requires --org")?;
+    let env = options.env.as_deref().ok_or("--init requires --env")?;
+    for (flag, value) in [("--init", name), ("--org", org), ("--env", env)] {
+        if value.is_empty() || value.trim() != value || value.chars().any(char::is_control) {
+            return Err(format!(
+                "{flag} needs a nonempty value without surrounding space or control characters"
+            ));
+        }
+    }
+    let project = json!({
+        "format": "norn-project/1", "name": name, "sources": [],
+        "scope": {"orgId": org, "environmentId": env},
+        "foundation": true, "strictAnchoring": true,
+    });
+    let target = options.to.as_deref().unwrap_or("packs");
+    checked_relative(target.trim_end_matches('/'))?;
+    let top = target.split('/').next().ok_or("missing pack destination")?;
+    if top.starts_with('.')
+        || [store::LOCK_FILE, "norn.json"]
+            .iter()
+            .any(|file| top.eq_ignore_ascii_case(file))
+    {
+        return Err(format!("invalid first pack destination {top}"));
+    }
+    Root::stage_project(directory, top, |staged, destination| {
+        let added = add(staged, cache, destination, options)?;
+        let mut manifest =
+            serde_json::to_string_pretty(&project).map_err(|error| error.to_string())?;
+        manifest.push('\n');
+        staged.write("norn.json", manifest.as_bytes())?;
+        let check = crate::run_check_args_confined(&crate::CheckArgs::default(), staged.path());
+        if check.exit_code != 0 {
+            return Err(format!(
+                "first pack failed project admission\n{}{}",
+                check.stderr, check.stdout
+            ));
+        }
+        Ok(format!("initialized {name} for {org}/{env}\n{added}"))
+    })
+}
+
+fn add(root: &Root, cache: &Path, project: &Path, options: &AddOptions) -> Result<String, String> {
+    let pack = options.pack.as_str();
+    let from = options.from.as_str();
+    let reference = options.reference.as_str();
+    let to = options.to.as_deref();
     checked_relative(pack)?;
     let _guard = root.lock()?;
     let mut lock = read_lock(root)?;
@@ -208,10 +266,13 @@ fn add(
     if !root.read_tree(&target)?.is_empty() {
         return Err(format!("{target} already exists and is not empty"));
     }
-    let source = Source::parse(from, root.path())?;
-    let upstream = Upstream::fetch(cache, &source, root.path())?;
+    let source = Source::parse(from, project)?;
+    let upstream = Upstream::fetch(cache, &source, project)?;
     let commit = upstream.resolve(reference)?;
     let (path, pack_kind) = upstream.pack_info(&commit, pack)?;
+    if options.init.is_some() && pack_kind != Some(store::PackKind::SourceV2) {
+        return Err("--init requires a source-v2 pack".to_owned());
+    }
     let files = upstream.files(&commit, &path)?;
     preflight(root, &target, &files)?;
     root.write_tree(&target, &files)?;

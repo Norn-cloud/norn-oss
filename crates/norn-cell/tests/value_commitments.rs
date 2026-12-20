@@ -47,7 +47,15 @@ fn batch(t: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
 
 #[hegel::test(cases(4))]
 fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
-    let n = draw(&tc, 2u64..6);
+    check_receipts(draw(&tc, 2u64..6));
+}
+
+#[test]
+fn reopen_refuses_a_changed_snapshot_commitment() {
+    check_receipts(2);
+}
+
+fn check_receipts(n: u64) {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let mut store = HostStore::open(&path, model(), StoreOptions::default()).expect("open");
@@ -108,13 +116,32 @@ fn historical_receipts_cutoff_and_tamper_refusals_hold(tc: TestCase) {
     };
     assert!(after_del.snapshot().values.is_none());
 
+    let mut body = store
+        .read()
+        .receipt_at(1)
+        .expect("read")
+        .expect("first")
+        .body;
+    let digest = body
+        .written
+        .first_mut()
+        .expect("written")
+        .snapshot_sha256
+        .as_mut()
+        .expect("commitment");
+    let other = if digest.starts_with('0') { "1" } else { "0" };
+    digest.replace_range(..1, other);
+    let tampered = serde_json::to_string(&body).expect("valid receipt body");
     drop(store);
     let raw = rusqlite::Connection::open(&path).expect("raw");
-    raw.execute(
-        "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.written[0].valueHash', '0000') WHERE commit_seq = 1",
-        [],
-    )
-    .expect("tamper");
+    assert_eq!(
+        raw.execute(
+            "UPDATE _norn_receipt SET receipt = ?1 WHERE commit_seq = 1",
+            [tampered],
+        )
+        .expect("tamper"),
+        1,
+    );
     drop(raw);
     assert!(matches!(
         HostStore::open(&path, model(), StoreOptions::default()),

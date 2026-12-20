@@ -373,14 +373,40 @@ pub struct DecisionTurn {
     pub consumes: Option<Consumed>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "op",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum FactEvent {
+macro_rules! fact_events {
+    ($($variant:ident { $($field:ident: $ty:ty,)+ },)+) => {
+        #[derive(Debug, Clone, PartialEq, Serialize)]
+        #[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
+        pub enum FactEvent {
+            $($variant { $($field: $ty,)+ },)+
+        }
+
+        impl<'de> Deserialize<'de> for FactEvent {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                use serde::de::Error as _;
+
+                #[derive(Deserialize)]
+                #[serde(rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
+                enum Payload {
+                    $($variant { $($field: $ty,)+ },)+
+                }
+
+                let RuntimeValue::Object(mut fields) = RuntimeValue::deserialize(deserializer)? else {
+                    return Err(D::Error::custom("expected a fact event object"));
+                };
+                let Some(RuntimeValue::String(op)) = fields.remove("op") else {
+                    return Err(D::Error::custom("expected a fact event operation"));
+                };
+                let tagged = RuntimeValue::Object(BTreeMap::from([(op, RuntimeValue::Object(fields))]));
+                match norn_ir::runtime::decode::<Payload>(&tagged).map_err(D::Error::custom)? {
+                    $(Payload::$variant { $($field,)+ } => Ok(Self::$variant { $($field,)+ }),)+
+                }
+            }
+        }
+    };
+}
+
+fact_events! {
     CommandEnqueued {
         command_id: String,
         generation: u64,
@@ -733,6 +759,43 @@ fn property_codec_error(property: &str, error: PropertyCodecError) -> EffectiveV
                     "effective property {property:?} did not round-trip through storage"
                 ),
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::{FactEvent, RuntimeValue};
+    use norn_ir::runtime::{decode, encode};
+
+    #[test]
+    fn exact_event_objects_decode_independently_of_operation_order() -> Result<(), String> {
+        for source in [
+            r#"{"key":{"objectType":"test.Case","key":"k"},"values":{"amount":9007199254740993.00000000001,"note":null},"op":"created"}"#,
+            r#"{"op":"modified","key":{"objectType":"test.Case","key":"k"},"beforeVersion":1,"afterVersion":2,"before":{"amount":9007199254740993.00000000001},"after":{"amount":9007199254740993.00000000002},"changedProperties":["amount"]}"#,
+            r#"{"op":"command_enqueued","commandId":"c","generation":0,"idempotencyKey":"cmd","actionCall":"a","payload":{"args":[{"n":9007199254740993.00000000001}]}}"#,
+            r#"{"op":"deleted","key":{"objectType":"test.Case","key":"k"}}"#,
+        ] {
+            let original = RuntimeValue::from_json_text(source).map_err(|e| e.to_string())?;
+            let event = decode::<FactEvent>(&original)?;
+            assert_eq!(encode(&event)?, original);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fact_events_reject_unknown_mixed_and_duplicate_fields() {
+        for source in [
+            r#"{"op":"other","key":{"objectType":"test.Case","key":"k"}}"#,
+            r#"{"op":"deleted","key":{"objectType":"test.Case","key":"k"},"values":{}}"#,
+            r#"{"op":"created","key":{"objectType":"test.Case","key":"k"}}"#,
+            r#"{"op":"deleted","key":{"objectType":"test.Case","key":"k"},"op":"deleted"}"#,
+            r#"{"op":"created","key":{"objectType":"test.Case","key":"k"},"values":{"n":1,"n":2}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<FactEvent>(source).is_err(),
+                "{source}"
+            );
         }
     }
 }
