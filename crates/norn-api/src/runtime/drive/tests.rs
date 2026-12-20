@@ -215,9 +215,13 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
         let signed = fixture.state()?.sign(&payload);
         refused(&host.handle(&request(ITEM, &signed)));
     }
-    let mut invalid = fixture.maker.clone();
-    invalid.push('A');
-    refused(&host.handle(&request(ITEM, &invalid)));
+    let (claims, _) = fixture
+        .reviewer
+        .rsplit_once('.')
+        .ok_or("unsigned reviewer")?;
+    let (_, signature) = fixture.maker.rsplit_once('.').ok_or("unsigned maker")?;
+    let altered = format!("{claims}.{signature}");
+    refused(&host.handle(&request(ITEM, &altered)));
     refused(&host.handle(&request(ITEM, SECRET)));
     for fault in [Fault::InvalidIssuer, Fault::AmbiguousKey] {
         fixture.state()?.fault = fault;
@@ -225,6 +229,8 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
     }
     assert_eq!(fixture.state()?.exchanges, 0);
     for fault in [
+        Fault::MissingScope,
+        Fault::ExpiringDelegation,
         Fault::Disabled,
         Fault::Guest,
         Fault::WrongAccount,
@@ -257,8 +263,41 @@ fn signed_membership_and_delegated_file_authority_are_independent() -> Test {
     Ok(())
 }
 
+#[cfg(feature = "datafusion")]
 #[test]
-fn live_policy_controls_marked_rows_dependent_view_dispatch_and_replay() -> Test {
+fn named_view_inherits_file_and_member_revocation_across_restart() -> Test {
+    let fixture = Fixture::new()?;
+    let host = fixture.ready("view.db")?;
+    let query = request(VIEW, &fixture.reviewer);
+    let view = approved(&host.handle(&query))?;
+    assert_eq!(view["viewId"], "drive.pending");
+    assert_eq!(
+        view["rows"],
+        json!([{"item":"item-a","requested":"reviewed.txt","status":"approved"}])
+    );
+    drop(host);
+    let host = fixture.open("view.db", &config())?;
+    for fault in [
+        Fault::GroupRemoved,
+        Fault::PermissionRemoved,
+        Fault::NoClearance,
+        Fault::Moved,
+    ] {
+        fixture.state()?.fault = fault;
+        refused(&host.handle(&query));
+    }
+    fixture.state()?.fault = Fault::None;
+    assert_eq!(approved(&host.handle(&query))?["rows"], view["rows"]);
+    approved(&host.handle(&request(RELEASE, &fixture.reviewer)))?;
+    assert_eq!(approved(&host.handle(&query))?["rows"], json!([]));
+    fixture.state()?.fault = Fault::PermissionRemoved;
+    refused(&host.handle(&query));
+    assert_eq!(fixture.state()?.effects, 1);
+    Ok(())
+}
+
+#[test]
+fn live_policy_controls_marked_rows_dispatch_and_replay() -> Test {
     let fixture = Fixture::new()?;
     let host = fixture.open("main.db", &config())?;
     let maker = &fixture.maker;
@@ -271,11 +310,6 @@ fn live_policy_controls_marked_rows_dependent_view_dispatch_and_replay() -> Test
     let record = approved(&host.handle(&request(RECORD, reviewer)))?;
     assert_eq!(record["values"]["status"], "proposed");
     assert_eq!(record["masked"]["original"]["revealable"], true);
-    #[cfg(feature = "datafusion")]
-    {
-        let view = approved(&host.handle(&request(VIEW, reviewer)))?;
-        assert_eq!(view["rows"][0]["requested"], "reviewed.txt");
-    }
     refused(&host.handle(&request(APPROVE, maker)));
     let mut changed = request(APPROVE, reviewer);
     changed.body = changed.body.replace("reviewed.txt", "altered.txt");
@@ -373,6 +407,32 @@ fn failed_condition_unknown_answer_and_revocation_never_duplicate_a_write() -> T
 }
 
 #[test]
+fn native_startup_checks_separate_scoped_files_and_listener() -> Test {
+    let data = tempfile::tempdir()?;
+    let db = data.path().join("drive.db");
+    let policy = data.path().join("config.json");
+    let credential = tempfile::NamedTempFile::new_in(data.path())?;
+    let app: Vec<Box<RawValue>> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/drive.generated.json"))?;
+    let open = || DriveHost::open(&db, &demo_scope(), &policy, credential.path(), &app);
+    std::fs::write(&policy, config().to_string())?;
+    std::fs::write(
+        credential.path(),
+        json!({"org":"other","env":"dev","token":SECRET}).to_string(),
+    )?;
+    assert!(open().is_err());
+    std::fs::write(credential.path(), SECRET)?;
+    std::fs::write(&policy, vec![b' '; 65_537])?;
+    assert!(open().is_err());
+    assert!(!db.exists());
+    std::fs::write(&policy, config().to_string())?;
+    let host = open()?;
+    assert!(host.serve("0.0.0.0:0".parse()?).is_err());
+    assert!(open().is_ok());
+    Ok(())
+}
+
+#[test]
 fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
     let fixture = Fixture::new()?;
     let mut wrong = config();
@@ -404,6 +464,15 @@ fn isolated_cell_has_no_generic_guest_or_dev_fallback() -> Test {
         req.query = query.into();
         refused(&host.handle(&req));
     }
+    let mut repeated = request(ITEM, &fixture.maker);
+    repeated.headers.insert(
+        "authorization".into(),
+        vec![format!("Bearer {}", fixture.maker); 2],
+    );
+    refused(&host.handle(&repeated));
+    let mut oversize = request(PROPOSE, &fixture.maker);
+    oversize.body.push_str(&" ".repeat(4096));
+    refused(&host.handle(&oversize));
     for header in [
         "x-norn-dev-token",
         "x-norn-actor",

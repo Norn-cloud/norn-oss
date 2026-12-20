@@ -49,6 +49,8 @@ pub(super) enum Fault {
     None,
     InvalidIssuer,
     AmbiguousKey,
+    MissingScope,
+    ExpiringDelegation,
     Disabled,
     Guest,
     WrongAccount,
@@ -144,9 +146,19 @@ impl Provider {
         let body = URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?;
         let claims: Value = serde_json::from_slice(&body).ok()?;
         let id = claims.get("oid")?.as_str()?;
+        let scope = if self.fault == Fault::MissingScope {
+            "User.Read"
+        } else {
+            "Files.ReadWrite User.Read"
+        };
+        let lifetime = if self.fault == Fault::ExpiringDelegation {
+            1_u64
+        } else {
+            3600
+        };
         Some(
             json!({"token_type":"Bearer","access_token":format!("delegated-{id}"),
-            "scope":"Files.ReadWrite User.Read", "expires_in":3600}),
+            "scope":scope, "expires_in":lifetime}),
         )
     }
 

@@ -1,4 +1,27 @@
 {
+  "crates/norn-api/src/enterprise_delivery.rs": {
+    "@specification": "efcfa9bbbbed08ebc3d89ad8231a221730687763e823f3443f95823a16c4d512",
+    "local_listener": "result => ensures\n    result == (loopback && bound),",
+    "pending_projection": "result => ensures\n    result == (view@ == \"drive.pending\"@ && projection_bound(limit, rows)),",
+    "proof:projection_within_limit": "proof fn projection_within_limit(limit: u32, rows: usize)\n        requires projection_bound(limit, rows),\n        ensures rows as int <= limit as int,",
+    "scoped_request": "result => ensures\n    result == (received@ == expected@ && size <= 4096 && !overrides),"
+  },
+  "crates/norn-api/src/enterprise_effect.rs": {
+    "@specification": "4ce20d932101f797f90196b967da56c8839bb085c573ded4372594336a557eb5",
+    "consume_result": "result => ensures\n    result == confirmed(command@, performed@, generation, matches_result),",
+    "dispatch_version": "result => ensures\n    result == (observed@ == approved@ && prior@ != replacement@ && generation == 0),",
+    "file_patch": "result => ensures\n    result == (delegated && conditional && fields == 1 && names_file),",
+    "proof:confirmation_is_unique": "proof fn confirmation_is_unique(a: Seq<char>, b: Seq<char>, performed: Seq<char>, generation: u64, matches_result: bool)\n        requires confirmed(a, performed, generation, matches_result),\n            confirmed(b, performed, generation, matches_result),\n        ensures a == b,",
+    "release_replay": "result => ensures\n    result == (original@ == fresh@ && staged@ == expected@ && released),"
+  },
+  "crates/norn-api/src/enterprise_guard.rs": {
+    "@specification": "b92793d4986770e07729a085a64d2784223ee928f204b591305f42a25d8677e8",
+    "action_granted": "result => ensures\n    result == (!preview && ((action@ == \"drive.propose\"@ && requester)\n        || ((action@ == \"drive.approve\"@ || action@ == \"drive.release\"@) && reviewer))),",
+    "config_file": "result => ensures\n    result == (regular && distinct && 0 < size && size <= 65536),",
+    "current": "result => ensures\n    result == current_window(start, now, expires, age),",
+    "membership_request": "result => ensures\n    result == (delegated && 0 < count && count <= 20),",
+    "proof:expired_window_stays_closed": "proof fn expired_window_stays_closed(start: u64, now: u64, later: u64, expires: u64, age: u64)\n        requires start <= now, now <= later, !current_window(start, now, expires, age),\n        ensures !current_window(start, later, expires, age),"
+  },
   "crates/norn-api/src/privacy/projection_core.rs": {
     "@specification": "b2c43437dec2ee4c5fe81561fb89d5209d46d6e9c970eeaed2a8a423ac68ac8b",
     "apply_mask": "result => ensures\n    result == apply_mask_spec(policy, value, value_is_null, has_pseudonym_key),",

@@ -130,38 +130,50 @@ impl DriveHost {
             .map_err(|_err| unknown())?;
         let target = &self.config.target;
         let new_item;
-        let item = match claim {
+        let (item, performed) = match claim {
             ClaimOutcome::Fresh(ref staged) => {
                 require_command(staged, key, &target.item, request)?;
-                if observed.revision != request.revision || observed.name == request.requested {
+                if !crate::enterprise_effect::dispatch_version(
+                    &observed.revision,
+                    &request.revision,
+                    &observed.name,
+                    &request.requested,
+                    staged.generation.0,
+                ) {
                     return Err(unknown());
                 }
                 session.require_current(self.current_time()?)?;
                 new_item = target
                     .rename(session, &self.config.directory.tenant, request)
                     .map_err(|_err| unknown())?;
-                self.cell
+                let performed = self
+                    .cell
                     .host()
                     .cell()?
                     .complete_perform(staged, evidence(key, &new_item))
                     .map_err(|_err| unknown())?
                     .ok_or_else(unknown)?;
-                &new_item
+                (&new_item, performed)
             }
             ClaimOutcome::Recorded {
                 command: ref staged,
                 performed,
             } => {
                 require_command(staged, key, &target.item, request)?;
-                if performed.input != evidence(key, observed) {
-                    return Err(unknown());
-                }
-                observed
+                (observed, performed)
             }
             ClaimOutcome::Empty
             | ClaimOutcome::HeadFenced { .. }
             | ClaimOutcome::OutcomeUnknown(_) => return Err(unknown()),
         };
+        if !crate::enterprise_effect::consume_result(
+            &command.0,
+            &performed.command.0,
+            performed.generation.0,
+            performed.input == evidence(key, item),
+        ) {
+            return Err(unknown());
+        }
         self.cell
             .host()
             .cell()?

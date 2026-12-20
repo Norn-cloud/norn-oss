@@ -71,8 +71,8 @@ gap = "Refinement of every lowering, fast path, native and WASM binary"
 [layers.authority]
 requires = ["execution"]
 laws = ["identity-binding", "default-denial", "purpose-limitation", "revocation", "implicit-flows", "explicit-declassification", "relational-ifc"]
-sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs"]
-units = ["crates/norn-api/src/privacy/projection_core.rs", "crates/norn-api/src/privacy/read_binding.rs", "crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-checker/src/ifc/flow_core.rs", "crates/norn-checker/src/ifc/v2/coverage_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval"]
+sources = ["crates/norn-authz/src/pdp.rs", "crates/norn-checker/src/ifc/mod.rs", "crates/norn-checker/src/ifc/v2/lattice.rs", "crates/norn-kernel/src/action_commit/v2_labels.rs", "crates/norn-kernel/src/action_commit/v2_confidential.rs", "crates/norn-cell/src/disclosure/mod.rs", "crates/norn-api/src/authz.rs", "crates/norn-api/src/refusal_disclosure.rs", "crates/norn-api/src/host.rs", "crates/norn-api/src/policy.rs", "crates/norn-api/src/pack_registry.rs", "crates/norn-api/src/runtime.rs", "crates/norn-api/src/actions/timers.rs", "crates/norn-api/src/declared_reads.rs", "crates/norn-api/src/scope.rs", "crates/norn-api/src/privacy/disclosure.rs", "crates/norn-api/src/privacy/cell_disclosure.rs", "crates/norn-api/src/object_routes.rs", "crates/norn-api/src/object_routes/indexed_grid.rs", "crates/norn-api/src/view_routes.rs", "crates/norn-api/src/view_routes/pages.rs", "crates/norn-api/src/privacy.rs", "crates/norn-authz/src/request.rs", "crates/norn-api/src/principal/enterprise.rs", "crates/norn-api/src/principal/enterprise/graph.rs", "crates/norn-api/src/runtime/drive.rs", "crates/norn-api/src/runtime/drive/operation.rs"]
+units = ["crates/norn-api/src/privacy/projection_core.rs", "crates/norn-api/src/privacy/read_binding.rs", "crates/norn-api/src/privacy/row_visibility.rs", "crates/norn-authz/src/scope_core.rs", "crates/norn-checker/src/ifc/flow_core.rs", "crates/norn-checker/src/ifc/v2/coverage_core.rs", "crates/norn-kernel/src/action_commit/ifc_core.rs", "spock:prove:visibility", "spock:prove:approval", "crates/norn-api/src/enterprise_guard.rs"]
 gap = "Credential and policy translation, release authorization and two-run coverage of every observation"
 
 [layers.authority.callers]
@@ -85,6 +85,10 @@ gap = "Credential and policy translation, release authorization and two-run cove
 "crates/norn-checker/src/ifc/flow_core.rs#closure_rows" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::new"]
 "crates/norn-checker/src/ifc/flow_core.rs#flows" = ["crates/norn-checker/src/ifc/mod.rs::ClassificationLabel::flows_to"]
 "crates/norn-checker/src/ifc/v2/coverage_core.rs#covers_bits" = ["crates/norn-checker/src/ifc/v2/lattice.rs::LabelCatalog::flows_to"]
+"crates/norn-api/src/enterprise_guard.rs#action_granted" = ["crates/norn-api/src/runtime/drive/operation.rs::DriveHost::execute"]
+"crates/norn-api/src/enterprise_guard.rs#config_file" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::open"]
+"crates/norn-api/src/enterprise_guard.rs#current" = ["crates/norn-api/src/principal/enterprise.rs::Session::require_current"]
+"crates/norn-api/src/enterprise_guard.rs#membership_request" = ["crates/norn-api/src/principal/enterprise/graph.rs::Delegation::membership"]
 
 [layers.commit]
 requires = ["authority"]
@@ -133,12 +137,16 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 [layers.external]
 requires = ["durable"]
 laws = ["fencing", "eventual-discharge", "outbox-order", "timers", "cancellation", "deduplication", "lost-ack-reconciliation"]
-sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs"]
-units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox"]
+sources = ["crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/alarm.rs", "crates/norn-cell/src/outbox_ledger.rs", "crates/norn-kernel/src/timer_schedule.rs", "packages/norn-sdk/src/perform.ts", "packages/norn-reconcile/src/retry.ts", "crates/norn-cell/src/due_retry.rs", "crates/norn-api/src/principal/enterprise/graph.rs", "crates/norn-api/src/runtime/drive/delivery.rs", "crates/norn-api/src/runtime/drive/operation.rs"]
+units = ["crates/norn-kernel/src/timer_schedule.rs", "spock:prove:handoff", "spock:prove:reconciliation", "spock:prove:timers", "spock:prove:outbox", "crates/norn-api/src/enterprise_effect.rs"]
 gap = "Actor first-open state, persistent receipt identity, clock advancement, fairness, real delivery, handoff and provider guarantees"
 
 [layers.external.callers]
 "crates/norn-kernel/src/timer_schedule.rs#double_backoff" = ["crates/norn-cell/src/due_retry.rs::backoff"]
+"crates/norn-api/src/enterprise_effect.rs#consume_result" = ["crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver"]
+"crates/norn-api/src/enterprise_effect.rs#dispatch_version" = ["crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver"]
+"crates/norn-api/src/enterprise_effect.rs#file_patch" = ["crates/norn-api/src/principal/enterprise/graph.rs::Delegation::update"]
+"crates/norn-api/src/enterprise_effect.rs#release_replay" = ["crates/norn-api/src/runtime/drive/operation.rs::DriveHost::dispatch_release"]
 
 [layers.derived]
 requires = ["durable"]
@@ -155,9 +163,14 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py"]
-units = []
+sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-api/src/runtime/drive.rs"]
+units = ["crates/norn-api/src/enterprise_delivery.rs"]
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
+
+[layers.delivery.callers]
+"crates/norn-api/src/enterprise_delivery.rs#local_listener" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::serve"]
+"crates/norn-api/src/enterprise_delivery.rs#pending_projection" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
+"crates/norn-api/src/enterprise_delivery.rs#scoped_request" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
 
 [layers.ui]
 requires = ["delivery"]
@@ -257,6 +270,84 @@ layer = "durable"
 unit = "crates/norn-cell/src/marking_evidence.rs"
 law = "classification-version"
 guard = "crate::marking_evidence::slot_count_after"
+
+[mediation."crates/norn-api/src/principal/enterprise/graph.rs::Delegation::membership -> send"]
+layer = "authority"
+unit = "crates/norn-api/src/enterprise_guard.rs"
+law = "identity-binding"
+guard = "crate::enterprise_guard::membership_request"
+
+[mediation."crates/norn-api/src/principal/enterprise/graph.rs::Delegation::update -> send"]
+layer = "external"
+unit = "crates/norn-api/src/enterprise_effect.rs"
+law = "fencing"
+guard = "crate::enterprise_effect::file_patch"
+
+[mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::open -> std::fs::File::open"]
+layer = "authority"
+unit = "crates/norn-api/src/enterprise_guard.rs"
+law = "default-denial"
+guard = "crate::enterprise_guard::config_file"
+
+[mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::route -> execute"]
+layer = "delivery"
+unit = "crates/norn-api/src/enterprise_delivery.rs"
+law = "complete-mediation"
+guard = "crate::enterprise_delivery::scoped_request"
+
+[mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::route -> serde_json::to_string"]
+layer = "delivery"
+unit = "crates/norn-api/src/enterprise_delivery.rs"
+law = "response-redaction"
+guard = "crate::enterprise_delivery::pending_projection"
+
+[mediation."crates/norn-api/src/runtime/drive.rs::DriveHost::serve -> tokio::net::TcpListener::bind"]
+layer = "delivery"
+unit = "crates/norn-api/src/enterprise_delivery.rs"
+law = "scoped-discovery"
+guard = "crate::enterprise_delivery::local_listener"
+
+[mediation."crates/norn-api/src/runtime/drive/operation.rs::DriveHost::execute -> commit"]
+layer = "authority"
+unit = "crates/norn-api/src/enterprise_guard.rs"
+law = "default-denial"
+guard = "crate::enterprise_guard::action_granted"
+
+[mediation."crates/norn-api/src/runtime/drive/operation.rs::DriveHost::dispatch_release -> commit"]
+layer = "external"
+unit = "crates/norn-api/src/enterprise_effect.rs"
+law = "deduplication"
+guard = "crate::enterprise_effect::release_replay"
+
+[mediation."crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver -> rename"]
+layer = "external"
+unit = "crates/norn-api/src/enterprise_effect.rs"
+law = "outbox-order"
+guard = "crate::enterprise_effect::dispatch_version"
+
+[mediation."crates/norn-api/src/runtime/drive/delivery.rs::DriveHost::deliver -> commit"]
+layer = "external"
+unit = "crates/norn-api/src/enterprise_effect.rs"
+law = "lost-ack-reconciliation"
+guard = "crate::enterprise_effect::consume_result"
+
+[features.enterprise-drive]
+role = "Delegated directory member in one configured organization and environment"
+when = "A dedicated native cell has a current directory mapping, a caller-visible source file and a local grant"
+success = "Read the authorized file revision and allow a separate reviewer to release one approved conditional rename"
+forbid = "Application-only authority, stale membership, cross-scope disclosure, unapproved writes or retrying an uncertain effect"
+profiles = ["cell"]
+layers = ["delivery", "derived", "external"]
+entries = ["GET /v1/drive/item CellAuthz Reads"]
+
+[features.enterprise-drive-host]
+role = "Operator binding a dedicated native cell to one customer directory and source item"
+when = "A trusted local configuration, separately scoped credential and compatible data directory are supplied"
+success = "Serve the admitted review workflow on loopback with the original tenant, scope, mappings and source"
+forbid = "Rebinding a previously used database, serving it through generic routes or exposing application credentials"
+profiles = ["native"]
+layers = ["delivery", "durable", "external"]
+entries = ["cli serve drive"]
 
 [features.health]
 role = "Unauthenticated probe"

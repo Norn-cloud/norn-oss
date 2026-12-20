@@ -1,10 +1,9 @@
 use std::fs::File;
+use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Request, State};
-use axum::response::{IntoResponse as _, Response};
 use http::StatusCode;
 use norn_cell::{HostStore, JournalMode, StoreOptions};
 use norn_ir::canonical::domain_hash_hex;
@@ -15,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::{HttpRequest, HttpResponse, SOURCE_BINDING, decode_base_artifacts, prepare_base};
 use crate::http_server::{
-    dispatch_request, read_scoped_token_file, validate_headers, wall_clock_ms,
+    WireHost, read_scoped_token_file, validate_headers, wall_clock_ms, wire_router,
 };
 use crate::local_cell::{LocalCell, NativeEngine};
 use crate::principal::enterprise::{Client, Directory, Session, strict_json};
@@ -127,12 +126,27 @@ impl DriveHost {
     pub fn open(
         db: &Path,
         scope: &CellScope,
-        config: &[u8],
+        config_file: &Path,
         secret_file: &Path,
         app: &[Box<RawValue>],
     ) -> Result<Self, String> {
+        let metadata = std::fs::symlink_metadata(config_file).map_err(|error| error.to_string())?;
+        if !crate::enterprise_guard::config_file(
+            metadata.file_type().is_file(),
+            config_file != secret_file && config_file != db && secret_file != db,
+            metadata.len(),
+        ) {
+            return Err("expected a separate regular configuration file of at most 64 KiB".into());
+        }
+        let mut config = Vec::new();
+        File::open(config_file)
+            .and_then(|file| file.take(65_537).read_to_end(&mut config))
+            .map_err(|error| error.to_string())?;
+        if u64::try_from(config.len()).ok() != Some(metadata.len()) {
+            return Err("the drive configuration changed while opening".into());
+        }
         let secret = Zeroizing::new(read_scoped_token_file(secret_file, scope)?);
-        Self::start(db, scope, config, app, Client::new(secret), wall_clock_ms)
+        Self::start(db, scope, &config, app, Client::new(secret), wall_clock_ms)
             .map_err(|error| error.explanation)
     }
 
@@ -190,17 +204,17 @@ impl DriveHost {
 
     fn route(&self, request: &HttpRequest) -> Result<HttpResponse, Refusal> {
         validate_headers(request)?;
-        if request.headers.keys().any(|key| key.starts_with("x-norn-")) || request.body.len() > 4096
-        {
-            return Err(denied());
-        }
         let scope = self.cell.scope();
-        if request.query
-            != format!(
-                "orgId={}&environmentId={}",
-                scope.org_id, scope.environment_id
-            )
-        {
+        let expected = format!(
+            "orgId={}&environmentId={}",
+            scope.org_id, scope.environment_id
+        );
+        if !crate::enterprise_delivery::scoped_request(
+            &request.query,
+            &expected,
+            request.body.len(),
+            request.headers.keys().any(|key| key.starts_with("x-norn-")),
+        ) {
             return Err(denied());
         }
         let path = request.path.as_str();
@@ -251,6 +265,13 @@ impl DriveHost {
                     "drive.pending",
                     None,
                 )?;
+                if !crate::enterprise_delivery::pending_projection(
+                    &rows.view_id,
+                    rows.limit,
+                    rows.rows.len(),
+                ) {
+                    return Err(denied());
+                }
                 HttpResponse::json(200, serde_json::to_string(&rows).map_err(Refusal::host)?)
             } else {
                 HttpResponse::disclosed(&record)
@@ -275,7 +296,10 @@ impl DriveHost {
     }
 
     pub fn serve(self, addr: SocketAddr) -> Result<(), String> {
-        if !addr.ip().is_loopback() {
+        if !crate::enterprise_delivery::local_listener(
+            addr.ip().is_loopback(),
+            self.cell.scope() == &self.config.directory.scope,
+        ) {
             return Err("the drive listener requires a loopback address".into());
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -293,20 +317,15 @@ impl DriveHost {
     }
 
     fn router(state: Arc<Self>) -> axum::Router {
-        axum::Router::new()
-            .fallback(axum::routing::any(Self::dispatch))
-            .with_state(state)
+        wire_router(state)
     }
+}
 
-    async fn dispatch(State(state): State<Arc<Self>>, request: Request) -> Response {
-        if request
-            .headers()
-            .values()
-            .any(|value| value.to_str().is_err())
-        {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        dispatch_request(request, move |req| state.handle(req)).await
+impl WireHost for DriveHost {
+    const STRICT_TEXT_HEADERS: bool = true;
+
+    fn respond(&self, request: &HttpRequest) -> HttpResponse {
+        self.handle(request)
     }
 }
 

@@ -11,16 +11,23 @@ use crate::refusal::Refusal;
 const GRAPH: &str = "https://graph.microsoft.com";
 const MAX_BYTES: u64 = 524_288;
 
+enum Origin {
+    Microsoft,
+    #[cfg(test)]
+    Loopback(std::net::SocketAddr),
+}
+
 pub(crate) struct Client {
     agent: ureq::Agent,
     secret: Zeroizing<String>,
-    #[cfg(test)]
-    origin: Option<std::net::SocketAddr>,
+    origin: Origin,
 }
 
 pub(crate) struct Delegation<'a> {
     client: &'a Client,
     authorization: Zeroizing<String>,
+    can_read_member: bool,
+    can_write_file: bool,
 }
 
 fn read(response: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
@@ -64,8 +71,7 @@ impl Client {
         Self {
             agent,
             secret,
-            #[cfg(test)]
-            origin: None,
+            origin: Origin::Microsoft,
         }
     }
 
@@ -73,21 +79,23 @@ impl Client {
     pub(crate) fn fixture(secret: Zeroizing<String>, origin: std::net::SocketAddr) -> Self {
         assert!(origin.ip().is_loopback());
         Self {
-            origin: Some(origin),
+            origin: Origin::Loopback(origin),
             ..Self::new(secret)
         }
     }
 
     fn endpoint(&self, uri: &str) -> String {
-        #[cfg(test)]
-        if let Some(origin) = self.origin {
-            let path = uri
-                .strip_prefix(LOGIN)
-                .or_else(|| uri.strip_prefix(GRAPH))
-                .unwrap_or("/invalid");
-            return format!("http://{origin}{path}");
+        match self.origin {
+            Origin::Microsoft => uri.to_owned(),
+            #[cfg(test)]
+            Origin::Loopback(origin) => {
+                let path = uri
+                    .strip_prefix(LOGIN)
+                    .or_else(|| uri.strip_prefix(GRAPH))
+                    .unwrap_or("/invalid");
+                format!("http://{origin}{path}")
+            }
         }
-        uri.to_owned()
     }
 
     pub(super) fn public(&self, uri: &str) -> Result<Value, Refusal> {
@@ -125,10 +133,10 @@ impl Client {
             .and_then(Value::as_str)
             .ok_or_else(denied)?;
         if body.get("token_type").and_then(Value::as_str) != Some("Bearer")
-            || !body
+            || body
                 .get("expires_in")
                 .and_then(Value::as_u64)
-                .is_some_and(|s| s > MAX_AGE_MS / 1000)
+                .is_none_or(|s| s <= MAX_AGE_MS / 1000)
             || !scopes.iter().all(|required| {
                 granted
                     .split_ascii_whitespace()
@@ -137,6 +145,12 @@ impl Client {
         {
             return Err(denied());
         }
+        let can_read_member = granted
+            .split_ascii_whitespace()
+            .any(|scope| scope == "User.Read");
+        let can_write_file = granted
+            .split_ascii_whitespace()
+            .any(|scope| scope == "Files.ReadWrite");
         let Some(Value::String(access)) = body.get_mut("access_token").map(Value::take) else {
             return Err(denied());
         };
@@ -147,6 +161,8 @@ impl Client {
         }
         Ok(Delegation {
             client: self,
+            can_read_member,
+            can_write_file,
             authorization: Zeroizing::new(format!("Bearer {}", token.as_str())),
         })
     }
@@ -169,6 +185,13 @@ impl Delegation<'_> {
     }
 
     pub(super) fn membership(&self, body: &Value) -> Result<Value, Refusal> {
+        let count = body
+            .get("groupIds")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if !crate::enterprise_guard::membership_request(self.can_read_member, count) {
+            return Err(denied());
+        }
         read(
             self.client
                 .agent
@@ -185,6 +208,14 @@ impl Delegation<'_> {
         revision: &str,
         body: &Value,
     ) -> Result<Value, Refusal> {
+        if !crate::enterprise_effect::file_patch(
+            self.can_write_file,
+            !revision.is_empty() && revision != "*",
+            body.as_object().map_or(0, serde_json::Map::len),
+            body.get("name").is_some_and(Value::is_string),
+        ) {
+            return Err(denied());
+        }
         read(
             self.client
                 .agent

@@ -792,8 +792,25 @@ impl<E: SqlEngine> ServerState<E> {
 }
 
 pub fn router<E: SqlEngine + Send + 'static>(state: Arc<ServerState<E>>) -> Router {
+    wire_router(state)
+}
+
+pub(crate) trait WireHost: Send + Sync + 'static {
+    const STRICT_TEXT_HEADERS: bool;
+    fn respond(&self, request: &HttpRequest) -> HttpResponse;
+}
+
+impl<E: SqlEngine + Send + 'static> WireHost for ServerState<E> {
+    const STRICT_TEXT_HEADERS: bool = false;
+
+    fn respond(&self, request: &HttpRequest) -> HttpResponse {
+        self.handle(request)
+    }
+}
+
+pub(crate) fn wire_router<H: WireHost>(state: Arc<H>) -> Router {
     Router::new()
-        .fallback(any(axum_dispatch::<E>))
+        .fallback(any(axum_dispatch::<H>))
         .with_state(state)
 }
 
@@ -814,17 +831,7 @@ pub fn validate_reveal_headers(
     Ok(())
 }
 
-async fn axum_dispatch<E: SqlEngine + Send + 'static>(
-    State(state): State<Arc<ServerState<E>>>,
-    request: Request,
-) -> Response {
-    dispatch_request(request, move |req| state.handle(req)).await
-}
-
-pub(crate) async fn dispatch_request(
-    request: Request,
-    handle: impl FnOnce(&HttpRequest) -> HttpResponse + Send + 'static,
-) -> Response {
+async fn axum_dispatch<H: WireHost>(State(state): State<Arc<H>>, request: Request) -> Response {
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
@@ -839,6 +846,8 @@ pub(crate) async fn dispatch_request(
                 .entry(name.as_str().to_ascii_lowercase())
                 .or_default()
                 .push(text.to_owned());
+        } else if H::STRICT_TEXT_HEADERS {
+            return StatusCode::BAD_REQUEST.into_response();
         }
     }
     let body_bytes: Bytes = match axum::body::to_bytes(request.into_body(), max_body).await {
@@ -865,7 +874,7 @@ pub(crate) async fn dispatch_request(
         headers,
         body,
     };
-    let resp = tokio::task::spawn_blocking(move || handle(&http_req))
+    let resp = tokio::task::spawn_blocking(move || state.respond(&http_req))
         .await
         .unwrap_or_else(|_| HttpResponse::refusal(&Refusal::host("handler panicked")));
     into_axum_response(resp)

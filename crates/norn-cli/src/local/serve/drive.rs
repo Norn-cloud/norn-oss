@@ -1,4 +1,3 @@
-use std::io::Read as _;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -6,7 +5,7 @@ use norn_api::runtime::drive::DriveHost;
 use norn_authoring::{EnvelopeOptions, v2};
 use serde_json::value::{RawValue, to_raw_value};
 
-use super::{CommandOutput, DEFAULT_BIND, parse_bind, prepare_data_dir};
+use super::{DEFAULT_BIND, parse_bind, prepare_data_dir};
 
 #[derive(Debug, Args)]
 pub(super) struct DriveArgs {
@@ -49,26 +48,12 @@ fn artifacts(org: &str, env: &str) -> Result<Vec<Box<RawValue>>, String> {
         .collect()
 }
 
-fn run(args: &DriveArgs) -> Result<(), String> {
+pub(super) fn run(args: &DriveArgs) -> Result<(), String> {
     let addr = parse_bind(&args.bind, false)?;
     let scope = super::super::local_scope(&args.org, &args.env);
-    let mut config = Vec::new();
-    std::fs::File::open(&args.config)
-        .and_then(|file| file.take(65_537).read_to_end(&mut config))
-        .map_err(|error| error.to_string())?;
-    if config.len() > 65_536 {
-        return Err("drive configuration exceeds 64 KiB".into());
-    }
     let app = artifacts(&args.org, &args.env)?;
     let db = prepare_data_dir(&args.data_dir)?;
-    DriveHost::open(&db, &scope, &config, &args.client_secret_file, &app)?.serve(addr)
-}
-
-pub(super) fn execute(args: &DriveArgs) -> CommandOutput {
-    match run(args) {
-        Ok(()) => CommandOutput::ok(String::new()),
-        Err(message) => CommandOutput::usage_or_io_error(&message),
-    }
+    DriveHost::open(&db, &scope, &args.config, &args.client_secret_file, &app)?.serve(addr)
 }
 
 #[test]

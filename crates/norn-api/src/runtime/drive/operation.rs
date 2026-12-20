@@ -87,16 +87,17 @@ impl Action {
         session: &Session<'_>,
         item: &Item,
     ) -> Result<String, Refusal> {
-        let mut input = json!({
+        let (field, value) = if self.id == "drive.propose" {
+            ("original", json!(item.name))
+        } else {
+            ("approval", json!(self.key(session, host, "drive.release")?))
+        };
+        let input = json!({
             "item":host.config.target.item,
             "revision":self.intent.revision,
             "requested":self.intent.requested,
+            (field):value
         });
-        if self.id == "drive.propose" {
-            input["original"] = json!(item.name);
-        } else {
-            input["approval"] = json!(self.key(session, host, "drive.release")?);
-        }
         Ok(json!({
             "idempotencyKey":self.key(session, host, self.id)?,
             "ids":{"change":"file"},
@@ -196,6 +197,43 @@ impl DriveHost {
         Ok(receipt)
     }
 
+    fn dispatch_release(
+        &self,
+        session: &Session<'_>,
+        token: &str,
+        action: &Action,
+        body: &str,
+        receipt: &ActionReceipt,
+    ) -> Result<super::delivery::Delivery, Refusal> {
+        let key = action.key(session, self, "drive.release")?;
+        let fresh = self.session(token)?;
+        let current = self.observe(&fresh, SourceAclAccess::Write)?;
+        let released = self.review(&fresh, &current, &action.intent, &key)?;
+        if !crate::enterprise_effect::release_replay(
+            &session.actor.user_id,
+            &fresh.actor.user_id,
+            &receipt.idempotency_key,
+            &key,
+            released,
+        ) {
+            return Err(denied());
+        }
+        let replayed = self.commit(&fresh, "drive.release", body)?;
+        if replayed.outcome != ActionCallOutcome::Replayed || replayed.receipt != receipt.receipt {
+            return Err(unknown());
+        }
+        let proof = self.deliver(&fresh, &current, &action.intent, &key)?;
+        let authorized = self.session(token)?;
+        let updated = self.observe(&authorized, SourceAclAccess::Write)?;
+        if authorized.actor.user_id != session.actor.user_id
+            || !self.review(&authorized, &updated, &action.intent, &key)?
+        {
+            return Err(denied());
+        }
+        authorized.require_current(self.current_time()?)?;
+        Ok(proof)
+    }
+
     pub(super) fn execute(
         &self,
         session: &Session<'_>,
@@ -235,34 +273,25 @@ impl DriveHost {
                 json!({"admitted":true}).to_string(),
             ));
         }
+        if !crate::enterprise_guard::action_granted(
+            action.id,
+            action.preview,
+            session
+                .actor
+                .roles
+                .iter()
+                .any(|role| role == "drive_requester"),
+            session
+                .actor
+                .roles
+                .iter()
+                .any(|role| role == "drive_reviewer"),
+        ) {
+            return Err(denied());
+        }
         let receipt = self.commit(session, action.id, &body)?;
         let delivery = if action.id == "drive.release" {
-            if receipt.idempotency_key != key {
-                return Err(unknown());
-            }
-            let fresh = self.session(token)?;
-            let current = self.observe(&fresh, SourceAclAccess::Write)?;
-            if fresh.actor.user_id != session.actor.user_id
-                || !self.review(&fresh, &current, &action.intent, &key)?
-            {
-                return Err(denied());
-            }
-            let replayed = self.commit(&fresh, action.id, &body)?;
-            if replayed.outcome != ActionCallOutcome::Replayed
-                || replayed.receipt != receipt.receipt
-            {
-                return Err(unknown());
-            }
-            let proof = self.deliver(&fresh, &current, &action.intent, &key)?;
-            let authorized = self.session(token)?;
-            let updated = self.observe(&authorized, SourceAclAccess::Write)?;
-            if authorized.actor.user_id != session.actor.user_id
-                || !self.review(&authorized, &updated, &action.intent, &key)?
-            {
-                return Err(denied());
-            }
-            authorized.require_current(self.current_time()?)?;
-            Some(proof)
+            Some(self.dispatch_release(session, token, action, &body, &receipt)?)
         } else {
             session.require_current(self.current_time()?)?;
             None

@@ -39,10 +39,7 @@ pub(crate) struct Session<'a> {
 
 impl Session<'_> {
     pub(crate) fn require_current(&self, now: u64) -> Result<(), Refusal> {
-        if now < self.started_ms
-            || now >= self.expires_ms
-            || now.saturating_sub(self.started_ms) >= MAX_AGE_MS
-        {
+        if !crate::enterprise_guard::current(self.started_ms, now, self.expires_ms, MAX_AGE_MS) {
             return Err(denied());
         }
         Ok(())

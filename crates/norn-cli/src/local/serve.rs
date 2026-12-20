@@ -228,7 +228,10 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         return match action {
             ServeAction::InitSystemd(init) => execute_init_systemd(init),
             ServeAction::Backup(backup) => execute_backup(backup),
-            ServeAction::Drive(args) => drive::execute(args),
+            ServeAction::Drive(args) => match drive::run(args) {
+                Ok(()) => CommandOutput::ok(String::new()),
+                Err(message) => CommandOutput::usage_or_io_error(&message),
+            },
         };
     }
     run_serve(&args.run)
