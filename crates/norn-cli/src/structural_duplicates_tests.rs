@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::authoring::CommandOutput;
 use crate::test_support::TempWorkspace;
-use crate::{Cli, Command, run, run_check_args_confined};
+use crate::{Cli, Command, run_check_args_with_boundary};
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Variant = (&'static str, &'static str, &'static str, bool);
@@ -51,19 +51,12 @@ fn manifest(strict: bool) -> String {
     doc.to_string()
 }
 
-fn exec_check(
-    ws: Option<&TempWorkspace>,
-    argv: &[&str],
-) -> Result<(CommandOutput, Value), Box<dyn Error>> {
-    let cli = Cli::try_parse_from(argv)?;
-    let out = if let Some(dir) = ws {
-        let Command::Check(check) = cli.command else {
-            return Err("expected norn check command".into());
-        };
-        run_check_args_confined(&check, dir.path())
-    } else {
-        run(cli.command)
+fn exec_check(ws: &TempWorkspace, argv: &[&str]) -> Result<(CommandOutput, Value), Box<dyn Error>> {
+    let Command::Check(check) = Cli::try_parse_from(argv)?.command else {
+        return Err("expected norn check command".into());
     };
+    let out =
+        run_check_args_with_boundary(&check, Some(ws.path()), Some(check.output_format())).output;
     let report = serde_json::from_str(&out.stdout)
         .map_err(|err| format!("{err}: stdout={} stderr={}", out.stdout, out.stderr))?;
     Ok((out, report))
@@ -118,14 +111,14 @@ fn run_project_cases(tag: &str, cases: &[Variant]) -> TestResult {
     ws.write("src/alpha.ts", &module("alpha", "WorkItem", "", BASE_PROPS))?;
     ws.write("src/beta.ts", &module("beta", "TaskCard", "", BASE_PROPS))?;
     ws.write("norn.json", &manifest(false))?;
-    let (out, report) = exec_check(Some(&ws), &["norn", "check", "--json"])?;
+    let (out, report) = exec_check(&ws, &["norn", "check", "--json"])?;
     assert_outcome("non-strict baseline", &out, &report, false);
     assert_pair("non-strict baseline", &report, pair, true, false);
     for &(mode, strict, argv) in STRICT_MODES {
         ws.write("norn.json", &manifest(strict))?;
         for &(case, extra, props, expect_refusal) in cases {
             ws.write("src/beta.ts", &module("beta", "TaskCard", extra, props))?;
-            let (out, report) = exec_check(Some(&ws), argv)?;
+            let (out, report) = exec_check(&ws, argv)?;
             let label = format!("{mode} / {case}");
             assert_outcome(&label, &out, &report, expect_refusal);
             let waived = !extra.is_empty();
@@ -177,7 +170,7 @@ fn forbid_structural_duplicates_checks_authored_base_original_and_waiver() -> Te
         let cand_arg = cand.to_string_lossy().into_owned();
         let mut argv: Vec<&str> = BASE_CLI.split_whitespace().collect();
         argv.extend(["--source", &cand_arg, "--base", &base_arg]);
-        let (out, report) = exec_check(None, &argv)?;
+        let (out, report) = exec_check(&ws, &argv)?;
         assert_outcome(label, &out, &report, expect_refusal);
         let waived = !extra.is_empty();
         assert_pair(label, &report, pair, expect_refusal || waived, waived);
@@ -202,13 +195,16 @@ fn compiled_artifacts_strict_anchoring_reports_compact_diagnostics_and_waivers()
             .split_whitespace()
             .collect();
         compile.push(&src);
-        let compiled = run(Cli::try_parse_from(compile)?.command);
+        let Command::Compile(args) = Cli::try_parse_from(compile)?.command else {
+            return Err("expected norn compile command".into());
+        };
+        let compiled = crate::authoring::execute_compile_confined(&args, ws.path());
         assert_eq!(compiled.exit_code, 0, "{label}: {}", compiled.stderr);
         let art = ws.write("a.json", &compiled.stdout)?;
         let art_arg = art.to_string_lossy().into_owned();
         let mut argv: Vec<&str> = ARTIFACTS_CLI.split_whitespace().collect();
         argv.extend(["--artifacts", &art_arg]);
-        let (out, report) = exec_check(None, &argv)?;
+        let (out, report) = exec_check(&ws, &argv)?;
         assert_outcome(label, &out, &report, expect_refusal);
         let summary = expect_refusal.then(|| json!({"unwaived": 1, "byKind": {"candidate_exact": 1}, "pairs": ["alpha.WorkItem ~ beta.TaskCard (10000 bps)"]}));
         assert_eq!(

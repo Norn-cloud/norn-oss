@@ -358,7 +358,7 @@ mod tests {
                 assert_eq!(pairs[0]["kind"], "candidate_exact");
                 assert_eq!(pairs[0]["comparisonBasis"], "entity_ir");
             } else {
-                assert_eq!(pairs, json!([]));
+                assert_eq!(pairs, &json!([]));
             }
         }
     }

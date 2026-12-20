@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::refuse_report;
 use crate::authoring::CommandOutput;
 
-fn rows(report: &Value) -> Result<&[Value], String> {
+pub(crate) fn rows(report: &Value) -> Result<&[Value], String> {
     let Some(map) = report.as_object() else {
         return Err("structural analysis report must be a JSON object".into());
     };
@@ -79,7 +79,15 @@ fn unavailable(reason: &str) -> Value {
         "message":format!("Could not check the project for structural duplicates. {reason}")})
 }
 
-fn diagnostic(item: &Value) -> Result<Option<Value>, String> {
+pub(crate) struct Finding<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) left: &'a str,
+    pub(crate) right: &'a str,
+    pub(crate) score: u64,
+    waiver: &'static str,
+}
+
+pub(crate) fn finding(item: &Value) -> Result<Option<Finding<'_>>, String> {
     let map = item
         .as_object()
         .ok_or("structural finding must be a JSON object")?;
@@ -91,11 +99,12 @@ fn diagnostic(item: &Value) -> Result<Option<Value>, String> {
             .ok_or_else(|| format!("missing or invalid `{key}`"))
     };
     let kind = field("kind")?;
-    let other = match kind {
-        "candidate_exact" | "candidate_near" => "",
-        "base_duplicate" => "--base Object ",
-        _ => return Err(format!("unsupported kind `{kind}`")),
-    };
+    if !matches!(
+        kind,
+        "candidate_exact" | "candidate_near" | "base_duplicate"
+    ) {
+        return Err(format!("unsupported kind `{kind}`"));
+    }
     let left = field("leftId")?;
     let right = field("rightId")?;
     if left == right {
@@ -116,6 +125,31 @@ fn diagnostic(item: &Value) -> Result<Option<Value>, String> {
         Some(Value::Null) | None if waived => " (invalid waiver: missing waiverReason)",
         Some(Value::Null | Value::String(_)) | None => "",
         Some(_) => return Err("non-string `waiverReason`".into()),
+    };
+    Ok(Some(Finding {
+        kind,
+        left,
+        right,
+        score,
+        waiver,
+    }))
+}
+
+fn diagnostic(item: &Value) -> Result<Option<Value>, String> {
+    let Some(Finding {
+        kind,
+        left,
+        right,
+        score,
+        waiver,
+    }) = finding(item)?
+    else {
+        return Ok(None);
+    };
+    let other = if kind == "base_duplicate" {
+        "--base Object "
+    } else {
+        ""
     };
     let message = format!(
         "non-trivial structural duplicate ({kind}, {score} bps): `{left}` duplicates {other}`{right}`{waiver}"

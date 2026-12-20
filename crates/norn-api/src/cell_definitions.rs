@@ -786,6 +786,19 @@ mod tests {
 
     #[test]
     fn plan_keeps_incomplete_analysis_and_unexplained_waivers_visible() {
+        for errors in [json!([]), json!(["missing entity"])] {
+            let report =
+                json!({"checks":{"structural":{"status":"unavailable","decodeErrors":errors}}});
+            let findings = crate::kernel_set::verification_advice(vec![report]);
+            assert_eq!(findings.len(), 1);
+            let advice = findings.first().and_then(|row| row.witness.as_ref());
+            assert_eq!(
+                advice
+                    .and_then(|row| row.get("engine"))
+                    .and_then(serde_json::Value::as_str),
+                Some("structural")
+            );
+        }
         let cases = [
             json!({"waived":false}),
             json!({"waived":true}),

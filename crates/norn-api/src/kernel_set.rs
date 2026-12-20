@@ -916,10 +916,21 @@ fn status_advice(
     scope: &serde_json::Value,
     diagnostics: &mut Vec<RefusalDiagnostic>,
 ) {
-    for (engine, status) in [("governance", "invalid"), ("anchoring", "unavailable")] {
+    for (engine, status) in [
+        ("governance", "invalid"),
+        ("anchoring", "unavailable"),
+        ("structural", "unavailable"),
+    ] {
         if let Some(row) = checks
             .get(engine)
             .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some(status))
+            .filter(|row| {
+                engine != "structural"
+                    || row
+                        .get("decodeErrors")
+                        .and_then(serde_json::Value::as_array)
+                        .is_none_or(Vec::is_empty)
+            })
         {
             diagnostics.push(advisory(engine, status, std::slice::from_ref(row), scope));
         }

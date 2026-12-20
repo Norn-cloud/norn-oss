@@ -1,4 +1,4 @@
-mod structural;
+pub(crate) mod structural;
 
 use std::collections::BTreeSet;
 
