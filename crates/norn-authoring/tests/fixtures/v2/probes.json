@@ -176,6 +176,7 @@
       "/diagnostics/6/code": "NORN-V2-SCALE",
       "/diagnostics/6/message": "this value is a decimal of scale 2 but the property is an integer; a decimal never narrows into an integer, so declare the property T.decimal({ scale: 2 }) or compute an integer",
       "/diagnostics/7/code": "NORN-V2-SETTING",
+      "/diagnostics/7/message": "the setting value is outside its declared type",
       "/diagnostics/8": null
     }
   },
