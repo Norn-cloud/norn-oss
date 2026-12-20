@@ -463,8 +463,13 @@ def check_controls(controls, units):
     counter = units[COUNTER]
     history = units[HISTORY]
     cas = units[CAS]
-    require({"canonical_fact", "rooted_chain"} <= counter["executable_contracts"].keys()
-            and {"shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"}
+    require({"canonical_fact", "rooted_chain", "check_parent_compatibility", "walk_ancestry"}
+            <= counter["executable_contracts"].keys()
+            and {"shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat",
+                 "strictly_ordered_implies_unique_definitions", "defined_paths_share_definitions",
+                 "retained_ancestry_stays_in_candidate", "retained_type_keeps_root",
+                 "catalog_path_is_bounded", "catalog_path_is_unique",
+                 "walked_levels_are_complete", "same_catalog_paths_share_definitions"}
             <= counter["theorem_statements"].keys()
             and {"storage_root", "decode_high_water"} <= history["executable_contracts"].keys()
             and "compare_version" in cas["executable_contracts"]
@@ -575,7 +580,9 @@ def partial_handoffs(controls, units, interfaces, network):
 
 SOURCE_CALLS = {
     (COUNTER, "canonical_fact"): ["crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical"],
+    (COUNTER, "check_parent_compatibility"): ["crates/norn-cell/src/migration.rs::check_surviving_lineage"],
     (COUNTER, "rooted_chain"): ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::storage_chain"],
+    (COUNTER, "walk_ancestry"): ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::project_ancestry"],
     (HISTORY, "storage_root"): ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"],
     (HISTORY, "decode_high_water"): ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"],
     (REPLAY, "reusable_source_version"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
@@ -586,7 +593,18 @@ SOURCE_CALLS = {
 
 
 SOURCE_THEOREMS = {
-    COUNTER: ("shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"),
+    COUNTER: (
+        "shared_ancestor_has_one_root",
+        "complete_catalog_paths_never_repeat",
+        "strictly_ordered_implies_unique_definitions",
+        "defined_paths_share_definitions",
+        "retained_ancestry_stays_in_candidate",
+        "retained_type_keeps_root",
+        "catalog_path_is_bounded",
+        "catalog_path_is_unique",
+        "walked_levels_are_complete",
+        "same_catalog_paths_share_definitions",
+    ),
     REPLAY: ("publication_requires_every_current_source",),
     CAS: ("cas_safe",),
 }
@@ -599,6 +617,8 @@ def source_version_decision(bridge, units):
             and bridge["queries"].get("resolve_version_key", {}).get("mode") == "exec"
             and bridge["queries"].get("counter_alias_exactly_when_paths_meet", {}).get("mode") == "proof"
             and bridge["queries"].get("canonical_lookup_preserves_address", {}).get("mode") == "proof"
+            and bridge["queries"].get("compatible_migration_preserves_storage_counter", {}).get("mode") == "proof"
+            and bridge["queries"].get("admitted_migration_preserves_resolved_counter", {}).get("mode") == "exec"
             and bridge["queries"].get("read_for_publication", {}).get("mode") == "exec"
             and bridge["queries"].get("staged_version_matches", {}).get("mode") == "exec"
             and bridge["queries"].get("source_versions_permit_commit", {}).get("mode") == "exec"
@@ -632,6 +652,10 @@ def source_version_decision(bridge, units):
 def challenge_source_binding(bridge, units):
     for (path, symbol), callers in SOURCE_CALLS.items():
         unit = units[path]
+        trimmed_contracts = {k: v for k, v in unit["executable_contracts"].items() if k != symbol}
+        reject(lambda tc=trimmed_contracts, u=unit, p=path: source_version_decision(
+            bridge, {**units, p: {**u, "executable_contracts": tc}}),
+               f"omitted version contract {path}#{symbol}")
         for site in callers:
             remaining = [other for other in unit["direct_callers"][symbol] if other != site]
             for mutated in (remaining, [*remaining, site + "_other"]):
