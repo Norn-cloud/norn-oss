@@ -237,7 +237,7 @@ pub(super) fn project_root(project: &Path) -> Result<Root, String> {
     let root = Root::open(project)?;
     if root.read("norn.json")?.is_none() {
         return Err(format!(
-            "{} holds no norn.json; run pack commands from a Norn project",
+            "{} holds no norn.json; run pack commands from a Norn project or use norn add <pack> --init <name> --org <org> --env <env> in an empty directory",
             root.path().display()
         ));
     }

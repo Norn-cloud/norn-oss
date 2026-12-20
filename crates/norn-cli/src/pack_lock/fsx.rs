@@ -295,6 +295,77 @@ mod imp {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    impl Root {
+        fn empty_destination(&self, staging: Option<&str>) -> Result<(), String> {
+            let dir = crate::authoring::TrustedDir::from_fd(
+                self.fd.try_clone().map_err(|e| e.to_string())?,
+                self.display.clone(),
+            );
+            if crate::authoring::find_norn_app_root_from_dir(&dir, None)?.is_some() {
+                return Err("--init cannot be used in or under an existing Norn project".to_owned());
+            }
+            for entry in rustix::fs::Dir::read_from(&self.fd).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name().to_bytes();
+                if name != b"." && name != b".." && Some(name) != staging.map(str::as_bytes) {
+                    return Err("--init requires an empty directory".to_owned());
+                }
+            }
+            Ok(())
+        }
+
+        fn publish(&self, staged: &Self, top: &str) -> Result<(), String> {
+            use rustix::fs::{RenameFlags, renameat_with};
+            let move_new = |from: &Self, to: &Self, name: &str| {
+                renameat_with(&from.fd, name, &to.fd, name, RenameFlags::NOREPLACE)
+                    .map_err(|e| format!("{}: {e}", to.shown(name)))
+            };
+            let names = [top, super::super::store::LOCK_FILE, "norn.json"];
+            for (index, name) in names.iter().enumerate() {
+                if let Err(error) = move_new(staged, self, name) {
+                    for prior in names.iter().take(index).rev() {
+                        move_new(self, staged, prior)
+                            .map_err(|undo| format!("{error}, rollback failed: {undo}"))?;
+                    }
+                    return Err(error);
+                }
+            }
+            Ok(())
+        }
+
+        pub(in super::super) fn stage_project(
+            path: &Path,
+            top: &str,
+            build: impl FnOnce(&Self, &Path) -> Result<String, String>,
+        ) -> Result<String, String> {
+            let fd = crate::authoring::open_dir_components_no_follow(path)?;
+            let display = path.canonicalize().map_err(|e| e.to_string())?;
+            let root = Self { display, fd };
+            root.empty_destination(None)?;
+            let name = format!(
+                ".norn-init-{}-{}",
+                std::process::id(),
+                TEMP.fetch_add(1, Ordering::Relaxed)
+            );
+            mkdirat(&root.fd, name.as_str(), Mode::RWXU)
+                .map_err(|e| format!("{}: {e}", root.shown(&name)))?;
+            let staged = Self {
+                display: root.display.join(&name),
+                fd: open_dir_at(root.fd.as_fd(), &name, &root.shown(&name))?,
+            };
+            let result = build(&staged, &root.display).and_then(|message| {
+                root.empty_destination(Some(&name))?;
+                root.publish(&staged, top)?;
+                Ok(message)
+            });
+            clear(&staged, &staged.fd, ".", 0)?;
+            unlinkat(&root.fd, name.as_str(), AtFlags::REMOVEDIR)
+                .map_err(|e| format!("{}: {e}", staged.display.display()))?;
+            result
+        }
+    }
+
     fn entries(root: &Root, dir: &OwnedFd, shown: &str) -> Result<Vec<(String, FileType)>, String> {
         let mut out = Vec::new();
         for entry in rustix::fs::Dir::read_from(dir.as_fd())
@@ -470,6 +541,15 @@ mod imp {
 }
 
 impl Root {
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    pub(super) fn stage_project(
+        _path: &Path,
+        _top: &str,
+        _build: impl FnOnce(&Self, &Path) -> Result<String, String>,
+    ) -> Result<String, String> {
+        Err("project creation needs exclusive directory rename on this platform".to_owned())
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.display
     }
