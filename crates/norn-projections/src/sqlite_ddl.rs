@@ -92,6 +92,34 @@ impl ObjectTable {
     pub const fn is_root(&self) -> bool {
         self.parent.is_none()
     }
+
+    #[must_use]
+    pub fn identity_storage(&self, key: &KeyName) -> (&str, &[PropertyColumn], String) {
+        match self
+            .subtype_keys
+            .iter()
+            .find(|projection| projection.key == *key)
+        {
+            Some(projection) => (
+                &projection.table,
+                &projection.columns,
+                subtype_index_name(&projection.table),
+            ),
+            None => (
+                &self.table,
+                &self.columns,
+                key_storage_name(&self.table, key),
+            ),
+        }
+    }
+}
+
+fn key_storage_name(table: &str, key: &KeyName) -> String {
+    format!("{table}/key:{}", key.as_str())
+}
+
+fn subtype_index_name(table: &str) -> String {
+    format!("{table}/uniq")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,8 +754,8 @@ fn subtype_key_table<'a>(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let table = format!("{owner}/key:{}", key.name.as_str());
-    let index = format!("{table}/uniq");
+    let table = key_storage_name(owner, &key.name);
+    let index = subtype_index_name(&table);
     let system = [WORLD_COLUMN, ID_COLUMN, SCOPE_COLUMN];
     if columns.len().saturating_add(system.len()) > MAX_COLUMNS_PER_TABLE {
         return Err(SqliteDdlError::TooManyColumns(table));
@@ -784,7 +812,7 @@ fn key_index(
             })?;
         index_columns.push(column);
     }
-    let index = format!("{table}/key:{}", key.name.as_str());
+    let index = key_storage_name(table, &key.name);
     names.claim(&index)?;
     Ok(create_index(true, &index, table, &index_columns))
 }
