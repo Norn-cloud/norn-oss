@@ -58,6 +58,16 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`FunctionReceipt`](src/perform.ts#L103) | Interface | Required fields: `commandId`, `run`, `attempt`, `dispatch`, `manifest`, `executionProfile`, `inputIdentity`, `dependencyToken`, `outcome`, `provenance`, `resources`, `cache`. |
 | [`HorizonScore`](../../tools/norn-ts/src/client/forecast-history.ts#L93) | Interface | Required fields: `horizon`, `count`, `missing`, `pending`, `meanAbsoluteError`, `intervalCoverage`. |
 | [`HttpTransportOptions`](../../tools/norn-ts/src/client/http.ts#L67) | Interface | Required fields: `baseUrl`, `orgId`, `environmentId`. Optional fields: `live`, `headers`, `fetch`, `newIdempotencyKey`. |
+| [`ImpactCapability`](../../tools/norn-ts/src/client/impact.ts#L187) | Interface | Required fields: `role`, `capability`. |
+| [`ImpactEvidence`](../../tools/norn-ts/src/client/impact.ts#L59) | TypeAlias | — |
+| [`ImpactFields`](../../tools/norn-ts/src/client/impact.ts#L1) | TypeAlias | `` Readonly<Record<string, string \| boolean \| number>> `` |
+| [`ImpactInput`](../../tools/norn-ts/src/client/impact.ts#L24) | TypeAlias | — |
+| [`ImpactObservation`](../../tools/norn-ts/src/client/impact.ts#L9) | TypeAlias | — |
+| [`ImpactPatch`](../../tools/norn-ts/src/client/impact.ts#L35) | Interface | Required fields: `destination`, `updateMask`, `patch`. |
+| [`ImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L4) | Interface | Required fields: `destination`, `fields`. |
+| [`ImpactRow`](../../tools/norn-ts/src/client/impact.ts#L42) | Interface | Required fields: `key`, `change`, `fields`. Optional fields: `current`, `candidate`, `proposed`. |
+| [`ImpactRun`](../../tools/norn-ts/src/client/impact.ts#L19) | Interface | Required fields: `observations`. Optional fields: `projection`. |
+| [`ImpactTotal`](../../tools/norn-ts/src/client/impact.ts#L52) | Interface | Required fields: `field`, `current`, `candidate`, `difference`. |
 | [`IntentId`](../../tools/norn-ts/src/client/index.ts#L392) | TypeAlias | `` string & { readonly [intentBrand]: true } `` |
 | [`InvalidateScope`](../../tools/norn-ts/src/client/index.ts#L384) | Interface | Optional fields: `actionId`, `objectType`, `id`. |
 | [`IssuedForecast`](../../tools/norn-ts/src/client/forecast-history.ts#L21) | Interface | Required fields: `id`, `model`, `modelVersion`, `evidenceDigest`, `issuedAt`, `steps`. |
@@ -146,6 +156,8 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`canonicalJson`](src/norn1.ts#L23) | Function | `` string `` |
 | [`capacitySchedules`](../../tools/norn-ts/src/client/decision.ts#L32) | Function | `` ReadonlyArray<ReadonlyArray<number>> `` |
 | [`clientRefusal`](../../tools/norn-ts/src/client/wire.ts#L79) | Variable | — |
+| [`compareCapabilities`](../../tools/norn-ts/src/client/impact.ts#L192) | Function | — |
+| [`compareImpact`](../../tools/norn-ts/src/client/impact.ts#L151) | Function | `` ImpactEvidence `` |
 | [`components`](src/generated/norn-api.ts#L290) | Interface | — |
 | [`computeOutputManifestDigest`](src/perform.ts#L201) | Function | `` Promise<Digest> `` |
 | [`confirmedFacts`](../../tools/norn-ts/src/client/review.ts#L50) | Function | — |
@@ -192,6 +204,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`revealed`](../../tools/norn-ts/src/v2/hooks.ts#L60) | Variable | — |
 | [`reviewEvidence`](../../tools/norn-ts/src/client/review.ts#L69) | Function | `` Promise<ReviewAnswer> `` |
 | [`trackCapacity`](../../tools/norn-ts/src/client/live-forecast.ts#L72) | Function | `` () => void `` |
+| [`validImpactProjection`](../../tools/norn-ts/src/client/impact.ts#L71) | Function | `` boolean `` |
 | [`viewQuery`](../../tools/norn-ts/src/client/index.ts#L238) | Variable | — |
 | [`wasmLocalCell`](../../tools/norn-ts/src/client/local-cell.ts#L67) | Function | `` LocalCell `` |
 

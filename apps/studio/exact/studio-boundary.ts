@@ -39,7 +39,7 @@ export function boundCommandSchema(binding:WorkBinding) {
     input:binding.inputs.length ? Schema.Struct(Object.fromEntries(binding.inputs.map(({name,kind})=>[name,inputs[kind]]))) : emptyInput,
   })
 }
-const {scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields
+const {outbound:_outbound,scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields
 export const WorkCatalogSchema = Schema.Struct({
   objects:Schema.Array(CompanyObjectSchema).check(Schema.isMaxLength(12)),
   apps:Schema.Array(Schema.Struct(publicFields)).check(Schema.isMaxLength(12)),

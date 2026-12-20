@@ -38,10 +38,30 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
     entry("@",flow.name,"CSV source · key " + flow.keyColumn),
     ...flow.fields.map(m => entry("field/" + m.field,fieldLabel(m.field),m.column + " → " + m.field,m.transform)),
     ...(flow.steps ?? []).map((s,i) => entry("step/" + s.key,(i+1) + ". " + s.label,fieldLabel(s.field),s.operation)),
+    ...(app.kind === "records" ? [entry("outbound","Outbound preview",app.outbound?.destination ?? "No destination declared")] : []),
     entry("records","Typed records"),
     entry("+","+ Add data step"),
     entry("?","Test mapping","Preview rows without writing"),
   ])
+  if (key === "outbound" && app.kind === "records") {
+    f.heading("Outbound preview","Declare the fields a patch would include. Review release shows proposals only. No account is connected and nothing is sent.")
+    f.field("destination","Destination path",app.outbound?.destination ?? "",[],"For example, locations. Each record key becomes the last part of the path.")
+    for (const field of app.model.fields)
+      f.field("out_" + field.key,field.label,app.outbound?.fields.find(item=>item.field===field.key)?.property ?? "",[],
+        "Enter the destination property or leave blank to exclude this field.")
+    f.action("save","Save outbound preview",v=>{
+      const destination=fieldValue(v,"destination").trim()
+      const fields=app.model.fields.flatMap(({key:field})=>{
+        const property=fieldValue(v,"out_"+field).trim()
+        return property ? [{field,property}] : []
+      })
+      if (!destination && !fields.length) delete app.outbound
+      else app.outbound={destination,fields}
+      checkPipeline(app)
+      return {}
+    })
+    return
+  }
   if (key === "@") {
     f.heading("Source and key","The key identifies a row across retries. The file stays local until you ask to check it.")
     f.field("name","Import name",flow.name)

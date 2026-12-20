@@ -67,6 +67,9 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let Some(refusal) = crate::cell_definitions::live_law_refusal(&error) {
         return refusal;
     }
+    if matches!(error, CellError::DefinitionSnapshotConflict) {
+        return crate::cell_definitions::stale_snapshot();
+    }
     if let CellError::RetainedDefinitionConflict {
         id,
         expected,
@@ -93,7 +96,7 @@ pub(super) fn map_install_error(error: CellError) -> Refusal {
     if let CellError::DefinitionMigrationRefused(reason) = &error {
         return Refusal::new(
             StatusCode::CONFLICT,
-            "defs.migration_refused",
+            crate::cell_definitions::codes::MIGRATION_REFUSED,
             "the candidate definitions cannot carry the cell's live data",
             reason.clone(),
         );

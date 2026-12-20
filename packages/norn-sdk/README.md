@@ -44,6 +44,14 @@ model. It preserves v2 preflight, intent, idempotency, review, and receipt
 semantics. For its full API and code generation, use the
 [`@norn/authoring` client documentation](../../tools/norn-ts/README.md).
 
+## Compare a proposed change
+
+Use `compareImpact` with two runs over authorized, versioned inputs. Provide the key, input version, action and decision for each observation. Allowed and unchanged records carry disclosed scalar fields. Use `{ origin: "unavailable" }` if you cannot establish complete access to both selections, including markings. A declared example and an authenticated cell read have different origins. The helper does no reads or writes and cannot authenticate caller-supplied values.
+
+The result includes field differences, key conflicts and exact integer totals encoded as strings. Totals exclude conflicting keys on both sides. A projection maps a record field to an outbound property. Only changed properties of allowed candidates appear in the proposed update mask. There is no dispatch or implied deletion. Use `compareCapabilities` with the admitted role and capability pairs for each revision.
+
+To bind a review on the native host, send the candidate artifacts, `expectedVersion` and `impactContext` to `POST /v1/cell/definitions:plan`. The context is a lowercase SHA-256 digest of the reviewer's external inputs, including the draft, policy revision, input versions and relevant clock. Use lossless canonical encoding. Keep the opaque `impactSnapshot` in the same scope and session. Reviewed plans omit `checkedObjects`. Repeat the plan with `expectedSnapshot` after reading evidence and compare the results. At publication, recheck access and external inputs, then send the same request including both pins to `POST /v1/cell/definitions:apply`. A stale response requires a fresh review. Stop if the snapshot is unavailable. The host cannot independently validate external inputs and the snapshot grants no access.
+
 ## Legacy migration
 
 Existing consumers of the former client can migrate imports explicitly:

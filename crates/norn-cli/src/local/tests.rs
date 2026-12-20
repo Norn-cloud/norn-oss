@@ -414,6 +414,40 @@ impl Served {
         }
     }
 
+    fn reviewed(
+        &self,
+        cell: &LocalCell,
+        admin: &[(&str, &str)],
+        artifacts: &str,
+        version: u64,
+    ) -> Result<String, String> {
+        let context = "a".repeat(64);
+        let mut body = json!({
+            "artifacts": serde_json::from_str::<Value>(artifacts).map_err(|e| e.to_string())?,
+            "impactContext": context, "expectedVersion": version
+        });
+        let (plan, apply) = ("/v1/cell/definitions:plan", "/v1/cell/definitions:apply");
+        let preview = self.json(cell, "POST", plan, admin, &body.to_string())?;
+        assert!(preview.get("checkedObjects").is_none());
+        assert_eq!(
+            self.call(cell, "POST", apply, admin, &body.to_string())
+                .status,
+            400
+        );
+        let pin = preview["impactSnapshot"].as_str().ok_or("impactSnapshot")?;
+        assert_eq!(pin.len(), 64);
+        body["expectedSnapshot"] = json!(pin);
+        let reviewed = body.to_string();
+        assert_eq!(self.json(cell, "POST", plan, admin, &reviewed)?, preview);
+        body["impactContext"] = json!("b".repeat(64));
+        assert_eq!(
+            self.call(cell, "POST", apply, admin, &body.to_string())
+                .status,
+            409
+        );
+        Ok(reviewed)
+    }
+
     fn install(
         &self,
         cell: &LocalCell,
@@ -437,7 +471,7 @@ impl Served {
             ],
             [400, 409, 403]
         );
-        let apply_body = format!(r#"{{"artifacts":{artifacts},"expectedVersion":{base_version}}}"#);
+        let apply_body = self.reviewed(cell, admin, artifacts, base_version)?;
         let applied = self.json(cell, "POST", apply_path, admin, &apply_body)?;
         assert_eq!(applied["outcome"], json!("installed"));
         let version = applied["definitionsVersion"]
@@ -606,6 +640,24 @@ fn assert_action_and_failed_upgrade(
         ],
         [409, 409]
     );
+    let mut reviewed: Value = serde_json::from_str(&bad_plan).map_err(|e| e.to_string())?;
+    reviewed["impactContext"] = json!("c".repeat(64));
+    let refused = s.call(
+        cell,
+        "POST",
+        "/v1/cell/definitions:plan",
+        &actors.admin,
+        &reviewed.to_string(),
+    );
+    assert_eq!(refused.status, 409);
+    let response: Value = serde_json::from_str(&refused.body).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        response["code"].as_str(),
+        Some("defs.live_data_refused" | "defs.migration_refused")
+    ));
+    assert!(response.get("checkedObjects").is_none());
+    assert!(response["diagnostics"].as_array().is_none_or(Vec::is_empty));
+    assert!(!refused.body.contains(secret_text));
     Ok((seed, committed))
 }
 
@@ -776,6 +828,27 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
             s.json(&cell, "GET", "/readyz", &[], "")?["definitionsVersion"],
             json!(version)
         );
+        let reviewed = s.reviewed(&cell, &actors.admin, &v2_artifacts, version)?;
+        let apply = "/v1/cell/definitions:apply";
+        assert_eq!(
+            s.call(&cell, "POST", apply, &actors.viewer, &reviewed)
+                .status,
+            403
+        );
+        assert_eq!(
+            s.call_scoped(&cell, Q_OTHER, ("POST", apply), &actors.admin, &reviewed)
+                .status,
+            403
+        );
+        assert_eq!(
+            s.call(&cell, "POST", apply, &as_("op2", "admin"), &reviewed)
+                .status,
+            409
+        );
+        assert_eq!(
+            s.json(&cell, "POST", apply, &actors.admin, &reviewed)?["outcome"],
+            "unchanged"
+        );
         let (seed_body, committed) = assert_action_and_failed_upgrade(
             &s,
             &cell,
@@ -784,6 +857,11 @@ fn oracle_durable_serve_cell_bootstraps_by_staging_survives_restart_and_matches_
             &bad_artifacts,
             (&item, &secret_text, &req_key),
         )?;
+        assert_eq!(
+            s.call(&cell, "POST", apply, &actors.admin, &reviewed)
+                .status,
+            409
+        );
         let (reveal_body, revealed) =
             assert_objects_and_reveal(&s, &cell, &actors, &object, (&secret_text, &req_key))?;
         let backup = scratch.path().join("data/backups/cell-0.db");

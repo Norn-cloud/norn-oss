@@ -325,6 +325,24 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         Ok(installed)
     }
 
+    pub fn install_reviewed_definitions(
+        &mut self,
+        candidate: Model,
+        input: &InstalledDefinitionInput,
+        expected: Option<u64>,
+        snapshot: &crate::store::DefinitionSnapshot,
+    ) -> Result<InstalledDefinitionSet, CellError> {
+        let installed = self.store.install_definitions_at(
+            candidate,
+            input,
+            expected,
+            &self.scope,
+            Some(snapshot),
+        )?;
+        self.advance_to(LogicalTime::from_millis(installed.installed_at));
+        Ok(installed)
+    }
+
     pub fn install_definitions_riding(
         &mut self,
         candidate: Model,

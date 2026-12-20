@@ -1,3 +1,4 @@
+import { validImpactProjection } from "@norn/authoring/client"
 import { receivableColumns, planReceivables } from "./receivables-import.ts"
 import { financeContext } from "./finance-adapter.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
@@ -188,6 +189,9 @@ function transform(map: FieldMap, value: string): string {
 export function checkPipeline(app: AppDesign): void {
   if (!app || !validName(app.id.replaceAll("-", "_")) || !["records", "receivables", "cash-count"].includes(app.kind))
     throw Error("Choose a valid app before configuring a data pipeline.")
+  if (app.outbound && (app.kind !== "records" || !validImpactProjection(app.outbound) ||
+      app.outbound.fields.some(({field})=>!app.model.fields.some(f=>f.key===field))))
+    throw Error("Choose a destination path and distinct patch properties mapped to record fields.")
   if (app.kind === "cash-count") {
     if (app.pipeline !== null) throw Error("Cash count uses its own governed actions and cannot import records.")
     return
@@ -418,12 +422,12 @@ export async function planPipeline(app: AppDesign, context: WorkContext, source:
 
 async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow[], destination?:CellRow[]) {
   const rows: ImportRow[] = previews.map(row => ({ line: row.line, label: row.key || "Row " + row.line,
-    status: row.error ? "Held" : "Pending", reason: row.error }))
+    status: row.error ? "Held" : "Pending", reason: row.error, ...(row.failedStep && validKey(row.key) ? {recordCheck:"rule"} : {}) }))
   if (!previews.some(row => !row.error)) return rows
   const createRoles = app.model.roles.filter(role => role.create)
   const allowed = createRoles.some(role => context.roles.includes(modelRole(app, role.key)))
   if (!allowed) {
-    for (const row of rows) if (row.status === "Pending") { row.status = "Held"; row.reason = "Your workspace assignment does not allow creating these records." }
+    for (const row of rows) if (row.status === "Pending") { row.status = "Held"; row.recordCheck = "denied"; row.reason = "Your workspace assignment does not allow creating these records." }
     return rows
   }
   const namespace = modelNamespace(app)
@@ -452,6 +456,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
     if (repeated) {
       const same = JSON.stringify(repeated) === JSON.stringify(input)
       row.status = same ? "Unchanged" : "Held"
+      row.recordCheck = same ? "duplicate" : "conflict"
       row.reason = same ? "The same record appears earlier in this file." : "This key appears with different values in this file."
       continue
     }
@@ -461,6 +466,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
         Object.keys(current.values).filter(key => app.model.fields.some(field => field.key === key) && !(key in input))
           .every(key => current.values[key] === "" || current.values[key] === undefined || current.values[key] === null)
       row.status = same ? "Unchanged" : "Held"
+      row.recordCheck = same ? "existing" : "conflict"
       row.reason = same ? "This record is already in the workspace." : "This key already exists with different values."
       accepted.set(preview.key, input)
       continue

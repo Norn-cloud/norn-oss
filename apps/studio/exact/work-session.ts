@@ -113,7 +113,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages, assignees, designs, installed }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
@@ -148,7 +148,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
         throw Error("Invalid visible record")
       const masked = raw.masked ?? {}
       const withheld = raw.withheldProperties.map(text)
-      if (withheld.length) incomplete = true
+      if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
       const hidden = new Set([...withheld, ...Object.keys(masked)])
       const revealable = Object.entries(masked).flatMap(([key, info]) =>
         record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
