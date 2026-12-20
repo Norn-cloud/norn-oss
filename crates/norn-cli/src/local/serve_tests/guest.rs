@@ -121,7 +121,7 @@ impl Fixture {
         claims
     }
 
-    fn guest(&self, grant: Value) -> Value {
+    fn guest(&self, grant: &Value) -> Value {
         let mut claims = self.customer();
         claims["sub"] = json!("external-subject");
         claims["iat"] = json!(now_secs());
@@ -175,7 +175,7 @@ impl Fixture {
         assert_eq!(receipt["orgId"], self.cell.scope().org_id);
         assert_eq!(receipt["environmentId"], self.cell.scope().environment_id);
         assert_eq!(receipt["grants"], json!([binding(1, 1)]));
-        Ok(self.guest(binding(1, 1)))
+        Ok(self.guest(&receipt["grants"][0]))
     }
 }
 
@@ -186,7 +186,7 @@ fn signed_evidence_is_named_minimal_and_cannot_be_used_as_a_member() -> Test {
     let owner = f.customer();
     let scope = evidence();
     let until = now_secs().saturating_add(120);
-    let before = f.guest(binding(1, 1));
+    let before = f.guest(&binding(1, 1));
     f.call(&before, ACCESS, None, 403)?;
     f.call(&owner, ACCESS, None, 403)?;
     let mut invalid = approve(&scope, until);
@@ -376,7 +376,7 @@ fn same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart() -> Test
         change["approval"]["personId"] = json!(format!("person-{id}"));
         change["approval"]["engagementId"] = json!(engagement);
         let receipt = a.call(&a.customer(), GRANTS, Some(&change), 200)?;
-        let mut token = a.guest(receipt["grants"][0].clone());
+        let mut token = a.guest(&receipt["grants"][0]);
         token["sub"] = change["approval"]["subject"].clone();
         a.call(&token, ACCESS, None, 200)?;
         Ok(token)
@@ -410,14 +410,14 @@ fn same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart() -> Test
     let reissue = json!({"operation":"reissue","grant":binding(1,2),"expiresAt":until});
     a.call(&a.customer(), GRANTS, Some(&reissue), 200)?;
     a.call(&old, READ, Some(&scope), 403)?;
-    let current = a.guest(binding(2, 3));
+    let current = a.guest(&binding(2, 3));
     a.call(&current, READ, Some(&scope), 200)?;
     let renew =
         json!({"operation":"renew","grant":binding(2,3),"expiresAt":until.saturating_add(10)});
     a.call(&a.customer(), GRANTS, Some(&renew), 200)?;
     a.call(&a.customer(), GRANTS, Some(&renew), 409)?;
     a.call(&current, ACCESS, None, 403)?;
-    a.call(&a.guest(binding(2, 4)), ACCESS, None, 200)?;
+    a.call(&a.guest(&binding(2, 4)), ACCESS, None, 200)?;
     let mut reassign = approve(&scope, until);
     reassign["approval"]["grantId"] = json!("review-2");
     reassign["approval"]["personId"] = json!("replacement");
