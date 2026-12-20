@@ -1603,11 +1603,11 @@ impl<E: SqlEngine> HostStore<E> {
         };
         let snapshot = review.map(|review| review.snapshot);
         let fence = review.and_then(|review| review.guest);
-        if !matches!(origin, CommitOrigin::Retained(_))
-            && input.diff.get("guestPublication").is_some() != fence.is_some()
-        {
-            return Err(CellError::ComputeRefused("guest.reserved"));
-        }
+        let origin = if fence.is_some() {
+            CommitOrigin::Guest
+        } else {
+            origin
+        };
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
             candidate_model: &candidate_model,
@@ -1732,11 +1732,11 @@ impl<E: SqlEngine> HostStore<E> {
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
         self.refuse_fork_write()?;
-        if !matches!(origin, CommitOrigin::Guest | CommitOrigin::Retained(_))
-            && batch.events.iter().any(guest::reserved)
-        {
-            return Err(CellError::ComputeRefused("guest.reserved").into());
-        }
+        guest::check_origin(
+            origin,
+            batch,
+            installation.as_ref().map(|install| install.input),
+        )?;
         if batch.effects.iter().any(|e| {
             matches!(
                 e,

@@ -14,8 +14,55 @@ fn envelope(event: &RuntimeValue) -> Option<&RuntimeValue> {
     }
 }
 
-pub(super) fn reserved(event: &RuntimeValue) -> bool {
-    envelope(event).is_some()
+fn channel_matches(data: &RuntimeValue, publication: bool) -> bool {
+    match data.get("kind").and_then(RuntimeValue::as_str) {
+        Some("published") => publication,
+        Some("change" | "evidence" | "proposed") => !publication,
+        _ => false,
+    }
+}
+
+pub(super) fn check_origin(
+    origin: CommitOrigin<'_>,
+    batch: &CommitBatch,
+    input: Option<&super::InstalledDefinitionInput>,
+) -> Result<(), CellError> {
+    let publication = input.and_then(|input| input.diff.get("guestPublication"));
+    let admitted = match origin {
+        CommitOrigin::Retained(_) => true,
+        CommitOrigin::Current | CommitOrigin::Host { .. } | CommitOrigin::Provisioning(..) => {
+            publication.is_none() && !batch.events.iter().any(|event| envelope(event).is_some())
+        }
+        CommitOrigin::Guest => {
+            batch.world == MAIN_WORLD
+                && batch.idempotency_key.is_none()
+                && match (input, publication, batch.events.as_slice()) {
+                    (Some(install), Some(record), []) => {
+                        install.readmission.is_none()
+                            && record.get("scope").and_then(serde_json::Value::as_str)
+                                == Some(batch.scope.as_str())
+                            && record
+                                .pointer("/data/kind")
+                                .and_then(serde_json::Value::as_str)
+                                == Some("published")
+                    }
+                    (None, None, [event]) => {
+                        event.get("type").and_then(RuntimeValue::as_str) == Some(EVENT)
+                            && event.get("scope").and_then(RuntimeValue::as_str)
+                                == Some(batch.scope.as_str())
+                            && event
+                                .get("data")
+                                .is_some_and(|data| channel_matches(data, false))
+                    }
+                    _ => false,
+                }
+        }
+    };
+    if admitted {
+        Ok(())
+    } else {
+        Err(CellError::ComputeRefused("guest.reserved"))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -112,11 +159,13 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                     {
                         return Err(invalid());
                     }
-                    visit(
-                        entry.commit_seq,
-                        receipt.logical_time,
-                        record.get("data").ok_or_else(invalid)?,
-                    )?;
+                    let data = record.get("data").ok_or_else(invalid)?;
+                    let publication = entry.event.get("type").and_then(RuntimeValue::as_str)
+                        == Some("definitions.installed");
+                    if !channel_matches(data, publication) {
+                        return Err(invalid());
+                    }
+                    visit(entry.commit_seq, receipt.logical_time, data)?;
                 }
             }
             Ok(GuestSnapshot {
@@ -208,14 +257,41 @@ mod tests {
     use std::cell::Cell;
 
     use super::{CellError, CommitBatch, EVENT, LedgerHead, MAIN_WORLD, SqliteCell};
-    use crate::{HostStore, Model};
+    use crate::{HostStore, Model, engine::NativeEngine, store::InstalledDefinitionInput};
+
+    #[test]
+    fn provisioning_cannot_supply_a_publication_receipt() -> Result<(), CellError> {
+        let input = InstalledDefinitionInput {
+            canonical_set: "[]".into(),
+            registry: vec![],
+            receipt_sha256: String::new(),
+            admission_receipt: None,
+            readmission: None,
+            diff: serde_json::json!({"guestPublication":{"scope":"alpha/staging","data":{"kind":"published"}}}),
+            installed_at: 1,
+            layout: None,
+        };
+        let result = HostStore::provision_definitions(
+            NativeEngine::open_in_memory()?,
+            Model::from_definitions(&[], &[])?,
+            &input,
+            "alpha/staging",
+        );
+        assert!(matches!(
+            result,
+            Err(CellError::ComputeRefused("guest.reserved"))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn guest_events_reserve_their_origin_and_recheck_authority_before_commit()
     -> Result<(), CellError> {
         let store = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
         let mut cell = SqliteCell::<(), (), ()>::new(store, "alpha/staging", |_| ())?;
-        let event = norn_ir::runtime_object! {"kind" => "review"};
+        let event = norn_ir::runtime_object! {"kind" => "evidence", "allowed" => false,
+            "grant" => norn_ir::runtime_object!{"grantId" => "review-1", "generation" => 1_u64, "revision" => 1_u64}
+        };
         let start = cell.guest_snapshot(&LedgerHead::genesis(), |_, _, _| Ok(()))?;
         let ordinary = CommitBatch {
             scope: cell.scope.clone(),
@@ -226,6 +302,11 @@ mod tests {
         assert!(matches!(
             cell.store
                 .commit_probed_unchecked(&ordinary, &mut |_| Ok(())),
+            Err(CellError::ComputeRefused("guest.reserved"))
+        ));
+        let publication = norn_ir::runtime_object! {"kind" => "published"};
+        assert!(matches!(
+            cell.record_guest_event(&start, 10, &publication, || true),
             Err(CellError::ComputeRefused("guest.reserved"))
         ));
         let first = Cell::new(true);
