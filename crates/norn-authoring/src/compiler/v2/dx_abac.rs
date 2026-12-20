@@ -160,8 +160,7 @@ fn property<'r>(
     name: &str,
 ) -> Option<&'r CoreType> {
     registry
-        .objects
-        .get(&object_type.0)
+        .object(&object_type.0)
         .and_then(|decl| decl.properties.get(name))
         .map(|prop| &prop.ty)
 }

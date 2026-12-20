@@ -880,7 +880,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             };
         }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
-            return self.dispatch_objects(method, rest, scope, params, actor, &req.body);
+            return self.dispatch_objects(req, rest, scope, params, actor);
         }
         if path == "/v1/mcp" {
             return if method == "POST" {
@@ -926,13 +926,13 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     fn dispatch_objects(
         &self,
-        method: &str,
+        req: &HttpRequest,
         rest: &str,
         scope: &ScopeQuery,
         params: &BTreeMap<String, String>,
         actor: Option<&LocalActor>,
-        body: &str,
     ) -> HttpResponse {
+        let method = req.method.as_str();
         let segments: Vec<&str> = rest.split('/').collect();
         match segments.as_slice() {
             [raw_type] if !raw_type.is_empty() => {
@@ -959,14 +959,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             }
             [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
                 if let Some(raw_reveal_id) = raw_id.strip_suffix(":reveal") {
-                    return self.dispatch_reveal(
-                        method,
-                        scope,
-                        actor,
-                        raw_type,
-                        raw_reveal_id,
-                        body,
-                    );
+                    return self.dispatch_reveal(req, scope, actor, raw_type, raw_reveal_id);
                 }
                 if method != "GET" {
                     return HttpResponse::method_not_allowed("GET");
@@ -985,7 +978,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                 }
             }
             [raw_type, raw_id, "reveal"] if !raw_type.is_empty() && !raw_id.is_empty() => {
-                self.dispatch_reveal(method, scope, actor, raw_type, raw_id, body)
+                self.dispatch_reveal(req, scope, actor, raw_type, raw_id)
             }
             _ => HttpResponse::refusal(&Refusal::new(
                 StatusCode::NOT_FOUND,
@@ -998,14 +991,13 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     fn dispatch_reveal(
         &self,
-        method: &str,
+        req: &HttpRequest,
         scope: &ScopeQuery,
         actor: Option<&LocalActor>,
         raw_type: &str,
         raw_id: &str,
-        body: &str,
     ) -> HttpResponse {
-        if method != "POST" {
+        if req.method != "POST" {
             return HttpResponse::method_not_allowed("POST");
         }
         let object_type = match percent_decode_path(raw_type) {
@@ -1016,11 +1008,11 @@ impl<E: SqlEngine> CellRuntime<E> {
             Ok(i) => i,
             Err(err) => return HttpResponse::refusal(&Refusal::invalid(err)),
         };
-        let req: NornRevealRequest = match serde_json::from_str(body) {
-            Ok(r) => r,
-            Err(err) => return HttpResponse::refusal(&Refusal::invalid(err.to_string())),
+        let reveal = match NornRevealRequest::parse(&req.body, &req.headers) {
+            Ok(reveal) => reveal,
+            Err(err) => return HttpResponse::refusal(&err),
         };
-        encode_json_result(self.reveal(scope, actor, &object_type, &id, &req))
+        encode_json_result(self.reveal(scope, actor, &object_type, &id, &reveal))
     }
 
     fn dispatch_labels(

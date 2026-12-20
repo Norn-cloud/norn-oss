@@ -100,8 +100,7 @@ pub(super) fn transfers(
         )?;
         let ledger = ledger(scope, registry, record.require("ledger")?)?;
         let ty = registry
-            .objects
-            .get(&ledger.object_type.0)
+            .local_object(&ledger.object_type.0)
             .and_then(|decl| decl.properties.get(&ledger.property.0))
             .map(|prop| prop.ty.clone())
             .ok_or_else(|| transfer_error(item, "the ledger's balance property is not declared"))?;
@@ -511,7 +510,16 @@ pub(super) fn receipt(
             .find_map(|mode| bindings.iter().find(|resource| resource.mode == mode)),
     }
     .ok_or_else(|| effect_error(node, "acceptReceipt writes onto a binding of the action"))?;
-    let decl = registry.objects.get(&binding.object_type.0);
+    if registry.is_foreign_project_object(&binding.object_type.0) {
+        return Err(effect_error(
+            node,
+            format!(
+                "acceptReceipt cannot write onto {}, which belongs to another module",
+                binding.object_type.0
+            ),
+        ));
+    }
+    let decl = registry.local_object(&binding.object_type.0);
     let property = |name: &str, node: P<Node>, text: bool| -> Result<String, CompileError> {
         let ty = decl
             .and_then(|decl| decl.properties.get(name))

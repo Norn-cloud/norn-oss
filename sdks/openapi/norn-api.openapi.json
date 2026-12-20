@@ -1049,6 +1049,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "Single strong quoted decimal object version. Must agree with expectedVersion when supplied.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -1073,7 +1085,7 @@
             }
           },
           "400": {
-            "description": "The request was refused as invalid (`request.invalid`): a malformed body, key or purpose.",
+            "description": "The request was refused as invalid (`request.invalid`): a malformed body, key, purpose or version constraint.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1104,6 +1116,16 @@
           },
           "409": {
             "description": "The request was refused: the object changed during the reveal (`object.snapshot_moved`, retryable) or the key was used for another reveal (`reveal.idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The selected object version is stale (`object.version_mismatch`). No value or reveal receipt was issued.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2548,6 +2570,11 @@
           "idempotencyKey"
         ],
         "properties": {
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
           "idempotencyKey": {
             "type": "string",
             "description": "The caller's key for this reveal: a retry with the same key replays\nthe first receipt."

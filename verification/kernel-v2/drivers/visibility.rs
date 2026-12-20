@@ -92,6 +92,7 @@ fn trace_visibility() -> TestResult {
                     property: "email".into(),
                     purpose: Some("audit".into()),
                     idempotency_key: "reveal".into(),
+                    expected_version: None,
                 };
                 let reply = cell
                     .reveal_object_property(
