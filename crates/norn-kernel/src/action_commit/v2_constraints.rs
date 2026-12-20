@@ -199,8 +199,15 @@ pub(super) fn overlaps(a: Interval<'_>, b: Interval<'_>) -> bool {
     let a_end = a.1.map_or(Endpoint::Unbounded, Endpoint::Finite);
     let b_start = Endpoint::Finite(b.0);
     let b_end = b.1.map_or(Endpoint::Unbounded, Endpoint::Finite);
-    norn_expr::temporal::allen_relation_by(&a_start, &a_end, &b_start, &b_end, compare_endpoint)
-        .is_none_or(norn_expr::temporal::AllenRelation::shares_instant)
+    if let Some(relation) =
+        norn_expr::temporal::allen_relation_by(&a_start, &a_end, &b_start, &b_end, compare_endpoint)
+    {
+        return relation.shares_instant();
+    }
+    let ends_before = |end: Option<&RuntimeValue>, start: &RuntimeValue| {
+        end.is_some_and(|end| matches!(order(end, start), Some(Ordering::Less | Ordering::Equal)))
+    };
+    !ends_before(a.1, b.0) && !ends_before(b.1, a.0)
 }
 
 pub(super) fn order(a: &RuntimeValue, b: &RuntimeValue) -> Option<Ordering> {
@@ -245,5 +252,31 @@ fn conflict<X>(
     super::super::ActionRefusal::V2Domain {
         category,
         refusal: Box::new(refusal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use norn_ir::RuntimeValue;
+
+    use super::overlaps;
+
+    fn int(value: i64) -> RuntimeValue {
+        RuntimeValue::Number(value.into())
+    }
+
+    #[test]
+    fn overlaps_preserves_valid_inverted_and_incomparable_semantics() {
+        let (n1, n2, n3, n5, n6, n10, n20) =
+            (int(1), int(2), int(3), int(5), int(6), int(10), int(20));
+        let bad = RuntimeValue::Bool(true);
+        assert!(overlaps((&n1, Some(&n6)), (&n5, Some(&n10))));
+        assert!(!overlaps((&n1, Some(&n5)), (&n5, Some(&n10))));
+        assert!(!overlaps((&n1, Some(&n3)), (&n5, Some(&n10))));
+        assert!(overlaps((&n1, None), (&n5, Some(&n10))));
+        assert!(!overlaps((&n10, None), (&n1, Some(&n5))));
+        assert!(!overlaps((&n5, Some(&n3)), (&n10, Some(&n20))));
+        assert!(!overlaps((&n5, Some(&n5)), (&n5, Some(&n10))));
+        assert!(!overlaps((&n1, Some(&n2)), (&n10, Some(&bad))));
     }
 }

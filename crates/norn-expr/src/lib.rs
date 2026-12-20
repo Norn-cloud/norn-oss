@@ -2,9 +2,9 @@
 
 pub mod temporal {
     mod allen;
-    mod allen_core;
+    pub mod allen_core;
 
-    pub use allen::{AllenRelation, allen_relation, allen_relation_by};
+    pub use allen::{AllenRelation, allen_relation_by};
     pub use norn_core::temporal::{
         NAMING_SERIES_TZDB_VERSION, NamingSeriesDate, TemporalError, canonical_timestamp,
         naming_series_date_at, resolve_next_local_day_start_millis,

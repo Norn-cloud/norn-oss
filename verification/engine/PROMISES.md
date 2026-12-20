@@ -20,6 +20,8 @@
 
 **Check the revision at commit.** If the decision used revision 7, a staged write that also expects 7 still has to compare against storage. Seeing 8 or failing to read the counter must prevent commit. [The version decision](version_handoff.rs) covers lists of supplied counters. Establishing that the host supplied every relevant key from one snapshot and applied exactly the authorized effects remains open.
 
+**Check reservation conservation and expiry.** [The booking composition](booking_handoff.rs) connects production reservation decisions, deadline admission and signed-leg subtraction to conservation, capacity bounds, open partial resolutions, at-most-one terminal close and weakly fair deadline expiry for a single non-negative scalar hold satisfying `booking_conserved`. Discharging `booking_conserved` from persisted multi-leg rows, concurrent balance fencing, crash recovery and scheduler fairness delivery remain open.
+
 **Check the allowed leak.** The treasury fixture has no band release grant. A [test-only policy](../assurance/treasury-release.json) and matching actor grant let a cashier learn the variance band. An exact match discloses the expected balance to anyone who knows the submitted count. A refusal for a major difference also reveals a comparison. Decide whether those disclosures are acceptable before granting this in an application.
 
 **Ask what is optimal.** The capacity planner compares feasible submitted alternatives on cost, changes, uncovered demand, worst shortfall and path coverage. Equally good options keep their distinct indices. An omitted plan could beat every submitted one. Probe optimality assumes independent responses. Two paths to the same stable key can make a second probe redundant.

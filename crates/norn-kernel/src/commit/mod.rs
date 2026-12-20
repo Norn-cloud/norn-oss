@@ -325,15 +325,9 @@ fn check_commit<E, C, T, V: CommitView + ?Sized>(
             FactMutation::Delete => overlay_core::RowChange::Delete { version: next.0 },
         };
         post_rows.insert(canonical, change);
-        let version =
-            match overlay_core::resolve(&post_puts, Some(change)).ok_or(CommitError::Overflow)? {
-                overlay_core::RowSource::Put { version, .. }
-                | overlay_core::RowSource::Deleted { tombstone: version } => FactVersion(version),
-                overlay_core::RowSource::Before => return Err(CommitError::Overflow),
-            };
         written.push(WrittenVersion {
             key: write.key.clone(),
-            version,
+            version: next,
         });
     }
     let mut seen_links = BTreeSet::new();
@@ -456,8 +450,18 @@ fn check_link_cardinality<E, C, T, V: CommitView + ?Sized>(
             match overlay_core::resolve(post_puts, post_rows.get(canonical).copied())
                 .ok_or(CommitError::Overflow)?
             {
-                overlay_core::RowSource::Put { row, .. } => Ok(Some(ObjectTypeName::clone(row))),
-                overlay_core::RowSource::Deleted { .. } => Ok(None),
+                overlay_core::RowSource::Put { row, version } => {
+                    if version == 0 {
+                        return Err(CommitError::Overflow);
+                    }
+                    Ok(Some(ObjectTypeName::clone(row)))
+                }
+                overlay_core::RowSource::Deleted { tombstone } => {
+                    if tombstone == 0 {
+                        return Err(CommitError::Overflow);
+                    }
+                    Ok(None)
+                }
                 overlay_core::RowSource::Before => {
                     view.concrete(canonical).map_err(CommitError::Host)
                 }

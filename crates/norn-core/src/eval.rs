@@ -525,13 +525,9 @@ impl<'a> Machine<'a> {
         let steps_to_exceed = remaining.checked_div(width).unwrap_or(0).saturating_add(1);
         let actual = steps_to_exceed.min(steps);
         let Some(units) = actual.checked_mul(width) else {
-            let _ = self.fuel.charge(1);
-            return Err(Stop::Fuel(
-                self.fuel
-                    .charge(u64::MAX)
-                    .err()
-                    .map_or(u64::MAX, |err| err.used),
-            ));
+            self.charge(1)?;
+            self.charge(u64::MAX)?;
+            return Err(Stop::Fuel(u64::MAX));
         };
         self.charge(units)
     }

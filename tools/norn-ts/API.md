@@ -26,7 +26,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
 | [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
 | [`Command`](src/v2/define.ts#L306) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
-| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
 | [`DecimalString`](src/v2/brand.ts#L28) | TypeAlias | `` `${number}` `` |
@@ -140,7 +140,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`Collaborative`](src/v2/define.ts#L29) | Interface | Required fields: `kind`, `spec`, `driver`, `checkpointAction`, `presence`. |
 | [`CollaborativeOptions`](src/v2/define.ts#L22) | Interface | Optional fields: `driver`, `checkpointAction`, `presence`. |
 | [`Command`](src/v2/define.ts#L306) | Interface | Required fields: `connector`, `operation`, `doctype`. Optional fields: `name`, `fields`, `sessionKind`. |
-| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`Currency`](src/v2/brand.ts#L13) | TypeAlias | `` C & { readonly [currencyBrand]: C } `` |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
 | [`DecimalString`](src/v2/brand.ts#L28) | TypeAlias | `` `${number}` `` |
@@ -244,7 +244,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`CellWasm`](src/client/local-cell.ts#L58) | Interface | Required fields: `loadSnapshot`, `preflight`, `explain`. |
 | [`ClientOptions`](src/client/index.ts#L444) | TypeAlias | `` NornClientOptions `` |
 | [`Comparable`](src/client/index.ts#L345) | TypeAlias | `` [V] extends [Masked<infer T>] ? T : V `` |
-| [`Consumption`](src/v2/define.ts#L12) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
+| [`Consumption`](src/v2/brand.ts#L38) | TypeAlias | `` "unrestricted" \| "affine" \| "linear" `` |
 | [`CoreTypeJson`](src/client/index.ts#L24) | TypeAlias | — |
 | [`Decimal`](src/v2/brand.ts#L15) | TypeAlias | `` { readonly [decimalBrand]: true } `` |
 | [`DecisionCertificate`](src/client/decision.ts#L88) | TypeAlias | `` typeof Certificate.Type `` |

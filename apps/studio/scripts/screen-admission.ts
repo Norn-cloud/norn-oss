@@ -1,3 +1,4 @@
+import { purchasingIssue, purchasingViewIds } from "../exact/view-sources.ts"
 import { domainPath } from "./work-sources.ts"
 import { nativeCli } from "./native-cli.ts"
 import { createHash } from "node:crypto"
@@ -10,13 +11,9 @@ import { uiLimits, validateLimits } from "../exact/cardinality.ts"
 
 type Plan = ReturnType<typeof screen>
 type Transition = { base: number; parent: number; revision: number; mode: "apply" | "merge" }
-type Select = { name: string; value: {kind: string; fun: string; path?: {property: string}}; ty: {kind:string} }
-type Step = {id:number; op:{kind:string; fun?:string; lhs?:number; rhs?:number; path?:{alias:string;property:string}}}
-type Filter = {program:{body:{lets:Step[]; result:number}}; slice:{name:string;objectType:string}[]}
-type View = { viewId: string; access: string; from: string; select: Select[]; filter?: Filter; groupBy?: unknown }
 type Definition = {
   object?: {name: string; scope: string[]; properties: Record<string,{ type:{kind:string}; markings?:unknown }> }
-  views?: View[]
+  views?: {viewId:string}[]
   action?: {access: string; timezone?:string; scope:string[]; contract:{ actionId:string; bindings: unknown[] }; inputSchema: Record<string,{kind:string}>}
   access?: {policyId:string; roles?:string[]; grants?:Record<string,string[]>}
 }
@@ -121,35 +118,17 @@ export function checkBindings(artifacts: Artifact[], drawer: boolean) {
   }
   const order = definition("purchasing.Order.entity")
   requireBinding(order.object?.name === "purchasing.Order" && isDeepStrictEqual(order.object.scope,scope), "purchasing.Order")
-  const unpaid = order.views?.find(v => v.viewId === "purchasing.outstanding")?.filter
-  const body = unpaid?.program.body
-  const predicate = body?.lets.find(step => step.id === body.result)?.op
-  function reads(id:number | undefined, field:string) {
-    const op = body?.lets.find(step => step.id === id)?.op
-    return op?.kind === "read" && op.path?.property === field && op.path.alias === unpaid?.slice[0]?.name
+  for (const id of purchasingViewIds) {
+    const candidates = order.views?.filter(view=>view.viewId === id)
+    requireBinding(candidates?.length === 1,id)
+    const issue = purchasingIssue(candidates[0])
+    requireBinding(!issue,id+"."+issue)
   }
-  requireBinding(unpaid?.slice.length === 1 && unpaid.slice[0]?.objectType === order.object.name &&
-    predicate?.kind === "bin" && predicate.fun === "lt" && reads(predicate.lhs,"received") &&
-    reads(predicate.rhs,"amount"),"outstanding.filter")
   for (const [field,kind] of Object.entries({amount:"int", received:"int", reported:"int", flagged:"bool",
     customer:"text", reference:"text", currency:"enum", placed:"date"})) {
     const property = order.object.properties[field]
     requireBinding(property?.type.kind === kind && !property.markings, field)
   }
-  function aggregate(id: string, field: string, fun: string, property?: string) {
-    const candidates = order.views?.filter(v => v.viewId === "purchasing." + id)
-    const view = candidates?.[0]
-    const columns = view?.select.filter(s => s.name === field)
-    const column = columns?.[0]
-    requireBinding(candidates?.length === 1 && view?.access === "purchasing.review" &&
-      view.from === "purchasing.Order" && view.groupBy === undefined && !!view.filter === (id === "outstanding") &&
-      columns?.length === 1 && column?.ty.kind === "int" && column.value.kind === "aggregate" &&
-      column.value.fun === fun && column.value.path?.property === property, id + "." + field)
-  }
-  aggregate("balances","total","sum","amount")
-  aggregate("balances","received","sum","received")
-  aggregate("balances","orders","count")
-  aggregate("outstanding","unpaid","count")
   action("purchasing.set_flag","purchasing.review","buyer","pin","order","purchasing.Order",{flagged:"bool"})
   if (drawer) action("treasury.open_drawer","treasury.cash_office","cashier","produce","drawer","treasury.Float",{id:"text",currency:"enum"})
 }

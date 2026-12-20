@@ -12,7 +12,20 @@ From the repository root, install the Studio dependencies once with `(cd apps/st
 bash apps/studio/scripts/stage-review.sh "$stage"
 ```
 
-Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, keep `controls.contract`, `review.contract`, `review.ts`, `app.forma` and the declared icon assets together alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
+Set `stage` to an unused path under your build directory. Add your own Exact entry files and build with the Exact revision in [the launcher](scripts/exact-studio.sh). For an existing Studio checkout, keep `controls.contract`, `review.contract`, `review.ts`, `directory.contract`, `lookup.ts`, `app.forma` and the declared icon assets together alongside `registry.contract` in the build, live source bundle and watch list. The projection helpers only import `cardinality.ts` and also run on the server.
+
+## Search an authorized directory
+
+Use [reviewEntry](exact/lookup.ts) to project each visible row into an ID, title,
+subtitle, icon, tone and search terms. Include only terms the caller may see.
+Pass those rows to the local `reviewLookup` binding. The same index drives
+[ReviewPagedList and ReviewQuickFind](exact/directory.contract) in the page
+and the `SpaceRail` search slot. Bind selection to a current hit and confirm the
+catalog revision and user scope when opening it. Clear the selection when the
+workspace changes.
+
+See the [installed view directory](exact/views.contract) and its
+[typed presentation](exact/view-present.ts) for the shared implementation.
 
 ## Preserve the original
 

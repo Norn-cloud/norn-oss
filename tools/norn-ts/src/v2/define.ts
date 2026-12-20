@@ -1,5 +1,5 @@
 import { Record as Dict } from "effect"
-import { type CalendarDate, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
+import { type CalendarDate, type Consumption, type Currency, type IsoDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec, UnknownPolicy } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
@@ -9,7 +9,7 @@ export type SemVer = `${number}.${number}.${number}`
 
 export type Cardinality = "one" | "optional" | "many" | "oneOrMore"
 
-export type Consumption = "unrestricted" | "affine" | "linear"
+export type { Consumption }
 
 /** Required fields: `kind`, `marking`, `spec`. */
 export interface Marked<S extends TypeSpec<unknown> | Collaborative<TypeSpec<unknown>>> {

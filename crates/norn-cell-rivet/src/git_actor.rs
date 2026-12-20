@@ -1351,7 +1351,7 @@ impl Actor for GitRepoActor {
         let (scope, repo_id) = parse_repo_actor_key(ctx.key())
             .map_err(|err| anyhow!("invalid git_repo key: {err}"))?;
         let config = GitRepoConfig::new(scope.org_id, scope.environment_id, repo_id);
-        let service = GitRepoService::new(blob_store(), config, governance_bridge());
+        let service = GitRepoService::new(blob_store()?, config, governance_bridge());
         Ok(Self { service })
     }
 

@@ -9,8 +9,8 @@ import tomllib
 import impact
 import replay_keys
 
-from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY, ROOT,
-                      bridge_material, check_bridge_queries, mutate, sha)
+from controls import (BRIDGES, CAS, COMPOSITIONS, CONTROLS, COUNTER, HISTORY, LOCAL_COMPOSITIONS, POLICY, REPLAY,
+                      RESOLUTION, ROOT, bridge_material, check_bridge_queries, mutate, sha)
 
 sys.path.insert(0, str(ROOT / "verification/assurance"))
 import cash_controls
@@ -425,7 +425,7 @@ def check_controls(controls, units):
     require(controls["policy_sha256"] == digest(POLICY), "stale negative controls")
     require(set(BRIDGES) == {"grid", "fields", "search", "versions"} and controls["handoffs"] == {
         key: bridge_material(key)[0] for key in BRIDGES}, "missing or stale handoff proof")
-    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow"} and controls.get("local_compositions") == {
+    require(set(LOCAL_COMPOSITIONS) == {"catalogue", "overflow", "booking"} and controls.get("local_compositions") == {
         key: bridge_material(key)[0] for key in LOCAL_COMPOSITIONS}, "missing or stale domain composition")
     require(controls["modules"].keys() == {item[2] for item in CONTROLS}, "unbound mutation input")
     require(len(CONTROLS) == len(controls["controls"])
@@ -463,8 +463,13 @@ def check_controls(controls, units):
     counter = units[COUNTER]
     history = units[HISTORY]
     cas = units[CAS]
-    require({"canonical_fact", "rooted_chain"} <= counter["executable_contracts"].keys()
-            and {"shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"}
+    require({"canonical_fact", "rooted_chain", "check_parent_compatibility", "walk_ancestry"}
+            <= counter["executable_contracts"].keys()
+            and {"shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat",
+                 "strictly_ordered_implies_unique_definitions", "defined_paths_share_definitions",
+                 "retained_ancestry_stays_in_candidate", "retained_type_keeps_root",
+                 "catalog_path_is_bounded", "catalog_path_is_unique",
+                 "walked_levels_are_complete", "same_catalog_paths_share_definitions"}
             <= counter["theorem_statements"].keys()
             and {"storage_root", "decode_high_water"} <= history["executable_contracts"].keys()
             and "compare_version" in cas["executable_contracts"]
@@ -482,6 +487,23 @@ def check_controls(controls, units):
     require({"build_rank_targets", "validate_rank_targets", "validate_targets"} <= graph["executable_contracts"].keys()
             and "accepted_ranks_are_exact_shortest_distances" in graph["theorem_statements"],
             "unbound graph adapter or rank theorem")
+    resolution = units[RESOLUTION]
+    require({"decide", "finish", "reserve_deadline_valid", "leg_remaining_valid",
+             "slice_remainder", "subtract_remaining"}
+            <= resolution["executable_contracts"].keys()
+            and {"one_successful_full_resolution_at_most",
+                 "slice_remainder_conserves_and_bounds",
+                 "booking_terminal_stays_terminal_and_unchanged",
+                 "booking_partial_post_stays_open",
+                 "booking_partial_void_stays_open",
+                 "booking_fold_conserves",
+                 "booking_fold_at_most_one_close",
+                 "booking_fold_deadline_expiry_closes",
+                 "booking_run_invariants",
+                 "booking_expiry_finishes_fair_run",
+                 "booking_nonvacuous_fair_expiry"}
+            <= resolution["theorem_statements"].keys(),
+            "unbound reservation decision or booking conservation theorem")
     for name, law, module, function, before, after in CONTROLS:
         source = (ROOT / module).read_bytes()
         mutant, _ = mutate(source.decode(), function, before, after)
@@ -558,7 +580,9 @@ def partial_handoffs(controls, units, interfaces, network):
 
 SOURCE_CALLS = {
     (COUNTER, "canonical_fact"): ["crates/norn-kernel/src/commit/mod.rs::CommitModel::canonical"],
+    (COUNTER, "check_parent_compatibility"): ["crates/norn-cell/src/migration.rs::check_surviving_lineage"],
     (COUNTER, "rooted_chain"): ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::storage_chain"],
+    (COUNTER, "walk_ancestry"): ["crates/norn-kernel/src/decision_commit.rs::TypeCatalog::project_ancestry"],
     (HISTORY, "storage_root"): ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"],
     (HISTORY, "decode_high_water"): ["crates/norn-cell/src/read/objects.rs::HostReader::high_water"],
     (REPLAY, "reusable_source_version"): ["crates/norn-kernel/src/action_commit/v2_publication.rs::Publication::check"],
@@ -569,7 +593,18 @@ SOURCE_CALLS = {
 
 
 SOURCE_THEOREMS = {
-    COUNTER: ("shared_ancestor_has_one_root", "complete_catalog_paths_never_repeat"),
+    COUNTER: (
+        "shared_ancestor_has_one_root",
+        "complete_catalog_paths_never_repeat",
+        "strictly_ordered_implies_unique_definitions",
+        "defined_paths_share_definitions",
+        "retained_ancestry_stays_in_candidate",
+        "retained_type_keeps_root",
+        "catalog_path_is_bounded",
+        "catalog_path_is_unique",
+        "walked_levels_are_complete",
+        "same_catalog_paths_share_definitions",
+    ),
     REPLAY: ("publication_requires_every_current_source",),
     CAS: ("cas_safe",),
 }
@@ -582,6 +617,8 @@ def source_version_decision(bridge, units):
             and bridge["queries"].get("resolve_version_key", {}).get("mode") == "exec"
             and bridge["queries"].get("counter_alias_exactly_when_paths_meet", {}).get("mode") == "proof"
             and bridge["queries"].get("canonical_lookup_preserves_address", {}).get("mode") == "proof"
+            and bridge["queries"].get("compatible_migration_preserves_storage_counter", {}).get("mode") == "proof"
+            and bridge["queries"].get("admitted_migration_preserves_resolved_counter", {}).get("mode") == "exec"
             and bridge["queries"].get("read_for_publication", {}).get("mode") == "exec"
             and bridge["queries"].get("staged_version_matches", {}).get("mode") == "exec"
             and bridge["queries"].get("source_versions_permit_commit", {}).get("mode") == "exec"
@@ -615,6 +652,10 @@ def source_version_decision(bridge, units):
 def challenge_source_binding(bridge, units):
     for (path, symbol), callers in SOURCE_CALLS.items():
         unit = units[path]
+        trimmed_contracts = {k: v for k, v in unit["executable_contracts"].items() if k != symbol}
+        reject(lambda tc=trimmed_contracts, u=unit, p=path: source_version_decision(
+            bridge, {**units, p: {**u, "executable_contracts": tc}}),
+               f"omitted version contract {path}#{symbol}")
         for site in callers:
             remaining = [other for other in unit["direct_callers"][symbol] if other != site]
             for mutated in (remaining, [*remaining, site + "_other"]):

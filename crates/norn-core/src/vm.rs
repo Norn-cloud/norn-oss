@@ -1718,7 +1718,7 @@ pub(crate) fn run_flat(
     budget: u64,
     scratch: Option<&mut EvalScratch>,
 ) -> Result<EvalReport, ContractError> {
-    let fast_fuel = budget >= core.report().cost_bound;
+    let fast_fuel = core.report().cost_bound < u64::MAX && budget >= core.report().cost_bound;
     if let Some(scratch) = scratch {
         if scratch.vm_bool.len() < flat.num_bool {
             scratch.vm_bool.resize(flat.num_bool, false);
@@ -3150,8 +3150,9 @@ fn charge_match_steps(
     let steps_to_exceed = remaining.checked_div(width).unwrap_or(0).saturating_add(1);
     let actual = steps_to_exceed.min(steps);
     let Some(units) = actual.checked_mul(width) else {
-        let _ = fuel.charge(1);
-        return Err(fuel.charge(u64::MAX).err().map_or(u64::MAX, |err| err.used));
+        fuel.charge(1).map_err(|exhausted| exhausted.used)?;
+        fuel.charge(u64::MAX).map_err(|exhausted| exhausted.used)?;
+        return Err(u64::MAX);
     };
     fuel.charge(units).map_err(|exhausted| exhausted.used)
 }

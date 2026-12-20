@@ -1014,3 +1014,166 @@ pub(super) fn shape<X>(
     };
     Ok(law_flow::Bindings::new(&bindings, &writes, &links_of))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Error as E;
+
+    use norn_checker::ifc::v2::lattice::LabelCatalog;
+    use norn_ir::v2::claims::BindingMode;
+    use norn_ir::v2::label::LabelSet;
+    use norn_ir::{MarkingId, MarkingIr, MarkingSeverity, MaskPolicy, ObjectTypeName};
+
+    use super::{Bound, resolve_linked_target};
+    use crate::action_commit::types::ActionRefusal;
+    use crate::action_commit::v2_commit::V2Stop;
+    use crate::action_commit::v2_exec::V2Policy;
+    use crate::action_commit::v2_labels::{ClearanceStage, LabelRefusal};
+    use crate::cell_host::{
+        CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState,
+        FactVersion, LinkKey, LinkMarkingsLookup, LinkReadTarget, LinkState, Observed, Performed,
+    };
+
+    struct MarkedLinkHost {
+        edge: LinkKey,
+        markings: LinkMarkingsLookup,
+    }
+
+    impl CellHost for MarkedLinkHost {
+        type Event = ();
+        type Command = ();
+        type Input = ();
+        type Error = E;
+
+        fn load(&self, _: &FactKey) -> Result<FactState, E> {
+            Ok(FactState::default())
+        }
+
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> {
+            Ok(LinkState::default())
+        }
+
+        fn read_link_targets(
+            &self,
+            source: &FactKey,
+            link: &str,
+            _: usize,
+            _: u64,
+        ) -> Result<Option<Vec<LinkReadTarget>>, E> {
+            if source == &self.edge.source && link == self.edge.link {
+                Ok(Some(vec![LinkReadTarget {
+                    key: self.edge.clone(),
+                    version: FactVersion(1),
+                }]))
+            } else {
+                Ok(Some(Vec::new()))
+            }
+        }
+
+        fn fact_property_markings(
+            &self,
+            _: &FactKey,
+            _: FactVersion,
+            _: Option<&[&str]>,
+        ) -> Result<Option<BTreeSet<String>>, E> {
+            Ok(Some(BTreeSet::new()))
+        }
+
+        fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, E> {
+            if key == &self.edge {
+                Ok(self.markings.clone())
+            } else {
+                Ok(LinkMarkingsLookup::Known(BTreeSet::new()))
+            }
+        }
+
+        fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> {
+            Err(CommitError::ObservationAuthorization)
+        }
+
+        fn perform(&mut self) -> Result<Option<Performed<()>>, E> {
+            Ok(None)
+        }
+
+        fn observe(&mut self) -> Result<Option<Observed<()>>, E> {
+            Ok(None)
+        }
+
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn resolve_linked_target_enforces_link_edge_ifc_markings() -> Result<(), String> {
+        let marking = MarkingIr {
+            id: MarkingId("pii.salary".to_owned()),
+            label: "Salary".to_owned(),
+            severity: MarkingSeverity::High,
+            category: "pii".to_owned(),
+            mask: MaskPolicy::Null {},
+        };
+        let catalog = LabelCatalog::new([&marking]);
+        let cleared = catalog
+            .label([&marking.id])
+            .map_err(|unknown| format!("unknown marking {}", unknown.0))?;
+        let uncleared = LabelSet::default();
+        let source_type = ObjectTypeName("hr.Employee".to_owned());
+        let target_type = ObjectTypeName("hr.Payroll".to_owned());
+        let source_key = FactKey::new(source_type, "emp-1");
+        let target_key = FactKey::new(target_type.clone(), "pay-1");
+        let edge = LinkKey::new(source_key.clone(), "payroll", target_key);
+        let host = MarkedLinkHost {
+            edge,
+            markings: LinkMarkingsLookup::Known(BTreeSet::from(["pii.salary".to_owned()])),
+        };
+        let source = Bound {
+            name: "emp".to_owned(),
+            mode: BindingMode::Read,
+            key: source_key,
+            state: FactState {
+                version: FactVersion(1),
+                values: Some(BTreeMap::new()),
+            },
+        };
+        let policy = V2Policy {
+            markings: vec![marking],
+            ..V2Policy::default()
+        };
+        let log = RefCell::new(BTreeMap::new());
+        let refused = resolve_linked_target(
+            &host,
+            &source,
+            ("payroll", &target_type),
+            &log,
+            (&policy, &catalog, &uncleared),
+        );
+        assert!(matches!(
+            refused,
+            Err(ActionRefusal::V2Stopped {
+                reason: V2Stop::Labels(ref label_refusal)
+            }) if matches!(
+                label_refusal.as_ref(),
+                LabelRefusal::Uncleared {
+                    stage: ClearanceStage::CommitPc,
+                    ..
+                }
+            )
+        ));
+        let admitted = resolve_linked_target(
+            &host,
+            &source,
+            ("payroll", &target_type),
+            &log,
+            (&policy, &catalog, &cleared),
+        );
+        assert_eq!(admitted, Ok(Some("pay-1".to_owned())));
+        Ok(())
+    }
+}

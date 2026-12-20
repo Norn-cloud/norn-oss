@@ -6,6 +6,7 @@ use std::sync::Arc;
 use norn_checker::property_codec::{self, EncodedValue};
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
+use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
@@ -207,23 +208,50 @@ fn check_or_apply_columns<E: SqlEngine>(
     Ok(())
 }
 
-fn parent_label(parent: Option<&norn_ir::ObjectTypeName>) -> &str {
-    parent.map_or("<root>", norn_ir::ObjectTypeName::as_str)
+fn parent_label(parent: Option<&str>) -> &str {
+    parent.unwrap_or("<root>")
+}
+
+fn type_parents(model: &Model) -> Vec<TypeParent<'_>> {
+    model
+        .object_types()
+        .map(|def| {
+            (
+                def.name.as_str(),
+                def.extends.as_ref().map(norn_ir::ObjectTypeName::as_str),
+            )
+        })
+        .collect()
 }
 
 fn check_surviving_lineage(previous: &Model, candidate: &Model) -> Result<(), CellError> {
-    for cand in candidate.object_types() {
-        let name = cand.name.as_str();
-        if !previous.has_type(name) {
-            continue;
-        }
-        let prev = previous.def(name)?;
-        if prev.extends != cand.extends {
+    let prev_parents = type_parents(previous);
+    let cand_parents = type_parents(candidate);
+    match norn_kernel::counter_identity::check_parent_compatibility(&prev_parents, &cand_parents) {
+        ParentCompatibility::Preserved => {}
+        ParentCompatibility::ParentChanged {
+            object_type,
+            previous_parent,
+            candidate_parent,
+        } => {
             return Err(refused(format!(
-                "cannot change parent of object type `{name}` from `{}` to `{}`",
-                parent_label(prev.extends.as_ref()),
-                parent_label(cand.extends.as_ref()),
+                "cannot change parent of object type `{object_type}` from `{}` to `{}`",
+                parent_label(previous_parent),
+                parent_label(candidate_parent),
             )));
+        }
+        ParentCompatibility::MissingParent {
+            object_type,
+            parent,
+        } => {
+            return Err(refused(format!(
+                "cannot migrate object type `{object_type}` with missing parent `{parent}`"
+            )));
+        }
+        ParentCompatibility::UnorderedDefinitions => {
+            return Err(refused(
+                "cannot verify object type parent compatibility for unordered definitions",
+            ));
         }
     }
     for cand in candidate.object_types() {

@@ -23,14 +23,7 @@ pub enum GuardEntailment {
     Unknown { unsupported_atoms: Vec<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AllenRelation {
-    Before,
-    Meets,
-    Overlaps,
-    During,
-    Equals,
-}
+pub use norn_expr::temporal::AllenRelation;
 
 pub fn lower_guard_conjunction(expr: &str) -> Result<GuardLoweringResult, OctagonError> {
     let (mut domain, mut lowered_atoms) = (OctagonDomain::new(), 0_usize);
@@ -135,14 +128,50 @@ pub fn add_allen_relation(
         rhs,
         offset: 0,
     };
-    let extra: &[C] = match relation {
-        AllenRelation::Before => &[lt(a_end, b_start)],
-        AllenRelation::Meets => &[eq(a_end, b_start)],
-        AllenRelation::Overlaps => &[lt(a_start, b_start), lt(b_start, a_end), lt(a_end, b_end)],
-        AllenRelation::During => &[lt(b_start, a_start), lt(a_end, b_end)],
-        AllenRelation::Equals => &[eq(a_start, b_start), eq(a_end, b_end)],
+    let (lhs_start, lhs_end, rhs_start, rhs_end, canonical) = match relation {
+        AllenRelation::After
+        | AllenRelation::MetBy
+        | AllenRelation::OverlappedBy
+        | AllenRelation::StartedBy
+        | AllenRelation::Contains
+        | AllenRelation::FinishedBy => (
+            b_start,
+            b_end,
+            a_start,
+            a_end,
+            norn_expr::temporal::allen_core::converse(relation),
+        ),
+        AllenRelation::Before
+        | AllenRelation::Meets
+        | AllenRelation::Overlaps
+        | AllenRelation::Starts
+        | AllenRelation::During
+        | AllenRelation::Finishes
+        | AllenRelation::Equals => (a_start, a_end, b_start, b_end, relation),
     };
-    for &c in [lt(a_start, a_end), lt(b_start, b_end)].iter().chain(extra) {
+    let extra: &[C] = match canonical {
+        AllenRelation::Before => &[lt(lhs_end, rhs_start)],
+        AllenRelation::Meets => &[eq(lhs_end, rhs_start)],
+        AllenRelation::Overlaps => &[
+            lt(lhs_start, rhs_start),
+            lt(rhs_start, lhs_end),
+            lt(lhs_end, rhs_end),
+        ],
+        AllenRelation::Starts => &[eq(lhs_start, rhs_start), lt(lhs_end, rhs_end)],
+        AllenRelation::During => &[lt(rhs_start, lhs_start), lt(lhs_end, rhs_end)],
+        AllenRelation::Finishes => &[lt(rhs_start, lhs_start), eq(lhs_end, rhs_end)],
+        AllenRelation::Equals => &[eq(lhs_start, rhs_start), eq(lhs_end, rhs_end)],
+        AllenRelation::After
+        | AllenRelation::MetBy
+        | AllenRelation::OverlappedBy
+        | AllenRelation::StartedBy
+        | AllenRelation::Contains
+        | AllenRelation::FinishedBy => &[],
+    };
+    for &c in [lt(lhs_start, lhs_end), lt(rhs_start, rhs_end)]
+        .iter()
+        .chain(extra)
+    {
         domain.add_constraint(c)?;
     }
     Ok(())

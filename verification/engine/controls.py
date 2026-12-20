@@ -39,6 +39,7 @@ SEARCH_BRIDGE = "verification/engine/marking_to_search.rs"
 FIELDS_BRIDGE = "verification/engine/grid_to_fields.rs"
 CATALOGUE = "verification/engine/catalogue_bits.rs"
 OVERFLOW = "verification/engine/catalogue_overflow.rs"
+BOOKING = "verification/engine/booking_handoff.rs"
 SEARCH_FAULTS = {
     "search-withheld-row": ("_ => Access::Denied,", "Some(Disclosure::Withheld(_)) => Access::Full, _ => Access::Denied,"),
     "search-quarantined-row": ("_ => Access::Denied,", "Some(Disclosure::Quarantined) => Access::Full, _ => Access::Denied,"),
@@ -149,6 +150,63 @@ CONTROLS = [
      "    if let Some(item) = prev { names.push(item); }\n    Some(names)"),
     ("reject-all-rooted-chains", "feature-completeness", COUNTER, "rooted_chain",
      "\n    Some(names)", "\n    None"),
+    ("invert-byte-order", "execution-refinement", COUNTER, "compare_names",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Less;",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n            }\n            return NameOrder::Greater;"),
+    ("treat-prefix-as-equal", "execution-refinement", COUNTER, "compare_names",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Less;",
+     "assert(bytes_lt(left_bytes@, right_bytes@));\n        }\n        return NameOrder::Equal;"),
+    ("accept-unordered-pair", "admission-soundness", COUNTER, "is_strictly_ordered",
+     "            return false;\n        }\n",
+     "            return true;\n        }\n"),
+    ("reject-ordered-definitions", "feature-completeness", COUNTER, "is_strictly_ordered",
+     "\n    true", "\n    false"),
+    ("miss-present-name", "feature-completeness", COUNTER, "contains_name",
+     "return true;", "return false;"),
+    ("accept-absent-name", "admission-soundness", COUNTER, "contains_name",
+     "\n    false", "\n    true"),
+    ("accept-unordered-migration-definitions", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "return ParentCompatibility::UnorderedDefinitions;", "return ParentCompatibility::Preserved;"),
+    ("accept-reparented-type", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "if let Some((object_type, previous_parent, candidate_parent)) =\n"
+     "        check_shared_parents(previous, candidate)\n"
+     "    {\n"
+     "        return ParentCompatibility::ParentChanged {\n"
+     "            object_type,\n"
+     "            previous_parent,\n"
+     "            candidate_parent,\n"
+     "        };\n"
+     "    }",
+     "if check_shared_parents(previous, candidate).is_some() {\n"
+     "        return ParentCompatibility::Preserved;\n"
+     "    }"),
+    ("accept-missing-migration-parent", "admission-soundness", COUNTER, "check_parent_compatibility",
+     "if let Some((object_type, parent)) = find_missing_parent(candidate) {\n"
+     "        return ParentCompatibility::MissingParent {\n"
+     "            object_type,\n"
+     "            parent,\n"
+     "        };\n"
+     "    }",
+     "if find_missing_parent(candidate).is_some() {\n"
+     "        return ParentCompatibility::Preserved;\n"
+     "    }"),
+    ("swap-migration-parent-change", "execution-refinement", COUNTER, "check_parent_compatibility",
+     "previous_parent,\n            candidate_parent,",
+     "previous_parent: candidate_parent,\n            candidate_parent: previous_parent,"),
+    ("reject-compatible-migration", "feature-completeness", COUNTER, "check_parent_compatibility",
+     "\n    ParentCompatibility::Preserved", "\n    ParentCompatibility::UnorderedDefinitions"),
+    ("accept-missing-catalog-link", "admission-soundness", COUNTER, "walk_ancestry",
+     "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return None;",
+     "walk_missing_has_no_catalog_path(leaf@, limit, lookup, path, next);\n            }\n            return Some(chain);"),
+    ("accept-mismatched-catalog-entry", "admission-soundness", COUNTER, "walk_ancestry",
+     "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return None;",
+     "walk_mismatch_has_no_catalog_path(leaf@, limit, lookup, path, next, pushed_entry, name, parent);\n            }\n            return Some(chain);"),
+    ("accept-cyclic-catalog-walk", "admission-soundness", COUNTER, "walk_ancestry",
+     "\n    None", "\n    Some(chain)"),
+    ("truncate-catalog-walk", "execution-refinement", COUNTER, "walk_ancestry",
+     "return Some(chain);", "return Some(Vec::new());"),
+    ("reject-all-catalog-walks", "feature-completeness", COUNTER, "walk_ancestry",
+     "return Some(chain);", "return None;"),
     ("read-leaf-counter", "execution-refinement", HISTORY, "storage_root",
      "chain.first()?.as_str()", "chain.last()?.as_str()"),
     ("ignore-requested-type", "execution-refinement", HISTORY, "storage_root",
@@ -226,6 +284,18 @@ CONTROLS = [
      "let expired = now >= deadline;", "let expired = now > deadline;"),
     ("close-partial-reservation", "feature-completeness", RESOLUTION, "finish",
      "if complete {", "if true {"),
+    ("admit-already-expired-reservation", "execution-refinement", RESOLUTION, "reserve_deadline_valid",
+     "now < deadline", "now <= deadline"),
+    ("accept-overheld-positive-leg", "execution-refinement", RESOLUTION, "leg_remaining_valid",
+     "remaining <= total", "true"),
+    ("accept-sign-flipped-negative-leg", "execution-refinement", RESOLUTION, "leg_remaining_valid",
+     "remaining <= 0_i128", "true"),
+    ("accept-zero-resolution-slice", "execution-refinement", RESOLUTION, "slice_remainder",
+     "selected > 0_i128", "selected >= 0_i128"),
+    ("accept-excess-resolution-slice", "execution-refinement", RESOLUTION, "slice_remainder",
+     "selected <= remaining", "true"),
+    ("drop-zero-leg-subtraction", "feature-completeness", RESOLUTION, "subtract_remaining",
+     "Some(remaining)", "None"),
     ("skip-required-compiled-labels", "information-flow", BITS, "covers_bits",
      "required & !covered == 0", "true"),
     ("substitute-grants-for-required-bits", "information-flow", BITS, "covers_bits",
@@ -532,7 +602,7 @@ class Bridge(NamedTuple):
 BRIDGES = {
     "versions": Bridge(
         VERSION_HANDOFF, "commit->durable", (HISTORY, REPLAY, CAS, COUNTER, VERSION_HANDOFF),
-        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
+        "For complete supplied paths, the storage chain and commit key agree on the terminal type and preserve world and ID. With consistent parents, looking up that root again preserves the address, and addresses coincide exactly for intersecting paths in the same world with the same ID. When two strictly ordered type catalogs pass check_parent_compatibility, every surviving type keeps its ancestry, root definition, and resolved storage counter across the migration. The supplied source batch passes exactly when every path is complete and every captured version and optional same-key expectation matches the stored counter. Missing counters decode as zero and read errors refuse.",
         {"resolve_version_key": ("exec", {
             "substitute-counter-world": ("Some((row.world, root, id))", "Some((row.key.0, root, id))"),
             "swap-world-and-id": ("Some((row.world, root, id))", "Some((id, root, row.world))"),
@@ -543,6 +613,31 @@ BRIDGES = {
         }),
          "counter_alias_exactly_when_paths_meet": ("proof", {}),
          "canonical_lookup_preserves_address": ("proof", {}),
+         "compatible_migration_preserves_storage_counter": ("proof", {}),
+         "admitted_migration_preserves_resolved_counter": ("exec", {
+            "admit-incompatible-migration": (
+                "ParentCompatibility::ParentChanged { .. }\n"
+                "            | ParentCompatibility::MissingParent { .. }\n"
+                "            | ParentCompatibility::UnorderedDefinitions => return None,",
+                "ParentCompatibility::ParentChanged { .. }\n"
+                "            | ParentCompatibility::MissingParent { .. }\n"
+                "            | ParentCompatibility::UnorderedDefinitions => {\n"
+                "                return Some((before.world, before.key.0, before.key.1));\n"
+                "            },",
+            ),
+            "admit-unresolved-migrated-path": (
+                "let after_key = match resolve_version_key(after) {\n"
+                "            Some(key) => key,\n"
+                "            None => return None,\n"
+                "        };",
+                "let after_key = match resolve_version_key(after) {\n"
+                "            Some(key) => key,\n"
+                "            None => return Some(before_key),\n"
+                "        };",
+            ),
+            "return-migrated-leaf-type": ("Some(after_key)", "Some((after_key.0, after.key.0, after_key.2))"),
+            "reject-admitted-migration": ("Some(after_key)", "None"),
+         }),
          "read_for_publication": ("exec", {
             "reuse-unresolved-source": ("if resolve_version_key(row).is_none()", "if false"),
             "assume-captured-source-live": ("decode_high_water(raw, limit)", "Some(row.expected)"),
@@ -566,7 +661,7 @@ BRIDGES = {
         ("one fixed catalog supplies each declared parent and SQL answers each resolved address from one snapshot",
          "each optional expectation is the result of looking up that source's exact type and ID in the staged map for the commit world"),
         ("prove catalog extraction, complete staging, canonical duplicate rejection and the SQL snapshot implementation",
-         "check staged keys outside the supplied sources and preserve counter identity across definition changes",
+         "check staged keys outside the supplied sources and prove historical-root checks for reintroduced types and model-to-catalog extraction across definition changes",
          "bind the policy revision and all submitted effects to authorization",
          "prove publication, crash recovery and response correspondence")),
     "grid": Bridge(
@@ -664,6 +759,43 @@ LOCAL_COMPOSITIONS = {
          "the closure was computed for the leading bit paths of that catalogue"),
         ("prove ordered catalogue extraction, label construction and normalization",
          "bind the overflow traversal, integrity, local-only and severity checks")),
+    "booking": Bridge(
+        BOOKING, "commit", (RESOLUTION, BOOKING),
+        "production reservation decisions, deadline admission, and signed-leg remainder validation/subtraction (per-leg lemmas over signed i128 legs); for a single non-negative scalar hold satisfying booking_conserved, these compose into conserved holds, capacity preservation, open partial resolutions, at-most-one terminal close and deadline expiry across arbitrary traces and weakly fair schedules",
+        {"booking_open": ("exec", {
+            "open-expired-booking": ("if !reserve_deadline_valid(now, deadline)", "if false"),
+            "open-over-capacity-booking": ("if total <= 0_i128 || !leg_remaining_valid(total, capacity)", "if total <= 0_i128"),
+            "open-booking-with-zero-hold": ("held: total,", "held: 0_i128,"),
+            "open-booking-already-posted": ("status: ReservationStatus::Open,", "status: ReservationStatus::Posted,"),
+        }),
+         "booking_step": ("exec", {
+            "regress-booking-clock": ("if state.now < event.clock { event.clock } else { state.now }", "event.clock"),
+            "drop-post-accounting": ("match state.posted.checked_add(amount)", "match Some(state.posted)"),
+            "drop-void-accounting": ("match state.released.checked_add(amount)", "match Some(state.released)"),
+            "drop-expire-release": ("match state.released.checked_add(state.held)", "match Some(state.released)"),
+            "bypass-post-identity-check": (
+                "decide(state.status, Action::Post, now, state.deadline, posting_id_valid)",
+                "decide(state.status, Action::Post, now, state.deadline, true)",
+            ),
+            "close-partial-post-early": (
+                "state, now, posted, rem, state.released, finish(target, rem == 0_i128),",
+                "state, now, posted, rem, state.released, finish(target, true),",
+            ),
+            "keep-held-after-expiry": ("subtract_remaining(state.held, state.held)", "Some(state.held)"),
+        }),
+         "booking_run_trace": ("exec", {
+            "skip-booking-history": ("\n        current", "\n        initial"),
+        }),
+         "booking_history_conserves_initial_hold": ("proof", {}),
+         "booking_partial_resolutions_stay_open": ("proof", {}),
+         "booking_deadline_expiry_terminates_trace": ("proof", {}),
+         "booking_fair_expiry_terminates_schedule": ("proof", {})},
+        ("logical clocks supplied by the host are nondecreasing across committed steps",
+         "trace, partial-resolution and expiry theorems assume a single non-negative scalar hold satisfying booking_conserved (non-negative posted, held, released and total summing within bounded i128)",
+         "for liveness, the host clock eventually reaches the deadline and expiry scheduling is weakly fair"),
+        ("discharge booking_conserved from persisted reservation rows and prove multi-leg signed funding, gross/net balance updates and string parsing in prepare_quantity",
+         "prove concurrent balance fencing, SQLite persistence, crash recovery and idempotent replay",
+         "bind the production expiry scheduler and host clock delivery to the weak-fairness premise")),
 }
 COMPOSITIONS = BRIDGES | LOCAL_COMPOSITIONS
 
