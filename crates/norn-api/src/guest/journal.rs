@@ -4,7 +4,7 @@ use norn_cell::{CellError, LedgerHead, engine::SqlEngine, store::guest::GuestSna
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Authority, Credential, GuestActivity, GuestApproval, GuestBinding, GuestChange, GuestScope,
+    Credential, GuestActivity, GuestApproval, GuestBinding, GuestChange, GuestScope,
     GuestSelection, GuestSubmission,
     admission::{GrantVersion, Person},
     denied, seconds, stale, valid_id, valid_subject,
@@ -33,7 +33,7 @@ pub(super) struct Grant {
 }
 
 impl GuestBinding {
-    fn version(&self) -> GrantVersion<'_> {
+    pub(crate) fn version(&self) -> GrantVersion<'_> {
         GrantVersion {
             grant: &self.grant_id,
             generation: self.generation,
@@ -160,9 +160,9 @@ impl Journal {
                 return Err(Refusal::host(error));
             }
         };
-        self.head = Some(snapshot.head.clone());
-        if snapshot.definitions.is_none()
-            || runtime.host().authorizer.authority_identity() != snapshot.definitions
+        self.head = Some(snapshot.head().clone());
+        if snapshot.definitions().is_none()
+            || runtime.host().authorizer.authority_identity().as_ref() != snapshot.definitions()
         {
             return Err(denied());
         }
@@ -338,12 +338,11 @@ impl Journal {
         &self,
         credential: &'a Credential,
     ) -> Option<(&Grant, &'a GuestBinding)> {
-        let Authority::Guest(binding) = &credential.authority else {
-            return None;
-        };
+        let binding = credential.binding()?;
         let grant = self.grants.get(&binding.grant_id)?;
-        (grant.sponsor.issuer == credential.issuer && grant.approval.subject == credential.subject)
-            .then_some((grant, binding))
+        (grant.sponsor.issuer == credential.issuer()
+            && grant.approval.subject == credential.subject())
+        .then_some((grant, binding))
     }
 
     pub(super) fn resolve(&self, credential: &Credential, now: u64) -> Result<&Grant, Refusal> {
@@ -352,7 +351,7 @@ impl Journal {
             current.binding.version(),
             binding.version(),
             current.issued_at,
-            credential.issued_at,
+            credential.issued_at(),
             now,
             current.approval.expires_at,
             current.revoked,

@@ -139,6 +139,9 @@ fn reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_r
     let mut self_review = publisher(&f);
     self_review["norn"]["accountablePerson"] = json!("visitor");
     f.call(&self_review, REVIEW, Some(selection), 403)?;
+    let mut same_subject = publisher(&f);
+    same_subject["sub"] = guest["sub"].clone();
+    f.call(&same_subject, REVIEW, Some(selection), 403)?;
     let reviewer = publisher(&f);
     let review = f.call(&reviewer, REVIEW, Some(selection), 200)?;
     assert_eq!(review["draft"], change);
@@ -148,6 +151,8 @@ fn reviewed_staging_submission_replays_after_restart_and_publishes_only_as_the_r
         json!({"selection":selection,"expectedSnapshot":review["plan"]["impactSnapshot"]});
     f.call(&guest, PUBLISH, Some(&request), 403)?;
     f.call(&restricted, PUBLISH, Some(&request), 403)?;
+    f.call(&same_subject, PUBLISH, Some(&request), 403)?;
+    f.call(&self_review, PUBLISH, Some(&request), 403)?;
     f.call(&f.customer(), PUBLISH, Some(&request), 409)?;
     let mut wrong = request.clone();
     wrong["selection"]["digest"] = json!("0".repeat(64));

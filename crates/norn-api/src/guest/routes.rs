@@ -5,7 +5,7 @@ use norn_cell::{engine::SqlEngine, store::guest::GuestSnapshot};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    Authority, Credential, GuestAccess, GuestAudit, GuestChange, GuestConfirmation, GuestEvidence,
+    Credential, GuestAccess, GuestAudit, GuestChange, GuestConfirmation, GuestEvidence,
     GuestPreflight, GuestReceipt, GuestReview, GuestScope, Journal,
     admission::{Channel, Session},
     denied, evidence,
@@ -89,7 +89,7 @@ impl Reply for GuestAccess {
     const CHANNEL: Channel = Channel::Guest;
 }
 
-impl Reply for GuestEvidence {
+impl Reply for evidence::Projection {
     const CHANNEL: Channel = Channel::Guest;
 }
 
@@ -131,38 +131,21 @@ fn encode<E: SqlEngine, R: Reply>(
 pub(super) struct Request<'a, E: SqlEngine> {
     pub runtime: &'a CellRuntime<E>,
     pub query: ScopeQuery,
-    pub identity: Credential,
+    identity: Credential,
     pub journal: &'a Journal,
     pub snapshot: GuestSnapshot,
     pub now_ms: u64,
-    pub clock: &'a dyn Fn() -> Option<u64>,
+    clock: &'a dyn Fn() -> Option<u64>,
 }
 
 impl<E: SqlEngine> Request<'_, E> {
     pub(super) fn session(&self) -> Session<'_> {
-        let (guest, administrator) = match &self.identity.authority {
-            Authority::Guest(binding) => (binding.generation > 0 && binding.revision > 0, false),
-            Authority::Customer(principal) => (
-                false,
-                principal.accountable_person.is_some()
-                    && principal
-                        .roles
-                        .iter()
-                        .any(|role| matches!(role.as_str(), "admin" | "owner")),
-            ),
-        };
-        let scope = self.runtime.scope();
-        Session {
-            org: &scope.org_id,
-            environment: &scope.environment_id,
-            requested_org: self.query.org_id.as_deref(),
-            requested_environment: self.query.environment_id.as_deref(),
-            guest,
-            administrator,
-            issued_at: self.identity.issued_at,
-            now: seconds(self.now_ms),
-            expires_at: self.identity.expires_at,
-        }
+        self.identity
+            .session(self.runtime.scope(), &self.query, seconds(self.now_ms))
+    }
+
+    pub(super) fn token_expiry(&self) -> u64 {
+        self.identity.expires_at()
     }
 
     pub(super) fn live(&self, before: u64) -> bool {
@@ -171,23 +154,21 @@ impl<E: SqlEngine> Request<'_, E> {
                 ms,
                 self.now_ms,
                 self.runtime.clock_ms(),
-                self.identity.expires_at,
+                self.token_expiry(),
                 before,
             )
         })
     }
 
     pub(super) fn customer(&self) -> Result<(Customer, LocalActor), Refusal> {
-        let Authority::Customer(principal) = &self.identity.authority else {
-            return Err(denied());
-        };
+        let principal = self.identity.customer().ok_or_else(denied)?;
         let actor = LocalActor::from_principal(principal);
         if !actor.has_any(&["admin", "owner"]) {
             return Err(denied());
         }
         let customer = Customer {
-            issuer: self.identity.issuer.clone(),
-            subject: self.identity.subject.clone(),
+            issuer: self.identity.issuer().to_owned(),
+            subject: self.identity.subject().to_owned(),
             person_id: principal.accountable_person.clone().ok_or_else(denied)?,
         };
         if !self.journal.customer_matches(&customer) {
@@ -213,7 +194,7 @@ impl<E: SqlEngine> Request<'_, E> {
             .runtime
             .host()
             .cell()?
-            .guest_snapshot(&self.snapshot.head, |_, _, _| Ok(()))
+            .guest_snapshot(self.snapshot.head(), |_, _, _| Ok(()))
             .map_err(Refusal::host)?;
         if current != self.snapshot || !self.live(expires_at) {
             return Err(denied());
@@ -259,7 +240,10 @@ fn access<E: SqlEngine>(request: &Request<'_, E>) -> Result<GuestAccess, Refusal
     (status = 401, description = "Signed identity required", body = Refusal),
     (status = 403, description = "Guest access unavailable", body = Refusal),
     (status = 409, description = "Cell changed", body = Refusal)))]
-fn read<E: SqlEngine>(request: &Request<'_, E>, body: &str) -> Result<GuestEvidence, Refusal> {
+fn read<E: SqlEngine>(
+    request: &Request<'_, E>,
+    body: &str,
+) -> Result<evidence::Projection, Refusal> {
     if !crate::guest::admission::permits(request.session(), Channel::Guest) {
         return Err(denied());
     }
@@ -408,7 +392,7 @@ fn serve<E: SqlEngine>(
     }
     let mut journal = runtime.guests.lock().map_err(Refusal::host)?;
     let snapshot = journal.load(runtime)?;
-    if now_ms < snapshot.floor_ms || now_ms < runtime.advance_clock_to(now_ms) {
+    if now_ms < snapshot.floor_ms() || now_ms < runtime.advance_clock_to(now_ms) {
         return Err(denied());
     }
     let request = Request {

@@ -16,9 +16,9 @@ use rsa::signature::SignatureEncoding as _;
 use serde::Deserialize;
 
 use crate::{
-    guest::{Authority, Credential, GuestBinding},
+    guest::{GuestBinding, Session},
     refusal::{Refusal, codes},
-    scope::CellScope,
+    scope::{CellScope, ScopeQuery},
 };
 
 pub const TIMER_ROLE: &str = "norn.timer";
@@ -332,6 +332,60 @@ struct SignedIdentity {
     not_before: Option<u64>,
 }
 
+pub(crate) struct GuestCredential {
+    signed: SignedIdentity,
+    customer: Option<Principal>,
+}
+
+impl GuestCredential {
+    pub(crate) fn binding(&self) -> Option<&GuestBinding> {
+        self.signed.custom.norn.guest.as_ref()
+    }
+
+    pub(crate) fn customer(&self) -> Option<&Principal> {
+        self.customer.as_ref()
+    }
+
+    pub(crate) fn subject(&self) -> &str {
+        &self.signed.custom.sub
+    }
+
+    pub(crate) fn issuer(&self) -> &str {
+        &self.signed.custom.iss
+    }
+
+    pub(crate) fn issued_at(&self) -> u64 {
+        self.signed.issued_at
+    }
+
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.signed.expires_at
+    }
+
+    pub(crate) fn session<'a>(
+        &'a self,
+        scope: &'a CellScope,
+        query: &'a ScopeQuery,
+        now: u64,
+    ) -> Session<'a> {
+        let norn = &self.signed.custom.norn;
+        Session {
+            org: &scope.org_id,
+            environment: &scope.environment_id,
+            signed_org: &norn.org,
+            signed_environment: norn.env.as_deref(),
+            requested_org: query.org_id.as_deref(),
+            requested_environment: query.environment_id.as_deref(),
+            role: &norn.role,
+            guest: self.binding().map(GuestBinding::version),
+            accountable: norn.accountable_person.as_deref(),
+            issued_at: self.issued_at(),
+            now,
+            expires_at: self.expires_at(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Jwks {
     keys: Vec<Jwk>,
@@ -485,9 +539,9 @@ impl TokenVerifier {
         token: &str,
         cell: &CellScope,
         now: u64,
-    ) -> Option<Credential> {
+    ) -> Option<GuestCredential> {
         let signed = self.verify(token, cell, now)?;
-        let custom = signed.custom;
+        let custom = &signed.custom;
         let norn = &custom.norn;
         if signed.issued_at > now
             || signed.expires_at <= now
@@ -499,7 +553,7 @@ impl TokenVerifier {
         {
             return None;
         }
-        let authority = match &norn.guest {
+        let customer = match &norn.guest {
             Some(binding)
                 if norn.role == "guest"
                     && norn.domain_roles.is_empty()
@@ -509,18 +563,12 @@ impl TokenVerifier {
                     && binding.revision > 0
                     && crate::guest::valid_id(&binding.grant_id) =>
             {
-                Authority::Guest(binding.clone())
+                None
             }
             Some(_) => return None,
-            None => Authority::Customer(Box::new(self.principal_from_claims(&custom)?)),
+            None => Some(self.principal_from_claims(custom)?),
         };
-        Some(Credential {
-            issuer: custom.iss,
-            subject: custom.sub,
-            issued_at: signed.issued_at,
-            expires_at: signed.expires_at,
-            authority,
-        })
+        Some(GuestCredential { signed, customer })
     }
 
     fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<SignedIdentity> {

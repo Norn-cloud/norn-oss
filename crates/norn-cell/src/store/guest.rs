@@ -67,15 +67,42 @@ pub(super) fn check_origin(
 
 #[derive(Clone, Copy)]
 pub struct GuestFence<'a> {
-    pub snapshot: &'a GuestSnapshot,
-    pub live: &'a dyn Fn(u64) -> bool,
+    snapshot: &'a GuestSnapshot,
+    live: &'a dyn Fn(u64) -> bool,
 }
 
 impl GuestSnapshot {
-    pub(super) fn check(
+    #[must_use]
+    pub fn head(&self) -> &LedgerHead {
+        &self.head
+    }
+
+    #[must_use]
+    pub fn floor_ms(&self) -> u64 {
+        self.floor_ms
+    }
+
+    #[must_use]
+    pub fn definitions(&self) -> Option<&(u64, String)> {
+        self.definitions.as_ref()
+    }
+
+    #[must_use]
+    pub fn fence<'a>(&'a self, live: &'a dyn Fn(u64) -> bool) -> GuestFence<'a> {
+        GuestFence {
+            snapshot: self,
+            live,
+        }
+    }
+
+    fn check(
         &self,
         reader: &crate::HostReader<'_, impl SqlEngine>,
+        scope: &str,
     ) -> Result<(), CellError> {
+        if self.scope != scope {
+            return Err(CellError::ComputeRefused("guest.stale"));
+        }
         let snapshot = self;
         let (seq, hash) = reader.ledger_tail()?;
         if reader.head_commit_seq()? != snapshot.head.commits
@@ -91,6 +118,14 @@ impl GuestSnapshot {
 }
 
 impl GuestFence<'_> {
+    pub(super) fn check(
+        &self,
+        reader: &crate::HostReader<'_, impl SqlEngine>,
+        scope: &str,
+    ) -> Result<(), CellError> {
+        self.snapshot.check(reader, scope)
+    }
+
     pub(super) fn probe(&self, point: CommitPoint, at_ms: u64) -> Result<(), CellError> {
         if matches!(point, CommitPoint::Begun | CommitPoint::ReceiptWritten) && !(self.live)(at_ms)
         {
@@ -102,8 +137,18 @@ impl GuestFence<'_> {
 
 #[derive(Clone, Copy)]
 pub struct DefinitionReview<'a> {
-    pub snapshot: &'a super::DefinitionSnapshot,
-    pub guest: Option<GuestFence<'a>>,
+    pub(super) snapshot: &'a super::DefinitionSnapshot,
+    pub(super) guest: Option<GuestFence<'a>>,
+}
+
+impl<'a> DefinitionReview<'a> {
+    #[must_use]
+    pub fn with_guest(self, fence: GuestFence<'a>) -> Self {
+        Self {
+            snapshot: self.snapshot,
+            guest: Some(fence),
+        }
+    }
 }
 
 impl<'a> From<&'a super::DefinitionSnapshot> for DefinitionReview<'a> {
@@ -117,9 +162,10 @@ impl<'a> From<&'a super::DefinitionSnapshot> for DefinitionReview<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestSnapshot {
-    pub head: LedgerHead,
-    pub floor_ms: u64,
-    pub definitions: Option<(u64, String)>,
+    scope: String,
+    head: LedgerHead,
+    floor_ms: u64,
+    definitions: Option<(u64, String)>,
 }
 
 impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
@@ -169,6 +215,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
                 }
             }
             Ok(GuestSnapshot {
+                scope: self.scope.clone(),
                 head,
                 floor_ms: reader.clock_floor()?,
                 definitions: reader.active_definitions_identity()?,
@@ -187,7 +234,7 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         }
         self.store.conn.read_snapshot(|| {
             let reader = self.store.read();
-            snapshot.check(&reader)?;
+            snapshot.check(&reader, &self.scope)?;
             let invalid = || CellError::ComputeRefused("guest.history_unavailable");
             let receipt = reader.receipt_at(commit)?.ok_or_else(invalid)?.body;
             let after = receipt.first_event_seq.checked_sub(1).ok_or_else(invalid)?;
@@ -229,16 +276,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
             events: vec![event],
             ..CommitBatch::default()
         };
-        let fence = GuestFence {
-            snapshot,
-            live: &|_at_ms| live(),
-        };
+        let recheck = |_at_ms| live();
+        let fence = snapshot.fence(&recheck);
         let result = self.store.commit_guarded_inner(
             &batch,
             None,
             None,
             CommitOrigin::Guest,
-            |reader| snapshot.check(reader),
+            |reader| fence.check(reader, &batch.scope),
             &mut |point| fence.probe(point, now_ms),
         );
         match result {
@@ -293,6 +338,19 @@ mod tests {
             "grant" => norn_ir::runtime_object!{"grantId" => "review-1", "generation" => 1_u64, "revision" => 1_u64}
         };
         let start = cell.guest_snapshot(&LedgerHead::genesis(), |_, _, _| Ok(()))?;
+        let other = HostStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
+        let mut peer = SqliteCell::<(), (), ()>::new(other, "beta/staging", |_| ())?;
+        let other_start = peer.guest_snapshot(&LedgerHead::genesis(), |_, _, _| Ok(()))?;
+        assert_eq!(other_start.head(), start.head());
+        assert_ne!(other_start, start);
+        assert!(matches!(
+            peer.record_guest_event(&start, 10, &event, || true),
+            Err(CellError::ComputeRefused("guest.stale"))
+        ));
+        assert_eq!(
+            peer.guest_snapshot(other_start.head(), |_, _, _| Ok(()))?,
+            other_start
+        );
         let ordinary = CommitBatch {
             scope: cell.scope.clone(),
             world: MAIN_WORLD.to_owned(),

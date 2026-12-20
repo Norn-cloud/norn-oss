@@ -9,25 +9,9 @@ pub use contract::*;
 pub(crate) use journal::Journal;
 pub use routes::dispatch;
 
-use crate::principal::Principal;
-
-pub(crate) struct Publication<'a> {
-    pub(crate) fence: norn_cell::store::guest::GuestFence<'a>,
-    pub(crate) event: serde_json::Value,
-}
-
-pub(crate) struct Credential {
-    pub(crate) issuer: String,
-    pub(crate) subject: String,
-    pub(crate) issued_at: u64,
-    pub(crate) expires_at: u64,
-    pub(crate) authority: Authority,
-}
-
-pub(crate) enum Authority {
-    Customer(Box<Principal>),
-    Guest(GuestBinding),
-}
+use crate::principal::GuestCredential as Credential;
+pub(crate) use admission::Session;
+pub(crate) use proposals::Publication;
 
 pub(crate) fn commit_refusal(error: &norn_cell::CellError) -> Option<crate::refusal::Refusal> {
     let norn_cell::CellError::ComputeRefused(code) = error else {

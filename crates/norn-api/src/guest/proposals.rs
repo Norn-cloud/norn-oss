@@ -1,5 +1,9 @@
 use http::StatusCode;
-use norn_cell::{InstalledDefinitionSet, engine::SqlEngine, store::guest::GuestFence};
+use norn_cell::{
+    InstalledDefinitionSet,
+    engine::SqlEngine,
+    store::guest::{DefinitionReview, GuestFence},
+};
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind,
     canonical::domain_hash_hex,
@@ -10,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     GuestDraft, GuestPreflight, GuestPublish, GuestReceipt, GuestReview, GuestScope,
-    GuestSelection, GuestSubmission, GuestViewOrder, GuestViewSettings, Publication, denied,
+    GuestSelection, GuestSubmission, GuestViewOrder, GuestViewSettings, denied,
     journal::{Customer, Event, Grant, StoredProposal},
     routes::{Request, decode},
     seconds, stale, valid_id,
@@ -84,8 +88,7 @@ fn target<E: SqlEngine>(request: &Request<'_, E>, grant: &Grant) -> Result<Targe
     if active.version != *version
         || request
             .snapshot
-            .definitions
-            .as_ref()
+            .definitions()
             .is_none_or(|(v, id)| *v != *version || id != &active.receipt_sha256)
         || kernel_set::base_ids(active.admission_receipt.as_deref())
             .map_err(Refusal::host)?
@@ -200,7 +203,7 @@ fn validate<E: SqlEngine>(
             &grant.binding,
             &grant.approval,
             &grant.sponsor,
-            &request.snapshot.definitions,
+            request.snapshot.definitions(),
             &draft.proposal_id,
             format!("{:x}", Sha256::digest(draft.artifact_json.as_bytes())),
             admitted.receipt_sha256,
@@ -324,6 +327,17 @@ pub(super) fn submit<E: SqlEngine>(
         commit_seq,
         replayed: false,
     })
+}
+
+pub(crate) struct Publication<'a> {
+    fence: GuestFence<'a>,
+    event: Value,
+}
+
+impl<'a> Publication<'a> {
+    pub(crate) fn attach(self, review: DefinitionReview<'a>) -> (DefinitionReview<'a>, Value) {
+        (review.with_guest(self.fence), self.event)
+    }
 }
 
 struct Review {
@@ -454,14 +468,10 @@ pub(super) fn publish<E: SqlEngine>(
         selection,
         snapshot: expected_snapshot,
     };
+    let live =
+        |at_ms| request.live(expires_at) && seconds(at_ms) < expires_at.min(request.token_expiry());
     let publication = Publication {
-        fence: GuestFence {
-            snapshot: &request.snapshot,
-            live: &|at_ms| {
-                request.live(expires_at)
-                    && seconds(at_ms) < expires_at.min(request.identity.expires_at)
-            },
-        },
+        fence: request.snapshot.fence(&live),
         event: serde_json::to_value(event).map_err(Refusal::host)?,
     };
     request.runtime.apply_reviewed_definitions(

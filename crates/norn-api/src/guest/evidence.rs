@@ -96,11 +96,15 @@ fn person_entitlement(grant: &Grant, object_type: &str, scope: &CellScope) -> En
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub(super) struct Projection(GuestEvidence);
+
 pub(super) fn project<E: SqlEngine>(
     runtime: &CellRuntime<E>,
     query: &ScopeQuery,
     grant: &Grant,
-) -> Result<GuestEvidence, Refusal> {
+) -> Result<Projection, Refusal> {
     let GuestScope::Evidence {
         object_type,
         object_id,
@@ -181,11 +185,11 @@ pub(super) fn project<E: SqlEngine>(
         }
         values.insert(field.clone(), value.clone());
     }
-    Ok(GuestEvidence {
+    Ok(Projection(GuestEvidence {
         object_type: object_type.clone(),
         object_id: object_id.clone(),
         version: *version,
         values,
         masked,
-    })
+    }))
 }

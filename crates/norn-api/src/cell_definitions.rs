@@ -623,9 +623,10 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         if plan.unchanged {
             return Err(stale_snapshot());
         }
-        snapshot.as_mut().ok_or_else(stale_snapshot)?.guest = Some(publication.fence);
+        let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
+        snapshot = Some(review);
         input.diff = serde_json::json!({"guestPublication":{
-            "scope": host.scope().key(), "data":publication.event
+            "scope": host.scope().key(), "data":event
         }});
     }
     let change = DefinitionInstall {

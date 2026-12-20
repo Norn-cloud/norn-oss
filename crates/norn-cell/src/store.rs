@@ -1624,7 +1624,7 @@ impl<E: SqlEngine> HostStore<E> {
             Some(install),
             None,
             origin,
-            |reader| fence.map_or(Ok(()), |guard| guard.snapshot.check(reader)),
+            |reader| fence.map_or(Ok(()), |guard| guard.check(reader, scope)),
             &mut |point| fence.map_or(Ok(()), |guard| guard.probe(point, input.installed_at)),
         ) {
             Ok(((), CommitOutcome::Committed(receipt))) => {

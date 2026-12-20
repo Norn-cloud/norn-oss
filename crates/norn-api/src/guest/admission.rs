@@ -19,8 +19,11 @@ pub(crate) struct Session<'a> {
     pub(crate) environment: &'a str,
     pub(crate) requested_org: Option<&'a str>,
     pub(crate) requested_environment: Option<&'a str>,
-    pub(crate) guest: bool,
-    pub(crate) administrator: bool,
+    pub(crate) signed_org: &'a str,
+    pub(crate) signed_environment: Option<&'a str>,
+    pub(crate) role: &'a str,
+    pub(crate) guest: Option<GrantVersion<'a>>,
+    pub(crate) accountable: Option<&'a str>,
     pub(crate) issued_at: u64,
     pub(crate) now: u64,
     pub(crate) expires_at: u64,
@@ -44,17 +47,81 @@ pub(crate) struct Person<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    closed spec fn guest_identity(s: Session) -> bool {
+        s.guest.is_some() && s.role@ == "guest"@ && s.accountable.is_none()
+        && s.guest.unwrap().generation > 0 && s.guest.unwrap().revision > 0
+    }
+
+    closed spec fn customer_identity(s: Session) -> bool {
+        s.guest.is_none() && s.accountable.is_some()
+        && (s.role@ == "owner"@ || s.role@ == "admin"@)
+    }
+
     pub(crate) closed spec fn session_permits(s: Session, channel: Channel) -> bool {
         s.requested_org.is_some() && s.requested_org.unwrap()@ == s.org@
         && s.requested_environment.is_some() && s.requested_environment.unwrap()@ == s.environment@
+        && s.signed_org@ == s.org@ && s.signed_environment.is_some()
+        && s.signed_environment.unwrap()@ == s.environment@
         && s.issued_at <= s.now && s.now < s.expires_at
         && match channel {
-            Channel::Guest => s.guest && !s.administrator,
-            Channel::Proposal => s.guest && !s.administrator && s.environment@ == "staging"@,
-            Channel::Management => s.administrator && !s.guest,
-            Channel::Publication => s.administrator && !s.guest && s.environment@ == "staging"@,
+            Channel::Guest => guest_identity(s),
+            Channel::Proposal => guest_identity(s) && s.environment@ == "staging"@,
+            Channel::Management => customer_identity(s),
+            Channel::Publication => customer_identity(s) && s.environment@ == "staging"@,
         }
     }
+
+    pub(crate) closed spec fn grant_matches(current: GrantVersion, presented: GrantVersion) -> bool {
+        (current.grant@, current.generation, current.revision)
+            == (presented.grant@, presented.generation, presented.revision)
+        && presented.generation != 0 && presented.revision != 0
+    }
+
+    pub(crate) closed spec fn separate(guest: Person, customer: Person) -> bool {
+        guest.issuer@ == customer.issuer@
+        && !(guest.subject@ == customer.subject@ || guest.local@ == customer.local@)
+    }
+
+    pub(crate) closed spec fn inside_window(
+        at: u64, start: u64, floor: u64, token: u64, expiry: u64,
+    ) -> bool {
+        start <= at && floor <= at
+        && (at as int) < (token as int) * 1000 && (at as int) < (expiry as int) * 1000
+    }
+
+    #[verifier::verify]
+    proof fn a_replacement_never_accepts_the_prior_binding(
+        previous: GrantVersion, current: GrantVersion, presented: GrantVersion,
+    )
+        requires
+            grant_matches(previous, presented),
+            previous.generation < current.generation || previous.revision < current.revision,
+        ensures
+            !grant_matches(current, presented),
+    {}
+
+    #[verifier::verify]
+    proof fn changing_one_identifier_cannot_create_an_independent_publisher(
+        guest: Person, same_subject: Person, same_person: Person,
+    )
+        requires
+            guest.subject@ == same_subject.subject@,
+            guest.local@ == same_person.local@,
+        ensures
+            !separate(guest, same_subject),
+            !separate(guest, same_person),
+    {}
+
+    #[verifier::verify]
+    proof fn an_expired_window_cannot_reopen_on_a_later_retry(
+        at: u64, retry: u64, start: u64, floor: u64, token: u64, expiry: u64,
+    )
+        requires
+            start <= at, floor <= at, at <= retry,
+            !inside_window(at, start, floor, token, expiry),
+        ensures
+            !inside_window(retry, start, floor, token, expiry),
+    {}
 
     #[verifier::verify]
     proof fn guest_cannot_manage_or_publish(s: Session)
@@ -70,18 +137,44 @@ verus! {
     result == session_permits(s, channel),
 ))]
 pub(crate) fn permits(s: Session<'_>, channel: Channel) -> bool {
-    let (Some(org), Some(environment)) = (s.requested_org, s.requested_environment) else {
+    let (Some(org), Some(environment), Some(signed_environment)) = (
+        s.requested_org,
+        s.requested_environment,
+        s.signed_environment,
+    ) else {
         return false;
     };
-    if org != s.org || environment != s.environment || s.issued_at > s.now || s.now >= s.expires_at
+    if org != s.org
+        || environment != s.environment
+        || s.signed_org != org
+        || signed_environment != environment
+        || s.issued_at > s.now
+        || s.now >= s.expires_at
     {
         return false;
     }
-    match channel {
-        Channel::Guest => s.guest && !s.administrator,
-        Channel::Proposal => s.guest && !s.administrator && environment == "staging",
-        Channel::Management => s.administrator && !s.guest,
-        Channel::Publication => s.administrator && !s.guest && environment == "staging",
+    if let Some(binding) = s.guest {
+        if s.role != "guest"
+            || s.accountable.is_some()
+            || binding.generation == 0
+            || binding.revision == 0
+        {
+            return false;
+        }
+        match channel {
+            Channel::Guest => true,
+            Channel::Proposal => environment == "staging",
+            Channel::Management | Channel::Publication => false,
+        }
+    } else {
+        if s.accountable.is_none() || (s.role != "owner" && s.role != "admin") {
+            return false;
+        }
+        match channel {
+            Channel::Management => true,
+            Channel::Publication => environment == "staging",
+            Channel::Guest | Channel::Proposal => false,
+        }
     }
 }
 
@@ -92,6 +185,7 @@ pub(crate) fn permits(s: Session<'_>, channel: Channel) -> bool {
         && current.revision > 0 && current.revision == presented.revision
         && !revoked && issued <= token_issued && token_issued <= now && now < expires
     ),
+    result ==> grant_matches(current, presented),
 ))]
 pub(crate) fn current_grant(
     current: GrantVersion<'_>,
@@ -119,6 +213,8 @@ pub(crate) fn current_grant(
         && guest.subject@ != customer.subject@
         && guest.local@ != customer.local@
     ),
+    result == separate(guest, customer),
+    result == separate(customer, guest),
 ))]
 pub(crate) fn independent(guest: Person<'_>, customer: Person<'_>) -> bool {
     guest.issuer == customer.issuer
@@ -131,6 +227,7 @@ pub(crate) fn independent(guest: Person<'_>, customer: Person<'_>) -> bool {
         now_ms >= start_ms && now_ms >= floor_ms
         && now_ms / 1000 < token_expires && now_ms / 1000 < grant_expires
     ),
+    result == inside_window(now_ms, start_ms, floor_ms, token_expires, grant_expires),
 ))]
 pub(crate) fn live_at(
     now_ms: u64,

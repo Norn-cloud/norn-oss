@@ -321,6 +321,10 @@ fn signed_guest_envelope_refuses_mixed_authority_services_and_untrusted_contexts
         ("kind", json!("service")),
         ("amr", json!("api_key")),
         ("guest", Value::Null),
+        ("guest", binding(0, 1)),
+        ("guest", binding(1, 0)),
+        ("accountablePerson", json!("sponsor")),
+        ("env", Value::Null),
         ("attributes", json!({"employee":true})),
         ("env", json!("prod")),
         ("org", json!("other")),
@@ -344,6 +348,17 @@ fn signed_guest_envelope_refuses_mixed_authority_services_and_untrusted_contexts
     let mut other = guest.clone();
     other["sub"] = json!("other-subject");
     f.call(&other, ACCESS, None, 403)?;
+    for (query, expected) in [
+        ("orgId=org_demo", 400),
+        ("orgId=other&environmentId=staging", 403),
+        ("orgId=org_demo&environmentId=prod", 403),
+    ] {
+        let mut moved = f.request(&guest, ACCESS, None);
+        query.clone_into(&mut moved.query);
+        let reply = dispatch_serve(&f.cell, &f.state, &moved);
+        assert_eq!(reply.status, expected);
+        assert!(!reply.body.contains("review-1"));
+    }
     let mut forged = f.request(&guest, ACCESS, None);
     forged
         .headers
@@ -417,6 +432,7 @@ fn same_ids_are_cell_local_through_bulk_revocation_reissue_and_restart() -> Test
     a.call(&a.customer(), GRANTS, Some(&renew), 200)?;
     a.call(&a.customer(), GRANTS, Some(&renew), 409)?;
     a.call(&current, ACCESS, None, 403)?;
+    a.call(&a.guest(&binding(1, 4)), ACCESS, None, 403)?;
     a.call(&a.guest(&binding(2, 4)), ACCESS, None, 200)?;
     let mut reassign = approve(&scope, until);
     reassign["approval"]["grantId"] = json!("review-2");
