@@ -342,13 +342,15 @@ fn check_aggregate(
         );
         return;
     }
-    if matches!(
-        ty,
-        PropertyType::Decimal {
-            per_unit: Some(_),
-            ..
-        }
-    ) {
+    if fun != AggFn::Avg
+        && matches!(
+            ty,
+            PropertyType::Decimal {
+                per_unit: Some(_),
+                ..
+            }
+        )
+    {
         site.push(
             metric::UNSUPPORTED_SEMANTICS,
             &place,
@@ -365,7 +367,11 @@ fn check_aggregate(
     }
     if fun == AggFn::Avg {
         if average_of(field).as_ref() != Some(&column.ty) {
-            site.push(codes::CORE_ADMIT,at,format!("{view}: avg {name} needs a required integer or decimal with a compatible result type and unit"));
+            site.push(
+                codes::CORE_ADMIT,
+                at,
+                format!("{view}: avg {name} needs a required integer or decimal with a compatible result type and unit"),
+            );
         }
     } else if !aggregate_type_matches(fun, field.nullable, ty, &column.ty) {
         site.push(
