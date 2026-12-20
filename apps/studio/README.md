@@ -6,12 +6,20 @@ compose registered components and readings. The preview can change these composi
 without rebuilding. New components, bindings and shell code require a new build.
 
 [Compose a review](REVIEW.md) with the shared source map, search, decisions and
-composer. Use the same controls in an existing Studio screen or stage them in
-a separate Exact app.
+composer. Installed apps share these controls in Studio. Renderer maintainers
+can stage the same files for a new binding.
 
 In Ontology, Relationships shows links between types. Mappings shows how a source
 field can populate a field on that type. Open a record and choose Lineage to
-inspect a specific value. Mapping definitions alone cannot establish its origin.
+inspect a specific value. On a host with record history, Studio reads the latest
+32 revisions and checks that the head matches the selected version. Reopen a
+changed record to see the new version. A reported source applies only to the
+fields it declares at that change. A later edit with no declaration clears that
+attribution. When a change predates the window, its origin is unknown.
+
+**Cross-page links** opens a map of links whose endpoints fall on different
+pages. At a one-node limit use Relationships to inspect links to another type.
+The map uses only types and links visible in the selected workspace.
 The [ERPNext](https://frappe.io/erpnext), [Shopify](https://www.shopify.com/brand-assets)
 and [Odoo](https://odoocdn.com/openerp_website/static/src/img/assets/svg/odoo_logo.svg)
 marks identify declared source systems. They do not indicate sync status.
@@ -35,6 +43,28 @@ Use `bun run verify:work` for a signed journey against a fresh local cell, inclu
 Open **Work → Views** to see views admitted in the current workspace. Select a row to inspect its fields or reopen it from a direct link. A link identifies a selection and confers no permission. The shell checks the account and installed definitions again before returning the row. When its contents change, reopen the updated record.
 
 The [report reconciliation pack](packs/report-reconciliation/README.md) adds an evidence review, independent decisions and linked corrections. It uses the existing signed workspace. The pack's typed definitions are editable without a separate frontend or login.
+
+## Optional workspace tools
+
+Navigation, direct reads and agent discovery use the available workspace
+sources. A signed-in workspace needs an admitted catalog for Ontology,
+Mappings and Views. Search in Views and the space rail uses that catalog
+locally. Opening a result checks the workspace and catalog revision again.
+Orders needs both purchasing summaries and a complete set of at most 200
+matching orders for detail. Saved dashboards and Automations need their
+respective host contracts and catalogs. Connectors needs an HTTPS gateway.
+Managing accounts also requires a current connection.
+
+The account service may opt a signed-in workspace into more controls through
+the following boolean fields under `studioFeatures` in `/api/me`. Omitting them keeps
+those controls off. Changing the selection invalidates the workspace pin.
+The cell and gateway still enforce grants for each request.
+
+| Field | Enables |
+| --- | --- |
+| `recordAssistant` | Ask for a supported record summary |
+| `dashboardDrafts` | Propose a dashboard from that summary when the assistant is enabled |
+| `browserTools` | Offer tools for currently available pages to the browser agent |
 
 ## Try a screen
 
@@ -150,10 +180,11 @@ backend. Serve the existing account sign-in page at `/` for signed-out visits. T
 The [agent catalog](../../packs/studio-ui/exact/agents.norn.ts) constrains each
 tool’s source, effect, inputs and audience. Studio runs native Norn admission
 and projects that decision into Exact declarations, web intents and a read-only
-remote catalog. A new shell page appears in page discovery automatically.
+remote catalog. Page discovery follows the installed sources and session.
 A new capability needs an admitted binding and a matching handler.
 
-Exact registers the tools on `document.modelContext`. The pinned W3C polyfill
+The local preview and opted-in workspaces register tools on
+`document.modelContext`. The pinned W3C polyfill
 loads from the same origin before the app and leaves a native implementation
 intact. Use HTTPS or localhost. A compatible agent or client bridge is still
 needed. The tools share the page’s navigation, object catalog and order book.
@@ -195,13 +226,15 @@ The adapter accepts internally forwarded POST requests for
 `https://norn-host/v1/mcp` with one orgId and environmentId. Keep the public
 endpoint on the OAuth gateway.
 
-The adapter asks the cell for its authorized catalog before each Studio call.
-It adds the session page directory, purchasing metrics and the two ontology
-readers to a single native catalog of up to 100 tools. A larger native catalog
-or name collision preserves native discovery and refuses Studio calls.
-Page discovery lists declared navigation, independent of data availability.
-Queries require successful scoped reads. The remote interface cannot drive
-a browser tab, preview drafts, save pages or grant business permissions.
+The adapter checks the cell's authorized tools and admitted definitions before
+a Studio call and confirms both before returning the result. It adds the session
+page directory and two ontology readers to a single native catalog of up to 100
+tools. A larger native catalog or name collision preserves native discovery and
+refuses Studio calls. Purchasing metrics require matching installed views.
+The page directory checks purchasing totals without fetching order rows.
+Cursors bind to the workspace, native catalog and installation revision.
+The remote interface cannot drive a browser tab, preview drafts, save pages or
+grant business permissions.
 
 ## Checks and boundaries
 

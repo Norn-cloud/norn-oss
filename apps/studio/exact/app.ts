@@ -6,16 +6,18 @@ import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { choice, workspaceNavigation } from "./navigation.ts"
+import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
-import { installedPurchases } from "./installed-views.ts"
+import { changeSummary, changeTimeline, recordHistory, reportedField, sourceSummary } from "./record-history.ts"
+import { reviewLookup } from "./lookup.ts"
+import { installedWork } from "./installed-views.ts"
 import { viewPage } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
-import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, reply } from "./objects.ts"
+import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
@@ -56,12 +58,13 @@ const dateLabel = (iso: string) => {
   return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
 }
 
-function operations(snapshot?: Snapshot): Result<"orderBook"> {
+function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;purchases?:boolean} = {catalog:false,saved:false},
+  pin = "", details = false):Result<"orderBook"> {
   const overview = present(defaultOverview, limits)
+  const sources = sessionSources({...active,purchases:!!snapshot || (!details && active.purchases === true)})
   const spaces = preview ? shell.spaces : shell.spaces.map(space => ({
     ...space, apps: space.apps.map(app => ({
-      ...app, pages: app.pages.filter(page =>
-        (page.source !== "orderBook" || !!snapshot) && (page.source !== "saved" || shellSupport.saved)),
+      ...app, pages: app.pages.filter(page => sources.has(page.source)),
     })).filter(app => app.pages.some(page => page.audience !== "preview")),
   }))
   const { rows: orders, total, received, unpaid } = snapshot ?? { rows: [], total: 0, received: 0, unpaid: 0 }
@@ -78,7 +81,7 @@ function operations(snapshot?: Snapshot): Result<"orderBook"> {
     unpaid: { label: "Open orders", value: String(unpaid), tone: "violet", share: Math.round(unpaid / Math.max(1, orders.length) * 100) },
   } satisfies MetricValues
   return {
-    connected: !!snapshot, local: preview, range,
+    pin, details, connected: !!snapshot, local: preview, range,
     overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
     ...workspaceNavigation(spaces,"operations",preview,{
       purchases:{preview:{caption:snapshot ? usd(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
@@ -123,9 +126,11 @@ const objectColors = explorerColors(explorer)
 function colorDataset<T extends {target:string}>(dataset:T) {
   return {...dataset, tone:objectTone(dataset.target,objectColors)}
 }
-function colorPage(page: ReturnType<typeof collection>, denied = false) {
+function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:recordSupport,
+  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+    ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
+  },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
     states:page.states.map(stage => ({...stage, label:label(stage.id)}))}
 }
@@ -242,6 +247,9 @@ async function importRecords(storage: Storage, page: string, pin: string, path: 
 
 export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  requireRecordRead(recordSupport, name, args[3])
+  if (!preview) requireShellRead(shellSupport, name)
+  if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
       const fields = orderFields.map(f => ({id:f.id, label:f.id.replace(/_/g," "), type:f.type}))
@@ -259,11 +267,11 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
-  if (name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
+  if ((preview || exactHost() === "web") && name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
     return preview ? {enabled:false,linked:false,scope:"",pin:"",apps:[]} : connectors(send,args[0])
-  if (!preview && name === "connectorRequirements" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string")
+  if (!preview && exactHost() === "web" && name === "connectorRequirements" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string")
     return requirements(send,args[0],args[1])
-  if (!preview && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
+  if (!preview && exactHost() === "web" && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
   if (!preview && exactHost() === "web") {
     if (name === "studioAppFile" && typeof args[0] === "string")
@@ -317,23 +325,28 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "openDrawer" && preview && typeof args[0] === "string" && typeof args[1] === "string")
     return openDrawer((path, init) => send("/__norn" + path, init), args[0], args[1])
-  if ((name === "evidence" || name === "fieldLineage") && args[3] === "") return []
-  requireRecordRead(recordSupport, name, args[3])
-  if (!preview) requireShellRead(shellSupport, name)
   if (name === "objectLinks" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return objectLinks(send, args[0], args[1], args[2]).then(result => [{
       ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type,objectColors)})),
     }])
-  if (name === "evidence" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
-      typeof args[2] === "string" && typeof args[3] === "string" && exactHost() === "web")
-    return evidence(send, args[0], args[1], args[2], args[3])
-  if (name === "objectTimeline" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
-      typeof args[2] === "string" && exactHost() === "web")
-    return objectTimeline(send, args[0], args[1], args[2]).then(result => [result])
-  if (name === "fieldLineage" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
-      typeof args[2] === "string" && typeof args[3] === "string" && exactHost() === "web")
-    return fieldLineage(send, args[0], args[1], args[2], args[3]).then(result => result ? [result] : [])
+  if (!preview && exactHost() === "web" && typeof args[0] === "string" && typeof args[1] === "string" &&
+      typeof args[2] === "string") {
+    const type = args[0], id = args[1], pin = args[2]
+    if (name === "objectTimeline" && typeof args[3] === "number")
+      return recordSupport.changes ? recordHistory(send,type,id,pin,args[3]).then(doc=>[changeTimeline(doc)]) :
+        objectTimeline(send,type,id,pin).then(result=>[result])
+    if (typeof args[3] === "string" && typeof args[4] === "number") {
+      const field = args[3]
+      if (name === "evidence")
+        return recordSupport.changes
+          ? recordHistory(send,type,id,pin,args[4]).then(field === "Lineage" ? sourceSummary : changeSummary)
+          : evidence(send,type,id,pin,field)
+      if (name === "fieldLineage")
+        return recordSupport.changes ? recordHistory(send,type,id,pin,args[4]).then(doc=>[reportedField(doc,field)]) :
+          fieldLineage(send,type,id,pin,field).then(result=>result ? [{...result,status:"recorded"}] : [])
+    }
+  }
   if (name === "automationCatalog" && preview) return []
   if (name === "automationCatalog" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return automationCatalog(send, args[0], args[1]).then(result => [result])
@@ -371,7 +384,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (!args[1]) throw Error("Missing Studio scope")
     return studioRecords(send, args[0], args[1], after, focus, shell.recordSections).then(({page,denied}) => [colorPage(page,denied)])
   }
-  if (name === "cards" && typeof args[0] === "string") return reply(send, args[0])
+  if (name === "cards" && typeof args[0] === "string" && typeof args[1] === "string")
+    return preview ? reply(send,args[0]) : recordReply(send,args[0],args[1])
   if (name === "installedViews" && !preview && exactHost() === "web" && args.length === 3 &&
       typeof args[0] === "string" && typeof args[1] === "string" && typeof args[2] === "string")
     return viewPage(send, args[0], args[1], args[2])
@@ -414,8 +428,10 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       throw Error("Unconfirmed review")
     })
   }
-  if (name === "orderBook" && typeof args[0] === "string") {
-    if (!preview) return exactHost() === "web" ? installedPurchases(send, args[0]).then(operations) : operations()
+  if (name === "orderBook" && typeof args[0] === "string" && typeof args[1] === "boolean") {
+    const [pin,details] = args
+    if (!preview) return exactHost() === "web" ? installedWork(send,pin,shellSupport.saved,details)
+      .then(({snapshot,...active}) => operations(snapshot,active,pin,details)) : operations(undefined,undefined,pin,details)
     return fetch("http://127.0.0.1:8765/__norn/purchasing", {
       credentials: "omit", redirect: "error", cache: "no-store",
       exactStream: event => {

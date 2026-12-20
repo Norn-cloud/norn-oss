@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { accountProfile, changeSession } from "../exact/dashboard.ts"
+import { accountProfile, changeSession, workspaceScope } from "../exact/dashboard.ts"
 import { openScreen } from "../scripts/open-screen.ts"
 import { present } from "../exact/screens.ts"
 import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "../exact/cardinality.ts"
 import { choice, navigation } from "../exact/navigation.ts"
 import { exploreOntology, objectTone } from "../exact/ontology.ts"
 import { installedAction, openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
-import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, reply } from "../exact/objects.ts"
+import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, recordReply, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
 
 test("each applet owns its destinations with the same IDs as the flat index", () => {
@@ -97,8 +97,8 @@ test("purchasing requires complete scoped rows and matching native aggregates", 
     reference: "Email", placed: "2026-12-06", currency: "USD" }
   const record = { objectType, id: "ORD-1", scope, version: 1, withheld: false, withheldProperties: [], values }
   const page = { objectType, records: [record], quarantineCount: 0, next: null, total: { count: 1, approximate: false } }
-  const balances = { viewId: "purchasing.balances", snapshotVersion: 1, rows: [{ orders: 1, total: 100, received: 10 }] }
-  const open = { viewId: "purchasing.outstanding", snapshotVersion: 1, rows: [{ unpaid: 1 }] }
+  const balances = { viewId: "purchasing.balances", limit: 1, snapshotVersion: 1, rows: [{ orders: 1, total: 100, received: 10 }] }
+  const open = { viewId: "purchasing.outstanding", limit: 1, snapshotVersion: 1, rows: [{ unpaid: 1 }] }
   const snapshot = purchaseSnapshot(page, balances, open, scope)
   expect(snapshot.received).toBe(10)
   expect(snapshot.rows[0]?.reported).toBe(40)
@@ -115,14 +115,14 @@ test("purchasing requires complete scoped rows and matching native aggregates", 
   const paths: string[] = []
   const get = async (path: string) => {
     paths.push(path)
-    return JSON.stringify(path.startsWith("/v1/objects/purchasing.Order?") ? page : path.endsWith(".balances") ? balances : open)
+    return JSON.stringify(path.startsWith("/v1/objects/purchasing.Order?") ? page : path.endsWith(".balances?limit=1") ? balances : open)
   }
   expect(await purchasingRead(get, scope)).toEqual(snapshot)
   expect(paths.map(path => scopedPath(path,"orgId=local&environmentId=dev"))).toContain(
     "/v1/objects/purchasing.Order?limit=200&orgId=local&environmentId=dev")
   await expect(purchasingRead(async path => (await get(path)).replace('"received":10', '"received":10.00000000000000001'), scope)).rejects.toThrow()
   await expect(purchasingRead(async path => JSON.stringify(path.startsWith("/v1/objects/")
-    ? { ...page, next: "next-page" } : path.endsWith(".balances") ? balances : open), scope)).rejects.toThrow("Incomplete order page")
+    ? { ...page, next: "next-page" } : path.endsWith(".balances?limit=1") ? balances : open), scope)).rejects.toThrow("Incomplete order page")
 })
 
 test("workspace switching rechecks the reader and confirms the destination before reload", async () => {
@@ -161,24 +161,27 @@ test("workspace switching rechecks the reader and confirms the destination befor
 const read = (file: string) => Bun.file(join(import.meta.dir, "../../../fixtures/demo/explorer", file))
 const scopePin = JSON.stringify({ org: "org_demo", env: "dev", user: "reader", role: "member" })
 const me = (role = "member") => Response.json({ user: { id: "reader" }, organization: { id: "org_demo", role }, environmentId: "dev" })
+const sampleCatalog = async () => Response.json({
+  admitted:true,version:1,receiptSha256:"a".repeat(64),artifacts:await read("three-systems.definitions.json").json(),
+})
 const recorded = async (path: string) => {
   if (path === "/api/me") return me()
-  if (path.includes("/definitions?")) return Response.json({ admitted: true, artifacts: await read("three-systems.definitions.json").json() })
+  if (path.includes("/definitions?")) return sampleCatalog()
   if (path.includes("/objects/canon.Item?")) return new Response(read("objects/canon.Item.page.json"))
   if (path.includes("/demo%2Fitem%2Fgold/lineage?")) return new Response(read("objects/canon.Item/demo~item~gold.source.json"))
   throw Error("Unexpected request")
 }
 
 test("mapping catalog projects admitted schemas without inventing records or crossing workspaces", async () => {
-  const pin = JSON.stringify(["reader", "org_demo"])
+  const pin = scopePin
   const maps = await installedMaps(recorded, pin)
   expect(maps).toHaveLength(15)
   expect(maps.find(m => m.file === "Warehouse Lot Balance")?.fields).toHaveLength(14)
   expect(maps.find(m => m.file === "Item")?.fields[0]?.from).toBe("custom_norn_ref")
   expect(maps.every(m => m.records.length === 0)).toBe(true)
-  await expect(installedMaps(recorded, JSON.stringify(["other", "org_demo"]))).rejects.toThrow("Session changed")
+  await expect(installedMaps(recorded, JSON.stringify(["other", "org_demo"]))).rejects.toThrow("Workspace changed")
   await expect(installedMaps(async path => path === "/api/me" ? me() : Response.json({ admitted: false, artifacts: [] }), pin))
-    .rejects.toThrow("Mapping catalog unavailable")
+    .rejects.toThrow("Invalid Studio catalog")
   let reads = 0
   await expect(installedMaps(async path => path === "/api/me" && ++reads > 1 ? me("viewer") : recorded(path), pin))
     .rejects.toThrow("Workspace changed")
@@ -317,21 +320,21 @@ test("graph windows retain all types and never draw an edge to an absent endpoin
 })
 
 test("installed ontology requires admitted scoped definitions and rechecks membership", async () => {
-  const pin = JSON.stringify(["reader", "org_demo"])
+  const pin = scopePin
   let definitionsPath = ""
   const send = async (path: string, init: RequestInit) => {
     if (path === "/api/me") return me()
     definitionsPath = path
     expect(init.credentials).toBe("same-origin")
     expect(init.redirect).toBe("error")
-    return Response.json({ admitted: true, artifacts: await read("three-systems.definitions.json").json() })
+    return sampleCatalog()
   }
   const result = await installedOntology(send, pin)
   expect(result.types).toHaveLength(13)
   expect(definitionsPath).toContain("orgId=org_demo&environmentId=dev")
-  await expect(installedOntology(recorded, JSON.stringify(["other", "org_demo"]))).rejects.toThrow("Session changed")
+  await expect(installedOntology(recorded, JSON.stringify(["other", "org_demo"]))).rejects.toThrow("Workspace changed")
   await expect(installedOntology(async path => path === "/api/me" ? me() : Response.json({ admitted: false, artifacts: [] }), pin))
-    .rejects.toThrow("Ontology catalog unavailable")
+    .rejects.toThrow("Invalid Studio catalog")
   let reads = 0
   await expect(installedOntology(async path => path === "/api/me" && ++reads > 1 ? me("viewer") : recorded(path), pin))
     .rejects.toThrow("Workspace changed")
@@ -356,12 +359,31 @@ test("recorded object and source references use admitted definitions and keep sl
   expect(JSON.stringify(masked)).not.toContain("GOLD")
 })
 
+test("all three catalog readers reject missing receipts, versions and foreign workspace scopes", async () => {
+  for (const change of [{version:0},{receiptSha256:""},{scope:{orgId:"other"}},{scope:{environmentId:"prod"}}]) {
+    const calls:string[] = []
+    const send = async (path:string) => {
+      if (path === "/api/me") return me()
+      calls.push(path)
+      return Response.json({...await (await sampleCatalog()).json(),...change})
+    }
+    await expect(installedOntology(send,scopePin)).rejects.toThrow("Invalid Studio")
+    await expect(installedMaps(send,scopePin)).rejects.toThrow("Invalid Studio")
+    await expect(installedObjects(send,"canon.Item",scopePin)).rejects.toThrow("Invalid Studio")
+    expect(calls.every(path=>path.startsWith("/api/host/v1/definitions?"))).toBe(true)
+  }
+  for (const expected of ["",JSON.stringify(["reader","org_demo"])]) {
+    await expect(installedMaps(recorded,expected)).rejects.toThrow()
+    await expect(installedOntology(recorded,expected)).rejects.toThrow()
+  }
+})
+
 test("refusal, unadmitted definitions and membership changes never select sample data", async () => {
   let checks = 0
   await expect(installedObjects(async path => path === "/api/me" && ++checks > 1 ? me("viewer") : recorded(path),
     "canon.Item", scopePin)).rejects.toThrow("Workspace changed")
   await expect(installedObjects(async path => path === "/api/me" ? me() : Response.json({ admitted: false, artifacts: [] }),
-    "", scopePin)).rejects.toThrow("Invalid definitions")
+    "", scopePin)).rejects.toThrow("Invalid Studio catalog")
   await expect(installedObjects(async () => new Response(null, { status: 403 }), "", scopePin)).rejects.toThrow()
 })
 
@@ -465,12 +487,56 @@ test("explicit payment status counts request the status view instead of payment 
   expect(cards.map(card => card.kind)).toContain("Distribution")
 })
 
+test("record assistance is opt-in and drafting is a separate workspace capability", async () => {
+  const identity = await me().json()
+  const cards = {...identity, studioFeatures:{recordAssistant:true}}
+  const cardPin = JSON.stringify(workspaceScope(cards))
+  const full = {...identity, studioFeatures:{recordAssistant:true,dashboardDrafts:true}}
+  const fullPin = JSON.stringify(workspaceScope(full))
+  for (const studioFeatures of [undefined, null, [], "true", {recordAssistant:1}, {dashboardDrafts:true}]) {
+    const current = {...identity,studioFeatures}
+    expect(JSON.stringify(workspaceScope(current))).toBe(scopePin)
+    const send = async (path:string) => {
+      expect(path).toBe("/api/me")
+      return Response.json(current)
+    }
+    await expect(recordReply(send,"show history",scopePin)).rejects.toThrow("unavailable")
+    await expect(proposeDashboard(send,"counts",scopePin)).rejects.toThrow("unavailable")
+    await expect(proposeDashboard(send,"counts",fullPin)).rejects.toThrow("Workspace changed")
+  }
+  const paths:string[] = []
+  const enabled = async (path:string,init:RequestInit) => {
+    if (path === "/api/me") return Response.json(cards)
+    expect(new Headers(init.headers).get("x-norn-expected-org")).toBe("org_demo")
+    expect(new Headers(init.headers).get("x-norn-expected-env")).toBe("dev")
+    paths.push(path)
+    return recordCards("history")
+  }
+  await expect(proposeDashboard(enabled,"counts",cardPin)).rejects.toThrow("unavailable")
+  expect((await recordReply(enabled,"history",cardPin)).map(card=>card.target)).toContain("History")
+  expect(paths).toEqual(["/api/agent/record-cards?view=history"])
+  for (const draft of [true,false]) {
+    let reads = 0
+    const revoked = async (path:string) => {
+      if (path === "/api/me") return Response.json(reads++ === 0 ? full : identity)
+      return draft ? Response.json({title:"Private",admitted:true,id:"draft",tiles:[]}) : recordCards("history")
+    }
+    await expect(draft ? proposeDashboard(revoked,"counts",fullPin) : recordReply(revoked,"history",fullPin))
+      .rejects.toThrow("Workspace changed")
+    expect(reads).toBe(2)
+  }
+})
+
 test("a guarded draft renders the returned verdict, never an install command or model-authored component", async () => {
-  const { pin } = await installedObjects(recorded, "canon.Item", scopePin)
+  const profile = { ...await me().json(), studioFeatures: {recordAssistant:true, dashboardDrafts:true} }
+  const enabled = async (path:string) => path === "/api/me" ? Response.json(profile) : recorded(path)
+  const page = await installedObjects(enabled, "canon.Item", JSON.stringify(workspaceScope(profile)))
+  expect(page.assistant).toBe("drafts")
+  const pin = page.pin
   const title = 'Revenue"), Link("Rules'
   const posts: string[] = []
   const result = await proposeDashboard(async (path, init) => {
-    if (path === "/api/me") return me()
+    if (path === "/api/me") return Response.json(profile)
     posts.push(path)
     expect(new Headers(init.headers).get("x-norn-expected-org")).toBe("org_demo")
     expect(new Headers(init.headers).get("x-norn-expected-env")).toBe("dev")

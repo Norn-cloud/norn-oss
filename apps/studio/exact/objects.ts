@@ -1,4 +1,4 @@
-import { workspace } from "./dashboard.ts"
+import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 
 type Field = { id: string; value: string }
@@ -11,26 +11,17 @@ const valid = (v: unknown): v is string => typeof v === "string" && !!v.trim() &
 function pair(id: string, value: string): Field { return { id, value } }
 
 export function recordReads(api: unknown) {
-  if (!dict(api) || !dict(api.paths)) throw Error("Missing runtime paths")
-  const paths = api.paths
-  const schemas = dict(api.components) && dict(api.components.schemas) ? api.components.schemas : {}
-  function supports(suffix: string, fields: string[]) {
-    const path = paths["/v1/objects/{type}/{id}/" + suffix]
-    const responses = dict(path) && dict(path.get) ? path.get.responses : null
-    const response = dict(responses) ? responses["200"] : null
-    const content = dict(response) && dict(response.content) ? response.content["application/json"] : null
-    if (!dict(content) || !dict(content.schema)) return false
-    const ref = content.schema.$ref
-    const prefix = "#/components/schemas/"
-    const schema = typeof ref === "string" && ref.startsWith(prefix) ? schemas[ref.slice(prefix.length)] : content.schema
-    const properties = dict(schema) ? schema.properties : null
-    return dict(properties) && fields.every(field => Object.hasOwn(properties, field))
-  }
+  const supported = responseSupport(api)
+  const prefix = "/v1/objects/{type}/{id}/"
+  const changes = supported(prefix + "lineage", "get", ["objectType","id","versions","truncated"], "200", {
+    versions:["version","commit","logicalTime","definitionsVersion","changedProperties","reportedSource"],
+  })
   return {
-    links: supports("links", ["objectType", "id", "items"]),
-    history: supports("history", ["objectType", "id", "versions", "truncated"]),
-    lineage: supports("lineage", ["sourceRecordRef", "documentRef", "mappingPin"]),
-    fieldSources: supports("lineage", ["fieldProvenance"]),
+    changes,
+    links: supported(prefix + "links", "get", ["objectType", "id", "items"]),
+    history: changes || supported(prefix + "history", "get", ["objectType", "id", "versions", "truncated"]),
+    lineage: changes || supported(prefix + "lineage", "get", ["sourceRecordRef", "documentRef", "mappingPin"]),
+    fieldSources: changes || supported(prefix + "lineage", "get", ["fieldProvenance"]),
   }
 }
 
@@ -77,7 +68,15 @@ export function collection(type: string, items: RecordView[], stages: string[], 
   return { id: type, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager, incomplete:false }
 }
 
-export function scopedArtifacts(catalog:Record<string,unknown>, org:string, env:string) {
+export function admittedCatalog(value: unknown, org: string, env: string) {
+  if (!dict(value) || value.admitted !== true ||
+      typeof value.version !== "number" || !Number.isSafeInteger(value.version) || value.version < 1 ||
+      typeof value.receiptSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.receiptSha256))
+    throw Error("Invalid Studio catalog")
+  return {version:String(value.version),receipt:value.receiptSha256,artifacts:scopedArtifacts(value,org,env)}
+}
+
+function scopedArtifacts(catalog:Record<string,unknown>, org:string, env:string) {
   const within = (value:unknown) => value === undefined || (dict(value) &&
     (value.orgId === undefined || value.orgId === org) && (value.environmentId === undefined || value.environmentId === env))
   if (!within(catalog.scope) || !Array.isArray(catalog.artifacts)) throw Error("Invalid Studio catalog scope")
@@ -105,15 +104,25 @@ function inputProperty(expression:unknown): string | undefined {
   return typeof op.path.property === "string" && op.path.property.length ? op.path.property : undefined
 }
 
-export async function installedMaps(send: (path:string, init:RequestInit)=>Promise<Response>, expected:string) {
-  const {request,active,query,confirm} = await workspace(send, "")
-  if (expected !== JSON.stringify([active.user,active.org])) throw Error("Session changed")
-  const definitions:unknown = JSON.parse(await request("/api/host/v1/definitions?" + query))
-  if (!dict(definitions) || definitions.admitted !== true || !Array.isArray(definitions.artifacts))
-    throw Error("Mapping catalog unavailable")
-  const data = projectMaps(scopedArtifacts(definitions,active.org,active.env))
+type Send = Parameters<typeof workspace>[0]
+
+async function installedSources(send:Send, expected:string) {
+  if (!expected) throw Error("Missing workspace scope")
+  const scope = await workspace(send,expected)
+  const {document} = readDocument<unknown>(await scope.request("/api/host/v1/definitions?" + scope.query),"live")
+  const {artifacts} = admittedCatalog(document,scope.active.org,scope.active.env)
+  return {...scope,artifacts,counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
+}
+
+async function installedProjection<T>(send:Send, expected:string, project:(artifacts:unknown[])=>T) {
+  const {artifacts,confirm} = await installedSources(send,expected)
+  const result = project(artifacts)
   await confirm()
-  return data
+  return result
+}
+
+export function installedMaps(send:Send, expected:string) {
+  return installedProjection(send,expected,projectMaps)
 }
 
 export function projectMaps(artifacts: unknown[]) {
@@ -357,15 +366,8 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
   return { types }
 }
 
-export async function installedOntology(send: (path: string, init: RequestInit) => Promise<Response>, expected: string) {
-  const { request, active, query, confirm } = await workspace(send, "")
-  if (expected !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
-  const envelope: unknown = JSON.parse(await request("/api/host/v1/definitions?" + query))
-  if (!dict(envelope) || envelope.admitted !== true || !Array.isArray(envelope.artifacts))
-    throw Error("Ontology catalog unavailable")
-  const catalog = projectOntology(scopedArtifacts(envelope,active.org,active.env))
-  await confirm()
-  return catalog
+export function installedOntology(send:Send, expected:string) {
+  return installedProjection(send,expected,projectOntology)
 }
 
 function display(value: unknown) {
@@ -378,10 +380,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   if (!expected) throw Error("Missing workspace scope")
   if (after && (!name || !valid(after))) throw Error("Missing cursor scope")
   if (focus && (!name || !valid(focus) || focus === "." || focus === ".." || after)) throw Error("Missing record scope")
-  const { request, active, pin, query, confirm } = await workspace(send, expected)
-  const {document:raw} = readDocument<unknown>(await request("/api/host/v1/definitions?" + query), "live")
-  if (!dict(raw) || raw.admitted !== true) throw Error("Invalid definitions")
-  const artifacts = scopedArtifacts(raw, active.org, active.env)
+  const { request, active, pin, query, confirm, artifacts, counts } = await installedSources(send, expected)
   const defs = artifacts.flatMap(unpack)
   const ontologyTypes = projectOntology(artifacts).types
   const ontologyById = new Map(ontologyTypes.map(type => [type.id, type]))
@@ -403,7 +402,6 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
     if (own) return own
     return valid(spec.extends) ? lifecycleFor(spec.extends) : null
   }
-  const counts = dict(raw.objectCounts) ? raw.objectCounts : {}
   const definition = name ? defs.find(d => d.id === name) : defs.find(d => {
     const total = counts[d.id]
     return dict(total) && typeof total.count === "number" && total.count > 0
@@ -411,7 +409,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   if (!definition) {
     if (name) throw Error("Definition unavailable")
     await confirm()
-    return collection("", [], [], [], pin, "")
+    return {...collection("", [], [], [], pin, ""),assistant:active.assistant}
   }
   const { id } = definition
   const lc = lifecycleFor(id)
@@ -479,7 +477,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   if (focus && items.length !== 1) throw Error("Record unavailable")
   const next = focus ? "" : body.next ?? body.scannedThrough
   const page = collection(id,items,stages,defs.map(d => d.id),pin,valid(next) && next !== after ? next : "",after,"",focus ? 1 : 0,false,sections)
-  return {...page,incomplete:items.length !== records.length || (typeof body.quarantineCount === "number" && body.quarantineCount > 0)}
+  return {...page,assistant:active.assistant,incomplete:items.length !== records.length || (typeof body.quarantineCount === "number" && body.quarantineCount > 0)}
 }
 
 export type ObjectLink = { direction: "Incoming" | "Outgoing" | "Related"; type: string; relation: string; id: string; version: number }
@@ -629,9 +627,21 @@ export async function reply(send: (path: string, init: RequestInit) => Promise<R
   })
 }
 
+export async function recordReply(send: Parameters<typeof workspace>[0], question: string, pin: string) {
+  if (!pin) throw Error("Missing workspace")
+  const { active, confirm } = await workspace(send,pin)
+  if (!active.assistant) throw Error("Assistant unavailable")
+  const cards = await reply((path,init) => send(path,{
+    ...init, headers:{"x-norn-expected-org":active.org,"x-norn-expected-env":active.env},
+  }),question)
+  await confirm()
+  return cards
+}
+
 export async function proposeDashboard(send: (path: string, init: RequestInit) => Promise<Response>, prompt: string, pin: string) {
   if (!pin || !prompt.trim() || prompt.length > 2000) throw Error("Invalid request")
   const { active, confirm } = await workspace(send, pin)
+  if (active.assistant !== "drafts") throw Error("Dashboard drafts unavailable")
   const response = await send("/api/agent/dashboards?view=openui", {
     method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },

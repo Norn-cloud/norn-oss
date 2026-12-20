@@ -1,5 +1,6 @@
 import { viewLabel, installedViews } from "./installed-views.ts"
 import { reportScale } from "./review-input.ts"
+import { reviewEntry } from "./lookup.ts"
 import { reviewSummary } from "./review.ts"
 import { digest } from "./work-items.ts"
 import { caseView, caseObject, projectedFields } from "./review-binding.ts"
@@ -235,12 +236,13 @@ export async function presentViews(pages: Page[], identity: string) {
       row.latest = highest.get(report.case_ref) === report.revision
       return !excluded.has(report.case_ref)
     })
-    const choices = page.choices.map(c => ({
-      ...c, label:title(c.id), type:objectLabel(c.from),
-      domain:viewLabel(c.from.slice(0,c.from.lastIndexOf(".")).replaceAll("."," ")),
-      description:c.id === caseView ? "Review totals, repeated lines and corrections" : c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : "",
-      search:[c.id,c.from,title(c.id),objectLabel(c.from)].join(" ").toLowerCase(),
-    })).sort((a,b) => a.label.localeCompare(b.label))
+    const choices = page.choices.map(c => {
+      const domain = viewLabel(c.from.slice(0,c.from.lastIndexOf(".")).replaceAll("."," "))
+      const type = objectLabel(c.from)
+      const subtitle = c.id === caseView ? "Review totals, repeated lines and corrections" :
+        c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : domain+" · "+type
+      return reviewEntry({id:c.id,title:title(c.id),subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])
+    }).sort((a,b) => a.title.localeCompare(b.title))
     const {id,pin,version,denied,from,snapshot,limit,atLimit} = page
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
