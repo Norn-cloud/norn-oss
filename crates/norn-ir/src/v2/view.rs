@@ -98,6 +98,7 @@ pub enum ViewValue {
 pub enum AggFn {
     Count,
     Sum,
+    Avg,
     Min,
     Max,
 }

@@ -36,6 +36,7 @@ const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 10_000;
 const MAX_EXACT: i64 = 9_007_199_254_740_991;
 const SUM_DIGITS: usize = 18;
+const AVG_MIN_SCALE: u8 = 6;
 
 pub(super) fn view(
     scope: &Scope,
@@ -267,6 +268,7 @@ fn aggregate(
     let fun = match fun {
         "count" => AggFn::Count,
         "sum" => AggFn::Sum,
+        "avg" => AggFn::Avg,
         "min" => AggFn::Min,
         "max" => AggFn::Max,
         other => return Err(refused(call, format!("Agg.{other} is not an aggregate"))),
@@ -275,7 +277,7 @@ fn aggregate(
     let arity = || {
         refused(
             call,
-            "Agg.count() takes no column; Agg.sum, Agg.min and Agg.max take one",
+            "Agg.count() takes no column; Agg.sum, Agg.avg, Agg.min and Agg.max take one",
         )
     };
     let column = |ty: CoreType, path: Option<ViewPath>| ViewColumn {
@@ -307,7 +309,7 @@ fn aggregate(
             refused(
                 *node,
                 format!(
-                    "Agg.sum takes a stored int or decimal property, Agg.min and Agg.max a stored scalar one; {property:?} of {} is neither",
+                    "Agg.sum and Agg.avg take a stored int or decimal property, Agg.min and Agg.max a stored scalar one; {property:?} of {} is neither",
                     object.name.0
                 ),
             )
@@ -353,6 +355,34 @@ fn aggregate_type(fun: AggFn, ty: &CoreType) -> Option<CoreType> {
             | CoreType::Record { .. }
             | CoreType::JsonExt => None,
         },
+        AggFn::Avg => {
+            let inner = match ty {
+                CoreType::Int(_) => {
+                    CoreType::Decimal(Box::new(super::core_ty::widest(AVG_MIN_SCALE)?))
+                }
+                CoreType::Decimal(decimal) => CoreType::Decimal(Box::new(super::core_ty::widest(
+                    decimal.scale.max(AVG_MIN_SCALE),
+                )?)),
+                CoreType::Quantity(quantity) => CoreType::Quantity(Box::new(QuantityTy {
+                    amount: super::core_ty::widest(quantity.amount.scale.max(AVG_MIN_SCALE))?,
+                    unit: quantity.unit.clone(),
+                })),
+                CoreType::Bool
+                | CoreType::Currency
+                | CoreType::Text { .. }
+                | CoreType::Enum { .. }
+                | CoreType::Instant
+                | CoreType::Date
+                | CoreType::Duration
+                | CoreType::Option { .. }
+                | CoreType::List { .. }
+                | CoreType::Record { .. }
+                | CoreType::JsonExt => return None,
+            };
+            Some(CoreType::Option {
+                inner: Box::new(inner),
+            })
+        }
     }
 }
 

@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::{BinOp, Literal, Op};
-use norn_ir::v2::view::{AggFn, ViewIrV2, ViewValue};
+use norn_ir::v2::ty::CoreType;
+use norn_ir::v2::view::{AggFn, ViewColumn, ViewIrV2, ViewValue};
 use norn_ir::{PropertyAdditivity, PropertyId, PropertyType, SliceKey};
 
 use super::{Site, codes};
-use crate::entity_instance::{EffectiveCatalog, EffectiveKind};
+use crate::entity_instance::{EffectiveCatalog, EffectiveKind, EffectiveProperty};
 use crate::metric_interchange::{codes as metric, currency_source};
+
+const AVG_MIN_SCALE: u8 = 6;
+const MAX_DECIMAL_SCALE: u8 = 28;
 
 fn fixed_currencies(view: &ViewIrV2) -> BTreeSet<&PropertyId> {
     let mut fixed = BTreeSet::new();
@@ -88,6 +92,90 @@ fn sum_refusal(ty: &PropertyType) -> Option<&'static str> {
     }
 }
 
+fn check_avg(
+    site: &mut Site<'_>,
+    (col_at, at): (&str, &str),
+    view: &ViewIrV2,
+    (root, field, ty): (&str, &EffectiveProperty, &PropertyType),
+    column: &ViewColumn,
+) {
+    let target = if field.nullable {
+        None
+    } else {
+        match ty {
+            PropertyType::Integer { .. } => Some((0_u8, None)),
+            PropertyType::Decimal { scale, unit, .. } => u8::try_from(scale.0)
+                .ok()
+                .filter(|&digits| digits <= MAX_DECIMAL_SCALE)
+                .map(|digits| (digits, unit.as_ref())),
+            PropertyType::Text { .. }
+            | PropertyType::DecimalBinding { .. }
+            | PropertyType::Boolean {}
+            | PropertyType::Timestamp { .. }
+            | PropertyType::Date {}
+            | PropertyType::Duration {}
+            | PropertyType::Enum { .. }
+            | PropertyType::Record { .. }
+            | PropertyType::JsonExt { .. }
+            | PropertyType::Ref { .. } => None,
+        }
+    };
+    let Some((source_scale, unit)) = target else {
+        site.push(
+            codes::CORE_ADMIT,
+            at,
+            format!(
+                "{}: avg {} requires a required integer or decimal property of {root}",
+                view.view_id, column.name
+            ),
+        );
+        return;
+    };
+    if matches!(ty.additivity(), PropertyAdditivity::Ratio { .. }) {
+        site.push(
+            metric::RATIO_AGGREGATION,
+            at,
+            format!(
+                "{}: {root}.{} is a ratio and cannot be averaged directly",
+                view.view_id,
+                field.id.as_str()
+            ),
+        );
+    }
+    let min_scale = source_scale.max(AVG_MIN_SCALE);
+    let output_ok = match unit {
+        None => matches!(
+            &column.ty,
+            CoreType::Option { inner }
+                if matches!(
+                    inner.as_ref(),
+                    CoreType::Decimal(dec)
+                        if (min_scale..=MAX_DECIMAL_SCALE).contains(&dec.scale)
+                )
+        ),
+        Some(expected_unit) => matches!(
+            &column.ty,
+            CoreType::Option { inner }
+                if matches!(
+                    inner.as_ref(),
+                    CoreType::Quantity(qty)
+                        if &qty.unit == expected_unit
+                            && (min_scale..=MAX_DECIMAL_SCALE).contains(&qty.amount.scale)
+                )
+        ),
+    };
+    if !output_ok {
+        site.push(
+            codes::CORE_ADMIT,
+            col_at,
+            format!(
+                "{}: avg column {} requires an optional decimal output with scale at least {min_scale}",
+                view.view_id, column.name
+            ),
+        );
+    }
+}
+
 pub(super) fn check(
     site: &mut Site<'_>,
     pointer: &str,
@@ -99,13 +187,14 @@ pub(super) fn check(
     let object = catalog.object_type_named(root).and_then(Result::ok);
     for (index, column) in view.select.iter().enumerate() {
         let ViewValue::Aggregate {
-            fun: fun @ (AggFn::Sum | AggFn::Min | AggFn::Max),
+            fun: fun @ (AggFn::Sum | AggFn::Avg | AggFn::Min | AggFn::Max),
             path,
         } = &column.value
         else {
             continue;
         };
-        let at = format!("{pointer}/select/{index}/value");
+        let col_at = format!("{pointer}/select/{index}");
+        let at = format!("{col_at}/value");
         let Some(field) = path
             .as_ref()
             .filter(|path| path.hops.is_empty())
@@ -122,6 +211,16 @@ pub(super) fn check(
             continue;
         };
         let EffectiveKind::Base(ty) = &field.kind else {
+            if *fun == AggFn::Avg {
+                site.push(
+                    codes::CORE_ADMIT,
+                    &at,
+                    format!(
+                        "{}: avg {} requires a required integer or decimal property of {root}",
+                        view.view_id, column.name
+                    ),
+                );
+            }
             continue;
         };
         let id = field.id.as_str();
@@ -136,6 +235,9 @@ pub(super) fn check(
                     view.view_id
                 ),
             );
+        }
+        if *fun == AggFn::Avg {
+            check_avg(site, (&col_at, &at), view, (root, field, ty), column);
         }
         let PropertyType::Decimal {
             currency_source: Some(path),

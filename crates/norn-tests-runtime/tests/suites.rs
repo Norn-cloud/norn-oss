@@ -14,3 +14,6 @@ mod presentation;
 
 #[cfg(feature = "native")]
 mod temporal_views;
+
+#[cfg(feature = "native")]
+mod avg_views;
