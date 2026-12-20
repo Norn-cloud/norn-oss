@@ -16,6 +16,31 @@ The shell requests a session projection from `/api/me`. Only the report view opt
 
 Direct links under `/views/{qualifiedName}` and `/views/{qualifiedName}/rows/{rowKey}` require a corresponding page route in the signed host. Row keys cover the workspace, view and row contents. Only the returned window is searchable. The review queue withholds all visible revisions of a case if one has unreadable evidence.
 
+## Installed view pages
+
+Use a [typed page](../../docs/authoring/agent-handbook.md#installed-report-pages) to display an existing `Norn.view` in the signed-in workspace. The host checks a literal `Norn.page` declaration, one named object and direct view imports from the same source file. It checks each widget against the installed object, selected columns and access policy. A pack cannot supply its own renderer or a role list.
+
+| Control | Options on the selected view |
+| --- | --- |
+| `UI.metrics` | `columns` holds one to twelve distinct numeric columns. |
+| `UI.chart` | `label` and numeric `value`. Optional `kind` is `bar`, `line` or `waterfall`. |
+| `UI.calendar`, `UI.timeline`, `UI.roster` | `title` and a date or instant `start`. Optional `end` has the same type as `start`. Optional `group` selects the grouping column. |
+| `UI.gallery` | `title` and text `image`. Optional `subtitle` selects another column. |
+
+Each helper takes the exported view first and a literal options object second. Use selected column names. A hidden or technical column cannot be a visible widget field. The reader accepts local projections and refuses joins it cannot authorize. Display labels and image references carry no extra read rights.
+
+### Select the pack
+
+- For a report-only pack, declare `format: "norn-studio-views/1"` and one to 24 pages in `studio.json`. Each entry gives `id`, `source` (the qualified object), `file` (the `src/*.ts` or `src/*.norn.ts` stem) and `screen` (the `exact/*.screen.ts` stem). Use distinct page IDs across Work and reports.
+- For an existing Work pack, declare `module` in `studio.json` with the exported object `source`, typed `file` stem, optional `screen` stem and the `imports` and `setup` action names. They must match the installed adapter. To place widgets on its Work page, keep the queue and interactions and add the widgets between them. To add a separate report, use a `reports` array with the same page entries as above, pointing at the existing module. Keep one definition of each object.
+- Install at `packs/<id>` with `norn add`. A source pack with screen files needs a pack-level `norn.json` naming the pack and declaring `sources: ["src"]`. The project can select the default source-v2 lock or explicitly list `packs/<id>/src`. A base pack contributes no report page. Run `norn check` from the project root. Opening a report requires the definitions to be installed in the selected workspace.
+
+### Session and release behavior
+
+A managed publication checks the report layout against the same definitions used for its native plan. Recovery checks the installed version, receipt and pages before serving that release. A trial never borrows the live company's reports. A role change removes unauthorized widgets and prevents a stale selection from loading the previous result.
+
+The Work service returns `operationPages` for command pages and optional `viewPages` for separate reports on `/work/api/me`. A report has a definition digest and a nonempty `widgets` list. There are no command bindings. With no permitted widgets the page is absent. If the sample service cannot match its catalog, `viewPagesUnavailable: true` keeps that failure distinct from an empty report. Read visible widgets through the same signed `GET /work/api/host/v1/views/{viewId}` with the workspace query and current session and revision pins. The cell authorizes the read again. An unavailable or denied result cannot be displayed as zero.
+
 ## Hosted workspace setup
 
 The shared shell uses the existing account service. Mount Work on the same origin. App packs contain typed Norn definitions under `src/`, editor projections in `studio.json`, native scenarios and optional typed `Norn.page` declarations under `exact/`. The renderer owns the shared controls. A pack cannot include a shell launcher or its own renderer contract.

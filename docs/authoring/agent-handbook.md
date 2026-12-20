@@ -71,6 +71,35 @@ A view with presentation or an average carries the stored monetary property's `c
 
 Use the stable code in callers and the `refusal:desk.closed` key in the installed label catalog. The optional message is static single-line public text, up to 256 UTF-8 bytes. Put details in the typed payload. A caller without disclosure authority receives no protected values. Visibility and internal errors keep generic messages. In a generated caller, `projectRefusal` returns the message for a declared refusal and a null payload when the reason is withheld. Use `refused` when handling a declared typed payload requires all its fields.
 
+### Installed report pages
+
+A typed screen can reuse a view from its pack. For the ratings view above, put the domain in `src/desk.ts` and the screen in `exact/ratings.screen.ts`. Reference the view export directly so admission can resolve each column without running application code.
+
+```ts
+import { Norn } from "@norn/authoring/v2"
+import { UI } from "@norn/exact-studio/screens"
+import { Review, byTeam } from "../src/desk.ts"
+
+export default Norn.page({
+  id: "ratings", title: "Customer ratings", source: Review, accent: "indigo",
+  view: [
+    UI.metrics(byTeam, { columns: ["score", "reviews"] }),
+    UI.chart(byTeam, { label: "team", value: "score", kind: "bar" }),
+  ],
+})
+```
+
+Declare `sources: ["src"]` in the pack's `norn.json`. In the adjacent `studio.json` record the page, qualified object and file stems.
+
+```json
+{
+  "format": "norn-studio-views/1",
+  "pages": [{ "id": "ratings", "source": "desk.Review", "file": "desk", "screen": "ratings" }]
+}
+```
+
+Use `norn add` at the project root and check the full project. The installed host binds each screen to an admitted view in that company's cell. A report adds no actions, roles or grants. See the [Work host contract](../../apps/studio/WORK-HOST.md#installed-view-pages) for available controls, mixed Work pages and release checks.
+
 ### Bounded list comparisons
 
 Use [the list query example](../../crates/norn-cli/tests/fixtures/v2/list_queries.ts) to compare ordered inputs and keep grouped evidence consistent. The runtime budget remains 10,000 units per action rule.
