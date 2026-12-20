@@ -25,13 +25,13 @@ pub(super) struct Shape {
 }
 
 impl Graph {
-    pub(super) fn node(&mut self, label: Value) -> usize {
+    pub(super) fn node(&mut self, label: &Value) -> usize {
         let id = self.labels.len();
         self.labels.push(label.to_string().into());
         id
     }
 
-    pub(super) fn replace(&mut self, node: usize, label: Value) -> Result<(), String> {
+    pub(super) fn replace(&mut self, node: usize, label: &Value) -> Result<(), String> {
         *self.labels.get_mut(node).ok_or("missing structural node")? = label.to_string().into();
         Ok(())
     }

@@ -163,14 +163,14 @@ fn add_columns(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Resu
                 }
             }
         }
-        graph.replace(index, json!(["column", legacy, extension]))?;
+        graph.replace(index, &json!(["column", legacy, extension]))?;
     }
     Ok(())
 }
 
 fn add_keys(graph: &mut Graph, object: &ObjectTypeDef) -> Result<(), String> {
     for key in &object.identity {
-        let node = graph.node(Value::Null);
+        let node = graph.node(&Value::Null);
         let mut data = json!(key);
         remove(&mut data, &["name"]);
         if let Some(fields) = data.get_mut("properties").and_then(Value::as_array_mut) {
@@ -199,7 +199,7 @@ fn add_keys(graph: &mut Graph, object: &ObjectTypeDef) -> Result<(), String> {
                 )?;
             }
         }
-        graph.replace(node, json!(["key", data]))?;
+        graph.replace(node, &json!(["key", data]))?;
     }
     Ok(())
 }
@@ -221,16 +221,16 @@ fn add_links(graph: &mut Graph, object: &ObjectTypeDef, typed: &Value) -> Result
                 *target = json!("$self");
             }
         }
-        graph.replace(node, json!(["link", main, extension]))?;
+        graph.replace(node, &json!(["link", main, extension]))?;
         for field in &link.properties {
-            let item = graph.node(json!(["edgeColumn", column(field, false)]));
+            let item = graph.node(&json!(["edgeColumn", column(field, false)]));
             graph.edge(node, item, "edgeColumn")?;
         }
     }
     for collection in &object.owned_collections {
         let mut data = json!(collection);
         remove(&mut data, &["id"]);
-        graph.node(json!(["owned", data]));
+        graph.node(&json!(["owned", data]));
     }
     Ok(())
 }
@@ -248,7 +248,7 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
         .unwrap_or_default();
     let mut graph = Graph::default();
     for _ in 0..object.properties.len().saturating_add(object.links.len()) {
-        graph.node(Value::Null);
+        graph.node(&Value::Null);
     }
     let implements: BTreeSet<_> = object
         .implements
@@ -260,7 +260,7 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
         .iter()
         .map(norn_ir::MarkingId::as_str)
         .collect();
-    graph.node(json!([
+    graph.node(&json!([
         "object",
         object.extends,
         object.immutable,
@@ -275,15 +275,15 @@ pub(super) fn build(root: &EntityRootV2) -> Result<Shape, String> {
     add_links(&mut graph, object, &typed)?;
     add_keys(&mut graph, object)?;
     for invariant in &object.invariants {
-        let node = graph.node(Value::Null);
+        let node = graph.node(&Value::Null);
         let mut rule = json!(invariant.rule);
         remove(&mut rule, &["ruleId", "description"]);
         program(&mut graph, object, &mut rule, node)?;
-        graph.replace(node, json!(["invariant", invariant.classification, rule]))?;
+        graph.replace(node, &json!(["invariant", invariant.classification, rule]))?;
     }
     for machine in &object.lifecycles {
         let slot = property(object, machine.property.as_str())
-            .unwrap_or_else(|| graph.node(json!(["inherited", machine.property])));
+            .unwrap_or_else(|| graph.node(&json!(["inherited", machine.property])));
         lifecycle::attach(&mut graph, machine, slot, object)?;
     }
     graph.finish()

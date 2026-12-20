@@ -141,7 +141,7 @@ fn state_machine_spelling_is_local_but_its_direction_and_endpoints_matter() -> T
 fn cycle(successors: &[usize]) -> Result<Shape, String> {
     let mut graph = Graph::default();
     for _ in successors {
-        graph.node(json!("item"));
+        graph.node(&json!("item"));
     }
     for (from, &to) in successors.iter().enumerate() {
         graph.edge(from, to, "next")?;

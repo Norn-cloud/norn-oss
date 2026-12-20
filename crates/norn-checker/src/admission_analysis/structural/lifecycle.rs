@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{
-    Lifecycle, LifecycleOutcome, ObjectTypeDef, Transition, TransitionMode, TransitionTrigger,
-};
+use norn_ir::{Lifecycle, LifecycleOutcome, ObjectTypeDef, Transition, TransitionTrigger};
 use serde_json::{Value, json};
 
 use super::Graph;
@@ -13,11 +11,11 @@ pub(super) fn attach(
     property: usize,
     object: &ObjectTypeDef,
 ) -> Result<(), String> {
-    let machine = child(graph, property, "lifecycle", json!({"kind": "lifecycle"}))?;
+    let machine = child(graph, property, "lifecycle", &json!({"kind": "lifecycle"}))?;
     let states = attach_states(graph, machine, law)?;
     let mut events: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for event in &law.events {
-        let node = child(graph, machine, "event", json!({"kind": "lifecycle_event"}))?;
+        let node = child(graph, machine, "event", &json!({"kind": "lifecycle_event"}))?;
         let ignored: BTreeSet<&str> = event
             .ignored_in
             .iter()
@@ -32,7 +30,7 @@ pub(super) fn attach(
     let mut nodes = Vec::with_capacity(law.transitions.len());
     let mut ext_events = BTreeMap::new();
     for tr in &law.transitions {
-        let node = child(graph, machine, "transition", transition_label(tr))?;
+        let node = child(graph, machine, "transition", &transition_label(tr))?;
         for state in str_set(&tr.from) {
             graph.edge(state_node(&states, state)?, node, "from")?;
         }
@@ -42,11 +40,11 @@ pub(super) fn attach(
             attach_ref(graph, node, event.as_str(), kind, &events, &mut ext_events)?;
         }
         for guard in &tr.guards {
-            let guard_node = child(graph, node, "guard", json!({"kind": "lifecycle_guard"}))?;
+            let guard_node = child(graph, node, "guard", &json!({"kind": "lifecycle_guard"}))?;
             let mut value = serde_json::to_value(guard).map_err(|err| err.to_string())?;
             super::shape::program(graph, object, &mut value, guard_node)?;
             let label = json!({"kind": "lifecycle_guard", "program": value});
-            graph.replace(guard_node, label)?;
+            graph.replace(guard_node, &label)?;
         }
         transitions.entry(tr.id.as_str()).or_default().push(node);
         nodes.push((tr, node));
@@ -129,7 +127,7 @@ fn attach_states<'a>(
             "immutable": immutable.contains(state),
             "outcomes": endings.get(state).unwrap_or(&empty),
         });
-        nodes.insert(state, child(graph, machine, "state", label)?);
+        nodes.insert(state, child(graph, machine, "state", &label)?);
     }
     Ok(nodes)
 }
@@ -151,31 +149,24 @@ fn attach_ref<'a>(
     }
     let target = *external
         .entry(id)
-        .or_insert_with(|| graph.node(json!({"kind": external_kind, "id": id})));
+        .or_insert_with(|| graph.node(&json!({"kind": external_kind, "id": id})));
     graph.edge(from, target, role)
 }
 
 fn transition_label(tr: &Transition) -> Value {
-    let mode = match tr.mode {
-        Some(TransitionMode::Fact) => "fact",
-        Some(TransitionMode::Request) if tr.trigger.is_some() => "request_on_trigger",
-        Some(TransitionMode::Request) => "request",
-        None if tr.trigger.is_some() => "fact",
-        None => "request",
-    };
     let trigger = match &tr.trigger {
         None => json!({"kind": "action"}),
         Some(TransitionTrigger::Timer { millis }) => json!({"kind": "timer", "millis": millis}),
         Some(TransitionTrigger::Event { .. }) => json!({"kind": "event"}),
     };
-    json!({"kind": "lifecycle_transition", "mode": mode, "trigger": trigger})
+    json!({"kind": "lifecycle_transition", "fact": tr.is_fact(), "trigger": trigger})
 }
 
 fn str_set(list: &[String]) -> BTreeSet<&str> {
     list.iter().map(String::as_str).collect()
 }
 
-fn child(graph: &mut Graph, owner: usize, role: &str, label: Value) -> Result<usize, String> {
+fn child(graph: &mut Graph, owner: usize, role: &str, label: &Value) -> Result<usize, String> {
     let node = graph.node(label);
     graph.edge(owner, node, role)?;
     Ok(node)
