@@ -8,13 +8,14 @@ use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
 use super::program::{Analysis, Program, Result, Row, Shape, enumerable, rows};
-use super::{Assessment, Subject, repair};
+use super::{Subject, repair};
 
 #[cfg(test)]
 mod ancestry_tests;
 mod annotations;
 mod condition;
 mod context;
+mod coupled;
 mod dependency;
 mod induction;
 mod lifecycle;
@@ -509,13 +510,15 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn load(
+    fn shape_for(
         subject: &Subject<'_>,
         effective: Option<&EffectiveObjectType>,
-        peer: Option<&dependency::Dependency<'_>>,
-    ) -> Analysis<Self> {
+    ) -> Analysis<Shape> {
         check_writers(subject)?;
-        let shape = properties(subject, effective)?;
+        Ok(properties(subject, effective)?)
+    }
+
+    fn load(subject: &Subject<'_>, shape: Shape, scope: dependency::Scope<'_>) -> Analysis<Self> {
         let lifecycle = lifecycle::Lifecycle::load(
             at(at(subject.payload, EXT), "/object"),
             at(subject.payload, "/objectType"),
@@ -534,7 +537,7 @@ impl Prepared {
                 &shape,
                 writer.extension,
                 lifecycle.clone(),
-                peer,
+                scope,
             )
             .map_err(|why| format!("{id}: {why}"))?;
             if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys())
@@ -566,7 +569,11 @@ fn analyze(
         return Err(super::program::FUEL_ERROR.into());
     }
     let effective = types.get(subject.name).copied();
-    let prepared = Prepared::load(subject, effective, peer)?;
+    let shape = Prepared::shape_for(subject, effective)?;
+    let scope = peer.map_or(dependency::Scope::Direct, |p| {
+        dependency::Scope::Pinned(p.link, &p.target.shape)
+    });
+    let prepared = Prepared::load(subject, shape, scope)?;
     if effective.is_some()
         || peer.is_some()
         || !enumerable(&prepared.shape)
@@ -636,6 +643,7 @@ fn analyze(
 
 struct Action {
     binding: ResourceBinding,
+    needs_peer: bool,
     lifecycle: Option<Rc<lifecycle::Lifecycle>>,
     sampled_day: Option<norn_core::Date>,
     inputs: Shape,
@@ -666,7 +674,7 @@ impl Action {
         shape: &Shape,
         extension: &Value,
         lifecycle: Option<Rc<lifecycle::Lifecycle>>,
-        peer: Option<&dependency::Dependency<'_>>,
+        scope: dependency::Scope<'_>,
     ) -> Result<Self> {
         limited(extension, &["action", "refusals"])?;
         let action = at(extension, "/action");
@@ -689,7 +697,7 @@ impl Action {
         let bindings: Vec<ResourceBinding> =
             serde_json::from_value(at(action, "/contract/bindings").clone())
                 .map_err(|why| why.to_string())?;
-        let site = dependency::Site::select(name, action, &bindings, peer)?;
+        let site = dependency::Site::select(name, action, &bindings, scope)?;
         let binding = site.primary;
         let mut inputs = input_shape(action)?;
         let sampled_day = context::bind(action, &mut inputs)?;
@@ -703,6 +711,9 @@ impl Action {
         let mut writes = BTreeMap::new();
         for write in array(at(action, "/writes")) {
             limited(write, &["binding", "objectType", "property", "rule"])?;
+            if site.writes_sibling(write) {
+                continue;
+            }
             let field = at(write, "/property")
                 .as_str()
                 .ok_or("unnamed assignment")?;
@@ -720,6 +731,7 @@ impl Action {
         }
         Ok(Self {
             binding: binding.clone(),
+            needs_peer: site.needs_peer(),
             lifecycle,
             sampled_day,
             inputs,

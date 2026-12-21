@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::SliceDeclaration;
 use serde_json::{Value, json};
@@ -68,8 +68,21 @@ impl Dependency<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Direct,
+    Pinned(linked::Link<'a>, &'a Shape),
+    Coupled {
+        source: &'a str,
+        link: linked::Link<'a>,
+        other: &'a Shape,
+        joint: &'a BTreeSet<&'a str>,
+    },
+}
+
 pub(super) struct Site<'a> {
     pub(super) primary: &'a ResourceBinding,
+    sibling: Option<&'a ResourceBinding>,
     peers: BTreeMap<&'a str, &'a Shape>,
     slice: Vec<SliceDeclaration>,
 }
@@ -79,13 +92,18 @@ impl<'a> Site<'a> {
         name: &str,
         action: &Value,
         bindings: &'a [ResourceBinding],
-        peer: Option<&'a Dependency<'_>>,
+        scope: Scope<'a>,
     ) -> Result<Self> {
         if let [primary] = bindings {
+            let needs_link = match scope {
+                Scope::Direct => false,
+                Scope::Pinned(..) => true,
+                Scope::Coupled { source, .. } => source == name,
+            };
             if action.get("linkWrites").is_some()
                 || primary.object_type.0 != name
                 || primary.mode == BindingMode::Consume
-                || (peer.is_some() && primary.mode != BindingMode::Pin)
+                || (needs_link && primary.mode != BindingMode::Pin)
                 || array(at(action, "/slice")).iter().any(|item| {
                     at(item, "/key").as_str() != Some("triggerObject")
                         || at(item, "/name").as_str() != Some(primary.name.as_str())
@@ -97,18 +115,61 @@ impl<'a> Site<'a> {
             }
             return Ok(Self {
                 primary,
+                sibling: None,
                 peers: BTreeMap::new(),
                 slice: Vec::new(),
             });
         }
-        let Some(peer) = peer else {
-            return Err("multiple or absent row bindings".to_owned());
+        let (primary, other, fields, slice, sibling) = match scope {
+            Scope::Direct => return Err("multiple or absent row bindings".to_owned()),
+            Scope::Pinned(link, fields) => {
+                let (primary, pinned, slice) = linked::bindings(name, link, action, bindings)?;
+                (primary, pinned, fields, slice, None)
+            }
+            Scope::Coupled {
+                source,
+                link,
+                other,
+                joint,
+            } => {
+                let (child, parent, slice) = linked::pair(source, link, action, bindings)?;
+                let (row, peer) = if name == source {
+                    (child, parent)
+                } else if name == link.target {
+                    (parent, child)
+                } else {
+                    return Err("record outside the coupled writer".to_owned());
+                };
+                let id = at(action, "/contract/actionId")
+                    .as_str()
+                    .ok_or("missing paired action id")?;
+                let writes_both = joint.contains(id);
+                if !writes_both && peer.mode != BindingMode::Pin {
+                    return Err("a read-only peer must be pinned".to_owned());
+                }
+                (row, peer, other, slice, writes_both.then_some(peer))
+            }
         };
-        let (primary, pinned, slice) = linked::bindings(name, peer.link, action, bindings)?;
+        let mut peers = BTreeMap::new();
+        if other.mode == BindingMode::Pin {
+            peers.insert(other.name.as_str(), fields);
+        }
         Ok(Self {
             primary,
-            peers: BTreeMap::from([(pinned.name.as_str(), &peer.target.shape)]),
+            sibling,
+            peers,
             slice,
+        })
+    }
+
+    pub(super) fn needs_peer(&self) -> bool {
+        !self.peers.is_empty()
+    }
+
+    pub(super) fn writes_sibling(&self, write: &Value) -> bool {
+        self.sibling.is_some_and(|binding| {
+            at(write, "/binding").as_str() == Some(binding.name.as_str())
+                && at(write, "/objectType").as_str() == Some(binding.object_type.as_str())
         })
     }
 
@@ -119,7 +180,7 @@ impl<'a> Site<'a> {
         row: &Shape,
         target: &CoreType,
     ) -> Result<Program> {
-        if self.peers.is_empty() {
+        if self.slice.is_empty() {
             return Program::for_write(
                 value,
                 &self.primary.name,

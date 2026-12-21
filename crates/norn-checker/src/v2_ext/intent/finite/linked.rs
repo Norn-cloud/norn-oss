@@ -146,12 +146,30 @@ pub(super) fn bindings<'a>(
     &'a ResourceBinding,
     Vec<SliceDeclaration>,
 )> {
+    let (primary, peer, slice) = pair(name, link, action, bindings)?;
+    check_writes_read_only_peer(
+        action.as_object().ok_or("missing action definition")?,
+        name,
+        primary,
+    )?;
+    Ok((primary, peer, slice))
+}
+
+pub(super) fn pair<'a>(
+    name: &str,
+    link: Link<'_>,
+    action: &Value,
+    bindings: &'a [ResourceBinding],
+) -> Result<(
+    &'a ResourceBinding,
+    &'a ResourceBinding,
+    Vec<SliceDeclaration>,
+)> {
     if name.is_empty() || link.name.is_empty() || link.target.is_empty() || link.target == name {
         return Err("invalid linked object metadata".to_owned());
     }
     let action_object = action.as_object().ok_or("missing action definition")?;
     let (primary, peer) = resolve_pair(name, link.target, bindings)?;
-    check_writes_read_only_peer(action_object, name, primary)?;
     let slice = parse_slice(action_object)?;
     let expected = expected_slice(primary, peer, link.name)?;
     if slice != expected {

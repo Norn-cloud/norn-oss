@@ -153,13 +153,33 @@ pub(super) struct Proven {
     pub(super) binding: [u8; 32],
 }
 
-pub(super) fn analyze(
-    subject: &Subject<'_>,
+struct Certificates {
+    evidence: Value,
+    writers: usize,
+}
+
+impl Certificates {
+    fn witnessed(mut self, association: Option<(&str, Value)>) -> Result<Assessment> {
+        let fields = self
+            .evidence
+            .as_object_mut()
+            .ok_or("missing evidence record")?;
+        fields.insert("witnessedWriters".to_owned(), json!(self.writers));
+        if let Some((kind, value)) = association {
+            fields.insert(kind.to_owned(), value);
+        }
+        Ok(Assessment {
+            status: CHECKED,
+            evidence: self.evidence,
+        })
+    }
+}
+
+fn certificates(
     prepared: &super::Prepared,
-    effective: Option<&super::EffectiveObjectType>,
-    peer: Option<&super::dependency::Dependency<'_>>,
+    writer_set_digest: [u8; 32],
     fuel: &mut TurnFuel,
-) -> Analysis<Proven> {
+) -> Result<Certificates> {
     let super::Prepared {
         shape,
         laws,
@@ -167,8 +187,6 @@ pub(super) fn analyze(
     } = prepared;
     let row = projection::model(shape, laws, actions)?;
     let mut weakened = BTreeMap::new();
-    let direct = binding(subject)?;
-    let writer_set_digest = peer.map_or(direct, |p| p.bind(direct));
     let mut evidence = BTreeMap::new();
     let parts = projection::components(&row, laws, actions)?;
     let mut storage = BTreeMap::new();
@@ -192,19 +210,11 @@ pub(super) fn analyze(
         }
         evidence.insert(name, proof.laws);
     }
-    let samples = reach::establish(
-        laws,
-        actions,
-        effective,
-        peer.map(super::dependency::Dependency::rows),
-        fuel,
-    )?;
     let mut report = json!({
         "method":"affine-induction",
         "checkedFields":row.keys().collect::<Vec<_>>(),
         "omittedRefusals":weakened,
-        "writerCertificates":evidence,
-        "witnessedWriters":actions.len()
+        "writerCertificates":evidence
     });
     if !storage.is_empty() {
         report
@@ -212,17 +222,56 @@ pub(super) fn analyze(
             .ok_or("missing evidence record")?
             .insert("storageCertificates".to_owned(), json!(storage));
     }
-    if let Some(peer) = peer {
-        report
-            .as_object_mut()
-            .ok_or("missing evidence record")?
-            .insert("pinnedRecord".to_owned(), peer.evidence()?);
-    }
+    Ok(Certificates {
+        evidence: report,
+        writers: actions.len(),
+    })
+}
+
+pub(super) fn coupled(
+    [source, target]: [&super::Prepared; 2],
+    types: [Option<&super::EffectiveObjectType>; 2],
+    binding: [u8; 32],
+    record: &Value,
+    fuel: &mut TurnFuel,
+) -> Analysis<([Assessment; 2], Vec<super::Row>)> {
+    let for_side = |side: &[u8]| {
+        Sha256::new()
+            .chain_update(b"norn.typed-coupled-side/1")
+            .chain_update(binding)
+            .chain_update(side)
+            .finalize()
+            .into()
+    };
+    let source_proofs = certificates(source, for_side(b"source"), fuel)?;
+    let target_proofs = certificates(target, for_side(b"target"), fuel)?;
+    let samples = reach::coupled::establish(source, target, types, fuel)?;
+    let source = source_proofs.witnessed(Some(("coupledRecord", record.clone())))?;
+    let target = target_proofs.witnessed(Some(("coupledRecord", record.clone())))?;
+    Ok(([source, target], samples))
+}
+
+pub(super) fn analyze(
+    subject: &Subject<'_>,
+    prepared: &super::Prepared,
+    effective: Option<&super::EffectiveObjectType>,
+    peer: Option<&super::dependency::Dependency<'_>>,
+    fuel: &mut TurnFuel,
+) -> Analysis<Proven> {
+    let direct = binding(subject)?;
+    let proof = certificates(prepared, peer.map_or(direct, |p| p.bind(direct)), fuel)?;
+    let samples = reach::establish(
+        &prepared.laws,
+        &prepared.actions,
+        effective,
+        peer.map(super::dependency::Dependency::rows),
+        fuel,
+    )?;
+    let link = peer
+        .map(super::dependency::Dependency::evidence)
+        .transpose()?;
     Ok(Proven {
-        assessment: Assessment {
-            status: CHECKED,
-            evidence: report,
-        },
+        assessment: proof.witnessed(link.map(|value| ("pinnedRecord", value)))?,
         samples,
         binding: direct,
     })

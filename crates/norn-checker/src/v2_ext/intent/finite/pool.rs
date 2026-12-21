@@ -4,7 +4,7 @@ use norn_core::TurnFuel;
 
 use super::super::{Assessment, Graph, ResolvedTypes, Subject, program::Incomplete};
 use super::dependency::{Dependency, Target, independent_target};
-use super::{Analysis, analyze, linked};
+use super::{Analysis, analyze, coupled, linked};
 
 #[cfg(test)]
 mod tests;
@@ -55,19 +55,44 @@ pub(in super::super) fn assess<'a>(
     types: &ResolvedTypes<'_, '_>,
     fuel: &mut TurnFuel,
 ) -> BTreeMap<&'a str, Assessment> {
+    if scheduled.is_empty() {
+        return BTreeMap::new();
+    }
+    let requested = scheduled.iter().map(|s| s.name).collect::<BTreeSet<_>>();
+    let pairs = coupled::index(graph, &requested);
     let mut last_use = BTreeMap::new();
-    let mut requested = BTreeSet::new();
     let mut jobs = Vec::with_capacity(scheduled.len());
     for subject in scheduled {
-        requested.insert(subject.name);
         let edge = linked::inspect(subject);
-        if let Ok(Some(link)) = &edge {
+        if let Ok(Some(link)) = &edge
+            && !pairs.contains_key(subject.name)
+        {
             last_use.insert(link.target, subject.name);
         }
         jobs.push((subject, edge));
     }
     let mut results = Results::new();
     for (subject, edge) in jobs {
+        let neighbor = edge
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|link| link.target);
+        if let Some(pair) = pairs.get(subject.name).or_else(|| {
+            neighbor.and_then(|name| pairs.get(name).filter(|pair| name == pair.target.name))
+        }) && !results.contains_key(pair.target.name)
+        {
+            let keep = last_use.contains_key(pair.target.name);
+            let (source, target) = match pair.prove(types, keep, fuel) {
+                Ok((source, target)) => (Ok(source), Ok(target)),
+                Err(why) => {
+                    let scope = format!("{} and {}", pair.source.name, pair.target.name);
+                    (Err(why.on_target(&scope)), Err(why.on_target(&scope)))
+                }
+            };
+            results.insert(pair.source.name, source);
+            results.insert(pair.target.name, target);
+        }
         if results.contains_key(subject.name) {
             continue;
         }
@@ -98,9 +123,7 @@ pub(in super::super) fn assess<'a>(
         .map(|(name, outcome)| {
             (
                 name,
-                outcome
-                    .map(|record| record.assessment)
-                    .unwrap_or_else(Incomplete::assessment),
+                outcome.map_or_else(Incomplete::assessment, |record| record.assessment),
             )
         })
         .collect()

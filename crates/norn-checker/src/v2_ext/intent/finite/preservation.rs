@@ -263,6 +263,7 @@ impl<'a> Context<'a> {
         };
         let proposal = Action {
             binding,
+            needs_peer: false,
             inputs: group.inputs.clone(),
             writes,
             refusals,

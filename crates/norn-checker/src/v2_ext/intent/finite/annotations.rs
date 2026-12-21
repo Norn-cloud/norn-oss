@@ -15,7 +15,10 @@ pub(super) fn money_matches(field: &Value, ty: &CoreType, fields: &Shape) -> boo
         return false;
     };
     let PropertyType::Decimal {
-        additivity: PropertyAdditivity::NonAdditive {},
+        additivity:
+            PropertyAdditivity::Additive {}
+            | PropertyAdditivity::SemiAdditive {}
+            | PropertyAdditivity::NonAdditive {},
         currency_source: Some(source),
         unit: None,
         per_unit: None,
@@ -26,6 +29,7 @@ pub(super) fn money_matches(field: &Value, ty: &CoreType, fields: &Shape) -> boo
         return false;
     };
     !property.id.as_str().is_empty()
+        && !source.property.as_str().is_empty()
         && unit_source.is_empty()
         && source.links.is_empty()
         && source.property != property.id
@@ -54,20 +58,24 @@ mod tests {
         }))
     }
 
-    fn price_field(id: &str, currency_source: &Value) -> Value {
+    fn money_field(id: &str, currency_source: &Value, additivity: &str) -> Value {
         json!({
             "id": id,
             "type": {
                 "kind": "decimal",
                 "scale": 2,
                 "currencySource": currency_source,
-                "additivity": { "kind": "non_additive" }
+                "additivity": { "kind": additivity }
             },
             "constraints": {
                 "min": "0.01",
                 "max": "100000.00"
             }
         })
+    }
+
+    fn price_field(id: &str, currency_source: &Value) -> Value {
+        money_field(id, currency_source, "non_additive")
     }
 
     fn monied_shape(price: &CoreType) -> Shape {
@@ -129,6 +137,92 @@ mod tests {
     }
 
     #[test]
+    fn accepts_same_record_additive_and_semi_additive_money() {
+        let ty = price_ty(2, "0.01", "100000.00", None);
+        let fields = monied_shape(&ty);
+        let minimal_fields = Shape::from([("currency".to_owned(), CoreType::Currency)]);
+        let multi_currency = Shape::from([
+            ("currency".to_owned(), CoreType::Currency),
+            ("settlement_currency".to_owned(), CoreType::Currency),
+            ("ledger_amount".to_owned(), ty.clone()),
+        ]);
+        let rounded_ty = price_ty(4, "0.0000", "9999.9999", Some(Rounding::HalfEven));
+        let signed_ty = price_ty(2, "-1000.00", "1000.00", None);
+        let signed_fields = Shape::from([
+            ("currency".to_owned(), CoreType::Currency),
+            ("balance".to_owned(), signed_ty.clone()),
+        ]);
+        let unsigned_ty = price_ty(2, "0.00", "1000.00", None);
+        let unsigned_fields = Shape::from([
+            ("currency".to_owned(), CoreType::Currency),
+            ("balance".to_owned(), unsigned_ty.clone()),
+        ]);
+
+        for additivity in ["additive", "semi_additive"] {
+            let compiler_field = money_field(
+                "unit_price",
+                &json!({ "links": [], "property": "currency" }),
+                additivity,
+            );
+            assert!(!matches_stored(&compiler_field, &ty, false));
+            assert!(money_matches(&compiler_field, &ty, &fields));
+            assert!(money_matches(&compiler_field, &ty, &minimal_fields));
+
+            let canonical_field =
+                money_field("unit_price", &json!({ "property": "currency" }), additivity);
+            assert!(!matches_stored(&canonical_field, &ty, false));
+            assert!(money_matches(&canonical_field, &ty, &fields));
+
+            let selected = money_field(
+                "ledger_amount",
+                &json!({ "links": [], "property": "settlement_currency" }),
+                additivity,
+            );
+            assert!(money_matches(&selected, &ty, &multi_currency));
+
+            let rounded_field = json!({
+                "id": "unit_price",
+                "type": {
+                    "kind": "decimal",
+                    "scale": 4,
+                    "rounding": "half_even",
+                    "currencySource": { "links": [], "property": "currency" },
+                    "additivity": { "kind": additivity }
+                },
+                "constraints": {
+                    "min": "0.0000",
+                    "max": "9999.9999"
+                }
+            });
+            assert!(money_matches(
+                &rounded_field,
+                &rounded_ty,
+                &monied_shape(&rounded_ty)
+            ));
+
+            let signed_field = json!({
+                "id": "balance",
+                "type": {
+                    "kind": "decimal",
+                    "scale": 2,
+                    "currencySource": { "property": "currency" },
+                    "additivity": { "kind": additivity }
+                },
+                "constraints": {
+                    "min": "-1000.00",
+                    "max": "1000.00"
+                }
+            });
+            assert!(money_matches(&signed_field, &signed_ty, &signed_fields));
+            assert!(!money_matches(
+                &signed_field,
+                &unsigned_ty,
+                &unsigned_fields
+            ));
+        }
+    }
+
+    #[test]
     fn rejects_plain_missing_wrong_additivity_and_multi_hop_sources() {
         let ty = price_ty(2, "0.01", "100000.00", None);
         let fields = monied_shape(&ty);
@@ -141,17 +235,19 @@ mod tests {
         assert!(matches_stored(&plain_decimal, &ty, false));
         assert!(!money_matches(&plain_decimal, &ty, &fields));
 
-        let only_additivity = json!({
-            "id": "unit_price",
-            "type": {
-                "kind": "decimal",
-                "scale": 2,
-                "additivity": { "kind": "non_additive" }
-            },
-            "constraints": { "min": "0.01", "max": "100000.00" }
-        });
-        assert!(matches_stored(&only_additivity, &ty, true));
-        assert!(!money_matches(&only_additivity, &ty, &fields));
+        for additivity in ["additive", "semi_additive", "non_additive"] {
+            let only_additivity = json!({
+                "id": "unit_price",
+                "type": {
+                    "kind": "decimal",
+                    "scale": 2,
+                    "additivity": { "kind": additivity }
+                },
+                "constraints": { "min": "0.01", "max": "100000.00" }
+            });
+            assert!(matches_stored(&only_additivity, &ty, true));
+            assert!(!money_matches(&only_additivity, &ty, &fields));
+        }
 
         let only_currency = json!({
             "id": "unit_price",
@@ -166,11 +262,23 @@ mod tests {
         assert!(!money_matches(&only_currency, &ty, &fields));
 
         for additivity in [
-            json!({ "kind": "additive" }),
-            json!({ "kind": "semi_additive" }),
             json!({ "kind": "undeclared" }),
             json!({ "kind": "ratio", "numerator": "net", "denominator": "qty" }),
+            json!({ "kind": "ratio" }),
+            json!({ "kind": "additive", "extra": true }),
+            json!({ "kind": "semi_additive", "extra": true }),
+            json!({ "kind": "semi_additive", "dimension": "as_of" }),
             json!({ "kind": "non_additive", "extra": true }),
+            json!({ "kind": "semiAdditive" }),
+            json!({ "kind": "semi-additive" }),
+            json!({ "kind": "nonAdditive" }),
+            json!({ "kind": "Additive" }),
+            json!({ "kind": "average" }),
+            json!({ "kind": "" }),
+            json!({ "kind": 1 }),
+            json!({}),
+            json!("additive"),
+            json!("semi_additive"),
             json!("non_additive"),
             Value::Null,
         ] {
@@ -182,21 +290,23 @@ mod tests {
             assert!(!money_matches(&field, &ty, &fields));
         }
 
-        for source in [
-            json!({ "links": ["category"], "property": "currency" }),
-            json!({ "links": ["order", "account"], "property": "currency" }),
-            json!({ "links": [""], "property": "currency" }),
-            json!({ "links": [], "property": "currency", "extra": true }),
-            json!({ "links": null, "property": "currency" }),
-            json!({ "links": "category", "property": "currency" }),
-            json!({ "links": [1], "property": "currency" }),
-            json!({ "links": [], "property": "" }),
-            json!({ "links": [], "property": 1 }),
-            json!("currency"),
-            Value::Null,
-        ] {
-            let field = price_field("unit_price", &source);
-            assert!(!money_matches(&field, &ty, &fields));
+        for additivity in ["additive", "semi_additive", "non_additive"] {
+            for source in [
+                json!({ "links": ["category"], "property": "currency" }),
+                json!({ "links": ["order", "account"], "property": "currency" }),
+                json!({ "links": [""], "property": "currency" }),
+                json!({ "links": [], "property": "currency", "extra": true }),
+                json!({ "links": null, "property": "currency" }),
+                json!({ "links": "category", "property": "currency" }),
+                json!({ "links": [1], "property": "currency" }),
+                json!({ "links": [], "property": "" }),
+                json!({ "links": [], "property": 1 }),
+                json!("currency"),
+                Value::Null,
+            ] {
+                let field = money_field("unit_price", &source, additivity);
+                assert!(!money_matches(&field, &ty, &fields));
+            }
         }
     }
 
@@ -389,5 +499,38 @@ mod tests {
             ("unit_price".to_owned(), CoreType::Bool),
         ]);
         assert!(!money_matches(&valid, &ty, &conflicting_declared));
+
+        for additivity in ["additive", "semi_additive"] {
+            let candidate = money_field(
+                "unit_price",
+                &json!({ "links": [], "property": "currency" }),
+                additivity,
+            );
+            assert!(!money_matches(&candidate, &ty, &optional_currency));
+            assert!(!money_matches(&candidate, &ty, &missing_currency));
+            assert!(!money_matches(&candidate, &ty, &conflicting_declared));
+
+            let mut with_unit_source = candidate.clone();
+            with_unit_source["type"]["unitSource"] = json!(["unit_code"]);
+            assert!(!money_matches(&with_unit_source, &ty, &monied_shape(&ty)));
+
+            let mut with_per_unit = candidate.clone();
+            with_per_unit["type"]["perUnit"] = json!({ "system": "ucum", "code": "kg" });
+            assert!(!money_matches(&with_per_unit, &ty, &monied_shape(&ty)));
+
+            let empty_source = money_field(
+                "unit_price",
+                &json!({ "links": [], "property": "" }),
+                additivity,
+            );
+            assert!(!money_matches(
+                &empty_source,
+                &ty,
+                &Shape::from([
+                    ("".to_owned(), CoreType::Currency),
+                    ("unit_price".to_owned(), ty.clone()),
+                ])
+            ));
+        }
     }
 }

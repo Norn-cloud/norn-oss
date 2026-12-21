@@ -94,6 +94,10 @@ A proposal may use `ctx.actor.id` and `ctx.today`. Induction ranges over all dec
 
 A record with one required link may read a pinned record of an independent type. For example, several writers may use the same classification. The checker assesses that type once per analysis, including its installed writers. It needs a reachable record to show that the writer can run. The preservation check covers arbitrary typed values from the pinned record. Inspect `analysis.pinnedRecord` for the target type, link and declaration digest. Changing a classification writer requires checking its dependents again.
 
+An action can also update both ends of a required link. For example, a reservation can consume capacity when created and release it on cancellation. Declare one required many-to-one link to the pool. Pin the pool when creating the reservation and write the link. To release it, pin the reservation first and then its pool through that link.
+
+Both record types must have all their writers in scope. Each writer updates a single record or this same pair. The checker uses the original values of both records for every assignment. It proves each record’s own laws for all allowed inputs, then looks for reachable examples where both sides of each shared action succeed together. A missing witness or an unsupported writer leaves both records unproved. The two `analysis.coupledRecord` entries identify the same types, link, shared actions and binding digest. A bound on the pool’s usage does not establish that usage equals the sum of all open reservations.
+
 The summary lists up to 64 individual goals. When `truncated` is true, `totalGoals`, `byKind` and `byAssessment` still cover every obligation. One law can generate several obligations. A witnessed writer supplies reachability evidence only.
 
 Compare the grade’s `modelDigest` with `modelDigests` for the same law under `obligations.intent.objects`. The digest covers the exact candidate and base definitions, the proof profile and the row analysis. Changing a workflow invalidates it even if the entity’s `evidenceDigest` stays the same. Local evidence alone cannot satisfy implementation proof policy.

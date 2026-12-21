@@ -1,3 +1,4 @@
+pub(super) mod coupled;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +28,35 @@ struct Search<'a> {
     witnessed: BTreeSet<&'a str>,
 }
 
+impl Action {
+    fn propose(
+        &self,
+        before: &Row,
+        input: &Row,
+        peer: Option<&Row>,
+        fuel: &mut TurnFuel,
+    ) -> Analysis<Option<Row>> {
+        if self.needs_peer && peer.is_none() {
+            return Ok(None);
+        }
+        let mut inputs = std::borrow::Cow::Borrowed(input);
+        for (alias, key) in self
+            .refusals
+            .iter()
+            .chain(self.writes.values())
+            .flat_map(Program::peer_reads)
+        {
+            let value = peer
+                .and_then(|row| row.get(key))
+                .ok_or("missing required peer field")?;
+            inputs
+                .to_mut()
+                .insert(super::super::program::peer_key(alias, key), value.clone());
+        }
+        self.result(before, &inputs, fuel)
+    }
+}
+
 impl<'a> Search<'a> {
     fn run(
         &mut self,
@@ -50,22 +80,8 @@ impl<'a> Search<'a> {
                     return Ok(false);
                 }
                 self.trials = self.trials.saturating_add(1);
-                let mut inputs = std::borrow::Cow::Borrowed(input);
-                for (alias, key) in action
-                    .refusals
-                    .iter()
-                    .chain(action.writes.values())
-                    .flat_map(Program::peer_reads)
-                {
-                    let value = peer
-                        .and_then(|row| row.get(key))
-                        .ok_or("missing required peer field")?;
-                    inputs
-                        .to_mut()
-                        .insert(super::super::program::peer_key(alias, key), value.clone());
-                }
                 let Some(after) = action
-                    .result(before, &inputs, fuel)
+                    .propose(before, input, peer, fuel)
                     .map_err(|why| why.writer(id))?
                 else {
                     continue;
