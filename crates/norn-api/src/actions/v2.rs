@@ -787,15 +787,12 @@ impl HostedCell {
         {
             return None;
         }
-        let action = self.shared.defs.actions.get(&msg.action_id)?;
-        let trigger = action
-            .trigger()
-            .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));
+        let primary = caller.permitted.then(|| self.primary(msg)).flatten();
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
             .into_iter()
-            .filter(|key| trigger == Some((Some(&key.object_type), &key.key)) || readable(key))
+            .filter(|key| primary.as_ref() == Some(key) || readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
         let record = FactKey::new(
