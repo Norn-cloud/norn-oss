@@ -1,3 +1,4 @@
+import { modelScreens } from "./sweep-model.ts"
 import { actionScreen } from "./sweep-actions.ts"
 import { journeys } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
@@ -74,7 +75,7 @@ export function studio(url:string): SweepConfig {
         },
         ready:page => page.getByTestId("loading-rows").filter({visible:true}).first().waitFor(),
       })
-      return [...preview,...previewStates(url),...await workRoutes(browser,errors),actionScreen]
+      return [...preview,...previewStates(url),...await workRoutes(browser,errors),...modelScreens,actionScreen]
     },
   }
 }

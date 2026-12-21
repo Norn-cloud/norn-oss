@@ -8,7 +8,7 @@ function definitions(project:Blueprint) {
   const put=(key:string,value:unknown,detail="")=>values.set(key,{value,detail})
   for (const {objects:types,interfaces,settings,declarations,...domain} of project.domains ?? []) {
     const ns=domain.namespace
-    put("domain "+ns,domain,[domain.version,domain.scope.join(", "),domain.access,domain.readerRoles?.join(", "),domain.pack?.id].filter(Boolean).join(" · "))
+    put("domain "+ns,domain,[domain.name,domain.version,domain.timezone,domain.scope.join(", "),domain.access,domain.readerRoles?.join(", "),domain.pack?.id].filter(Boolean).join(" · "))
     for (const item of interfaces) put("interface "+ns+"."+item.name,item)
     for (const item of settings) put("setting "+ns+"."+item.key+" from "+item.effectiveFrom,item,item.effectiveTo)
     for (const item of declarations) put(item.kind+" "+ns+"."+item.id+" "+(item.owner ?? ""),item)

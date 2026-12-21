@@ -32,6 +32,8 @@ const file = (kind:Kind) => "apps/studio/scripts/studio-"+controls[kind]+"-edito
 export function available(panel:StudioPanel, command:string, values:Record<string,string>) {
   return panel.controls.some(c=>c.id===command) && Object.entries(values).every(([key,value])=>{
     const f=panel.fields.find(field=>field.key===key)
+    const multi=panel.terms?.find(t=>t.id===key && !t.flag && ["multiple","creatable"].includes(t.kind))
+    if (f && multi) return multi.kind==="creatable" || value.split(",").every(id=>f.options.some(o=>o.id===id.trim()))
     return f && (!f.options.length || (f.multiline && panel.terms?.some(t=>t.flag && t.id===key)) || f.options.some(o=>o.id===value))
   })
 }
@@ -53,7 +55,8 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
   const panel=await ui.view("","model",item)
   if (panel.section!=="model" || panel.item!==item || !available(panel,command,values))
     throw new Missing("missing "+command+" control")
-  const answer=await ui.submit(panel,command,values)
+  const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>panel.fields.find(f=>f.key===key)?.value!==value))
+  const answer=await ui.submit(panel,command,changes)
   if (!answer.ok) throw Error(answer.message)
   return answer.item
 }
@@ -92,7 +95,10 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   const marked=new Set<string>()
   const attempts:Attempt[]=[]
   const forms=new Map<string,StudioPanel>()
-  for (const construct of brief) {
+  const basis=(c:Construct)=>c.kind==="field" && !c.via && !c.type?.currencySource
+  const ordered=[...brief.filter(c=>c.kind==="object"),...brief.filter(basis),
+    ...brief.filter(c=>c.kind==="link"),...brief.filter(c=>c.kind!=="object" && c.kind!=="link" && !basis(c))]
+  for (const construct of ordered) {
     const {owner,kind,key,type,marking}=construct
     const {ns,name,base}=route(owner)
     const result:Attempt={construct,saved:false,gap:"",file:file(kind)}
@@ -116,7 +122,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
         }
       } else if (kind==="object") {
         if (!domains.has(ns)) {
-          await edit(ui,"+","save",{namespace:ns,...construct.domain})
+          await edit(ui,"+","save",{name:ns,namespace:ns,...construct.domain})
           domains.add(ns)
         }
         await edit(ui,ns+"/object/+","save",{name})
@@ -124,7 +130,8 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
       } else if (kind==="field" && type) {
         const field=await edit(ui,base+"/field/+","add",{name:key,kind:type.kind})
         if (marking) {
-          await edit(ui,field,"save",{marking})
+          const labels=(await ui.view("","model",field)).fields.find(f=>f.key==="marking")
+          await edit(ui,field,"save",labels?.options.some(o=>o.id===marking) ? {marking} : {marking:"__new__",newMarking:marking})
           marked.add(marking)
         }
         result.gap=await valueType(ui,await edit(ui,field,"type"),type)
@@ -138,7 +145,12 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
       } else if (kind==="link" && construct.link) {
         await edit(ui,base+"/link/+","create",{name:key,...construct.link})
       } else if (kind==="numbering" && construct.series) {
-        await edit(ui,base+"/series/0","create",construct.series)
+        const path=base+"/series/0"
+        const field=(await ui.view("","model",path)).fields.find(f=>f.key==="property")
+        const series=construct.series
+        const options=series.property && !field?.options.some(o=>o.id===series.property)
+          ? {...series,property:"__new__",newProperty:series.property} : series
+        await edit(ui,path,"create",options)
       } else if (kind==="marking" && marked.has(key)) {
         result.file=file("field")
       } else {
