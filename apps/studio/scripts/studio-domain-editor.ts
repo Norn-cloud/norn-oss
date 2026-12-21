@@ -39,10 +39,16 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
   f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
     "Sets the local time used for dates and schedules.")
+  const policies=(domain?.declarations ?? []).filter(d=>d.kind==="policy").map(d=>{
+    const id=domain!.namespace+"."+d.id
+    return choice(id,typeof d.spec.label==="string" ? d.spec.label : id)
+  })
+  if (domain?.access && !policies.some(p=>p.id===domain.access)) policies.push(choice(domain.access))
+  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],domain?.access ?? "",
+    "Actions use this policy. Choose one before publishing.")
+  f.field("accessId","New policy name","",[],"This name identifies the policy within this domain.")
   f.chips("readerRoles","Who can read",roles.map(id=>choice(id,project.duties.find(d=>d.id===id)?.label ?? id)),domain?.readerRoles ?? [],
-    "Leave this empty to create a dedicated reader role for this domain.",true)
-  f.field("accessId","Reader policy name",domain?.access.slice(domain.namespace.length+1) ?? "reader",[],
-    "Actions use this name to find the domain’s access rules.")
+    "Only the roles you choose here are added as readers.",true)
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
   f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
@@ -56,15 +62,17 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
       return match
     })
     if (!scope.length || new Set(scope).size!==scope.length) throw Error("Choose one or more distinct scopes.")
+    const selected=fieldValue(values,"access")
     const accessId=fieldValue(values,"accessId")
-    if (!accessId) throw Error("Give the reader policy a name.")
-    const access=namespace+"."+accessId
+    if (selected==="__new__" && !accessId) throw Error("Give the policy a name.")
+    const access=selected==="__new__" ? namespace+"."+accessId : selected
     const next:DraftDomain=domain ?? {namespace,version:"",scope,access,objects:[],interfaces:[],settings:[],declarations:[]}
     next.access=access
     next.name=name
     next.scope=scope
     next.version=fieldValue(values,"version")
-    next.readerRoles=list(values.readerRoles || namespace.replaceAll(".","_")+"_reader")
+    if (values.readerRoles) next.readerRoles=list(values.readerRoles)
+    else delete next.readerRoles
     if (values.timezone) next.timezone=values.timezone
     else delete next.timezone
     const requires=list(values.requires ?? "")
