@@ -1,13 +1,16 @@
+import { checkBudget, testBudget, type Timing } from "./sweep-budget.ts"
+import { record, type Journey } from "./sweep-record.ts"
 import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { resolve, join } from "node:path"
-import { chromium, type Locator, type Page } from "playwright-core"
+import { chromium, type Browser, type Locator, type Page } from "playwright-core"
 import { detectGeometry, installGeometrySources, testGeometry } from "./sweep-geometry.ts"
 
 export type Screen = {
   role:string
   route:string
   state:string
+  enter?:(page:Page)=>Promise<void>
   prepare:(page:Page)=>Promise<Locator>
   ready:(page:Page)=>Promise<void>
 }
@@ -15,18 +18,25 @@ export type SweepConfig = {
   url:string
   boot?:string[]
   contracts?:string
-  routes:()=>Promise<Screen[]>
+  routes:(browser:Browser)=>Promise<Screen[]>
+  journeys?:Record<string,Journey>
+  budget?:string
+  breakpoints?:number[]
+  configure?:(page:Page,locale:string,theme:string)=>Promise<void>
 }
-type Result = {
+export type Result = {
+  group:string
+  video?:string
   key:string
   screenshot:string
   findings:ReturnType<typeof detectGeometry>
   error?:string
-  ms?:{content:number,stable:number,cls:number}
+  ms?:Timing
 }
 
 function startMeasurement() {
-  const begin = performance.now()
+  let begin = 0
+  window.addEventListener("click",() => { begin = performance.now() },{once:true,capture:true})
   const shifts:PerformanceEntry[] = []
   const collect = (entries:PerformanceEntry[]) => shifts.push(...entries)
   const tracker = new PerformanceObserver(list => collect(list.getEntries()))
@@ -41,7 +51,7 @@ function startMeasurement() {
     const now = performance.now()
     const signature = geometry + document.body.innerText
     if (signature !== last) {
-      if (last && !content) content = now
+      if (last && begin && !content) content = now
       changed = now
       last = signature
     }
@@ -49,11 +59,15 @@ function startMeasurement() {
   }
   let tick = 0
   function sample() {
-    if (frame() - begin < 10000) tick = requestAnimationFrame(sample)
+    const now = frame()
+    if (!begin || now - begin < 15000) tick = requestAnimationFrame(sample)
   }
   sample()
   return async () => {
+    if (!begin) throw Error("No navigation click observed")
     await document.fonts.ready
+    await new Promise(requestAnimationFrame)
+    changed = Math.max(changed,begin)
     while (performance.now() - changed < 200) {
       if (performance.now() - begin > 10000) throw Error("Geometry did not settle")
       await new Promise(requestAnimationFrame)
@@ -64,7 +78,7 @@ function startMeasurement() {
     let cls = 0, sum = 0, start = 0, end = 0
     for (const entry of shifts) {
       const shift = entry as PerformanceEntry & {hadRecentInput:boolean,value:number}
-      if (shift.hadRecentInput) continue
+      if (shift.startTime < begin || shift.hadRecentInput) continue
       if (entry.startTime - end >= 1000 || entry.startTime - start >= 5000) {
         start = entry.startTime
         sum = 0
@@ -77,15 +91,31 @@ function startMeasurement() {
   }
 }
 
-function report(out:string, rows:Result[]) {
+function report(out:string, rows:Result[],errors:string[]) {
   const escape = (s:string) => s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+  const count = rows.reduce((sum,row) => sum + row.findings.length,0)
+  const failed = rows.filter(row => row.error).length
   const cards = rows.map(row => {
     const m = row.ms
     const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
-    const timing = m ? `First content ${m.content} ms · Stable ${m.stable} ms · CLS ${m.cls.toFixed(5)}` : "No timing"
-    return `<article><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
+    const timing = m?.receipt !== undefined ? `Action to receipt ${m.receipt} ms · ${row.video}` : m ? `First content ${m.content} ms · Stable ${m.stable} ms · CLS ${m.cls!.toFixed(5)}` : "No timing"
+    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
-  writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1><main>${cards.join("")}</main>`)
+  writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
+<p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget or fixture errors</p>
+<p>Click to first visible change and last geometry change, followed by 200 ms of stability.
+CLS excludes recent input. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
+<label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
+<label><input id="problems" type="checkbox"> Only screens with findings</label>
+<pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>
+<script>
+const query = document.getElementById("query"), problems = document.getElementById("problems")
+document.addEventListener("input", () => {
+  for (const card of document.querySelectorAll("article"))
+    card.hidden = (problems.checked && card.dataset.problems === "0") ||
+      !card.querySelector("h2").textContent.toLowerCase().includes(query.value.toLowerCase())
+})
+</script>`)
   writeFileSync(join(out,"results.json"),JSON.stringify(rows.map(({screenshot,...r}) => r),null,2))
 }
 
@@ -94,6 +124,8 @@ export async function runSweep(config:SweepConfig) {
   mkdirSync(out,{recursive:true})
   const browser = await chromium.launch({executablePath:process.env.CHROME})
   const rows:Result[] = []
+  const errors:string[] = []
+  testBudget()
   try {
     const fixture = await browser.newPage()
     try {
@@ -101,43 +133,68 @@ export async function runSweep(config:SweepConfig) {
       console.log("Geometry fixtures passed")
     } catch (error) {
       console.error(error)
-      process.exitCode = 1
+      errors.push(String(error))
     }
     await fixture.close()
-    const screens = await config.routes()
+    await record(browser,config,out,rows)
+    const screens = await config.routes(browser)
     assert(screens.length && new Set(screens.map(s => JSON.stringify([s.role,s.route,s.state]))).size === screens.length)
-    for (const viewport of [{width:1440,height:950},{width:390,height:844}]) {
-      const page = await browser.newPage({viewport})
-      page.setDefaultTimeout(5000)
-      await installGeometrySources(page,config.contracts)
-      await page.goto(config.url,{waitUntil:"domcontentloaded"})
+    const cases = [1440,390].flatMap(width => ["en","ar"].flatMap(locale =>
+      ["light","dark"].map(theme => ({width,locale,theme,slow:false}))))
+    for (const width of config.breakpoints ?? []) cases.push({width,locale:"ar",theme:"light",slow:false})
+    cases.push({width:390,locale:"en",theme:"light",slow:true})
+    for (const {width,locale,theme,slow} of cases) {
+      const viewport = {width,height:width < 820 ? 844 : 950}
+      let page:Page|undefined
+      let role = ""
       for (const screen of screens) {
-        const key = [screen.role,screen.route,screen.state,viewport.width].join(" · ")
-        const row:Result = {key,screenshot:"",findings:[]}
+        const group = [screen.role,screen.route,screen.state].join(" · ")
+        const key = [group,width,locale,theme,slow ? "slow" : "local"].join(" · ")
+        const row:Result = {key,group,screenshot:"",findings:[]}
         rows.push(row)
         try {
+          if (!page || role !== screen.role || screen.state !== "default") {
+            await page?.close()
+            page = await browser.newPage({viewport,locale,colorScheme:theme as "light"|"dark"})
+            page.setDefaultTimeout(slow ? 15000 : 6000)
+            await installGeometrySources(page,config.contracts)
+            role = screen.role
+            if (screen.enter) await screen.enter(page)
+            else await page.goto(config.url,{waitUntil:"domcontentloaded"})
+            await config.configure?.(page,locale,theme)
+            if (slow) {
+              const cdp = await page.context().newCDPSession(page)
+              await cdp.send("Network.enable")
+              await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:150,downloadThroughput:256000,uploadThroughput:64000})
+            }
+          }
           const target = await screen.prepare(page)
           await target.click({trial:true})
           const finish = await page.evaluateHandle(startMeasurement)
-          await target.click()
-          await screen.ready(page)
-          row.ms = await finish.evaluate(fn => fn())
-          await finish.dispose()
+          try {
+            await target.click()
+            await screen.ready(page)
+            row.ms = await finish.evaluate(fn => fn())
+          } finally { await finish.dispose() }
           row.findings = await page.evaluate(detectGeometry)
         } catch (e) {
           row.error = String(e)
+          role = ""
         }
-        row.screenshot = (await page.screenshot({fullPage:true,quality:78,type:"jpeg",path:join(out,rows.length+".jpg")})).toString("base64")
+        if (page && row.error) console.error((await page.locator("body").innerText()).slice(0,360))
+        if (page) row.screenshot = (await page.screenshot({fullPage:true,quality:78,type:"jpeg",path:join(out,rows.length+".jpg")})).toString("base64")
         console.log(key,row.ms,row.error ?? row.findings.length)
-        if (row.error) await page.goto(config.url,{waitUntil:"domcontentloaded"})
+        if (row.error && rows.slice(-4).length === 4 && rows.slice(-4).every(r => r.error === row.error)) throw Error("Repeated navigation failure: "+row.error)
       }
-      await page.close()
+      await page?.close()
     }
+    if (config.budget) errors.push(...checkBudget(config.budget,out,rows))
   } finally {
     await browser.close()
-    report(out,rows)
+    report(out,rows,errors)
+    console.log("Budget and fixture errors",errors.length)
   }
-  if (rows.some(row => row.error || row.findings.length)) process.exitCode = 1
+  if (errors.length || rows.some(row => row.error || row.findings.length)) process.exitCode = 1
 }
 
 export async function runConfig(path:string) {

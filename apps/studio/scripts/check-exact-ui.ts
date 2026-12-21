@@ -7,6 +7,18 @@ import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
 
 const sweep = process.argv[2] === "--sweep"
+if (sweep && process.argv[3] === "--help") {
+  console.log(`Run from apps/studio with Chromium and FFmpeg installed by playwright-core.
+Studio requires EXACT_CHECKOUT, EXACT_PREVIEW_HOME and norn on PATH.
+Run bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
+For a different app run bun scripts/check-exact-ui.ts --sweep ./config.ts on its browser host.
+Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contracts (directory),
+routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
+Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
+Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
+A budget path is relative to the project root. Compare observed.json before accepting an initial baseline.`)
+  process.exit(0)
+}
 if (sweep && process.argv[3]) {
   const { runConfig } = await import("./sweep.ts")
   await runConfig(process.argv[3])
@@ -155,7 +167,11 @@ try {
   if (sweep) {
     const { runSweep } = await import("./sweep.ts")
     const { studio } = await import("./sweep-studio.ts")
-    await runSweep(studio(url))
+    const { startDemo } = await import("./sweep-work.ts")
+    const work = await startDemo(join(temp,"sample"))
+    try {
+      await runSweep(studio(url))
+    } finally { await work.close() }
   } else if (process.argv[3] === "--contract") {
     const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
       stdout: "inherit", stderr: "inherit",
