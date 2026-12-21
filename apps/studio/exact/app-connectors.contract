@@ -160,7 +160,7 @@ component Connectors
                     text `Permissions · ${item.permissions}` font="type.meta" color="ink.muted"
                     text `Last successful sync · ${item.sync}` font="type.meta" color="ink.muted"
                     if confirming == item.key
-                      ActionConfirm(title="Disconnect", effect=`${item.name} · ${item.account}`, policy="", allowed=true, confirmLabel="Confirm disconnect", busy=pending(change), confirm=request("disconnect", item.name, item.account), cancel=confirm(""), tid="disconnect-confirm")
+                      ActionConfirm(title="Disconnect", effect=`${item.name} · ${item.account}`, policy="", allowed=true, confirmLabel="Confirm disconnect", busyLabel="", busy=pending(change), confirm=request("disconnect", item.name, item.account), cancel=confirm(""), tid="disconnect-confirm")
                     else
                       row gap=10 flex-wrap="wrap"
                         button class=PillAction press=request("connect", item.name, item.account) disabled=pending(change)
