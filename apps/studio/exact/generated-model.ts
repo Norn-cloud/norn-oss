@@ -191,22 +191,17 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
     terminal: dict(canonical) ? strings(canonical.terminal) : [], transitions }
 }
 
-function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>, bindings: GeneratedBinding[],
-  input: GeneratedInput[], objects: Map<string, GeneratedObject>) {
+function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
   const effects = new Set<WorkEffect>()
-  const declared = dict(payload.uiEffects) ? payload.uiEffects : {}
-  if (declared.irreversible === true || bindings.some(binding => binding.mode === "consume")) effects.add("irreversible")
-  const writes = Array.isArray(payload.writes) ? payload.writes : []
-  if (declared.destructive === true || writes.some(write => dict(write) && write.change === "deleted")) effects.add("destructive")
-  const commands = Array.isArray(action.commands) ? action.commands : []
-  if (commands.length) effects.add("external")
-  if (commands.some(command => dict(command) && (command.async === true || command.mode === "async"))) effects.add("async")
-  const moneyInputs = input.filter(field => field.type.kind === "currency" ||
-    (["int", "decimal"].includes(field.type.kind) && /amount|_minor$|price|total|balance|counted/.test(field.key) &&
-      bindings.some(binding => objects.get(binding.objectType)?.fields.some(f => f.type.kind === "currency" || f.key === "currency"))))
-  const amounts = moneyInputs.filter(field => field.type.kind !== "currency")
-  if (dict(declared.money) || amounts.length) effects.add("money")
-  return { effects: [...effects].sort(), effectSummary: amounts.map(field => field.label).join(" · ") }
+  const declared = dict(payload.uiEffects) ? payload.uiEffects : dict(action.uiEffects) ? action.uiEffects : {}
+  const listed = (value: unknown) => Array.isArray(value) ? value : []
+  if (listed(action.commands).length || listed(payload.commands).length) { effects.add("external"); effects.add("async") }
+  if (declared.destructive === true || [...listed(payload.writes), ...listed(action.writes)].some(write => dict(write) && write.change === "deleted"))
+    effects.add("destructive")
+  if (declared.irreversible === true) effects.add("irreversible")
+  const money = strings(declared.money)
+  if (money.length) effects.add("money")
+  return { effects: [...effects].sort(), effectSummary: "" }
 }
 
 function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
@@ -281,7 +276,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: text(item.message) }] : [])
     return { id, domain: id.split(".")[0]!, label: actionNames.get(id)?.label ?? fieldLabel(local(id)), bindings, input, refusals,
-      ...effectsOf(payload, action, bindings, input, objects), timers: timersOf(action),
+      ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort() }
   })
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)

@@ -208,10 +208,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     const values = Object.fromEntries(action.input.map(field => [field.key, answers[field.key] ?? ""]))
     return { action: action.id, ids, input: formInput(action.input, values) as Command["input"] }
   }
-  const recorded = (command: Command) => action.bindings.some(binding => binding.mode === "produce" &&
-    (lookup.get(binding.objectType) ?? []).some(option => option.id === command.ids[binding.name]))
   return {
-    action: action.id, id: offerId(action), label: action.label, consequence, fields, recorded,
+    action: action.id, id: offerId(action), label: action.label, consequence, fields,
     ...(object.primary && object.primary !== action.id ? { optional: true } : !transition && row ? { optional: true } : {}),
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },

@@ -232,9 +232,8 @@ component RecordActivity
               if entry.detail != ""
                 text entry.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
               row gap=6 align-items="baseline" flex-wrap="wrap" min-width=0
-                if entry.by != ""
-                  text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                if entry.by != "" and entry.at != ""
+                text (entry.by != "" ? entry.by : t("Person not recorded")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                if entry.at != ""
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                 if entry.at != ""
                   text entry.at font="type.meta" color="ink.muted" white-space="nowrap" direction="ltr"

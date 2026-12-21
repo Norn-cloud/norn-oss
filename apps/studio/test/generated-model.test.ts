@@ -33,11 +33,11 @@ const artifacts = [
   action("shop.open_order", [["produce", "order", "shop.Order"]], { code: text, customer: text, currency: { kind: "currency" }, amount_minor: { kind: "int", lo: 1 } }),
   action("shop.submit", [["pin", "order", "shop.Order"]]),
   action("shop.close", [["pin", "order", "shop.Order"]], {}, { timers: [{ id: "auto_archive", after: "PT24H", action: "shop.archive" }] }),
-  action("shop.redeem", [["pin", "order", "shop.Order"], ["consume", "voucher", "shop.Voucher"]], { amount_minor: { kind: "int" } }),
+  action("shop.redeem", [["pin", "order", "shop.Order"], ["consume", "voucher", "shop.Voucher"]], { amount_minor: { kind: "int" } }, { uiEffects: { irreversible: true, money: ["shop.currency"] } }),
   action("shop.ship", [["pin", "order", "shop.Order"], ["produce", "shipment", "shop.Shipment"]], { carrier: text }, { commands: [{ kind: "http" }] }),
   action("shop.issue_voucher", [["produce", "voucher", "shop.Voucher"]], { code: text, value_minor: { kind: "int" } }),
   action("shop.approve", [["pin", "order", "shop.Order"]]),
-  action("shop.audit", []),
+  action("shop.audit", [], {}, { writes: [{ change: "deleted" }] }),
   { kind: "policy", artifactId: "shop.desk.policy", payload: { policyId: "shop.desk", ...ext({ access: {
     policyId: "shop.desk", roles: ["clerk"], grants: { lead: ["shop.approve"] }, reveal: { lead: ["shop.private"] } } }),
     rules: [{ actions: ["shop.approve"], resourceType: "shop.Order", allOf: [{ role: { anyOf: ["lead"] } },
@@ -89,12 +89,14 @@ describe("generated surfaces", () => {
     expect(pages.every(({ app }) => app.space === "Shop")).toBe(true)
   })
 
-  test("effects, lifecycle and timers come from the contract", () => {
+  test("effects follow the engine rule: commands, deleted writes and declared effects only", () => {
     const model = projectModel(artifacts)
     const find = (id: string) => model.actions.find(item => item.id === id)!
     expect(find("shop.redeem").effects).toEqual(["irreversible", "money"])
-    expect(find("shop.ship").effects).toEqual(["external"])
-    expect(find("shop.open_order").effects).toEqual(["money"])
+    expect(find("shop.redeem").effectSummary).toBe("")
+    expect(find("shop.ship").effects).toEqual(["async", "external"])
+    expect(find("shop.open_order").effects).toEqual([])
+    expect(find("shop.audit").effects).toEqual(["destructive"])
     expect(find("shop.close").timers[0]!.detail).toBe("after 24h")
     expect(model.objects.find(item => item.type === "shop.Order")!.lifecycle!.terminal).toEqual(["closed"])
   })

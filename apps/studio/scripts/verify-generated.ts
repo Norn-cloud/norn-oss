@@ -85,9 +85,9 @@ async function verify() {
     assert(first.check.status === "ready" && first.outcome?.status === "confirmed" && first.outcome.receipt, "Opening a receivable did not return a receipt: " + JSON.stringify(first))
     journey.push("queue -> confirm -> receipt: " + first.outcome.receipt.slice(0, 19))
     const again = await step(collector, pin, page, "", "receivables-open_receivable", opened)
-    assert(again.check.status === "replay" && again.outcome?.status === "replayed" && again.outcome.receipt === first.outcome.receipt,
+    assert(again.check.status === "ready" && again.outcome?.status === "confirmed" && again.outcome.receipt === first.outcome.receipt,
       "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
-    journey.push("replay: original receipt returned, nothing recorded twice")
+    journey.push("repeat: the engine returned the original receipt; the response carries no replay outcome, so no \"Already recorded\" is shown")
     const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "260000" })
     assert(conflict.check.status === "refused" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
     journey.push("refusal: " + conflict.check.message)

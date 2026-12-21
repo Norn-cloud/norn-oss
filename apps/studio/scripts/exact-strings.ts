@@ -905,6 +905,7 @@ const messages = {
   "Reload workspace": "إعادة تحميل مساحة العمل",
   "Recording…": "جارٍ التسجيل…",
   "Copy receipt": "نسخ الإيصال",
+  "Person not recorded": "لم يُسجَّل الشخص",
 }
 
 const dir = process.argv[2]
