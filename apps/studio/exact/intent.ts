@@ -2,6 +2,7 @@ import { parseExpression, ExpressionError } from "./expression.ts"
 import type { DraftType } from "./studio-schema.ts"
 import { supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
+import { behaviorText, expressionNotice } from "./behavior-locale.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
 
 export type IntentWord = { id: string; text: string; input: Input[] }
@@ -143,10 +144,10 @@ export function studioIntent(section: string, locale: string, title: string, ter
       try {
         const tree=parseExpression(field.value,scope,expected)
         const type=tree.type ?? expected?.kind ?? ""
-        return {...field,hint:type==="bool" ? locale==="ar" ? "قيمة منطقية" : "Boolean" : type}
+        return {...field,hint:type==="bool" && locale!=="ar" ? "Boolean" : behaviorText(type,locale)}
       } catch (error) {
         const span=error instanceof ExpressionError ? " ["+(error.start+1)+"–"+Math.max(error.end,error.start+1)+"] "+field.value.slice(error.start,error.end) : ""
-        return {...field,hint:"! "+(error instanceof Error ? error.message : String(error))+span}
+        return {...field,hint:"! "+expressionNotice(error instanceof Error ? error.message : String(error),locale)+span}
       }
     })
     return {label:"",words:[],warning:"",add:[],fields:checked}
@@ -276,15 +277,15 @@ export function studioIntent(section: string, locale: string, title: string, ter
     const type = get("kind") || "condition"
     const independent = ["different_creator","different_updater","different_both"].includes(type)
     const noun = localized("record","")
-    const actorText = language === "en" ? {
+    const actorText = {en:{
       creator:`${noun} they created`,updater:`${noun} they last edited`,both:`${noun} they created or last edited`,
-    } : language === "fr" ? {
+    },fr:{
       creator:`si la personne qui agit a créé ${noun}`,updater:`si la personne qui agit a modifié ${noun} en dernier`,both:`si la personne qui agit a créé ${noun} ou l’a modifié en dernier`,
-    } : language === "es" ? {
+    },es:{
       creator:`si quien actúa creó ${noun}`,updater:`si quien actúa fue la última persona en modificar ${noun}`,both:`si quien actúa creó ${noun} o fue la última persona en modificar ${noun}`,
-    } : {
+    },ar:{
       creator:`إذا كان منفّذ الإجراء هو من أنشأ ${noun}`,updater:`إذا كان منفّذ الإجراء هو آخر من عدّل ${noun}`,both:`إذا كان منفّذ الإجراء هو من أنشأ ${noun} أو آخر من عدّل ${noun}`,
-    }
+    }}[language]
     const types = [option("condition",language === "ar" ? "شرط الحقول" : t.check),
       option("different_creator",noun ? actorText.creator : t.creator(title)),
       option("different_updater",noun ? actorText.updater : t.updater(title)),

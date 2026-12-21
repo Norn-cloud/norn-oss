@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 function messageId(source: string) {
   if (source.includes("\0")) throw Error("Invalid source message")
@@ -8,7 +8,284 @@ function messageId(source: string) {
   return "m" + hash.toString(16).padStart(16, "0")
 }
 
-const messages = {
+export const messages = {
+  "Scenarios": "السيناريوهات",
+  "Search in scope": "بحث في النطاق",
+  "Field or function": "حقل أو دالة",
+  "Case": "حالة",
+  "Matched": "متطابق",
+  "Changed": "تغيّر",
+  "Could not run": "تعذّر التشغيل",
+  "Draft admitted.": "قُبلت المسودة.",
+  "Expression admitted. Save to keep the change.": "قُبل التعبير. احفظ للاحتفاظ بالتغيير.",
+  "Updated the test name.": "حُدّث اسم الاختبار.",
+  "Test removed from this draft. Historical releases are unchanged.": "أُزيل الاختبار من المسودة وبقيت الإصدارات السابقة دون تغيير.",
+  "Path": "المسار",
+  "Diagram": "المخطط",
+  "Flow view": "عرض سير العمل",
+  "Connect stages": "ربط المراحل",
+  "Connect workflow stages": "ربط مراحل سير العمل",
+  "Cancel connection": "إلغاء الربط",
+  "Connect from": "ابدأ الربط من",
+  "Connect to": "اربط مع",
+  "Selected starting stage": "مرحلة البدء المحددة",
+  "Selected": "محدّد",
+  "Choose a starting stage.": "اختر مرحلة البدء.",
+  "Choose a record stage.": "اختر مرحلة للسجل.",
+  "Choose the destination stage.": "اختر المرحلة التالية.",
+  "Choose a different destination stage.": "اختر مرحلة تالية مختلفة.",
+  "Choose a step": "اختر خطوة",
+  "Close expanded diagram": "إغلاق المخطط الموسّع",
+  "Canvas controls": "أدوات المخطط",
+  "Fit graph to view": "ملاءمة المخطط للشاشة",
+  "Fit": "ملاءمة",
+  "Zoom out": "تصغير",
+  "Zoom in": "تكبير",
+  "Reset zoom to 100%": "إعادة التكبير إلى ١٠٠٪",
+  "Exit expanded graph": "الخروج من المخطط الموسّع",
+  "Expand graph": "توسيع المخطط",
+  "Start by adding a transition or field mapping.": "ابدأ بإضافة انتقال أو ربط حقل.",
+  "Insert": "إدراج",
+  "Record stage": "مرحلة السجل",
+  "Create a new state change": "أنشئ انتقالًا بين حالتين",
+  "Unsaved connection": "ربط غير محفوظ",
+  "On record only": "في السجل فقط",
+  "Return to record": "العودة إلى السجل",
+  "Queue next work": "العودة إلى قائمة المهام",
+  "Editor": "محرّر",
+  "Reviewer": "مراجع",
+  "Approver": "معتمِد",
+  "Administrator": "مسؤول",
+  "Action label": "اسم الإجراء",
+  "From stage": "من المرحلة",
+  "Next stage": "المرحلة التالية",
+  "Who can run this step": "من يمكنه تنفيذ هذه الخطوة",
+  "Require a different person": "اشتراط شخص آخر",
+  "Show this step as a task": "إظهار الخطوة كمهمة",
+  "After completion": "بعد الإكمال",
+  "Stay on record": "البقاء في السجل",
+  "Return to queue": "العودة إلى قائمة الانتظار",
+  "Use a lowercase key such as approved or needs_changes.": "استخدم مفتاحًا بحروف إنجليزية صغيرة مثل approved أو needs_changes.",
+  "The creator and the last person to change this record cannot run an independent step.": "لا يمكن لمن أنشأ السجل أو لآخر من عدّله تنفيذ خطوة مستقلة.",
+  "Choose No to keep the action on the record without adding it to My work or Needs attention. The same duties and rules apply.": "اختر «لا» للإبقاء على الإجراء في السجل دون إضافته إلى «عملي» أو «بحاجة إلى انتباه». تبقى المسؤوليات والقواعد نفسها سارية.",
+  "Applies to this app only.": "ينطبق على هذا التطبيق فقط.",
+  "Each step moves a record to a new stage. Multiple steps can start at the same stage.": "تنقل كل خطوة السجل إلى مرحلة جديدة. يمكن أن تبدأ عدة خطوات من المرحلة نفسها.",
+  "Follow each labeled route from its starting stage to the next stage": "تتبّع كل مسار من مرحلة البدء إلى المرحلة التالية",
+  "Outgoing steps": "الخطوات التالية",
+  "Starts in": "يبدأ في",
+  "Connect": "ربط",
+  "Add branch from": "إضافة فرع من",
+  "Company object": "كائن الشركة",
+  "Changes apply to": "تنطبق التغييرات على",
+  "No apps yet": "لا توجد تطبيقات بعد",
+  "Rule": "قاعدة",
+  "New step": "خطوة جديدة",
+  "Stage key": "مفتاح المرحلة",
+  "Optional. Starts with a letter. Use lowercase letters, digits and underscores.": "اختياري. ابدأ بحرف واستخدم حروفًا إنجليزية صغيرة وأرقامًا وشرطات سفلية.",
+  "Starting stage": "مرحلة البدء",
+  "New records begin here. Renaming this stage updates the matching steps in the draft.": "تبدأ السجلات الجديدة هنا. تغيير اسم المرحلة يحدّث الخطوات المرتبطة بها في المسودة.",
+  "Next": "التالي",
+  "No steps yet.": "لا توجد خطوات بعد.",
+  "Add branch": "إضافة فرع",
+  "Each completed change is recorded with its revision, time and actor in the record history.": "يحفظ سجل التغييرات رقم المراجعة والوقت والمنفّذ لكل تغيير مكتمل.",
+  "Record step history": "تسجيل سجل الخطوات",
+  "Adds a timeline for new changes. Earlier steps cannot be reconstructed.": "يضيف تسلسلًا زمنيًا للتغييرات الجديدة. لا يمكن استعادة الخطوات السابقة.",
+  "Save starting stage": "حفظ مرحلة البدء",
+  "Arrives via": "الوصول عبر",
+  "Final stage": "المرحلة النهائية",
+  "This stage is part of the current draft.": "هذه المرحلة جزء من المسودة الحالية.",
+  "Name the step and choose who can run it. The connection is only a preview until you add the step.": "سمِّ الخطوة واختر من يمكنه تنفيذها. يظل الربط معاينة حتى تضيف الخطوة.",
+  "Choose the current stage and name the next one.": "اختر المرحلة الحالية وسمِّ المرحلة التالية.",
+  "Changing duties requires access management permission.": "يتطلب تغيير المسؤوليات صلاحية إدارة الوصول.",
+  "Add step": "إضافة خطوة",
+  "+ Add step": "+ إضافة خطوة",
+  "Step": "خطوة",
+  "Step moved.": "نُقلت الخطوة.",
+  "Test step moved.": "نُقلت خطوة الاختبار.",
+  "Move up": "نقل لأعلى",
+  "Move down": "نقل لأسفل",
+  "Saved to your draft.": "حُفظ في المسودة.",
+  "Removed from draft.": "حُذف من المسودة.",
+  "operator": "عامل المقارنة",
+  "value": "القيمة",
+  "Has a value": "له قيمة",
+  "Equals": "يساوي",
+  "Differs from": "يختلف عن",
+  "Above": "أكبر من",
+  "Below": "أقل من",
+  "At least": "على الأقل",
+  "At most": "على الأكثر",
+  "No outgoing transitions are defined. This stage is currently a stopping point.": "لم تُحدّد انتقالات صادرة. ينتهي المسار حاليًا عند هذه المرحلة.",
+  "Additional branch pairs were not analyzed in this preview.": "لم تحلّل المعاينة أزواج الفروع الإضافية.",
+  "Branch coverage is unclear: the candidate space exceeds this preview's analysis bound.": "تغطية الفروع غير واضحة لأن الاحتمالات تتجاوز حدود تحليل المعاينة.",
+  "No uncovered example appeared in the bounded branch sample. This is static guidance, not an authorization or exhaustive proof.": "لم تظهر حالة غير مغطاة في العيّنة المحدودة. هذه إرشادات فقط ولا تثبت وجود الصلاحية أو شمول الاختبار.",
+  "Exercise real actions in order on one sample record. Each step must match the outcome you choose.": "نفّذ إجراءات حقيقية بالتتابع على سجل تجريبي. يجب أن تطابق كل خطوة النتيجة التي تختارها.",
+  "Workflow test": "اختبار سير العمل",
+  "Test sequence": "تسلسل الاختبار",
+  "Uses the current model, rules and assignments. Test values are stored with this draft and its releases. Use invented data.": "يستخدم النموذج والقواعد والتعيينات الحالية. تُحفظ قيم الاختبار مع المسودة وإصداراتها. استخدم بيانات وهمية.",
+  "Generate a starting sequence from the workflow, or add steps individually. Assign people before generating a sequence.": "أنشئ تسلسلًا أوليًا من سير العمل أو أضف الخطوات منفردة. عيّن الأشخاص قبل إنشاء التسلسل.",
+  "Generate scenario": "إنشاء سيناريو",
+  "Default path": "المسار الافتراضي",
+  "Test through": "اختبار حتى",
+  "Saved tests": "الاختبارات المحفوظة",
+  "Clear scenario": "مسح السيناريو",
+  "Saved decision tests": "اختبارات القرار المحفوظة",
+  "Compare the current draft with the exact outcomes you saved. Each case starts with a fresh record in a separate test workspace.": "قارن المسودة الحالية بالنتائج المحفوظة. تبدأ كل حالة بسجل جديد في مساحة اختبار منفصلة.",
+  "Run saved tests": "تشغيل الاختبارات المحفوظة",
+  "Run saved test": "تشغيل الاختبار المحفوظ",
+  "Choose who runs the action and what should happen.": "اختر من ينفّذ الإجراء والنتيجة المتوقعة.",
+  "Case name": "اسم الحالة",
+  "Open in decision table": "فتح في جدول القرارات",
+  "Rename": "تغيير الاسم",
+  "Remove test": "حذف الاختبار",
+  "Test steps added. Review the inputs or run the scenario.": "أُضيفت خطوات الاختبار. راجع المدخلات أو شغّل السيناريو.",
+  "Act as": "التنفيذ بصفة",
+  "Expected result": "النتيجة المتوقعة",
+  "Expected record version": "إصدار السجل المتوقع",
+  "Save test step": "حفظ خطوة الاختبار",
+  "Add test step": "إضافة خطوة اختبار",
+  "Test": "اختبار",
+  "Choose a model field to reuse its full type and bounds.": "اختر حقلًا من النموذج لإعادة استخدام نوعه وحدوده.",
+  "ID": "المعرّف",
+  "The runtime did not confirm every step.": "لم يؤكّد محرك التشغيل جميع الخطوات.",
+  "Add a step before running this scenario.": "أضف خطوة قبل تشغيل هذا السيناريو.",
+  "Choose a stage name that is not already in use.": "اختر اسمًا غير مستخدم للمرحلة.",
+  "Create": "إنشاء",
+  "Edit": "تعديل",
+  "Allowed": "مسموح",
+  "Refused": "مرفوض",
+  "Missing duty": "مسؤولية مفقودة",
+  "Permission denied": "رُفض الإذن",
+  "Route condition": "شرط المسار",
+  "Independent step": "خطوة مستقلة",
+  "Stale revision": "مراجعة قديمة",
+  "Wrong stage": "مرحلة غير صحيحة",
+  "Edit locked": "التعديل مقفل",
+  "Missing field": "حقل مفقود",
+  "Scenario": "سيناريو",
+  "Scenario settings": "إعدادات السيناريو",
+  "Export scenario": "تصدير السيناريو",
+  "Copy scenario": "نسخ السيناريو",
+  "Scenario file": "ملف السيناريو",
+  "Sample organization": "المؤسسة التجريبية",
+  "Sample environment": "البيئة التجريبية",
+  "Organization override": "مؤسسة بديلة",
+  "Environment override": "بيئة بديلة",
+  "Leave blank to use this workspace.": "اتركه فارغًا لاستخدام مساحة العمل الحالية.",
+  "Leave blank to use the scenario scope.": "اتركه فارغًا لاستخدام نطاق السيناريو.",
+  "Any receipt": "أي إيصال",
+  "New": "جديد",
+  "Replay": "إعادة التشغيل",
+  "Separate identifiers with commas.": "افصل المعرّفات بفواصل.",
+  "For example, 200 or 403.": "مثل 200 أو 403.",
+  "Expected": "المتوقع",
+  "Every step matched.": "تطابقت جميع الخطوات.",
+  "Passed": "نجح",
+  "Read": "قراءة",
+  "Reveal": "كشف",
+  "get_object": "قراءة السجل",
+  "advance_clock": "تقديم الوقت",
+  "reveal": "كشف",
+  "Add payload field": "إضافة حقل للبيانات المرفقة",
+  "Lifecycle": "دورة الحياة",
+  "State": "الحالة",
+  "pin": "تثبيت",
+  "produce": "إنشاء",
+  "consume": "استهلاك",
+  "create": "إنشاء",
+  "update": "تحديث",
+  "cancel": "إلغاء",
+  "submit": "إرسال",
+  "precondition": "شرط مسبق",
+  "permission": "صلاحية",
+  "conflict": "تعارض",
+  "invalid": "غير صالح",
+  "limit": "حدّ",
+  "visibility": "رؤية",
+  "internal": "داخلي",
+  "Record ID expression": "تعبير معرّف السجل",
+  "bool": "قيمة منطقية",
+  "text": "نص",
+  "date": "تاريخ",
+  "int": "عدد صحيح",
+  "decimal": "عدد عشري",
+  "instant": "لحظة زمنية",
+  "duration": "مدة",
+  "currency": "عملة",
+  "record": "سجل",
+  "list": "قائمة",
+  "enum": "خيارات",
+  "option": "اختياري",
+  "named": "نوع مسمّى",
+  "current": "الحالي",
+  "Inspect the pack’s actions, company duties, object handoffs and page destinations.": "راجع إجراءات الحزمة ومسؤوليات الشركة وتسليم الكائنات ووجهات الصفحات.",
+  "Template-defined actions and checks · Arrows show possible handoffs. The engine determines what can run.": "إجراءات وفحوص القالب · تشير الأسهم إلى عمليات التسليم الممكنة. يحدد المحرك ما يمكن تشغيله.",
+  "Available from": "متاح من",
+  "Selected record": "السجل المحدّد",
+  "Import list": "قائمة الاستيراد",
+  "Account setup": "إعداد الحساب",
+  "Who can act": "من يمكنه التنفيذ",
+  "Company duty IDs": "معرّفات مسؤوليات الشركة",
+  "Required records": "السجلات المطلوبة",
+  "Information requested": "المعلومات المطلوبة",
+  "Checks before saving": "فحوص ما قبل الحفظ",
+  "Effect": "الأثر",
+  "Unassigned": "غير معيّن",
+  "No writes declared.": "لا توجد عمليات إسناد.",
+  "Return to the queue": "العودة إلى القائمة",
+  "Save destination": "حفظ الوجهة",
+  "Action destination saved in the draft.": "حُفظت وجهة الإجراء في المسودة.",
+  "The saved destination overrides the template page declaration.": "الوجهة المحفوظة تحل محل وجهة صفحة القالب.",
+  "Record": "سجل",
+  "Import": "استيراد",
+  "Setup": "إعداد",
+  "Needs": "يتطلب",
+  "Creates": "ينشئ",
+  "Find": "بحث في",
+  "Choose…": "اختر…",
+  "Showing the first 32 options. Type to filter.": "عرض أول ٣٢ خيارًا. اكتب للتصفية.",
+  "Sentence language": "لغة العبارة",
+  "English": "الإنجليزية",
+  "French": "الفرنسية",
+  "Spanish": "الإسبانية",
+  "Arabic": "العربية",
+  "EN": "إنج",
+  "FR": "فر",
+  "ES": "إس",
+  "AR": "عر",
+  "Expected )": "يُتوقّع قوس إغلاق )",
+  "Expected initial value": "أدخل قيمة أولية",
+  "Expected fold step": "أدخل خطوة التجميع",
+  "Expected a match pattern": "أدخل نمط المطابقة",
+  "Expected => after pattern": "أضف => بعد النمط",
+  "Expected an expression": "أدخل تعبيرًا",
+  "Unexpected token": "رمز غير متوقع",
+  "The model type changed. Review this expression.": "تغيّر نوع النموذج. راجع التعبير.",
+  "Unknown name ": "اسم غير معروف ",
+  "Fold requires a list": "يتطلب التجميع قائمة",
+  "Invalid record member": "عنصر سجل غير صالح",
+  "Fold step must return ": "يجب أن تعيد خطوة التجميع قيمة من النوع ",
+  "Expected a match arm": "أدخل حالة للمطابقة",
+  "Match arms must return the same type": "يجب أن تعيد حالات المطابقة قيمًا من النوع نفسه",
+  "Invalid match pattern": "نمط مطابقة غير صالح",
+  "Add a match arm": "أضف حالة للمطابقة",
+  "Boolean operands required": "القيم المنطقية مطلوبة",
+  "Use a condition and two matching values": "استخدم شرطًا وقيمتين من النوع نفسه",
+  "Cannot compare ": "لا يمكن مقارنة ",
+  "Choose ordered values": "اختر قيمًا قابلة للترتيب",
+  "Choose an optional value": "اختر قيمة اختيارية",
+  "Fallback must match ": "يجب أن تطابق القيمة البديلة النوع ",
+  "Unsupported operation ": "عملية غير مدعومة ",
+  "Arithmetic requires numbers": "تتطلب العمليات الحسابية أرقامًا",
+  "Choose an integer scale and rounding mode": "اختر عددًا صحيحًا للمنازل العشرية وطريقة التقريب",
+  "Use (acc, item) => expression": "استخدم الصيغة ‎(acc, item) => expression‎",
+  "Check the connection and reload.": "تحقّق من الاتصال ثم أعد تحميل الصفحة.",
+  "Transition {first} has no assigned duty. Choose an existing role.": "لم تُعيّن مسؤولية للانتقال {first}. اختر دورًا موجودًا.",
+  "Stage {first} is an unreachable stage. Connect a route from {second}, or keep this as an intentional future stage.": "لا يمكن الوصول للمرحلة {first}. اربطها بمسار من {second} أو اتركها كمرحلة مستقبلية.",
+  "Possible branch overlap: {first} and {second} both match {third}. Add distinguishing conditions, or keep these as intentional parallel options.": "تداخل محتمل للفروع. يتطابق كل من {first} و{second} مع {third}. أضف شروطًا للتمييز بينهما أو اتركهما كخيارين متوازيين.",
+  "Possible branch gap: no listed transition matches {first}. Add a fallback branch or broaden a condition.": "فجوة محتملة في الفروع. لا يوجد انتقال يطابق {first}. أضف فرعًا بديلًا أو وسّع شرطًا.",
+  "has a value": "له قيمة",
+  "(empty)": "(فارغ)",
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
@@ -917,35 +1194,38 @@ const messages = {
   "Copy receipt": "نسخ الإيصال",
 }
 
-const dir = process.argv[2]
-if (!dir) throw Error("Expected an Exact project directory")
-const work = mkdtempSync(join(dir, ".lexicon-"))
-try {
-  const file = join(work, "studio.ts")
-  const uiStrings = Object.entries(messages).map(([en, ar]) => ({
-    namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
-  }))
-  const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
-    requiredLocales: ["en", "ar"], reviewStatus: "needs_review", uiStrings }
-  writeFileSync(file, 'import { Norn } from "@norn/authoring/v2"\nexport const messages = Norn.lexicon(' + JSON.stringify(lexicon) + ')\n')
-  function norn(...args: string[]) {
-    const run = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"])
-    if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
-    return JSON.parse(run.stdout.toString())
-  }
-  if (norn("check", "--source", file, "--format", "compact").admitted !== true) throw Error("Lexicon refused")
-  const [artifact] = norn("compile", file)
-  const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
-  if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
-  for (const { target, label } of artifact.payload.entries) {
-    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !Object.hasOwn(messages, label.en)
-        || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
-      throw Error("Unknown or duplicate Exact message")
-    tables.en.set(label.en, label.en)
-    tables.ar.set(label.en, label.ar)
-  }
-  if (tables.en.size !== uiStrings.length) throw Error("Incomplete Exact messages")
-  mkdirSync(join(dir, "strings"), { recursive: true })
-  for (const [locale, table] of Object.entries(tables))
-    writeFileSync(join(dir, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(table)))
-} finally { rmSync(work, { recursive: true, force: true }) }
+if (import.meta.main) {
+  const dir = process.argv[2]
+  if (!dir) throw Error("Expected an Exact project directory")
+  const work = mkdtempSync(join(dir, ".lexicon-"))
+  try {
+    const file = join(work, "studio.ts")
+    const uiStrings = Object.entries(messages).map(([en, ar]) => ({
+      namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
+    }))
+    const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
+      requiredLocales: ["en", "ar"], reviewStatus: "needs_review", uiStrings }
+    writeFileSync(file, 'import { Norn } from "@norn/authoring/v2"\nexport const messages = Norn.lexicon(' + JSON.stringify(lexicon) + ')\n')
+    function norn(...args: string[]) {
+      const run = Bun.spawnSync(["norn", ...args, "--org", "local", "--env", "dev"])
+      if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
+      return JSON.parse(run.stdout.toString())
+    }
+    if (norn("check", "--source", file, "--format", "compact").admitted !== true) throw Error("Lexicon refused")
+    const [artifact] = norn("compile", file)
+    const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
+    if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
+    for (const { target, label } of artifact.payload.entries) {
+      if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !Object.hasOwn(messages, label.en)
+          || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
+        throw Error("Unknown or duplicate Exact message")
+      tables.en.set(label.en, label.en)
+      tables.ar.set(label.en, label.ar)
+    }
+    if (tables.en.size !== uiStrings.length) throw Error("Incomplete Exact messages")
+    mkdirSync(join(dir, "strings"), { recursive: true })
+    for (const [locale, table] of Object.entries(tables))
+      writeFileSync(join(dir, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(table)))
+  } finally { rmSync(work, { recursive: true, force: true }) }
+  writeFileSync(join(dir, "studio-strings.ts"), "export const messages = " + readFileSync(join(dir, "strings/ar.json"), "utf8"))
+}

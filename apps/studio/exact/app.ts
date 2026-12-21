@@ -2,7 +2,7 @@ import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
-import { studioEdit, studioView } from "./studio-client.ts"
+import { studioEdit, studioView, type StudioEditArgs, type StudioViewArgs } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
@@ -355,11 +355,11 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioView") return studioView(workSend,...args as Required<StudioViewArgs>)
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
         starters: panel.starters.map(entry => studioEntry(entry)) }))
-    if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
+    if (name === "studioEdit") return studioEdit(workSend,...args as Required<StudioEditArgs>)
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }

@@ -1,9 +1,12 @@
+import { localizeBehavior, localizeOutcome } from "./behavior-locale.ts"
 import { studioNavigation } from "./workspace-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
 type Route = [pin: string, app: string, section: string, item: string]
+export type StudioViewArgs = [...Route, locale?:string]
+export type StudioEditArgs = [...Route, stamp:string, input:unknown]
 
 async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
@@ -27,22 +30,26 @@ async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp
   return data
 }
 
-export async function studioView(send: Send,...args: Route) {
-  const panel = await request(send,args)
+export async function studioView(send: Send,...args: StudioViewArgs) {
+  const [pin,app,section,item,locale="en"] = args
+  const panel = await request(send,[pin,app,section,item])
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
-  const view = panel as StudioPanel
-  return {...view,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  const view = localizeBehavior(panel as StudioPanel,locale)
+  return {...view,activeTool:view.section==="ontology"?"model":view.section,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
-export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {
-  const [pin,app,section,item,stamp,input] = args
+export async function studioEdit(send: Send,...args: StudioEditArgs): Promise<Outcome> {
+  const [pin,app,section,item,stamp,command] = args
+  const {locale:language,...values} = record(command) ? command : {}
+  const locale = typeof language==="string" ? language : "en"
+  const input = record(command) ? values : command
   try {
     const data = await request(send,[pin,app,section,item],{stamp,input})
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
-    return data as Outcome
+    return localizeOutcome(data as Outcome,locale,section)
   } catch (error) {
-    return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,message:error instanceof Error ? error.message : "Check the connection and reload.",
-      restart:false,lines:[],samples:[]}
+    return localizeOutcome({ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,message:error instanceof Error ? error.message : "Check the connection and reload.",
+      restart:false,lines:[],samples:[]},locale,section)
   }
 }

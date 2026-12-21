@@ -9,6 +9,8 @@ import { studioView, studioEdit } from "../exact/studio-client.ts"
 import { scoped, type InstalledCatalog } from "./studio-compile.ts"
 import { nativeCli } from "./native-cli.ts"
 import { compareArtifacts } from "./rebuild/compare.ts"
+import { scenarioControls, readScenarios } from "./rebuild/scenario-controls.ts"
+import { scopedScenario } from "./studio-draft-scenario.ts"
 import { declarationControls } from "./rebuild/action-controls.ts"
 import { drive, edit, route, publish, available, type Attempt, type Controls } from "./rebuild/controls.ts"
 import { inventory, type Artifact, type Scenario } from "./rebuild/describe.ts"
@@ -97,13 +99,10 @@ export function score(attempts:Attempt[], {brief,lookup:before}:Inventory, {look
 async function replay(home:string, scenarios:Scenario[], file:string) {
   const results=[]
   for (const [i,s] of scenarios.entries()) {
-    const steps=s.steps.map(step=>{
-      const scoped=step as typeof step & {org?:string;env?:string}
-      return {...step,...(scoped.org && scoped.org===s.org ? {org:workspace.id} : {}),
-        ...(scoped.env && scoped.env===s.env ? {env:workspace.environmentId} : {})}
-    })
+    const scoped=scopedScenario(s,workspace.id,workspace.environmentId)
+    const steps=scoped.steps
     const path=join(home,"scenario-"+i+".json")
-    await writeFile(path,JSON.stringify({...s,steps,org:workspace.id,env:workspace.environmentId}))
+    await writeFile(path,JSON.stringify(scoped))
     const runTest=run(["test","--artifacts",file,"--foundation",path,"--json"])
     const report=JSON.parse(runTest.stdout.toString())
     const executed=report.scenarios?.[0]?.steps ?? []
@@ -126,6 +125,7 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
   const target=inventory(expected,scenarios)
   const brief=structuredClone(target.brief)
   declarationControls(brief,expected)
+  scenarioControls(brief,scenarios)
   assert(brief.some(c=>c.kind==="object"))
   const {start,home}=await studioFixture(false,undefined,undefined,browser ? resolve(process.env.EXACT_PREVIEW_HOME!,"sweep-work") : undefined)
   let host:Host|undefined
@@ -158,6 +158,7 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
     const {admitted,receiptSha256}=JSON.parse(check.stdout.toString())
     assert.equal(admitted,true)
     assert.equal(receiptSha256,recovered.receipt)
+    const authored=await readScenarios(await api(host),route(brief[0]!.owner).ns)
     let restored=false
     if (!browser) {
       const session=await api(host)
@@ -175,6 +176,7 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
       const third=await session.view(app,"releases","3")
       assert.equal(third.release,"Release 3")
       assert.equal(await readers(),previous)
+      assert.deepEqual(await readScenarios(session,ns),authored)
       const receipt=third.releaseGroups?.find(g=>g.tone==="receipt")?.rows[0]?.label
       assert.equal(receipt,recovered.receipt)
       restored=true
@@ -184,7 +186,7 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
     assert(control.every(r=>r.passed),"Target scenario failed against its own definitions")
     const kinds=(items:typeof missing)=>Object.fromEntries(Object.entries(Object.groupBy(items,i=>i.kind)).map(([k,v])=>[k,v!.length]))
     return {published:true,restarted:true,restored,admitted,equal,missing:kinds(missing),extra:kinds(extra),changed:kinds(changed),
-      ...score(attempts,target,inventory(actual)),control,replay:await replay(home,scenarios,file)}
+      ...score(attempts,target,inventory(actual,authored)),control,replay:await replay(home,authored,file)}
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})

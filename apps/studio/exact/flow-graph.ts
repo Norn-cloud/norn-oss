@@ -1,3 +1,4 @@
+import { formatNotice } from "./behavior-locale.ts"
 import type { AppDesign, AppField, AppStep, Comparison, DataStep, FieldMap } from "./blueprint.ts"
 import { conditionMatches, stageLabel } from "./record-model.ts"
 import { pipelineTrace } from "./pipeline.ts"
@@ -425,19 +426,19 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
   const notes:string[]=[]
   if (!outgoing.length) notes.push("No outgoing transitions are defined. This stage is currently a stopping point.")
   for (const step of outgoing) {
-    if (!step.role || !app.model.roles.some(role=>role.key===step.role)) notes.push(`Transition ${step.label} has no assigned duty. Choose an existing role.`)
+    if (!step.role || !app.model.roles.some(role=>role.key===step.role)) notes.push(formatNotice("Transition {first} has no assigned duty. Choose an existing role.",[step.label]))
   }
   const reachable=new Set<string>([app.model.initial])
   for (let pass=0;pass<steps.length;pass++) for (const step of steps) if (reachable.has(step.from)) reachable.add(step.to)
   if (outgoing.length > 0 && !reachable.has(stage)) {
-    notes.push(`Stage ${stageLabel(stage)} is an unreachable stage. Connect a route from ${stageLabel(app.model.initial)}, or keep this as an intentional future stage.`)
+    notes.push(formatNotice("Stage {first} is an unreachable stage. Connect a route from {second}, or keep this as an intentional future stage.",[stageLabel(stage), stageLabel(app.model.initial)]))
   }
   const pairs:Array<[AppStep,AppStep]>=[]
   for (let left=0;left<outgoing.length;left++) for (let right=left+1;right<outgoing.length;right++) pairs.push([outgoing[left]!,outgoing[right]!])
   for (const [left,right] of pairs.slice(0,6)) {
     const conditions=[...(left.when ?? []),...(right.when ?? [])]
     const sample=sampleFor(app.model.fields,conditions)
-    if (sample) notes.push(`Possible branch overlap: ${left.label} and ${right.label} both match ${exampleText(app,sample)}. Add distinguishing conditions, or keep these as intentional parallel options.`)
+    if (sample) notes.push(formatNotice("Possible branch overlap: {first} and {second} both match {third}. Add distinguishing conditions, or keep these as intentional parallel options.",[left.label, right.label, exampleText(app,sample)]))
   }
   if (pairs.length>6) notes.push("Additional branch pairs were not analyzed in this preview.")
   if (outgoing.length>1 && outgoing.every(step=>(step.when ?? []).length>0)) {
@@ -456,7 +457,7 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
         delete values[field.key]
         return false
       }
-      if (explore(0,{})) notes.push(`Possible branch gap: no listed transition matches ${exampleText(app,gap!)}. Add a fallback branch or broaden a condition.`)
+      if (explore(0,{})) notes.push(formatNotice("Possible branch gap: no listed transition matches {first}. Add a fallback branch or broaden a condition.",[exampleText(app,gap!)]))
       else notes.push("No uncovered example appeared in the bounded branch sample. This is static guidance, not an authorization or exhaustive proof.")
     }
   }

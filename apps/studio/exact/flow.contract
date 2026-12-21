@@ -49,7 +49,7 @@ fn edgeColor(tone: string, active: bool): string = tone == "emerald" or tone == 
 fn draftNode(node: FlowNode): bool = node.kind == "add" or node.kind == "test" or node.id.startsWith("connect/")
 fn stageKey(node: FlowNode): string = node.key != "" ? node.key : node.id
 fn isNodeSelected(node: FlowNode, selected: string, connectMode: bool, connectFrom: string): bool = node.id == selected or (connectMode and node.kind == "state" and stageKey(node) == connectFrom)
-fn nodeAriaLabel(node: FlowNode, connectMode: bool, connectFrom: string): string = connectMode and node.kind == "state" ? (connectFrom == "" ? "Connect from " : connectFrom == stageKey(node) ? "Selected starting stage: " : "Connect to ") + node.title : node.context != "" ? node.title + " · " + node.detail + " · " + node.context : node.title + " · " + node.detail
+fn nodeAriaLabel(node: FlowNode, connectMode: bool, connectFrom: string): string = connectMode and node.kind == "state" ? (connectFrom == "" ? t("Connect from") : connectFrom == stageKey(node) ? t("Selected starting stage") : t("Connect to")) + " " + node.title : node.context != "" ? node.title + " · " + node.detail + " · " + node.context : node.title + " · " + node.detail
 
 style CanvasToolButton
   display="flex" flex-direction="row" align-items="center" justify-content="center"
@@ -117,9 +117,9 @@ component FlowCanvas
       let key = stageKey(node)
       if connectFrom == ""
         connectFrom = key
-        connectNotice = "Choose the destination stage."
+        connectNotice = t("Choose the destination stage.")
       else if connectFrom == key
-        connectNotice = "Choose a different destination stage."
+        connectNotice = t("Choose a different destination stage.")
       else
         let from = connectFrom
         let to = key
@@ -131,7 +131,7 @@ component FlowCanvas
         case some(node)
           chooseStage(node)
         case none
-          connectNotice = "Choose a record stage."
+          connectNotice = t("Choose a record stage.")
     else
       if connecting
         cancelConnecting()
@@ -139,7 +139,7 @@ component FlowCanvas
   view
     column flex=(compact ? "none" : "1") gap=(compact ? 12 : 0) min-width=0 min-height=0
       row gap=10 align-items="center" flex-wrap="wrap" padding=(compact ? "0" : "10px 12px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
-        row class=SegmentTrack role="group" aria-label="Flow view" testId="flow-mobile-view"
+        row class=SegmentTrack role="group" aria-label=t("Flow view") testId="flow-mobile-view"
           button class=Segment press=showStepsView() aria-pressed=showSteps testId="flow-view-steps" gap=6
             background-color=(showSteps ? "segment.active" : "transparent")
             box-shadow=(showSteps ? "shadow.control" : "none")
@@ -148,7 +148,7 @@ component FlowCanvas
             @media (max-width: 819px)
               min-height=44
             image glyph("list") font-size=14 color=(showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text "Steps" font="type.row" font-weight=(showSteps ? 500 : 400) color=(showSteps ? "ink.primary" : "ink.muted")
+            text t("Steps") font="type.row" font-weight=(showSteps ? 500 : 400) color=(showSteps ? "ink.primary" : "ink.muted")
           button class=Segment press=showDiagramView() aria-pressed=!showSteps testId="flow-view-diagram" gap=6
             background-color=(!showSteps ? "segment.active" : "transparent")
             box-shadow=(!showSteps ? "shadow.control" : "none")
@@ -157,20 +157,20 @@ component FlowCanvas
             @media (max-width: 819px)
               min-height=44
             image glyph("layers") font-size=14 color=(!showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text "Diagram" font="type.row" font-weight=(!showSteps ? 500 : 400) color=(!showSteps ? "ink.primary" : "ink.muted")
+            text t("Diagram") font="type.row" font-weight=(!showSteps ? 500 : 400) color=(!showSteps ? "ink.primary" : "ink.muted")
         if mayConnect
           if connectionMode
-            button class=StudioPress press=cancelConnecting() aria-label="Cancel connection" testId="flow-connect-cancel"
+            button class=StudioPress press=cancelConnecting() aria-label=t("Cancel connection") testId="flow-connect-cancel"
               image glyph("close") font-size=12 aria-hidden=true
-              text "Cancel connection" font="type.meta"
+              text t("Cancel connection") font="type.meta"
           else
-            button class=StudioPress press=startConnecting() aria-label="Connect workflow stages" testId="flow-connect-start"
+            button class=StudioPress press=startConnecting() aria-label=t("Connect workflow stages") testId="flow-connect-start"
               image glyph("plus") font-size=13 aria-hidden=true
-              text "Connect stages" font="type.meta"
+              text t("Connect stages") font="type.meta"
       if connectionMode
-        text (connectFrom == "" ? "Choose a starting stage." : connectFromLabel + " selected. " + connectNotice) font="type.row" color="ink.muted" padding=(compact ? "0" : "8px 12px 0") overflow-wrap="anywhere" role="status"
+        text (connectFrom == "" ? t("Choose a starting stage.") : connectFromLabel + " · " + t("Selected") + " · " + connectNotice) font="type.row" color="ink.muted" padding=(compact ? "0" : "8px 12px 0") overflow-wrap="anywhere" role="status"
       if showSteps
-        column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label="Choose a step" border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
+        column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label=t("Choose a step") border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
           for node in graph.nodes.filter(node => !connectionMode or node.kind == "state") key=node.id
             button press=select(node.id) aria-label=nodeAriaLabel(node, connectionMode, connectFrom)
               aria-pressed=isNodeSelected(node, graph.selected, connectionMode, connectFrom) testId=`flow-list-${node.id}`
@@ -252,24 +252,24 @@ component FlowDiagram
           text graph.title font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
           if mayConnect
             if connectMode
-              button class=StudioPress min-height=40 padding="6px 11px" press=cancelConnecting() aria-label="Cancel connection" testId="flow-expanded-connect-cancel"
+              button class=StudioPress min-height=40 padding="6px 11px" press=cancelConnecting() aria-label=t("Cancel connection") testId="flow-expanded-connect-cancel"
                 @media (max-width: 819px)
                   min-height=44
                 image glyph("close") font-size=12 aria-hidden=true
-                text "Cancel connection" font="type.meta"
+                text t("Cancel connection") font="type.meta"
             else
-              button class=StudioPress min-height=40 padding="6px 11px" press=startConnecting() aria-label="Connect workflow stages" testId="flow-expanded-connect-start"
+              button class=StudioPress min-height=40 padding="6px 11px" press=startConnecting() aria-label=t("Connect workflow stages") testId="flow-expanded-connect-start"
                 @media (max-width: 819px)
                   min-height=44
                 image glyph("plus") font-size=13 aria-hidden=true
-                text "Connect stages" font="type.meta"
-          button class=StudioPress min-height=40 padding="6px 12px" press=closeExpanded() aria-label="Close expanded diagram" aria-keyshortcuts="Escape" testId="flow-expand-close"
+                text t("Connect stages") font="type.meta"
+          button class=StudioPress min-height=40 padding="6px 12px" press=closeExpanded() aria-label=t("Close expanded diagram") aria-keyshortcuts="Escape" testId="flow-expand-close"
             @media (max-width: 819px)
               min-height=44
             image glyph("close") class=IconControl aria-hidden=true
-            text "Close" font="type.meta"
+            text t("Close") font="type.meta"
         if connectMode
-          text (connectFrom == "" ? "Choose a starting stage." : connectFromLabel + " selected. " + (connectNotice == "" ? "Choose the destination stage." : connectNotice)) position="relative" z-index=6 font="type.row" color="ink.muted" padding="2px 6px" overflow-wrap="anywhere" role="status"
+          text (connectFrom == "" ? t("Choose a starting stage.") : connectFromLabel + " · " + t("Selected") + " · " + (connectNotice == "" ? t("Choose the destination stage.") : connectNotice)) position="relative" z-index=6 font="type.row" color="ink.muted" padding="2px 6px" overflow-wrap="anywhere" role="status"
       scroll direction="ltr" position="relative" flex=1 width="100%" min-width=0 min-height=0 height="100%" box-sizing="border-box" -exact-min-zoom=0.16 -exact-max-zoom=1.6 scrollZoom=zoom scroll=readZoom padding=(compact ? "8px 8px 72px" : "12px 12px 72px") border-radius=13 background-color="transparent" border-width=(expanded or compact ? 1 : 0) border-style="solid" border-color="line.hairline" testId="flow-canvas"
         view direction=writing.dir position="relative" width=graph.width height=graph.height min-width=graph.width flex-shrink=0
           svg position="absolute" inset=0 width=graph.width height=graph.height aria-hidden=true pointer-events="none"
@@ -297,16 +297,16 @@ component FlowDiagram
               if node.context != ""
                 text node.context font="type.meta" color="ink.muted" padding-inline-start=32 overflow-wrap="anywhere" max-width="100%"
       row position="absolute" z-index=5 left=0 right=0 bottom=14 min-width=0 justify-content="center" pointer-events="none"
-        row max-width="100%" box-sizing="border-box" flex-wrap="wrap" justify-content="center" gap=3 align-items="center" padding=3 border-radius=9 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label="Canvas controls" pointer-events="auto"
-          button class=CanvasToolButton aria-label="Fit graph to view" press=fitGraph()
-            text "Fit" font="type.meta"
-          button class=CanvasToolButton padding=0 aria-label="Zoom out" press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
+        row max-width="100%" box-sizing="border-box" flex-wrap="wrap" justify-content="center" gap=3 align-items="center" padding=3 border-radius=9 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label=t("Canvas controls") pointer-events="auto"
+          button class=CanvasToolButton aria-label=t("Fit graph to view") press=fitGraph()
+            text t("Fit") font="type.meta"
+          button class=CanvasToolButton padding=0 aria-label=t("Zoom out") press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
             image glyph("minus") font-size=14 aria-hidden=true
-          button class=CanvasToolButton min-width=54 padding="0 8px" background-color="surface.ground" aria-label="Reset zoom to 100%" press=resetZoom()
+          button class=CanvasToolButton min-width=54 padding="0 8px" background-color="surface.ground" aria-label=t("Reset zoom to 100%") press=resetZoom()
             text `${round(zoom * 100)}%` font="type.meta"
-          button class=CanvasToolButton padding=0 aria-label="Zoom in" press=magnify(zoom + 0.1) disabled=(zoom >= 1.6)
+          button class=CanvasToolButton padding=0 aria-label=t("Zoom in") press=magnify(zoom + 0.1) disabled=(zoom >= 1.6)
             image glyph("plus") class=IconControl aria-hidden=true
-          button class=CanvasToolButton padding=0 aria-label=(expanded ? "Exit expanded graph" : "Expand graph") press=toggleExpanded() testId="flow-expand"
+          button class=CanvasToolButton padding=0 aria-label=(expanded ? t("Exit expanded graph") : t("Expand graph")) press=toggleExpanded() testId="flow-expand"
             image glyph(expanded ? "collapse" : "expand") class=IconControl aria-hidden=true
       if graph.empty
-        text "Start by adding a transition or field mapping." font="type.meta" color="ink.muted"
+        text t("Start by adding a transition or field mapping.") font="type.meta" color="ink.muted"
