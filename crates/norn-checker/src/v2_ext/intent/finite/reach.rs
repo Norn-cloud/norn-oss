@@ -67,6 +67,8 @@ struct Search<'a> {
     effective: Option<&'a super::EffectiveObjectType>,
     target: usize,
     trials: usize,
+    limit: usize,
+    published: Option<Vec<Row>>,
     reached: Vec<Row>,
     witnessed: BTreeSet<&'a str>,
 }
@@ -98,7 +100,7 @@ impl<'a> Search<'a> {
         cap: usize,
         peer: Option<&Row>,
         fuel: &mut TurnFuel,
-    ) -> Analysis<bool> {
+    ) -> Analysis<()> {
         let empty = Row::new();
         let mut linked = std::borrow::Cow::Borrowed(&empty);
         for law in self.laws.values() {
@@ -117,8 +119,8 @@ impl<'a> Search<'a> {
                 let Some(input) = inputs.rows.get(idx) else {
                     continue;
                 };
-                if self.trials >= MAX_TRIALS {
-                    return Ok(false);
+                if self.trials >= self.limit {
+                    return Ok(());
                 }
                 let Some(after) = inputs
                     .attempt(input, Some(before), peer, &mut self.trials, |candidate| {
@@ -141,16 +143,33 @@ impl<'a> Search<'a> {
                     }
                 }
                 let fresh = self.witnessed.insert(*id);
+                if fresh {
+                    if let Some(samples) = &mut self.published
+                        && samples.len() < MAX_ROWS
+                        && !samples.contains(&after)
+                    {
+                        samples.push(after.clone());
+                    }
+                    if self.witnessed.len() == self.target {
+                        let extra = if self.published.is_some() {
+                            SEED_ROWS
+                        } else {
+                            0
+                        };
+                        self.limit = self.trials.saturating_add(extra).min(MAX_TRIALS);
+                    }
+                }
                 let store = self.reached.len() < cap || (fresh && self.reached.len() < MAX_ROWS);
                 if store && !self.reached.contains(&after) {
                     self.reached.push(after);
                 }
-                if self.witnessed.len() == self.target {
-                    return Ok(true);
+                if self.witnessed.len() == self.target && self.reached.len() >= MAX_ROWS {
+                    self.limit = self.trials;
+                    return Ok(());
                 }
             }
         }
-        Ok(self.witnessed.len() == self.target)
+        Ok(())
     }
 }
 
@@ -260,6 +279,9 @@ fn field_samples(name: &str, ty: &CoreType, hints: &[Cell]) -> Analysis<Vec<Cell
         Abs::Instant | Abs::Duration | Abs::List { .. } | Abs::Record(_) | Abs::Json => {
             return Err(format!("unsupported input domain for {name}").into());
         }
+    }
+    if matches!(domain, Abs::Text { .. }) {
+        out.sort_by_key(|value| matches!(value, Cell::Text(text) if text.trim().is_empty()));
     }
     if out.is_empty() {
         return Err(format!("no valid sample values for {name}").into());
@@ -436,6 +458,7 @@ pub(super) fn establish(
     prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
     peers: Option<&[Row]>,
+    retain: bool,
     fuel: &mut TurnFuel,
 ) -> Analysis<Vec<Row>> {
     if fuel.remaining() == 0 {
@@ -469,10 +492,13 @@ pub(super) fn establish(
         effective,
         target: actions.len(),
         trials: 0,
+        limit: MAX_TRIALS,
+        published: retain.then(Vec::new),
         reached: Vec::new(),
         witnessed: BTreeSet::new(),
     };
     let cap = if pins.is_empty() { MAX_ROWS } else { SEED_ROWS };
+    let mut peak_rows = 0;
     let direct = peers.is_none().then_some(None);
     for peer in direct
         .into_iter()
@@ -482,19 +508,29 @@ pub(super) fn establish(
             break;
         }
         search.reached.clear();
-        search.witnessed.clear();
-        if search.run(&producers, &Row::new(), cap, peer, fuel)? {
-            return Ok(search.reached);
-        }
+        search.run(&producers, &Row::new(), cap, peer, fuel)?;
         let mut cursor = 0_usize;
-        while !pins.is_empty() && search.trials < MAX_TRIALS {
+        while !pins.is_empty() && search.trials < search.limit {
             let Some(before) = search.reached.get(cursor).cloned() else {
                 break;
             };
             cursor = cursor.saturating_add(1);
-            if search.run(&pins, &before, MAX_ROWS, peer, fuel)? {
+            search.run(&pins, &before, MAX_ROWS, peer, fuel)?;
+        }
+        peak_rows = peak_rows.max(search.reached.len());
+        if search.witnessed.len() == search.target {
+            let Some(mut samples) = search.published else {
                 return Ok(search.reached);
+            };
+            for row in search.reached {
+                if samples.len() >= MAX_ROWS {
+                    break;
+                }
+                if !samples.contains(&row) {
+                    samples.push(row);
+                }
             }
+            return Ok(samples);
         }
     }
     let missing: Vec<&str> = actions
@@ -504,9 +540,9 @@ pub(super) fn establish(
         .collect();
     let why = if search.trials >= MAX_TRIALS {
         format!("reached {MAX_TRIALS}-trial limit")
-    } else if search.reached.is_empty() {
+    } else if peak_rows == 0 {
         "no constructor produced a concrete law-satisfying row".into()
-    } else if search.reached.len() >= MAX_ROWS {
+    } else if peak_rows >= MAX_ROWS {
         format!("reached {MAX_ROWS}-row limit")
     } else {
         "exhausted bounded samples".into()

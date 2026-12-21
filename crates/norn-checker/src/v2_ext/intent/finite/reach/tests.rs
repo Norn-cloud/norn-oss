@@ -241,6 +241,20 @@ fn small_and_single_field_shapes_preserve_coverage() -> Analysis<()> {
 }
 
 #[test]
+fn blank_sentinels_remain_available_without_crowding_out_usable_keys() -> Analysis<()> {
+    let shape = Shape::from([("key".to_owned(), text(16))]);
+    let empty = Cell::Text(String::new());
+    let space = Cell::Text(" ".to_owned());
+    let usable = Cell::Text("typed".to_owned());
+    let rows = sample_shape(&shape, &[empty.clone(), space.clone(), usable.clone()])?;
+    assert_eq!(rows.first().and_then(|row| row.get("key")), Some(&usable));
+    for expected in [empty, space] {
+        assert!(rows.iter().any(|row| row.get("key") == Some(&expected)));
+    }
+    Ok(())
+}
+
+#[test]
 fn prior_literals_including_dates_and_determinism() -> Analysis<()> {
     let hint_date = Date::new(2025, 3, 10).ok_or("invalid date")?;
     let shape = Shape::from([

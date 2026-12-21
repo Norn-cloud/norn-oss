@@ -313,6 +313,7 @@ pub(super) fn analyze(
     prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
     peer: Option<&super::dependency::Dependency<'_>>,
+    retain: bool,
     fuel: &mut TurnFuel,
 ) -> Analysis<Proven> {
     let direct = binding(subject)?;
@@ -322,6 +323,7 @@ pub(super) fn analyze(
         prepared,
         effective,
         peer.map(super::dependency::Dependency::rows),
+        retain,
         fuel,
     )?;
     let link = peer

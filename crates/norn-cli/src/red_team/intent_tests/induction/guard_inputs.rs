@@ -163,8 +163,15 @@ fn unrelated_and_connected_decimal_guards_preserve_text_length_proof_in_both_sco
 {
     let unrelated: &[&str] = &[FEE_NON_NEG, CLEAN_CODE];
     let connected: &[&str] = &[CONNECTED_FEE, CLEAN_CODE];
+    let reversed: &[&str] = &[CLEAN_CODE, CONNECTED_FEE];
     let annotate_fee: &[&str] = &[FEE_NON_NEG];
-    for guards in [unrelated, connected] {
+    let unrelated_omissions = json!({"idn.annotate":1,"idn.create":1,"idn.rename":1});
+    let connected_omissions = json!({"idn.annotate":1});
+    for (guards, omitted) in [
+        (unrelated, &unrelated_omissions),
+        (connected, &connected_omissions),
+        (reversed, &connected_omissions),
+    ] {
         let closed = text_slot_source(guards, guards, annotate_fee, false);
         let _ = check_proved_row(&closed, "idn.Slot", TEXT_LAW, &TEXT_WRITERS, true)?;
         let report = check(&closed, true)?;
@@ -174,10 +181,7 @@ fn unrelated_and_connected_decimal_guards_preserve_text_length_proof_in_both_sco
             "/objectType",
             "idn.Slot",
         )?;
-        assert_eq!(
-            slot.pointer("/analysis/omittedRefusals"),
-            Some(&json!({"idn.annotate":1,"idn.create":1,"idn.rename":1}))
-        );
+        assert_eq!(slot.pointer("/analysis/omittedRefusals"), Some(omitted));
         let linked = text_slot_source(guards, guards, annotate_fee, true);
         assert!(
             check_row(

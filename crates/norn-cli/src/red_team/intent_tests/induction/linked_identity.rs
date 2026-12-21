@@ -70,7 +70,7 @@ fn check_clean(source: &str) -> Result<Value> {
     Ok(rep)
 }
 
-fn row_for<'a>(rep: &'a Value, (name, laws, writers): Spec) -> Result<&'a Value> {
+fn row_for(rep: &Value, (name, laws, writers): Spec) -> Result<&Value> {
     let row = find(rep, "/obligations/intent/objects", "/objectType", name)?;
     assert_eq!(row.get("laws"), Some(&json!(laws)));
     assert_eq!(row.get("writers"), Some(&json!(writers)));

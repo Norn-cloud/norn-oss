@@ -1,3 +1,5 @@
+mod identity;
+
 use std::collections::BTreeSet;
 use std::error::Error;
 
@@ -161,7 +163,7 @@ fn assert_inherited_proved(inherited: &Map<String, Value>, law: &str) -> Result<
     Ok(digest.to_owned())
 }
 
-fn assert_usage_certificates(row: &Value, writers: &[&str]) -> Result<String> {
+fn assert_usage_certificates(row: &Value, writers: &[&str], laws: &[&str]) -> Result<String> {
     assert_eq!(
         str_at(row, "/analysis/method"),
         Some("affine-induction"),
@@ -201,10 +203,10 @@ fn assert_usage_certificates(row: &Value, writers: &[&str]) -> Result<String> {
             .and_then(Value::as_object)
             .ok_or_else(|| format!("missing certificate map for {writer}"))?;
         assert!(
-            map.keys().map(String::as_str).eq(ALL_USAGE_LAWS),
+            map.keys().map(String::as_str).eq(laws.iter().copied()),
             "{writer}: {map:?}"
         );
-        for law in ALL_USAGE_LAWS {
+        for &law in laws {
             let cert = map
                 .get(law)
                 .ok_or_else(|| format!("missing certificate for {writer}/{law}"))?;
@@ -223,11 +225,12 @@ fn assert_usage_certificates(row: &Value, writers: &[&str]) -> Result<String> {
 fn assert_usage_goals_and_grades(
     report: &Value,
     writers: &[&str],
-    note_digest: &str,
+    member: &str,
+    model_digest: &str,
 ) -> Result<()> {
     let goals = arr_at(report, "/obligations/goals")?;
     let subjects = [
-        USAGE_NOTE.to_owned(),
+        member.to_owned(),
         format!("{NON_NEGATIVE} on {USAGE_REQUEST}"),
         format!("{SINGLE_MEASURE} on {USAGE_REQUEST}"),
     ];
@@ -269,8 +272,8 @@ fn assert_usage_goals_and_grades(
     );
     let grade = grades
         .iter()
-        .find(|g| str_at(g, "/member") == Some(USAGE_NOTE))
-        .ok_or("missing grade for note_present")?;
+        .find(|g| str_at(g, "/member") == Some(member))
+        .ok_or_else(|| format!("missing grade for {member}"))?;
     assert_eq!(str_at(grade, "/grade"), Some("local"), "{grade}");
     assert_eq!(
         str_at(grade, "/evidenceKind"),
@@ -279,8 +282,8 @@ fn assert_usage_goals_and_grades(
     );
     let evidence = str_at(grade, "/evidenceDigest").ok_or("missing evidenceDigest")?;
     assert_sha256(evidence);
-    assert_ne!(evidence, note_digest, "{grade}");
-    assert_eq!(str_at(grade, "/modelDigest"), Some(note_digest), "{grade}");
+    assert_ne!(evidence, model_digest, "{grade}");
+    assert_eq!(str_at(grade, "/modelDigest"), Some(model_digest), "{grade}");
     assert_eq!(
         grade.get("meetsProofPolicy"),
         Some(&json!(false)),
@@ -290,9 +293,18 @@ fn assert_usage_goals_and_grades(
 }
 
 fn assert_usage_proved(report: &Value, writers: &[&str]) -> Result<UsageProof> {
+    assert_proved(report, writers, &[USAGE_NOTE], &ALL_USAGE_LAWS)
+}
+
+fn assert_proved(
+    report: &Value,
+    writers: &[&str],
+    direct: &[&str],
+    all: &[&str],
+) -> Result<UsageProof> {
     let row = object_row(report, USAGE_REQUEST)?;
     assert_eq!(str_at(row, "/status"), Some("checked-proof"), "{row}");
-    assert_eq!(row.get("laws"), Some(&json!([USAGE_NOTE])), "{row}");
+    assert_eq!(row.get("laws"), Some(&json!(direct)), "{row}");
     assert_eq!(row.get("writers"), Some(&json!(writers)), "{row}");
     assert_eq!(row.get("boundaries"), Some(&json!([])), "{row}");
     assert!(row.get("preservation").is_none(), "{row}");
@@ -300,7 +312,7 @@ fn assert_usage_proved(report: &Value, writers: &[&str]) -> Result<UsageProof> {
         .get("modelDigests")
         .and_then(Value::as_object)
         .ok_or("missing modelDigests")?;
-    assert_eq!(digests.len(), 1, "{row}");
+    assert_eq!(digests.len(), direct.len(), "{row}");
     let note = digests
         .get(USAGE_NOTE)
         .and_then(Value::as_str)
@@ -313,10 +325,18 @@ fn assert_usage_proved(report: &Value, writers: &[&str]) -> Result<UsageProof> {
     assert_eq!(inherited.len(), INHERITED_LAWS.len(), "{row}");
     let non_negative = assert_inherited_proved(inherited, NON_NEGATIVE)?;
     let single_measure = assert_inherited_proved(inherited, SINGLE_MEASURE)?;
-    let unique = BTreeSet::from([note, non_negative.as_str(), single_measure.as_str()]);
-    assert_eq!(unique.len(), 3, "{row}");
-    let binding_digest = assert_usage_certificates(row, writers)?;
-    assert_usage_goals_and_grades(report, writers, note)?;
+    let mut unique = BTreeSet::from([non_negative.as_str(), single_measure.as_str()]);
+    for &member in direct {
+        let digest = digests
+            .get(member)
+            .and_then(Value::as_str)
+            .ok_or("missing model digest")?;
+        assert_sha256(digest);
+        unique.insert(digest);
+        assert_usage_goals_and_grades(report, writers, member, digest)?;
+    }
+    assert_eq!(unique.len(), all.len(), "{row}");
+    let binding_digest = assert_usage_certificates(row, writers, all)?;
     Ok(UsageProof {
         note: note.to_owned(),
         non_negative,
@@ -378,9 +398,19 @@ fn assert_usage_partial(
     writers: &[&str],
     expected: ExpectedPreservation,
 ) -> Result<()> {
+    assert_partial(report, writers, expected, &[USAGE_NOTE])
+}
+
+fn assert_partial(
+    report: &Value,
+    writers: &[&str],
+    expected: ExpectedPreservation,
+    laws: &[&str],
+) -> Result<()> {
     let row = object_row(report, USAGE_REQUEST)?;
     assert_eq!(str_at(row, "/status"), Some("unknown"), "{row}");
-    assert_eq!(row.get("laws"), Some(&json!([USAGE_NOTE])), "{row}");
+    assert_eq!(row.get("laws"), Some(&json!(laws)), "{row}");
+    assert!(row.pointer("/analysis/linkedFields").is_none(), "{row}");
     assert_eq!(row.get("writers"), Some(&json!(writers)), "{row}");
     assert_eq!(row.get("boundaries"), Some(&json!([])), "{row}");
     assert_eq!(row.get("modelDigests"), Some(&json!({})), "{row}");
@@ -397,14 +427,13 @@ fn assert_usage_partial(
     let direct = object_preservation(report, USAGE_REQUEST)?
         .as_object()
         .ok_or("missing direct preservation map")?;
-    assert_eq!(direct.len(), 1, "{row}");
-    let note_digest = check_entry(
-        direct.get(USAGE_NOTE).ok_or(USAGE_NOTE)?,
-        writers,
-        expected.note,
-    )?;
-    assert_eq!(note_digest.is_some(), expected.note, "{row}");
-    assert_not_full_grade(report, USAGE_NOTE)?;
+    assert_eq!(direct.len(), laws.len(), "{row}");
+    for &law in laws {
+        let preserved = law == USAGE_NOTE && expected.note;
+        let digest = check_entry(direct.get(law).ok_or(law)?, writers, preserved)?;
+        assert_eq!(digest.is_some(), preserved, "{row}");
+        assert_not_full_grade(report, law)?;
+    }
     let inherited = row
         .get("inheritedLaws")
         .and_then(Value::as_object)

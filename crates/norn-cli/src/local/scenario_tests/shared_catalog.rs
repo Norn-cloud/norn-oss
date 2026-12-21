@@ -3,6 +3,7 @@ mod classification;
 mod customization;
 mod foundation;
 mod named_values;
+mod separate;
 mod usage;
 
 use std::error::Error;

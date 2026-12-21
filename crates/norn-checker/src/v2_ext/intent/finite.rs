@@ -618,8 +618,8 @@ fn analyze(
         || !enumerable(&prepared.shape)
         || prepared.actions.values().any(|a| !enumerable(&a.inputs))
     {
-        let proven =
-            induction::analyze(subject, &prepared, effective, peer, fuel).map_err(|why| {
+        let proven = induction::analyze(subject, &prepared, effective, peer, retain, fuel)
+            .map_err(|why| {
                 if prepared.columns.active() {
                     why.reason.into()
                 } else {
