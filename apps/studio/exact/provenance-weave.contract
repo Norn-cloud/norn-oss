@@ -1,5 +1,5 @@
 use vizColor, softColor, tagInk, ShellCard, StatWell, StatusPill from "./registry.contract"
-use IconSmall, IconMicro, glyph from "./controls.contract"
+use IconSmall, IconMicro, glyph, Writing, glyphDir from "./controls.contract"
 
 shape WeaveChoice
   id: string
@@ -146,6 +146,7 @@ style WeaveReveal
     min-height=44
 
 component ProvenanceWeave
+  resource writing = exactPage() as shape Writing
   state sourceId = "invoice-pdf"
   state roleId = "reviewer"
   state activeField = ""
@@ -246,9 +247,9 @@ component ProvenanceWeave
         if f.id == activeField
           row gap=8 flex-wrap="wrap" align-items="center" padding="10px 14px" border-radius="radius.well" background-color=softColor(f.tone) role="status" testId="weave-propagation"
             text f.evidence font="type.mono" color="ink.primary" overflow-wrap="anywhere"
-            image glyph("next") class=IconMicro color="ink.faint" aria-hidden=true
+            image glyphDir("next", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
             text f.transform font="type.mono" color=tagInk(f.tone) overflow-wrap="anywhere"
-            image glyph("next") class=IconMicro color="ink.faint" aria-hidden=true
+            image glyphDir("next", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
             text `${weave.target}.${f.id}: ${f.kind}` font="type.tag" color="ink.primary" overflow-wrap="anywhere"
             view flex=1 min-width=8
             row gap=5 align-items="center" padding="2px 9px" border-radius="radius.pill" background-color="surface.island"

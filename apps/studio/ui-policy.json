@@ -1,0 +1,57 @@
+{
+  "contracts": "exact",
+  "forma": "exact/app.forma",
+  "iconPrefix": "lucide-",
+  "helpers": [
+    "glyph",
+    "iconSource"
+  ],
+  "directional": {
+    "helper": "glyphDir",
+    "logical": [
+      "back",
+      "forward",
+      "previous",
+      "next",
+      "first",
+      "last",
+      "sidebar"
+    ],
+    "physical": [
+      "chevronLeft",
+      "chevronRight",
+      "arrowLeft",
+      "arrowRight",
+      "chevronsLeft",
+      "chevronsRight",
+      "panelLeft",
+      "panelRight"
+    ]
+  },
+  "drawing": [
+    "TypeNeighbors",
+    "TypeMappings",
+    "OntologyMap",
+    "FlowDiagram",
+    "PipelineShowcase",
+    "ProvenanceWeave",
+    "ReviewWire"
+  ],
+  "content": [
+    "OrgMark",
+    "EvidenceMap"
+  ],
+  "brandMarks": [
+    "assets/erpnext.svg",
+    "assets/shopify.svg",
+    "assets/odoo.svg",
+    "assets/norn.png"
+  ],
+  "markDirs": [
+    "exact/marks"
+  ],
+  "sharedStyles": [
+    "controls.contract"
+  ],
+  "budget": "ui-budget.json"
+}
