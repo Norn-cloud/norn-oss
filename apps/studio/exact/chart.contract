@@ -1,5 +1,4 @@
 use IconControl, glyph from "./controls.contract"
-use Tool from "./app-frame.contract"
 
 shape ChartSeries
   id: string
@@ -124,7 +123,15 @@ component Chart
               text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if chart.unit != ""
             text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
-        button class=Tool press=flip aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
+        button press=flip display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted" aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
+          :hover
+            background-color="surface.subtle" color="ink.primary"
+          :focus-visible
+            outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+          :disabled
+            opacity=0.5
+          @media (max-width: 819px)
+            width="segment.compact" height="segment.compact"
           image (table ? glyph("chart") : glyph("list")) class=IconControl aria-hidden=true
       row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
         if ready and !table
