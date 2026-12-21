@@ -34,13 +34,11 @@ component Title
     level: number
     grow: bool
     tid: string
-  resource locale = exactPage() as shape Language
-  derive tracking = locale.lang.startsWith("ar") ? "0" : "-0.025em"
   view
     if grow
-      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking flex=1 min-width=0 overflow-wrap="anywhere" testId=tid
+      text label role="heading" aria-level=level font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere" testId=tid
     else
-      text label role="heading" aria-level=level font="type.stat" letter-spacing=tracking overflow-wrap="anywhere" testId=tid
+      text label role="heading" aria-level=level font="type.stat" overflow-wrap="anywhere" testId=tid
 
 component SectionTab
   props
