@@ -139,6 +139,70 @@ struct NormalizedLinear {
     coefficients: BTreeMap<String, i128>,
 }
 
+impl NormalizedLinear {
+    fn checked_magnitude(&self, params: &BTreeMap<String, ParameterModel>) -> Option<u128> {
+        let (mut lo, mut hi) = (self.constant, self.constant);
+        let mut magnitude = self.constant.unsigned_abs();
+        for (id, coefficient) in &self.coefficients {
+            let parameter = params.get(id)?;
+            let a = coefficient.checked_mul(parameter.min_unscaled)?;
+            let b = coefficient.checked_mul(parameter.max_unscaled)?;
+            lo = lo.checked_add(a.min(b))?;
+            hi = hi.checked_add(a.max(b))?;
+            magnitude = magnitude.saturating_add(a.unsigned_abs().max(b.unsigned_abs()));
+        }
+        Some(magnitude)
+    }
+}
+
+#[derive(Default)]
+struct Partition {
+    residual: NormalizedLinear,
+    magnitude: u128,
+}
+
+impl Partition {
+    fn append(
+        &mut self,
+        amount: &NormalizedLinear,
+        params: &BTreeMap<String, ParameterModel>,
+        leg: &str,
+        path: &str,
+        d: &mut LedgerDiagnostics,
+    ) {
+        let entry = &mut self.residual;
+        if let Some(sum) = entry.constant.checked_add(amount.constant) {
+            entry.constant = sum;
+        } else {
+            d.err(c::RESIDUAL_OVERFLOW, "constant residual overflowed", path);
+        }
+        for (pid, &coeff) in &amount.coefficients {
+            let prev = entry.coefficients.get(pid).copied().unwrap_or(0);
+            if let Some(sum) = prev.checked_add(coeff) {
+                entry.coefficients.insert(pid.clone(), sum);
+            } else {
+                d.err(
+                    c::RESIDUAL_OVERFLOW,
+                    "coefficient residual overflowed",
+                    path,
+                );
+            }
+        }
+        let Some(magnitude) = amount.checked_magnitude(params) else {
+            d.err(
+                c::BOUND_OVERFLOW,
+                format!("leg `{leg}` amount can overflow i128 at declared parameter bounds"),
+                path,
+            );
+            return;
+        };
+        self.magnitude = self.magnitude.saturating_add(magnitude);
+        if self.magnitude > i128::MAX.unsigned_abs() && entry.checked_magnitude(params).is_none() {
+            d.err(c::BOUND_OVERFLOW, format!("runtime partition prefix through leg `{leg}` can overflow i128 at declared parameter bounds"), path);
+        }
+    }
+}
+
 pub(super) fn check_ledger_pack_raw(
     pack: &LedgerPackIr,
 ) -> (LedgerPackValidation, CompiledLedgerPack, String, bool) {
@@ -433,7 +497,7 @@ fn check_template<'a>(
 
     let mut leg_ids = BTreeSet::new();
     let mut legs = Vec::new();
-    let mut residuals: BTreeMap<(&str, &str), NormalizedLinear> = BTreeMap::new();
+    let mut residuals: BTreeMap<(&str, &str), Partition> = BTreeMap::new();
     for (li, leg) in tpl.legs.iter().enumerate() {
         let lp = format!("{tp}.legs[{li}]");
         d.unique_id(
@@ -488,22 +552,10 @@ fn check_template<'a>(
         ) else {
             continue;
         };
-        let entry = residuals
+        residuals
             .entry((leg.unit_id.as_str(), leg.layer.as_str()))
-            .or_default();
-        if let Some(sum) = entry.constant.checked_add(norm.constant) {
-            entry.constant = sum;
-        } else {
-            d.err(c::RESIDUAL_OVERFLOW, "constant residual overflowed", &lp);
-        }
-        for (pid, &coeff) in &norm.coefficients {
-            let prev = entry.coefficients.get(pid).copied().unwrap_or(0);
-            if let Some(sum) = prev.checked_add(coeff) {
-                entry.coefficients.insert(pid.clone(), sum);
-            } else {
-                d.err(c::RESIDUAL_OVERFLOW, "coefficient residual overflowed", &lp);
-            }
-        }
+            .or_default()
+            .append(&norm, &params, &leg.leg_id, &lp, d);
         legs.push(CompiledLedgerLeg {
             leg_id: leg.leg_id.clone(),
             account_id: leg.account_id.clone(),
@@ -514,7 +566,7 @@ fn check_template<'a>(
         });
     }
 
-    for ((uid, layer), res) in residuals {
+    for ((uid, layer), Partition { residual: res, .. }) in residuals {
         if res.constant != 0 {
             d.err(
                 c::UNBALANCED_CONSTANT,
