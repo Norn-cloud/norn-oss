@@ -105,7 +105,7 @@ fn simple_affine_theorem_charges_actual_work_and_is_deterministic() -> TestResul
     let CoreProofOutcome::Proved { certificates } = &outcome else {
         return Err(format!("expected Proved, got {outcome:?}").into());
     };
-    assert!(!certificates.is_empty());
+    assert_ne!(certificates.as_slice(), []);
 
     let spent = fuel.spent();
     let steps = budget.steps;

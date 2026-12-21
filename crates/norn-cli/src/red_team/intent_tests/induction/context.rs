@@ -228,7 +228,9 @@ fn guarded_actor_and_today_writers_prove_and_bind_custom_writer() -> Result<()> 
 
 #[test]
 fn unguarded_context_writes_invalidate_row_induction() -> Result<()> {
-    let cases: [(&[&str], &[&str], Option<&[&str]>, &[&str]); 5] = [
+    type Names = &'static [&'static str];
+    type Case = (Names, Names, Option<Names>, Names);
+    let cases: [Case; 5] = [
         (
             &[CREATE_DUE_GUARD],
             &[RESCHEDULE_DUE_GUARD],

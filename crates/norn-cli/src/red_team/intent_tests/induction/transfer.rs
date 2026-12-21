@@ -77,21 +77,21 @@ fn pool_source(spec: &BoundSpec, cfg: PoolCase) -> String {
         open_extra_in.push_str(", reserve: Pool.properties.reserve");
         open_extra_wr.push_str(", reserve: ctx.input.reserve");
     }
-    let used_law = if cfg != PoolCase::NoUsedLaw {
+    let used_law = if cfg == PoolCase::NoUsedLaw {
+        String::new()
+    } else {
         format!(
             "\nexport const usedBounded = Norn.law(quota, {{\n  id: \"used_bounded\", on: Pool,\n  invariant: (r) => r.used <= {},\n}})",
             spec.law_bound
         )
-    } else {
-        String::new()
     };
-    let scheduled_law = if cfg != PoolCase::NoScheduledLaw {
+    let scheduled_law = if cfg == PoolCase::NoScheduledLaw {
+        String::new()
+    } else {
         format!(
             "\nexport const scheduledBounded = Norn.law(quota, {{\n  id: \"scheduled_bounded\", on: Pool,\n  invariant: (r) => r.scheduled <= {},\n}})",
             spec.law_bound
         )
-    } else {
-        String::new()
     };
     let mut open_guards = vec![
         format!("ctx.input.free > {}", spec.open_bound),
@@ -102,10 +102,10 @@ fn pool_source(spec: &BoundSpec, cfg: PoolCase) -> String {
     }
     open_guards.push(r#"ctx.input.fee > E.dec("50.00")"#.to_owned());
     let (or, of) = refuse_block(&open_guards);
-    let schedule_guards = if cfg != PoolCase::NoScheduleGuard {
-        vec![format!("ctx.input.scheduled > {}", spec.row_bound)]
-    } else {
+    let schedule_guards = if cfg == PoolCase::NoScheduleGuard {
         Vec::new()
+    } else {
+        vec![format!("ctx.input.scheduled > {}", spec.row_bound)]
     };
     let (sr, sf) = refuse_block(&schedule_guards);
     let (release_input, release_value) = match cfg {

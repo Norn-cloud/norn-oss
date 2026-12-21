@@ -170,7 +170,7 @@ fn raw_rule(id: &str, slice: Option<Value>, property: &str) -> Value {
     rule
 }
 
-fn invariant(id: &str, classification: &str, rule: Value) -> Value {
+fn invariant(id: &str, classification: &str, rule: &Value) -> Value {
     json!({
         "id": id,
         "classification": classification,
@@ -212,8 +212,8 @@ fn rebinds_object_invariants_preserving_defaults_and_ignoring_quality() {
         &mut d,
         "invariants",
         json!([
-            invariant("not_closed", "integrity", integrity.clone()),
-            invariant("soft_flag", "quality", quality),
+            invariant("not_closed", "integrity", &integrity),
+            invariant("soft_flag", "quality", &quality),
         ]),
     );
     let subject = attach("Grandchild", &[&d, &c, &g]);
@@ -244,7 +244,7 @@ fn rebinds_interface_invariants_preserving_defaults_and_ignoring_quality() {
     let base_iface = json!({
         "interface": {
             "name": "Base",
-            "invariants": [invariant("base_open", "integrity", base_rule.clone())],
+            "invariants": [invariant("base_open", "integrity", &base_rule)],
         },
     });
     let child_iface = json!({
@@ -252,8 +252,8 @@ fn rebinds_interface_invariants_preserving_defaults_and_ignoring_quality() {
             "name": "Trackable",
             "extends": ["Base"],
             "invariants": [
-                invariant("tracked", "integrity", tracked_rule.clone()),
-                invariant("hint", "quality", quality_rule),
+                invariant("tracked", "integrity", &tracked_rule),
+                invariant("hint", "quality", &quality_rule),
             ],
         },
     });
@@ -304,7 +304,7 @@ fn rejects_wrong_owner_on_object_and_interface_invariants() {
     set_stored(
         &mut bad_obj,
         "invariants",
-        json!([invariant("bad_owner", "integrity", bad_obj_rule)]),
+        json!([invariant("bad_owner", "integrity", &bad_obj_rule)]),
     );
     let object_subject = attach("Grandchild", &[&bad_obj, &c, &g]);
     assert_eq!(
@@ -318,7 +318,7 @@ fn rejects_wrong_owner_on_object_and_interface_invariants() {
     set_stored(
         &mut bad_quality,
         "invariants",
-        json!([invariant("bad_quality", "quality", bad_quality_rule)]),
+        json!([invariant("bad_quality", "quality", &bad_quality_rule)]),
     );
     let quality_subject = attach("Grandchild", &[&bad_quality, &c, &g]);
     assert_eq!(
@@ -332,7 +332,7 @@ fn rejects_wrong_owner_on_object_and_interface_invariants() {
     let bad_iface = json!({
         "interface": {
             "name": "Trackable",
-            "invariants": [invariant("bad_iface", "integrity", bad_iface_rule)],
+            "invariants": [invariant("bad_iface", "integrity", &bad_iface_rule)],
         },
     });
     set_stored(&mut d, "implements", json!(["Trackable"]));

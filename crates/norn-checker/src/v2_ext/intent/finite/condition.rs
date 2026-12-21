@@ -25,8 +25,10 @@ struct Slot {
 
 impl Slot {
     fn substitute(&self, ty: &CoreType) -> Result<Operand> {
+        let declared = Abs::of(ty)?;
         if !exact_type(ty.non_optional())
-            || !crate::ifc::v2::admission::within(&self.range, &Abs::of(ty)?)
+            || Abs::of(&self.ty)? != declared
+            || !crate::ifc::v2::admission::within(&self.range, &declared)
         {
             return Err("incompatible writer substitution".into());
         }
@@ -35,12 +37,7 @@ impl Slot {
 
     fn substitute_row(&self, ty: &CoreType, conversion: Option<ReadConversion>) -> Result<Operand> {
         match conversion {
-            None | Some(ReadConversion::Exact) => {
-                if Abs::of(&self.ty)? != Abs::of(ty)? {
-                    return Err("incompatible writer substitution".into());
-                }
-                self.substitute(ty)
-            }
+            None | Some(ReadConversion::Exact) => self.substitute(ty),
             Some(ReadConversion::Narrowed) => {
                 if !exact_type(ty.non_optional())
                     || !exact_type(self.ty.non_optional())
