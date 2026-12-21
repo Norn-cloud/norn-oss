@@ -148,6 +148,7 @@ pub(super) fn action(
         action_id: action_id.clone(),
         action_version: ActionVersionV2::V2,
         bindings,
+        preflight_only: flag(scope, &record, "preflightOnly")?,
     };
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
@@ -187,7 +188,6 @@ pub(super) fn action(
         decision_basis,
         count_binding,
         global: flag(scope, &record, "global")?,
-        preflight_only: flag(scope, &record, "preflightOnly")?,
     };
     if decl.decision_basis.is_some() {
         decl.system_params.insert(

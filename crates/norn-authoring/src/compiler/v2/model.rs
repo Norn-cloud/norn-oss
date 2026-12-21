@@ -239,8 +239,6 @@ pub struct ActionDecl {
     pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub global: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preflight_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

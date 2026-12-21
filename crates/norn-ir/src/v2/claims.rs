@@ -55,6 +55,8 @@ pub struct ActionContractV2 {
     pub action_version: ActionVersionV2,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<ResourceBinding>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preflight_only: bool,
 }
 
 #[doc = " One claimed object."]
