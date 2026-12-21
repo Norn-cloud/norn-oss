@@ -1,4 +1,5 @@
 mod action_timers;
+pub use action_timers::TimerTargetRestriction;
 mod confidential_outcome;
 mod connector_binding;
 pub(crate) mod count;
@@ -41,6 +42,25 @@ use crate::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, RemediationHint, Span};
 
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
+
+pub const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
+
+#[must_use]
+pub fn is_exact_host_actor_let(
+    program: &CoreProgram,
+    sys_ty: &norn_ir::v2::ty::CoreType,
+    entry: &norn_ir::v2::core::Let,
+) -> bool {
+    let Op::Param { param } = &entry.op else {
+        return false;
+    };
+    let Some(param_def) = program.params.get(*param) else {
+        return false;
+    };
+    param_def.name == HOST_ACTOR_PARAM
+        && param_def.ty == *sys_ty
+        && matches!(entry.ty, norn_ir::v2::ty::CoreType::Text { .. })
+}
 
 pub mod codes {
     pub const CORE_ADMIT: &str = "v2.core.admit";
@@ -157,6 +177,7 @@ pub(crate) fn check_scoped(
             out: &mut out,
         };
         presentation::check(&mut site, ext);
+        world.check_decisions(&mut site, ext, views.known(artifact));
         if ext.pointer("/object/invariants").is_some() {
             site.push(
                 codes::CORE_ADMIT,
@@ -293,6 +314,37 @@ impl Audit<'_> {
 }
 
 impl World {
+    fn check_decisions(
+        &self,
+        site: &mut Site<'_>,
+        ext: &Value,
+        scoped: &crate::entity_scopes::ScopedView<'_>,
+    ) {
+        if let Some(object) = ext.get("object")
+            && object.get("countEligibility").is_some()
+            && let Err(reason) = count::check_owner(scoped.catalog(), object)
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/object/countEligibility"),
+                reason,
+            );
+        }
+        if let Some(action) = ext.get("action")
+            && let Some(raw) = action.get("decisionBasis")
+            && let Err(reason) = self.decision_basis(action, raw, scoped.catalog())
+        {
+            let action_id = at(action, "/contract/actionId")
+                .as_str()
+                .unwrap_or_default();
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/decisionBasis"),
+                format!("{action_id}: {reason}"),
+            );
+        }
+    }
+
     fn new(pool: &[&ArtifactEnvelope]) -> Self {
         let declared: Vec<_> = pool.iter().map(|a| (*a, payload_json(a))).collect();
         Self::from_declared(&declared)
@@ -500,15 +552,6 @@ impl World {
                 format!("{action_id}: invalid decision capability"),
             );
         }
-        if let Some(raw) = action.get("decisionBasis")
-            && let Err(reason) = self.decision_basis(action, raw)
-        {
-            site.push(
-                codes::CORE_ADMIT,
-                &format!("{SLOT}/action/decisionBasis"),
-                format!("{action_id}: {reason}"),
-            );
-        }
         if let Some(raw) = action.get("review")
             && let Err(reason) = self.review(action, raw)
         {
@@ -669,14 +712,19 @@ impl World {
         }
     }
 
-    fn decision_basis(&self, action: &Value, raw: &Value) -> Result<(), String> {
+    fn decision_basis(
+        &self,
+        action: &Value,
+        raw: &Value,
+        catalog: &crate::EffectiveCatalog,
+    ) -> Result<(), String> {
         use norn_ir::v2::decision::DecisionBasis;
         let basis = raw
             .as_str()
             .and_then(DecisionBasis::parse)
             .ok_or("unknown decision basis")?;
         if basis.is_count() {
-            return count::check(self, action, basis);
+            return count::check(self, action, basis, catalog);
         }
         for &name in norn_ir::v2::review::EXCLUDED_REVIEW_EFFECTS.iter().chain(&[
             "review",

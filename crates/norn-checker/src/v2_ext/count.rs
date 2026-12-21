@@ -1,4 +1,7 @@
+mod eligibility;
 mod evidence;
+
+pub(super) use eligibility::check_owner;
 
 use std::collections::BTreeSet;
 
@@ -10,11 +13,7 @@ use serde_json::Value;
 
 use super::{World, array, at, decode, member};
 
-pub fn validate_count_contract(
-    binding: &CountBinding,
-    basis: DecisionBasis,
-    contract: &ActionContractV2,
-) -> Result<(), String> {
+fn check_binding_fields(binding: &CountBinding) -> Result<(), String> {
     let fields = [
         &binding.subject,
         &binding.actor_field,
@@ -39,8 +38,18 @@ pub fn validate_count_contract(
     {
         return Err("a count needs distinct subject, authority and field bindings".into());
     }
+    Ok(())
+}
+
+pub fn validate_count_contract(
+    binding: &CountBinding,
+    basis: DecisionBasis,
+    contract: &ActionContractV2,
+) -> Result<(), String> {
+    check_binding_fields(binding)?;
+    let implicit = binding.eligibility.is_some();
     let (size, mode) = match (basis, &binding.source) {
-        (DecisionBasis::BeginCount, None) => (2, BindingMode::Pin),
+        (DecisionBasis::BeginCount, None) => (if implicit { 1 } else { 2 }, BindingMode::Pin),
         (DecisionBasis::RecordCount, Some(source)) => {
             if source.binding.trim().is_empty()
                 || source.binding == binding.subject
@@ -59,7 +68,7 @@ pub fn validate_count_contract(
                     "a count needs a measured field and a distinct pinned source with a key".into(),
                 );
             }
-            (4, BindingMode::Consume)
+            (if implicit { 3 } else { 4 }, BindingMode::Consume)
         }
         (DecisionBasis::BeginCount, Some(_))
         | (DecisionBasis::RecordCount, None)
@@ -71,6 +80,14 @@ pub fn validate_count_contract(
         ) => return Err("only a final count takes a pinned source".into()),
     };
     let bindings = &contract.bindings;
+    let valid_authority = match &binding.eligibility {
+        Some(ty) => bindings
+            .iter()
+            .all(|row| row.name != binding.authority && &row.object_type != ty),
+        None => bindings
+            .iter()
+            .any(|row| row.name == binding.authority && row.mode == BindingMode::Pin),
+    };
     let has = |name: &str, required| {
         bindings
             .iter()
@@ -96,13 +113,13 @@ pub fn validate_count_contract(
             .len()
             != size
         || !has(&binding.subject, mode)
-        || !has(&binding.authority, BindingMode::Pin)
+        || !valid_authority
         || binding.source.as_ref().is_some_and(|source| {
             !has(&source.binding, BindingMode::Pin)
                 || !bindings.iter().any(|b| b.mode == BindingMode::Produce)
         })
     {
-        return Err("begin counts pin the subject and authority; final counts consume the subject, pin authority and source and produce one observation".into());
+        return Err("bind the count authority exactly once, pin the initial subject and consume it with one pinned source and one new observation on completion".into());
     }
     Ok(())
 }
@@ -300,7 +317,11 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
             .ok_or("unknown count binding")
     };
     let subject = resolve(&binding.subject)?;
-    let authority = resolve(&binding.authority)?;
+    let authority = match &binding.eligibility {
+        Some(ty) => ty.as_str(),
+        None => resolve(&binding.authority)?.object_type.as_str(),
+    }
+    .to_owned();
     let output = contract
         .bindings
         .iter()
@@ -324,48 +345,79 @@ pub(crate) fn declaration(action: &Value, basis: DecisionBasis) -> Result<CountA
     Ok(CountAction {
         binding,
         subject: subject.object_type.as_str().to_owned(),
-        authority: authority.object_type.as_str().to_owned(),
+        authority,
         instrument: instrument.map(|row| row.object_type.as_str().to_owned()),
         evidence: output.map(|row| row.object_type.as_str().to_owned()),
         evidence_link,
     })
 }
 
-pub(super) fn check(world: &World, action: &Value, basis: DecisionBasis) -> Result<(), String> {
+pub(super) fn check(
+    world: &World,
+    action: &Value,
+    basis: DecisionBasis,
+    catalog: &crate::EffectiveCatalog,
+) -> Result<(), String> {
     let count = declaration(action, basis)?;
     let binding = &count.binding;
-    let field = |ty: &str, name: &str, kind: &str| -> Result<(), String> {
+    let field = |ty: &str, name: &str, kind: &str| {
         let obj = world
             .objects
             .get(ty)
             .ok_or_else(|| format!("count needs a V2 declaration for {ty}"))?;
-        let prop = member(at(obj, "/properties"), name);
-        if at(prop, "/type/kind") != kind
-            || !array(at(prop, "/markings")).is_empty()
-            || !array(at(obj, "/markings")).is_empty()
-        {
-            return Err(format!("count needs unmarked {kind} {ty}.{name}"));
-        }
-        Ok(())
+        eligibility::field(obj, name, kind)
     };
     field(&count.subject, "status", "enum")?;
     field(&count.subject, &binding.actor_field, "text")?;
     field(&count.subject, &binding.scope_field, "text")?;
-    field(&count.authority, &binding.active_field, "enum")?;
     let authority = world
         .objects
         .get(&count.authority)
         .ok_or("unknown count authority")?;
-    let active = member(at(authority, "/properties"), &binding.active_field);
-    if !array(at(active, "/type/values"))
-        .iter()
-        .any(|value| value == "active")
-    {
-        return Err("count authority needs an active state".into());
+    if binding.eligibility.is_some() {
+        let owner = check_owner(catalog, authority)?;
+        let subject = world
+            .objects
+            .get(&count.subject)
+            .ok_or("unknown count subject")?;
+        let keys = binding
+            .source
+            .iter()
+            .flat_map(|source| source.key.values())
+            .map(String::as_str);
+        eligibility::unmarked(
+            catalog,
+            subject,
+            [
+                owner.subject_company_field.as_str(),
+                &owner.subject_branch_field,
+                &owner.actor_field,
+                "status",
+            ]
+            .into_iter()
+            .chain(keys),
+        )?;
+        let contract =
+            serde_json::from_value(at(action, "/contract").clone()).map_err(|e| e.to_string())?;
+        if !owner.permits(&contract, basis, binding) {
+            return Err("the authority did not admit this count action and subject".into());
+        }
+        field(&count.subject, &owner.subject_company_field, "text")?;
+        if binding.source.as_ref().is_some_and(|source| {
+            [&owner.subject_company_field, &owner.subject_branch_field]
+                .into_iter()
+                .any(|key| !source.key.values().any(|bound| bound == key))
+        }) {
+            return Err(
+                "recordCount must match company and branch in the measurement source key".into(),
+            );
+        }
+    } else {
+        eligibility::active(authority, &binding.active_field)?;
+        field(&count.authority, &binding.principal_field, "text")?;
+        field(&count.authority, &binding.issuer_field, "text")?;
+        field(&count.authority, &binding.authority_scope_field, "text")?;
     }
-    field(&count.authority, &binding.principal_field, "text")?;
-    field(&count.authority, &binding.issuer_field, "text")?;
-    field(&count.authority, &binding.authority_scope_field, "text")?;
     if let (Some(source), Some(instrument)) = (&binding.source, &count.instrument) {
         let observation = count
             .evidence

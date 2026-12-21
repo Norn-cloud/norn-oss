@@ -1,0 +1,582 @@
+{
+  "name": "scoped count eligibility",
+  "org": "org_demo",
+  "env": "dev",
+  "clockMs": 1768435200000,
+  "pack": {
+    "source": "count_eligibility.ts"
+  },
+  "basePacks": [
+    "foundation"
+  ],
+  "steps": [
+    {
+      "op": "action",
+      "actionId": "survey.register_drawer",
+      "idempotencyKey": "drawer-one",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"drawer": "drawer-one"}, "input": {"code": "drawer-one", "label": "North drawer", "company": "company-one", "branch": "branch-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.register_drawer",
+      "idempotencyKey": "drawer-two",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"drawer": "drawer-two"}, "input": {"code": "drawer-two", "label": "South drawer", "company": "company-one", "branch": "branch-two"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.register_drawer",
+      "idempotencyKey": "drawer-other-co",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"drawer": "drawer-other-co"}, "input": {"code": "drawer-other-co", "label": "Other company drawer", "company": "company-two", "branch": "branch-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-cashier",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-cashier"}, "input": {"principal": "cashier-one", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "cashier", "valid_from": "2026-01-15", "valid_to": null, "governance_note": "Branch one cashier"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-other",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-other"}, "input": {"principal": "other-one", "company": "company-one", "branch": "branch-one", "grant_scope": "none", "role": "other", "valid_from": null, "valid_to": null, "governance_note": "Non-counting staff"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-workshop",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-workshop"}, "input": {"principal": "workshop-one", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "workshop", "valid_from": null, "valid_to": null, "governance_note": "Workshop staff"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-supervisor",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-supervisor"}, "input": {"principal": "supervisor-one", "company": "company-one", "branch": "branch-one", "grant_scope": "branch", "role": "supervisor", "valid_from": null, "valid_to": "2026-01-15", "governance_note": "Branch one supervisor"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-future",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-future"}, "input": {"principal": "cashier-future", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "cashier", "valid_from": "2026-01-16", "valid_to": null, "governance_note": "Starts tomorrow"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-expired",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-expired"}, "input": {"principal": "cashier-expired", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "cashier", "valid_from": null, "valid_to": "2026-01-14", "governance_note": "Ended yesterday"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-one"}, "input": {"visit_ref": "visit-ref-one"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-two"}, "input": {"visit_ref": "visit-ref-two"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-branch-two",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-two", "visit": "visit-branch-two"}, "input": {"visit_ref": "visit-ref-branch-two"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-other-co",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-other-co", "visit": "visit-other-co"}, "input": {"visit_ref": "visit-ref-other-co"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-other-role",
+      "actor": {"userId": "other-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-other"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-absent-mandate",
+      "actor": {"userId": "other-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-absent"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-workshop-role",
+      "actor": {"userId": "workshop-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-workshop"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-wrong-principal",
+      "actor": {"userId": "cashier-two", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-wrong-branch-cashier",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-branch-two", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-wrong-branch-supervisor",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "input": {"ids": {"visit": "visit-branch-two", "mandate": "mandate-supervisor"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-wrong-company",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-other-co", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-future-date",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-future"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-expired-date",
+      "actor": {"userId": "cashier-expired", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-expired"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "expect": {"version": 1, "fields": {"status": "open", "counted_by": ""}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-two", "mandate": "mandate-cashier"}, "input": {}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "expect": {"version": 1, "fields": {"status": "open", "counted_by": ""}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-wrong-source",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-two", "reading": "reading-wrong-source"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-major",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-one", "reading": "reading-one"}, "input": {"amount": "60.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"refusalCode": "survey.invalid"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "expect": {"version": 2, "fields": {"status": "counting", "counted_by": "cashier-one"}}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-one", "reading": "reading-one"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-one", "reading": "reading-one"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-duplicate",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-one", "reading": "reading-dup"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "expect": {"version": 3, "fields": {"status": "closed", "counted_by": "cashier-one", "company": "company-one", "branch": "branch-one", "drawer_code": "drawer-one"}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "expect": {"version": 1, "fields": {"observation_id": "visit-ref-one", "source_record": "visit-ref-one", "source_system": "survey.counter", "observable_property": "drawer.count", "amount": 97, "band": "minor", "difference": "•••"}}
+    },
+    {
+      "op": "reveal",
+      "type": "survey.Reading",
+      "id": "reading-one",
+      "property": "difference",
+      "purpose": "count",
+      "idempotencyKey": "prevent-variance-reveal",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "expectStatus": 403
+    },
+    {
+      "op": "action",
+      "actionId": "authority.revoke_authority",
+      "idempotencyKey": "revoke-cashier",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-cashier"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-one",
+      "actor": {"userId": "cashier-one", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-one", "mandate": "mandate-cashier", "drawer": "drawer-one", "reading": "reading-one"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "input": {"ids": {"visit": "visit-two", "mandate": "mandate-supervisor"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.revoke_authority",
+      "idempotencyKey": "revoke-supervisor",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-supervisor"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "record-after-revoke",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "input": {"ids": {"visit": "visit-two", "mandate": "mandate-supervisor", "drawer": "drawer-one", "reading": "reading-two"}, "input": {"amount": "97.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "input": {"ids": {"visit": "visit-two", "mandate": "mandate-supervisor"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "expect": {"version": 2, "fields": {"status": "counting", "counted_by": "supervisor-one"}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-two",
+      "actor": {"userId": "supervisor-one", "roles": ["supervisor"]},
+      "expect": {"ok": false, "refusalCode": "object.not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "owner-self-grant",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"auth": "mandate-owner"}, "input": {"principal": "owner-b", "company": "company-one", "branch": "branch-one", "grant_scope": "company", "role": "company", "valid_from": null, "valid_to": null, "governance_note": "Self grant"}},
+      "expect": {"ok": false, "refusalCode": "authority.invalid"}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "owner-grants-owner",
+      "actor": {"userId": "owner-a", "roles": ["owner"]},
+      "input": {"ids": {"auth": "mandate-owner"}, "input": {"principal": "owner-b", "company": "company-one", "branch": "branch-one", "grant_scope": "company", "role": "company", "valid_from": null, "valid_to": null, "governance_note": "Company scope owner grant"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-wrong-company",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-other-co", "mandate": "mandate-owner"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "owner-open",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"drawer": "drawer-two", "visit": "visit-owner"}, "input": {"visit_ref": "visit-ref-owner"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-begin",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "mandate": "mandate-owner"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "mandate": "mandate-owner", "drawer": "drawer-two", "reading": "reading-owner"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "mandate": "mandate-owner", "drawer": "drawer-two", "reading": "reading-owner"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.suspend_authority",
+      "idempotencyKey": "suspend-owner",
+      "actor": {"userId": "owner-a", "roles": ["owner"]},
+      "input": {"ids": {"auth": "mandate-owner"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-begin",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "mandate": "mandate-owner"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "owner-record",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-owner", "mandate": "mandate-owner", "drawer": "drawer-two", "reading": "reading-owner"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "owner-begin-after-suspend",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "input": {"ids": {"visit": "visit-branch-two", "mandate": "mandate-owner"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-branch-two",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "expect": {"version": 1, "fields": {"status": "open", "counted_by": ""}}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Reading",
+      "id": "reading-owner",
+      "actor": {"userId": "owner-b", "roles": ["owner"]},
+      "expect": {"version": 1, "fields": {"amount": 100, "band": "exact", "difference": "•••"}}
+    },
+    {
+      "op": "action",
+      "actionId": "authority.grant_authority",
+      "idempotencyKey": "grant-window",
+      "actor": {"userId": "admin-one", "roles": ["registrar"]},
+      "input": {"ids": {"auth": "mandate-window"}, "input": {"principal": "cashier-window", "company": "company-one", "branch": "branch-one", "grant_scope": "staff", "role": "cashier", "valid_from": "2026-01-15", "valid_to": "2026-01-15", "governance_note": "Single day branch one cashier"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-window",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-window"}, "input": {"visit_ref": "visit-ref-window"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "advance_clock",
+      "ms": 86399999
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "begin-future-before-midnight",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-future"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"replayed": true}
+    },
+    {
+      "op": "advance_clock",
+      "ms": 1
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "window-record",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-window", "mandate": "mandate-window", "drawer": "drawer-one", "reading": "reading-window"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.open_visit",
+      "idempotencyKey": "open-future",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"drawer": "drawer-one", "visit": "visit-future"}, "input": {"visit_ref": "visit-ref-future"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "window-begin-after-midnight",
+      "actor": {"userId": "cashier-window", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-window"}, "input": {}},
+      "expect": {"ok": false, "refusalCode": "action.target_not_found"}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.begin_count",
+      "idempotencyKey": "future-begin",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-future"}, "input": {}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "action",
+      "actionId": "survey.record_count",
+      "idempotencyKey": "future-record",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "input": {"ids": {"visit": "visit-future", "mandate": "mandate-future", "drawer": "drawer-one", "reading": "reading-future"}, "input": {"amount": "100.00", "payload_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+      "expect": {"assertReceipt": true}
+    },
+    {
+      "op": "get_object",
+      "type": "survey.Visit",
+      "id": "visit-future",
+      "actor": {"userId": "cashier-future", "roles": ["cashier"]},
+      "expect": {"version": 3, "fields": {"status": "closed", "counted_by": "cashier-future"}}
+    }
+  ]
+}

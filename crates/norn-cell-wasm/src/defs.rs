@@ -212,6 +212,11 @@ pub struct ActionDef {
 
 impl ActionDef {
     #[must_use]
+    pub const fn requires_live_grant(&self) -> bool {
+        self.count_binding.is_some()
+    }
+
+    #[must_use]
     pub fn unsupported_wasm_clause(&self) -> Option<&'static str> {
         let has_link_hops = self
             .writes
@@ -248,7 +253,7 @@ impl ActionDef {
             )
         });
         [
-            (self.count_binding.is_some(), "countBinding"),
+            (self.requires_live_grant(), "countBinding"),
             (self.decision_basis.is_some(), "decisionBasis"),
             (self.review.is_some(), "review"),
             (!self.owned_rows.is_empty(), "ownedRows"),

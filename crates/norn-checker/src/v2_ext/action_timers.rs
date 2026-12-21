@@ -13,6 +13,25 @@ use serde_json::Value;
 
 use super::{SLOT, Site, World, array, at, codes, law_flow, member};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerTargetRestriction {
+    Review,
+    CountEligibility,
+}
+
+impl TimerTargetRestriction {
+    #[must_use]
+    pub fn for_action(action: &Value) -> Option<Self> {
+        if action.get("review").is_some() {
+            Some(Self::Review)
+        } else if !at(action, "/countBinding/eligibility").is_null() {
+            Some(Self::CountEligibility)
+        } else {
+            None
+        }
+    }
+}
+
 struct TimerContext<'a> {
     action_id: &'a str,
     bindings: BTreeMap<&'a str, (&'a str, &'a str)>,
@@ -302,12 +321,16 @@ fn check_target_arguments(
         return;
     };
     let action_id = ctx.action_id;
-    if target_action.get("review").is_some() {
+    if let Some(restriction) = TimerTargetRestriction::for_action(target_action) {
+        let kind = match restriction {
+            TimerTargetRestriction::Review => "review-mapped",
+            TimerTargetRestriction::CountEligibility => "action-only count",
+        };
         site.push(
             codes::CORE_ADMIT,
             &format!("{ptr}/action"),
             format!(
-                "{action_id}: timer {} cannot target review-mapped action {}",
+                "{action_id}: timer {} cannot target {kind} action {}",
                 spec.id, spec.action
             ),
         );
@@ -876,6 +899,29 @@ mod tests {
                 .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
                     && d.message.contains("requires binding")),
             "expected extra binding refusal, got: {extra_binding:?}"
+        );
+    }
+
+    #[test]
+    fn day_boundary_timers_cannot_supply_a_private_eligibility_decision() {
+        let diagnostics = check_timer_with_expire_mutation(|expire| {
+            expire
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    "countBinding".to_owned(),
+                    json!({"eligibility":"passes.Authorization"}),
+                );
+        });
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == super::codes::CORE_ADMIT
+                    && d.message
+                        .contains("cannot target action-only count action passes.expire")),
+            "{diagnostics:?}"
         );
     }
 

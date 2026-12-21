@@ -485,15 +485,19 @@ mod tests {
         Ok(())
     }
 
+    fn count_fixture_context() -> String {
+        format!(
+            r#"{{"base":{}}}"#,
+            crate::authoring::base_packs::foundation_artifacts_json()
+        )
+    }
+
     fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
         let artifacts = match fixture_envelopes("count_recording.ts", src) {
             Ok(artifacts) => artifacts,
             Err(error) => return Ok((error.to_string(), false)),
         };
-        let base: Vec<norn_ir::ArtifactEnvelope> =
-            serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
-                .map_err(|error| error.to_string())?;
-        let context = serde_json::json!({"base": base}).to_string();
+        let context = count_fixture_context();
         let artifacts =
             crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
         let (report, admitted) = check_with_red_team(&artifacts, &context)?;
@@ -662,6 +666,595 @@ mod tests {
             assert!(!admitted, "{label} was admitted: {report}");
         }
         Ok(())
+    }
+
+    fn assert_count_eligibility_ir(source: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let artifacts: serde_json::Value =
+            serde_json::from_str(&fixture_envelopes("count_eligibility.ts", source)?)?;
+        let list = artifacts.as_array().ok_or("artifacts")?;
+        let client = v2::render_client(list, "count_eligibility.ts")?;
+        assert_eq!(
+            client
+                .matches(r#"readonly mandate: ObjectId<"authority.Authorization">"#)
+                .count(),
+            2
+        );
+        assert_eq!(
+            client
+                .matches(r#""mandate":"authority.Authorization""#)
+                .count(),
+            2
+        );
+        for id in ["survey.begin_count.action", "survey.record_count.action"] {
+            let action = list.iter().find(|a| a["artifactId"] == id).ok_or(id)?;
+            for ptr in [
+                "/payload/extensions/norn.v2~11.0.0/action/contract/bindings",
+                "/payload/extensions/norn.v2~11.0.0/action/slice",
+            ] {
+                let rows = action
+                    .pointer(ptr)
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or(ptr)?;
+                assert!(
+                    rows.iter().all(|row| {
+                        row["name"] != "mandate" && row["objectType"] != "authority.Authorization"
+                    }),
+                    "{id} {ptr}: {rows:?}"
+                );
+            }
+            let ids = action
+                .pointer("/payload/inputSchema/properties/ids/properties")
+                .and_then(serde_json::Value::as_object)
+                .ok_or("action input ids")?;
+            assert_eq!(ids.get("mandate"), Some(&json!({"type":"string"})), "{id}");
+            assert!(
+                action
+                    .pointer("/payload/inputSchema/properties/ids/required")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|required| required.iter().any(|name| name == "mandate")),
+                "{id}"
+            );
+            assert_eq!(
+                action
+                    .pointer("/payload/extensions/norn.v2~11.0.0/action/countBinding/eligibility"),
+                Some(&json!("authority.Authorization")),
+                "{id}"
+            );
+        }
+        let mut readers = Vec::new();
+        for policy in list.iter().filter(|a| a["kind"] == "policy") {
+            let rules = policy
+                .pointer("/payload/rules")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("policy rules")?;
+            for rule in rules
+                .iter()
+                .filter(|rule| rule["resourceType"] == "authority.Authorization")
+            {
+                assert_eq!(
+                    policy["artifactId"], "authority.governance.policy",
+                    "{rule}"
+                );
+                let actions = rule["actions"].as_array().ok_or("policy actions")?;
+                if actions.iter().any(|a| a == norn_ir::access::READ_ACTION) {
+                    readers.push(&rule["allOf"]);
+                }
+            }
+        }
+        assert_eq!(
+            readers,
+            [&json!([{"role":{"anyOf":["owner","registrar"]}}])]
+        );
+        Ok(())
+    }
+
+    fn assert_count_eligibility_compile_rejections(
+        source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (mutated, code, expected, label) in [
+            (
+                source.replace(r#"roleField: "role""#, r#"roleField: "Role""#),
+                "NORN-V2-LITERAL",
+                "invalid count binding name Role",
+                "field names must still be identifiers",
+            ),
+            (
+                source.replace(
+                    r#"beginAction: "survey.begin_count","#,
+                    r#"beginAction: "survey.open_visit","#,
+                ),
+                "NORN-V2-COUNT",
+                "countEligibility",
+                "wrong beginAction",
+            ),
+            (
+                source.replace(
+                    r#"subjectType: "survey.Visit","#,
+                    r#"subjectType: "survey.Drawer","#,
+                ),
+                "NORN-V2-COUNT",
+                "countEligibility",
+                "unauthorized subject type",
+            ),
+            (
+                source.replacen(
+                    "    eligibility: Authorization,\n",
+                    "    eligibility: Drawer,\n",
+                    1,
+                ),
+                "NORN-V2-COUNT",
+                "countEligibility",
+                "unauthorized eligibility target",
+            ),
+            (
+                source.replace(
+                    "  pins: { visit: Visit },\n  decisionBasis: {",
+                    "  pins: { visit: Visit, auth: Authorization },\n  decisionBasis: {",
+                ),
+                "NORN-V2-COUNT",
+                "countEligibility",
+                "authority row bound on eligibility action",
+            ),
+            (
+                source.replacen(
+                    "    eligibility: Authorization,\n",
+                    "    eligibility: Authorization,\n    actorField: \"counted_by\",\n",
+                    1,
+                ),
+                "NORN-V2-LITERAL",
+                "actorField",
+                "mixed explicit and eligibility fields",
+            ),
+            (
+                source.replace(
+                    r#"Norn.refuseIf(ctx.visit.status !== "open", invalid),"#,
+                    r#"Norn.refuseIf(ctx.visit.status !== "open" || ctx.mandate.governance_note === "blocked", invalid),"#,
+                ),
+                "NORN-V2-NAME",
+                "\"mandate\" is not a readable binding",
+                "raw governance alias in refusal",
+            ),
+            (
+                source.replace(
+                    "          source_record: ctx.visit.visit_ref,\n",
+                    "          source_record: ctx.mandate.governance_note,\n",
+                ),
+                "NORN-V2-NAME",
+                "\"mandate\" is not a readable binding",
+                "raw governance alias in observation",
+            ),
+        ] {
+            assert_ne!(mutated, source, "unchanged compile control {label}");
+            let v2::Outcome::Err { diagnostics } =
+                v2::compile_source("count_eligibility.ts", &mutated, &v2::Options::default())?
+            else {
+                return Err(format!("{label} compiled unexpectedly").into());
+            };
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == code && d.message.contains(expected)),
+                "{label}: {diagnostics:?}"
+            );
+        }
+        Ok(())
+    }
+
+    fn assert_count_eligibility_admission_rejections(
+        source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mixed_pair = source
+            .replace(
+                "  consumes: { visit: Visit },\n  pins: { drawer: Drawer },",
+                "  consumes: { visit: Visit },\n  pins: { drawer: Drawer, mandate: Authorization },",
+            )
+            .replace(
+                "  decisionBasis: {\n    kind: \"recordCount\",\n    subject: \"visit\",\n    authority: \"mandate\",\n    eligibility: Authorization,\n    source:",
+                "  decisionBasis: {\n    kind: \"recordCount\",\n    subject: \"visit\",\n    actorField: \"counted_by\",\n    authority: \"mandate\",\n    principalField: \"principal\",\n    issuerField: \"issued_by\",\n    activeField: \"status\",\n    scopeField: \"branch\",\n    authorityScopeField: \"branch\",\n    source:",
+            );
+        assert!(mixed_pair.contains("pins: { drawer: Drawer, mandate: Authorization }"));
+        assert!(mixed_pair.contains("authorityScopeField: \"branch\""));
+
+        for (mutated, label, codes, topics) in [
+            (
+                source.replace(r#"branchRoles: ["cashier"]"#, r#"branchRoles: ["Cashier"]"#),
+                "role case must match its enumeration",
+                &["v2.core.admit"][..],
+                &["count branch roles must be distinct members"][..],
+            ),
+            (
+                source.replace(r#"branchRoles: ["cashier"]"#, r#"branchRoles: ["cashier", "cashier"]"#),
+                "duplicate branch role",
+                &["v2.core.admit"][..],
+                &["count branch roles must be distinct members"][..],
+            ),
+            (
+                source.replace(
+                    r#"id: "open_visit","#,
+                    r#"id: "open_visit", timers: [{ id: "count", after: "PT1H", action: "survey.begin_count" }],"#,
+                ),
+                "timer cannot act in place of a counter",
+                &["v2.core.admit"][..],
+                &["cannot target action-only count action survey.begin_count"][..],
+            ),
+            (
+                source.replace(r#"actorField: "counted_by","#, r#"actorField: "branch","#),
+                "actor field overlaps subject branch",
+                &["v2.core.admit"][..],
+                &["decisionBasis", "countBinding", "countEligibility"][..],
+            ),
+            (
+                source.replace(r#"actorField: "counted_by","#, r#"actorField: "company","#),
+                "actor field overlaps subject company",
+                &["v2.core.admit"][..],
+                &["decisionBasis", "countBinding", "countEligibility"][..],
+            ),
+            (
+                mixed_pair,
+                "mixed owner-controlled beginCount and explicit-pin recordCount",
+                &["v2.core.admit"][..],
+                &["countBinding", "decisionBasis"][..],
+            ),
+            (
+                source.replace(
+                    r#"write: { auth: { status: "revoked" } },"#,
+                    r#"write: { auth: { status: "revoked", company: "other" } },"#,
+                ),
+                "revocation mutates company",
+                &["v2.core.admit", "self_ratifiable_transition"][..],
+                &["company", "countBinding"][..],
+            ),
+            (
+                source.replace(
+                    r#"write: { auth: { status: "revoked" } },"#,
+                    r#"write: { auth: { status: "revoked", role: "company" } },"#,
+                ),
+                "revocation mutates role",
+                &["v2.core.admit", "self_ratifiable_transition"][..],
+                &["role", "countBinding"][..],
+            ),
+        ] {
+            assert_ne!(mutated, source, "unchanged admission control {label}");
+            fixture_envelopes("count_eligibility.ts", &mutated)?;
+            let (report, admitted) = count_fixture_admission(&mutated)?;
+            assert!(!admitted, "{label} was admitted: {report}");
+            assert!(
+                codes.iter().any(|code| report.contains(code))
+                    && topics.iter().any(|topic| report.contains(topic)),
+                "{label} failed with unexpected diagnostic: {report}"
+            );
+        }
+        Ok(())
+    }
+
+    fn mark_entity_member(
+        docs: &mut [serde_json::Value],
+        ty: &str,
+        field: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let entity = docs
+            .iter_mut()
+            .find(|doc| {
+                doc.pointer("/payload/objectType/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(ty)
+            })
+            .and_then(|doc| doc.pointer_mut("/payload/objectType"))
+            .ok_or("missing entity")?;
+        let marked = match field {
+            Some(name) => entity
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_array_mut)
+                .and_then(|props| {
+                    props.iter_mut().find(|prop| {
+                        prop.get("id").and_then(serde_json::Value::as_str) == Some(name)
+                    })
+                })
+                .ok_or("missing entity field")?,
+            None => entity,
+        };
+        marked
+            .as_object_mut()
+            .ok_or("marking target")?
+            .insert("markings".into(), json!(["survey.private"]));
+        Ok(())
+    }
+
+    fn check_eligibility_documents(
+        context: &str,
+        docs: &[serde_json::Value],
+        reason: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::Value;
+
+        let mut candidates: Vec<_> = docs.iter().collect();
+        for _ in 0..2 {
+            let input = serde_json::to_string(&candidates)?;
+            let report: Value = serde_json::from_str(&norn_checker_wasm::check_artifact_set_json(
+                &input, context,
+            )?)?;
+            let findings = report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(Value::as_array)
+                .ok_or("missing admission diagnostics")?;
+            assert_eq!(
+                report.get("admitted").and_then(Value::as_bool),
+                Some(reason.is_none()),
+                "expected {reason:?}: {findings:?}"
+            );
+            if let Some(expected) = reason {
+                assert!(
+                    findings
+                        .iter()
+                        .any(|finding| finding.get("code").and_then(Value::as_str)
+                            == Some("v2.core.admit")
+                            && finding
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .is_some_and(|message| message.contains(expected))),
+                    "missing {expected}: {findings:?}"
+                );
+            } else {
+                assert!(findings.is_empty(), "{findings:?}");
+            }
+            candidates.reverse();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn count_eligibility_checks_the_effective_entity_and_its_identity_in_both_orders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const OWNER: &str = "authority.Authorization";
+        const SUBJECT: &str = "survey.Visit";
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts")
+            .replace(", note: row => row.governance_note", "");
+        let context = count_fixture_context();
+        let encoded = fixture_envelopes("count_eligibility.ts", &source)?;
+        let stripped =
+            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&encoded, &context)?;
+        let docs: Vec<serde_json::Value> = serde_json::from_str(&stripped)?;
+        let check = |set: &[serde_json::Value], reason: Option<&str>| {
+            check_eligibility_documents(&context, set, reason)
+        };
+        check(&docs, None)?;
+        for (ty, fields) in [
+            (
+                OWNER,
+                &[
+                    "principal",
+                    "issued_by",
+                    "company",
+                    "branch",
+                    "status",
+                    "grant_scope",
+                    "role",
+                    "valid_from",
+                    "valid_to",
+                ][..],
+            ),
+            (
+                SUBJECT,
+                &[
+                    "company",
+                    "branch",
+                    "counted_by",
+                    "status",
+                    "visit_ref",
+                    "drawer_code",
+                ][..],
+            ),
+        ] {
+            let mut marked = docs.clone();
+            mark_entity_member(&mut marked, ty, None)?;
+            check(&marked, Some(ty))?;
+            for &name in fields {
+                let mut changed = docs.clone();
+                mark_entity_member(&mut changed, ty, Some(name))?;
+                check(&changed, Some(name))?;
+            }
+        }
+        let mut metadata = docs;
+        mark_entity_member(&mut metadata, OWNER, Some("governance_note"))?;
+        check(&metadata, None)?;
+        metadata
+            .iter_mut()
+            .find(|doc| {
+                doc.pointer("/payload/objectType/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(OWNER)
+            })
+            .and_then(|doc| doc.pointer_mut("/payload/objectType/identity"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("identity")?
+            .push(json!({"name":"note_key","properties":["governance_note"]}));
+        check(
+            &metadata,
+            Some("unmarked identity property governance_note"),
+        )
+    }
+
+    #[test]
+    fn a_count_depends_on_its_authority_even_without_a_row_binding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use norn_authoring::{AuthoringProgram, BoundedVfs, Profile};
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let (survey, rest) = source
+            .split_once("export const authority =")
+            .ok_or("authority namespace")?;
+        let (scope, rest) = rest.split_once("const drawerCode =").ok_or("drawer type")?;
+        let (forms, rest) = rest
+            .split_once("export const Authorization =")
+            .ok_or("authorization")?;
+        let (grant, commands) = rest.split_once("export const Reading =").ok_or("reading")?;
+        let owner = format!(
+            "import {{ Norn, T }} from \"@norn/authoring/v2\"\nexport const authority ={}export const Authorization ={grant}",
+            scope.replace("\nconst ", "\nexport const ")
+        );
+        let consumer = format!(
+            "import {{ authority, Authorization, code, text96, text256 }} from \"./owner.ts\"\n{survey}const drawerCode ={forms}export const Reading ={commands}"
+        );
+        let mut files = BoundedVfs::default();
+        let issuer = files.add_file("owner.ts", owner)?;
+        let visits = files.add_file("visits.ts", consumer)?;
+        let roots = [visits.as_str(), issuer.as_str()];
+        let program = AuthoringProgram::new(files, &roots, Profile::load()?)?;
+        let v2::Outcome::Ok(output) =
+            v2::compile_project(&program, &roots, &v2::Options::default())?
+        else {
+            return Err("the separate authority and survey must compile together".into());
+        };
+        let artifacts = v2::envelopes(
+            &output,
+            &EnvelopeOptions {
+                source_path: "visits.ts".to_owned(),
+                scope: [
+                    ("orgId".into(), "org_demo".into()),
+                    ("environmentId".into(), "dev".into()),
+                ]
+                .into(),
+                ..EnvelopeOptions::default()
+            },
+        )?;
+        for id in ["survey.begin_count.action", "survey.record_count.action"] {
+            let action = artifacts
+                .iter()
+                .find(|action| action["artifactId"] == id)
+                .ok_or(id)?;
+            assert_eq!(
+                action["dependencies"],
+                json!([{
+                    "artifactId": "authority.Authorization.entity", "kind": "entity", "version":"1.0.0", "required": true
+                }])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_initial_active_state_still_requires_the_authenticated_issuer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let initial = source.replace("          status: \"active\",\n", "");
+        assert_ne!(initial, source);
+        let (report, admitted) = count_fixture_admission(&initial)?;
+        assert!(admitted, "{report}");
+        let supplied = initial
+            .replace(
+                "    principal: Authorization.properties.principal,",
+                "    principal: Authorization.properties.principal,\n    issued_by: Authorization.properties.issued_by,",
+            )
+            .replace("issued_by: ctx.actor.id,", "issued_by: ctx.input.issued_by,");
+        assert!(supplied.contains("issued_by: ctx.input.issued_by,"));
+        fixture_envelopes("count_eligibility.ts", &supplied)?;
+        let (report, admitted) = count_fixture_admission(&supplied)?;
+        assert!(
+            !admitted && report.contains("immutable authenticated issuer"),
+            "{report}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn count_eligibility_excludes_marked_metadata_from_the_authority_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let disclosed = source.replace(
+            "governance_note: text256,",
+            r#"governance_note: marking("survey.private", text256),"#,
+        );
+        assert_ne!(disclosed, source);
+        let (report, admitted) = count_fixture_admission(&disclosed)?;
+        assert!(
+            !admitted && report.contains("v2.ifc.flow") && report.contains("governance_note"),
+            "{report}"
+        );
+        let private = disclosed.replace(", note: row => row.governance_note", "");
+        assert_ne!(private, disclosed);
+        let (report, admitted) = count_fixture_admission(&private)?;
+        assert!(admitted, "{report}");
+        let identity = private.replace(
+            r#"unique: [["principal", "company"]]"#,
+            r#"unique: [["principal", "company"], ["governance_note"]]"#,
+        );
+        assert_ne!(identity, private);
+        let (report, admitted) = count_fixture_admission(&identity)?;
+        assert!(!admitted, "{report}");
+        assert!(
+            report.contains("unmarked identity property governance_note"),
+            "{report}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn client_generation_keeps_a_single_explicit_pin_on_each_count_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_recording.ts");
+        let documents: Vec<serde_json::Value> =
+            serde_json::from_str(&fixture_envelopes("count_recording.ts", source)?)?;
+        let client = v2::render_client(&documents, "count_recording.ts")?;
+        for call in ["BeginCountCall", "RecordCountCall"] {
+            let header = format!("export interface {call} {{");
+            let (_, rest) = client.split_once(header.as_str()).ok_or(call)?;
+            let (body, _) = rest.split_once("\n}").ok_or("unfinished call")?;
+            assert_eq!(
+                body.matches(r#"readonly auth: ObjectId<"survey.Authorization">"#)
+                    .count(),
+                1,
+                "{body}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn client_generation_refuses_missing_malformed_or_readable_authority_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let documents: Vec<serde_json::Value> =
+            serde_json::from_str(&fixture_envelopes("count_eligibility.ts", source)?)?;
+        for (replacement, expected) in [
+            (None, "invalid count binding"),
+            (Some(json!(17)), "invalid count binding"),
+            (
+                Some(json!("visit")),
+                "an eligibility id cannot be a readable binding",
+            ),
+        ] {
+            let mut mutated = documents.clone();
+            let binding = mutated
+                .iter_mut()
+                .find(|row| {
+                    row.get("artifactId").and_then(serde_json::Value::as_str)
+                        == Some("survey.begin_count.action")
+                })
+                .and_then(|row| {
+                    row.pointer_mut("/payload/extensions/norn.v2~11.0.0/action/countBinding")
+                })
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or("missing count binding")?;
+            assert_eq!(binding.remove("authority"), Some(json!("mandate")));
+            if let Some(value) = replacement {
+                binding.insert("authority".to_owned(), value);
+            }
+            let error = v2::render_client(&mutated, "count_eligibility.ts")
+                .err()
+                .ok_or("invalid count client was generated")?;
+            assert!(error.contains(expected), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn count_eligibility_keeps_authority_out_of_counter_bindings_and_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = include_str!("../tests/fixtures/v2/count_eligibility.ts");
+        let (report, admitted) = count_fixture_admission(source)?;
+        assert!(admitted, "{report}");
+        assert_count_eligibility_ir(source)?;
+        assert_count_eligibility_compile_rejections(source)?;
+        assert_count_eligibility_admission_rejections(source)
     }
 
     #[test]

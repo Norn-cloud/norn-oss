@@ -334,7 +334,8 @@ fn execute<E: SqlEngine>(
             "use an installed action id",
         )
     })?;
-    let call = build_call(host, artifact, action, msg, subject, now);
+    let effective = norn_kernel::timer_schedule::effective_now(now, cell.now().as_millis());
+    let call = build_call(host, artifact, action, msg, subject, effective);
     if matches!(mode, Execution::Commit) {
         cell.advance_to(call.turn.now);
     }

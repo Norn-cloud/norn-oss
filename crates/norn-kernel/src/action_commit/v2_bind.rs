@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::v2_ext::law_flow;
 use norn_core::{Abs, CoreEnv, Date, Value, persisted::core};
-use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
+use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::core::{ReadPath, ReadSource};
 use norn_ir::v2::label::{IntegrityLevel, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
@@ -124,10 +124,14 @@ fn bind<H: CellHost + ?Sized>(
     (decl, ids): (&ActionDecl, &BTreeMap<String, String>),
     (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<Bindings<H::Error>, Refused<H::Error>> {
-    if let Some(extra) = ids
-        .keys()
-        .find(|name| !decl.contract.bindings.iter().any(|b| &b.name == *name))
-    {
+    let separate = decl
+        .count_binding
+        .as_ref()
+        .filter(|binding| binding.eligibility.is_some())
+        .map(|binding| &binding.authority);
+    if let Some(extra) = ids.keys().find(|name| {
+        Some(*name) != separate && !decl.contract.bindings.iter().any(|b| &b.name == *name)
+    }) {
         return Err(invalid(&format!("ids.{extra}")));
     }
     let (mut bound, mut deferred) = (Vec::<Bound>::new(), None);
@@ -849,6 +853,11 @@ pub(super) fn read_target<H: CellHost + ?Sized>(
 }
 
 #[must_use]
+pub fn is_claim_slot(key: &str) -> bool {
+    key.starts_with(CLAIM_PREFIX)
+}
+
+#[must_use]
 pub fn claim_key(key: &CanonicalKey) -> FactKey {
     let object_type = key.object_type().as_str();
     FactKey::new(
@@ -884,20 +893,36 @@ pub(super) fn claims<H: CellHost + ?Sized>(
     host: &H,
     catalog: &TypeCatalog<'_>,
     bound: &[Bound],
+    eligibility: Option<&super::eligibility::VerifiedGrant>,
 ) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
     let model = CommitModel::new(catalog);
-    let mut refs: Vec<(BindingMode, CanonicalKey, ClaimRef)> = Vec::with_capacity(bound.len());
+    let mut refs = Vec::with_capacity(bound.len());
     for row in bound {
         let canonical = model
             .try_canonical_key(&row.key)
             .ok_or_else(|| invalid("claim.type"))?;
         let claim = canonical.to_claim_ref();
-        refs.push((row.mode, canonical, claim));
+        refs.push((
+            row.mode,
+            canonical,
+            claim,
+            row.state.version,
+            row.state.exists(),
+        ));
     }
-    let delta = bind_claims(refs.iter().map(|(mode, _, claim)| (*mode, claim)))
-        .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
+    if let Some(grant) = eligibility {
+        refs.push((
+            BindingMode::Pin,
+            grant.claim().clone(),
+            grant.claim().to_claim_ref(),
+            grant.version(),
+            true,
+        ));
+    }
+    let delta = bind_claims(refs.iter().map(|(mode, _, claim, _, _)| (*mode, claim)))
+        .map_err(|refused| super::eligibility::stopped(eligibility, V2Stop::Claims(refused)))?;
     let mut reads = Vec::new();
-    for (row, (_, canonical, claim)) in bound.iter().zip(refs) {
+    for (_, canonical, claim, version, live) in refs {
         let mut spent = false;
         for candidate_key in legacy_family_claim_keys(catalog, &canonical) {
             if host
@@ -909,7 +934,10 @@ pub(super) fn claims<H: CellHost + ?Sized>(
                 break;
             }
         }
-        let state = match (spent, row.state.exists()) {
+        if spent && eligibility.is_some_and(|grant| grant.claim() == &canonical) {
+            return Err(ActionRefusal::TargetNotFound);
+        }
+        let state = match (spent, live) {
             (true, _) => ClaimSnapshotState::Consumed,
             (false, true) => ClaimSnapshotState::Live,
             (false, false) => ClaimSnapshotState::Absent,
@@ -917,7 +945,7 @@ pub(super) fn claims<H: CellHost + ?Sized>(
         reads.push(ClaimRead {
             claim,
             state,
-            version: row.state.version.0,
+            version: version.0,
         });
     }
     Ok((delta, reads))

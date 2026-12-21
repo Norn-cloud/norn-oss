@@ -30,8 +30,10 @@ use super::serve_wal::{
 };
 use super::{BootFailure, boot_durable_cell, local_scope};
 
+mod count_eligibility;
 mod guest;
 mod keyed_view;
+mod signed;
 
 const ISSUER: &str = "https://studio.test";
 const Q_DEV: &str = "orgId=org_demo&environmentId=dev";

@@ -160,6 +160,14 @@ pub fn render_client(artifacts: &[Value], from: &str) -> Result<String, String> 
                     ids.push((name, object_type));
                 }
             }
+            if let Some((name, ty)) = eligibility_id(action)? {
+                if ids.iter().any(|(binding, _)| binding == &name) {
+                    return Err(
+                        "client schema: an eligibility id cannot be a readable binding".into(),
+                    );
+                }
+                ids.push((name, ty));
+            }
             let mut input = Fields::new();
             for (name, ty) in entries(&action["inputSchema"]) {
                 input.insert(name.clone(), field(ty)?);
@@ -385,6 +393,15 @@ fn strings(value: &Value, what: &str) -> Result<Vec<String>, String> {
         .iter()
         .map(|item| text(item, what))
         .collect()
+}
+
+fn eligibility_id(action: &Value) -> Result<Option<(String, String)>, String> {
+    let Some(raw) = action.get("countBinding").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let binding: norn_ir::v2::decision::CountBinding = serde::Deserialize::deserialize(raw)
+        .map_err(|error| format!("client schema: invalid count binding: {error}"))?;
+    Ok(binding.eligibility.map(|ty| (binding.authority, ty.0)))
 }
 
 fn text(value: &Value, what: &str) -> Result<String, String> {

@@ -117,7 +117,47 @@ export interface Catalog<Props> {
   readonly rows: readonly [CatalogRow<Props>, ...CatalogRow<Props>[]]
 }
 
-/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`. */
+type ExactFields<Props, T> = string extends keyof Props ? string : {
+  [K in keyof Props]: [Unmarked<Props[K]>] extends [T] ? [T] extends [Unmarked<Props[K]>] ? K : never : never
+}[keyof Props] & string
+
+type EnumPropFields<Props, Values extends string = never> = string extends keyof Props ? string : {
+  [K in keyof Props]: [Unmarked<Props[K]>] extends [never] ? never
+    : string extends Unmarked<Props[K]> ? never
+    : [Unmarked<Props[K]>] extends [string] ? [Values] extends [Unmarked<Props[K]>] ? K : never : never
+}[keyof Props] & string
+
+type ActivePropFields<Props, State extends string> =
+  ("active" extends State ? "status" : never) | EnumPropFields<Props, "active">
+
+type RoleBranchFields<Props> =
+  string extends keyof Props
+    ? { readonly roleField: string; readonly branchRoles: ReadonlyArray<string> }
+    : {
+        [Role in EnumPropFields<Props>]: {
+          readonly roleField: Role
+          readonly branchRoles: ReadonlyArray<Unmarked<Props[Role]> & string>
+        }
+      }[EnumPropFields<Props>]
+
+export type CountEligibility<Props extends PropertySpecs = PropertySpecs, State extends string = string> = {
+  readonly subjectType: ObjectTypeName
+  readonly beginAction: QualifiedId
+  readonly recordAction: QualifiedId
+  readonly actorField: string
+  readonly subjectCompanyField: string
+  readonly subjectBranchField: string
+  readonly principalField: ExactFields<Props, string>
+  readonly issuerField: ExactFields<Props, string>
+  readonly activeField: ActivePropFields<Props, State>
+  readonly companyField: ExactFields<Props, string>
+  readonly branchField: ExactFields<Props, string>
+  readonly grantScopeField: EnumPropFields<Props, "company" | "branch">
+  readonly validFromField: ExactFields<Props, CalendarDate | null>
+  readonly validToField: ExactFields<Props, CalendarDate | null>
+} & RoleBranchFields<Props>
+
+/** Required fields: `kind`, `objectType`, `implements`, `consumption`, `properties`, `links`, `lifecycle`, `markings`, `extends`, `unique`, `namingSeries`, `ownedRows`. Optional fields: `catalog`, `presentation`, `countEligibility`. */
 export interface ObjectDef<
   Type extends string = string,
   Props extends PropertySpecs = PropertySpecs,
@@ -137,6 +177,7 @@ export interface ObjectDef<
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
   readonly catalog?: Catalog<Props>
   readonly presentation?: Presentation
+  readonly countEligibility?: CountEligibility<Props, State>
   readonly namingSeries: NamingSeries | null
   readonly ownedRows: Rows
 }
@@ -255,26 +296,51 @@ type CountSource<Pins, Subject, Produced, Auth> = {
     readonly measurementField: CountFields<Produced[BindingName<Produced>], number | Decimal>
   }
 }[Exclude<BindingName<Pins>, Auth>]
+type CountStage<Stage, Source> = Stage extends "beginCount"
+  ? { readonly kind: "beginCount"; readonly source?: never }
+  : [Source] extends [never] ? never : { readonly kind: "recordCount"; readonly source: Source }
+
 type CountBasis<Subjects, Pins, Produced, Stage extends "beginCount" | "recordCount"> = {
   [Subject in BindingName<Subjects>]: {
     [Authority in Exclude<BindingName<Pins>, Subject>]: {
-      readonly kind: Stage
       readonly subject: Subject
       readonly actorField: CountFields<Subjects[Subject], string>
       readonly authority: Authority
+      readonly eligibility?: never
       readonly principalField: CountFields<Pins[Authority], string>
       readonly issuerField: CountFields<Pins[Authority], string>
       readonly activeField: ActiveFields<Pins[Authority]>
       readonly scopeField: CountFields<Subjects[Subject], string>
       readonly authorityScopeField: CountFields<Pins[Authority], string>
-    } & (Stage extends "beginCount"
-      ? { readonly source?: never }
-      : { readonly source: CountSource<Pins, Subjects[Subject], Produced, Authority> })
+    } & CountStage<Stage, CountSource<Pins, Subjects[Subject], Produced, Authority>>
   }[Exclude<BindingName<Pins>, Subject>]
 }[BindingName<Subjects>]
+
+type CountEligibilityBasis<Subjects, Pins, Produced, Stage extends "beginCount" | "recordCount"> = {
+  [Subject in BindingName<Subjects>]: {
+    readonly subject: Subject
+    readonly authority: string
+    readonly eligibility: ObjectRef
+    readonly actorField?: never
+    readonly principalField?: never
+    readonly issuerField?: never
+    readonly activeField?: never
+    readonly scopeField?: never
+    readonly authorityScopeField?: never
+  } & CountStage<Stage, CountSource<Pins, Subjects[Subject], Produced, never>>
+}[BindingName<Subjects>]
+
+type NonBindingAuthority<Basis, B> =
+  Basis extends { readonly eligibility: ObjectRef; readonly authority: infer Auth extends string }
+    ? Auth extends "" | BindingName<B>
+      ? { readonly authority: never }
+      : unknown
+    : unknown
 type DecisionBasis<C, Pi, Pr> = ExistingDecisionBasis
   | CountBasis<Pi, Pi, Pr, "beginCount">
   | CountBasis<C, Pi, Pr, "recordCount">
+  | CountEligibilityBasis<Pi, Pi, Pr, "beginCount">
+  | CountEligibilityBasis<C, Pi, Pr, "recordCount">
 type ExistingDecisionBasis = "companyMandate" | "branchMandate" | "recordObservation"
 
 export type ReviewSpec<In, B> = {
@@ -573,6 +639,7 @@ export const Define = {
       readonly markings?: ReadonlyArray<string>
       readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
       readonly catalog?: Catalog<NoInfer<Merged<BaseProps<Base>, Props>>>
+      readonly countEligibility?: CountEligibility<NoInfer<Merged<BaseProps<Base>, Props>>, NoInfer<State>>
       readonly namingSeries?: NamingSeries
       readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
@@ -598,6 +665,7 @@ export const Define = {
       extends: ref,
       unique: spec.unique ?? [],
       ...(spec.catalog === undefined ? {} : { catalog: spec.catalog }),
+      ...(spec.countEligibility === undefined ? {} : { countEligibility: spec.countEligibility }),
       namingSeries: spec.namingSeries ?? base?.namingSeries ?? null,
       ownedRows: mint<Merged<BaseRows<Base>, Rows>>({ ...base?.ownedRows, ...spec.ownedRows }),
     }
@@ -621,6 +689,7 @@ export const Define = {
     const In extends ValueSpecs = NoSpecs,
     const Rows extends RowWrites<C & Pi & Pr> = NoSpecs,
     const Result extends object = Decision<C & Pi & Pr>,
+    const Basis extends DecisionBasis<C, Pi, Pr> = DecisionBasis<C, Pi, Pr>,
   >(
     domain: DomainDef<NS>,
     spec: {
@@ -638,7 +707,7 @@ export const Define = {
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
       readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
-      readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
+      readonly decisionBasis?: Basis & NoInfer<DecisionBasis<C, Pi, Pr>> & NonBindingAuthority<NoInfer<Basis>, NoInfer<C & Pi & Pr>>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
     },

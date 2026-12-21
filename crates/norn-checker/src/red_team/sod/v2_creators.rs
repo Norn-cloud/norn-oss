@@ -14,7 +14,7 @@ use super::super::{
     v2_json_get, v2_json_str,
 };
 
-pub(super) const HOST_ACTOR_PARAM: &str = "__norn_actor_id";
+pub(super) use crate::v2_ext::{HOST_ACTOR_PARAM, is_exact_host_actor_let};
 const HOST_SYSTEM_AUDIT_PARAMS: [&str; 3] = ["__norn_actor_id", "__norn_now", "__norn_today"];
 pub(super) const MAX_GUARD_BINDINGS: usize = 64;
 
@@ -529,22 +529,6 @@ pub(super) fn v2_core_env(parsed: &ParsedBindings) -> CoreEnv {
         aliases,
         budget: norn_core::fuel::V2_RULE_FUEL,
     }
-}
-
-pub(super) fn is_exact_host_actor_let(
-    program: &CoreProgram,
-    sys_ty: &CoreType,
-    entry: &Let,
-) -> bool {
-    let Op::Param { param } = &entry.op else {
-        return false;
-    };
-    let Some(param_def) = program.params.get(*param) else {
-        return false;
-    };
-    param_def.name == HOST_ACTOR_PARAM
-        && param_def.ty == *sys_ty
-        && matches!(entry.ty, CoreType::Text { .. })
 }
 
 pub(super) fn is_exact_host_actor_stamp_rule(

@@ -446,12 +446,17 @@ pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
 }
 
 pub(super) fn call_schema(action: &ActionDecl) -> Value {
-    let ids: Map<String, Value> = action
+    let mut ids: Map<String, Value> = action
         .contract
         .bindings
         .iter()
         .map(|binding| (binding.name.clone(), json!({ "type": "string" })))
         .collect();
+    if let Some(binding) = &action.count_binding
+        && binding.eligibility.is_some()
+    {
+        ids.insert(binding.authority.clone(), json!({ "type":"string" }));
+    }
     let id_names: Vec<&String> = ids.keys().collect();
     let mut fields = Map::new();
     let mut required = Vec::new();

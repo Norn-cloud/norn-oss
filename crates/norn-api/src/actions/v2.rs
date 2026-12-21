@@ -768,6 +768,9 @@ impl HostedCell {
             return None;
         }
         let action = self.shared.defs.actions.get(&msg.action_id)?;
+        if action.def.requires_live_grant() {
+            return None;
+        }
         let trigger = action
             .trigger()
             .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));

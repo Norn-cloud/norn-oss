@@ -169,6 +169,153 @@ type BeginCountBasis = Extract<NonNullable<(typeof beginCount)["decisionBasis"]>
 type RecordCountBasis = Extract<NonNullable<(typeof recordCount)["decisionBasis"]>, { kind: "recordCount" }>
 type RecordedSource = Extract<RecordCountBasis, { authority: "authority" }>["source"]
 
+const Visit = Norn.object(pay, {
+  name: "Visit",
+  consumption: "affine",
+  properties: { company: T.text({ maxBytes: 32 }), branch: T.text({ maxBytes: 32 }), counted_by: T.text({ maxBytes: 64 }) },
+  lifecycle: { states: ["open", "counting", "closed"], initial: "open" },
+})
+const Drawer = Norn.object(pay, {
+  name: "Drawer",
+  properties: { code: T.text({ maxBytes: 32 }), company: T.text({ maxBytes: 32 }), expected: T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }) },
+})
+const CountObservation = Norn.object(pay, {
+  name: "CountObservation",
+  properties: { amount: T.decimal({ scale: 2, lo: "0.00", hi: "100.00" }), note: T.text({ maxBytes: 32 }) },
+})
+const Authorization = Norn.object(pay, {
+  name: "Authorization",
+  properties: {
+    principal: T.text({ maxBytes: 64 }),
+    issuer: T.text({ maxBytes: 64 }),
+    company: T.text({ maxBytes: 32 }),
+    branch: T.text({ maxBytes: 32 }),
+    optional: T.option(T.text({ maxBytes: 32 })),
+    grant_scope: T.enum(["company", "branch"]),
+    role: T.enum(["counter", "auditor", "supervisor"]),
+    valid_from: T.option(T.date()),
+    valid_to: T.option(T.date()),
+    plain_date: T.date(),
+    qty: T.int({ lo: 0, hi: 10 }),
+  },
+  lifecycle: { states: ["active", "suspended", "revoked"], initial: "active" },
+  countEligibility: {
+    subjectType: "pay.Visit",
+    beginAction: "pay.begin_eligible_count",
+    recordAction: "pay.record_eligible_count",
+    actorField: "counted_by",
+    subjectCompanyField: "company",
+    subjectBranchField: "branch",
+    principalField: "principal",
+    issuerField: "issuer",
+    activeField: "status",
+    companyField: "company",
+    branchField: "branch",
+    grantScopeField: "grant_scope",
+    roleField: "role",
+    validFromField: "valid_from",
+    validToField: "valid_to",
+    branchRoles: ["counter"],
+  },
+})
+const AuthorizationEmptyRoles = Norn.object(pay, {
+  name: "AuthorizationEmptyRoles",
+  properties: {
+    principal: T.text({ maxBytes: 64 }),
+    issuer: T.text({ maxBytes: 64 }),
+    active_state: T.enum(["active", "revoked"]),
+    company: T.text({ maxBytes: 32 }),
+    branch: T.text({ maxBytes: 32 }),
+    grant_scope: T.enum(["company", "branch"]),
+    role: T.enum(["counter", "auditor"]),
+    valid_from: T.option(T.date()),
+    valid_to: T.option(T.date()),
+  },
+  countEligibility: {
+    subjectType: "pay.Visit",
+    beginAction: "pay.begin_eligible_count",
+    recordAction: "pay.record_eligible_count",
+    actorField: "counted_by",
+    subjectCompanyField: "company",
+    subjectBranchField: "branch",
+    principalField: "principal",
+    issuerField: "issuer",
+    activeField: "active_state",
+    companyField: "company",
+    branchField: "branch",
+    grantScopeField: "grant_scope",
+    roleField: "role",
+    validFromField: "valid_from",
+    validToField: "valid_to",
+    branchRoles: [],
+  },
+})
+const beginEligibleCount = Norn.action(pay, {
+  id: "begin_eligible_count",
+  pins: { visit: Visit },
+  decisionBasis: { kind: "beginCount", subject: "visit", authority: "mandate", eligibility: Authorization },
+  decide: ctx => ({ write: { visit: { status: "counting", counted_by: ctx.actor.id } } }),
+})
+const beginEligibleCountByName = Norn.action(pay, {
+  id: "begin_eligible_count_by_name",
+  pins: { visit: Visit },
+  decisionBasis: { kind: "beginCount", subject: "visit", authority: "mandate", eligibility: "pay.Authorization" },
+  decide: ctx => ({ write: { visit: { status: "counting", counted_by: ctx.actor.id } } }),
+})
+const recordEligibleCount = Norn.action(pay, {
+  id: "record_eligible_count",
+  consumes: { visit: Visit },
+  pins: { drawer: Drawer },
+  produces: { reading: CountObservation },
+  decisionBasis: {
+    kind: "recordCount",
+    subject: "visit",
+    authority: "mandate",
+    eligibility: Authorization,
+    source: { binding: "drawer", key: { code: "branch" }, measurementField: "amount" },
+  },
+  decide: ctx => ({ write: { visit: { status: "closed" }, reading: { amount: E.dec("1.00"), note: ctx.drawer.code } } }),
+})
+const recordEligibleCountByName = Norn.action(pay, {
+  id: "record_eligible_count_by_name",
+  consumes: { visit: Visit },
+  pins: { drawer: Drawer },
+  produces: { reading: CountObservation },
+  decisionBasis: {
+    kind: "recordCount",
+    subject: "visit",
+    authority: "mandate",
+    eligibility: "pay.Authorization",
+    source: { binding: "drawer", key: { code: "branch", company: "company" }, measurementField: "amount" },
+  },
+  decide: () => ({}),
+})
+type AuthEligibility = NonNullable<(typeof Authorization)["countEligibility"]>
+type AuthRoleEligibility = Extract<AuthEligibility, { readonly roleField: "role" }>
+type EmptyRoleEligibility = NonNullable<(typeof AuthorizationEmptyRoles)["countEligibility"]>
+type BeginEligibleBasis = Extract<NonNullable<(typeof beginEligibleCount)["decisionBasis"]>, { kind: "beginCount" }>
+type RecordEligibleBasis = Extract<NonNullable<(typeof recordEligibleCount)["decisionBasis"]>, { kind: "recordCount" }>
+type BeginEligibleCtx = Parameters<typeof beginEligibleCount.decide>[0]
+type RecordEligibleCtx = Parameters<typeof recordEligibleCount.decide>[0]
+type EligibleBasisParam<Pi extends Readonly<Record<string, ObjectDef>>, Basis extends NonNullable<(typeof beginEligibleCount)["decisionBasis"]>> = NonNullable<
+  Parameters<
+    typeof Norn.action<
+      "pay",
+      "check",
+      Readonly<Record<never, ObjectDef>>,
+      Pi,
+      Readonly<Record<never, ObjectDef>>,
+      Readonly<Record<never, never>>,
+      Readonly<Record<never, never>>,
+      Record<never, never>,
+      Basis
+    >
+  >[1]["decisionBasis"]
+>
+type PinAuthorityBasis = { readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization }
+type SubjectAuthorityBasis = { readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "visit"; readonly eligibility: typeof Authorization }
+type EmptyAuthorityBasis = { readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: ""; readonly eligibility: typeof Authorization }
+
 type MatchFields = typeof matched extends Expr<infer R> ? keyof NonNullable<R> : never
 type Projected = { page: number; line: number; cost: Decimal }
 export type AuthoringContract = [
@@ -222,4 +369,81 @@ export type AuthoringContract = [
   Require<{ source: "subject" } extends RecordedSource["key"] ? true : false>,
   Require<{ missing: "subject" } extends RecordedSource["key"] ? false : true>,
   Require<{ source: "missing" } extends RecordedSource["key"] ? false : true>,
+  Require<typeof Authorization extends ObjectDef ? true : false>,
+  Require<typeof AuthorizationEmptyRoles extends ObjectDef ? true : false>,
+  Require<undefined extends (typeof Authorization)["countEligibility"] ? true : false>,
+  Require<undefined extends ObjectDef["countEligibility"] ? true : false>,
+  Require<"pay.Visit" extends AuthEligibility["subjectType"] ? true : false>,
+  Require<"Visit" extends AuthEligibility["subjectType"] ? false : true>,
+  Require<"pay.visit" extends AuthEligibility["subjectType"] ? false : true>,
+  Require<"pay.begin_eligible_count" extends AuthEligibility["beginAction"] ? true : false>,
+  Require<"begin_eligible_count" extends AuthEligibility["beginAction"] ? false : true>,
+  Require<"pay.record_eligible_count" extends AuthEligibility["recordAction"] ? true : false>,
+  Require<"record_eligible_count" extends AuthEligibility["recordAction"] ? false : true>,
+  Require<string extends AuthEligibility["actorField"] ? true : false>,
+  Require<string extends AuthEligibility["subjectCompanyField"] ? true : false>,
+  Require<string extends AuthEligibility["subjectBranchField"] ? true : false>,
+  Require<"principal" extends AuthEligibility["principalField"] ? true : false>,
+  Require<"optional" extends AuthEligibility["principalField"] ? false : true>,
+  Require<"missing" extends AuthEligibility["principalField"] ? false : true>,
+  Require<"issuer" extends AuthEligibility["issuerField"] ? true : false>,
+  Require<"valid_from" extends AuthEligibility["issuerField"] ? false : true>,
+  Require<"status" extends AuthEligibility["activeField"] ? true : false>,
+  Require<"principal" extends AuthEligibility["activeField"] ? false : true>,
+  Require<"role" extends AuthEligibility["activeField"] ? false : true>,
+  Require<"active_state" extends EmptyRoleEligibility["activeField"] ? true : false>,
+  Require<"status" extends EmptyRoleEligibility["activeField"] ? false : true>,
+  Require<"company" extends AuthEligibility["companyField"] ? true : false>,
+  Require<"optional" extends AuthEligibility["companyField"] ? false : true>,
+  Require<"branch" extends AuthEligibility["branchField"] ? true : false>,
+  Require<"branch" extends EmptyRoleEligibility["branchField"] ? true : false>,
+  Require<"valid_from" extends AuthEligibility["branchField"] ? false : true>,
+  Require<"grant_scope" extends AuthEligibility["grantScopeField"] ? true : false>,
+  Require<"qty" extends AuthEligibility["grantScopeField"] ? false : true>,
+  Require<"principal" extends AuthEligibility["grantScopeField"] ? false : true>,
+  Require<"role" extends AuthEligibility["grantScopeField"] ? false : true>,
+  Require<"optional" extends AuthEligibility["branchField"] ? false : true>,
+  Require<"role" extends AuthEligibility["roleField"] ? true : false>,
+  Require<"principal" extends AuthEligibility["roleField"] ? false : true>,
+  Require<readonly ["counter"] extends AuthRoleEligibility["branchRoles"] ? true : false>,
+  Require<readonly [] extends AuthRoleEligibility["branchRoles"] ? true : false>,
+  Require<readonly ["unknown"] extends AuthRoleEligibility["branchRoles"] ? false : true>,
+  Require<readonly ["company"] extends AuthRoleEligibility["branchRoles"] ? false : true>,
+  Require<"valid_from" extends AuthEligibility["validFromField"] ? true : false>,
+  Require<"valid_to" extends AuthEligibility["validToField"] ? true : false>,
+  Require<"plain_date" extends AuthEligibility["validFromField"] ? false : true>,
+  Require<"principal" extends AuthEligibility["validToField"] ? false : true>,
+  Require<"branch" extends AuthEligibility["validToField"] ? false : true>,
+  Require<typeof beginEligibleCount extends { readonly actionId: "pay.begin_eligible_count" } ? true : false>,
+  Require<typeof beginEligibleCountByName extends { readonly actionId: "pay.begin_eligible_count_by_name" } ? true : false>,
+  Require<typeof recordEligibleCount extends { readonly actionId: "pay.record_eligible_count" } ? true : false>,
+  Require<typeof recordEligibleCountByName extends { readonly actionId: "pay.record_eligible_count_by_name" } ? true : false>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization } extends BeginEligibleBasis ? true : false>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: "pay.Authorization" } extends BeginEligibleBasis ? true : false>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: "Authorization" } extends BeginEligibleBasis ? false : true>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate" } extends BeginEligibleBasis ? false : true>,
+  Require<BeginEligibleBasis extends { source: unknown } ? false : true>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization; readonly actorField: "counted_by" } extends NonNullable<(typeof beginEligibleCount)["decisionBasis"]> ? false : true>,
+  Require<{ readonly kind: "beginCount"; readonly subject: "census"; readonly actorField: "person"; readonly authority: "authority"; readonly principalField: "principal"; readonly issuerField: "issuer"; readonly activeField: "status"; readonly scopeField: "tenant"; readonly authorityScopeField: "tenant"; readonly eligibility: typeof Authorization } extends NonNullable<(typeof beginCount)["decisionBasis"]> ? false : true>,
+  Require<{ readonly kind: "recordCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization; readonly source: { readonly binding: "drawer"; readonly key: { readonly code: "branch" }; readonly measurementField: "amount" } } extends RecordEligibleBasis ? true : false>,
+  Require<{ readonly kind: "recordCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization } extends RecordEligibleBasis ? false : true>,
+  Require<{ readonly kind: "recordCount"; readonly subject: "visit"; readonly authority: "mandate"; readonly eligibility: typeof Authorization; readonly actorField: "counted_by"; readonly source: { readonly binding: "drawer"; readonly key: { readonly code: "branch" }; readonly measurementField: "amount" } } extends NonNullable<(typeof recordEligibleCount)["decisionBasis"]> ? false : true>,
+  Require<{ readonly kind: "recordCount"; readonly subject: "count"; readonly actorField: "subject"; readonly authority: "authority"; readonly principalField: "principal"; readonly issuerField: "issuer"; readonly activeField: "status"; readonly scopeField: "tenant"; readonly authorityScopeField: "tenant"; readonly eligibility: typeof Authorization; readonly source: { readonly binding: "source"; readonly key: { readonly source: "subject" }; readonly measurementField: "total" } } extends NonNullable<(typeof recordCount)["decisionBasis"]> ? false : true>,
+  Require<"drawer" extends RecordEligibleBasis["source"]["binding"] ? true : false>,
+  Require<"amount" extends RecordEligibleBasis["source"]["measurementField"] ? true : false>,
+  Require<"note" extends RecordEligibleBasis["source"]["measurementField"] ? false : true>,
+  Require<{ readonly code: "branch" } extends RecordEligibleBasis["source"]["key"] ? true : false>,
+  Require<{ readonly expected: "branch" } extends RecordEligibleBasis["source"]["key"] ? false : true>,
+  Require<{ readonly code: "missing" } extends RecordEligibleBasis["source"]["key"] ? false : true>,
+  Require<PinAuthorityBasis extends EligibleBasisParam<{ readonly visit: typeof Visit }, PinAuthorityBasis> ? true : false>,
+  Require<PinAuthorityBasis extends EligibleBasisParam<{ readonly visit: typeof Visit; readonly mandate: typeof Authorization }, PinAuthorityBasis> ? false : true>,
+  Require<SubjectAuthorityBasis extends EligibleBasisParam<{ readonly visit: typeof Visit }, SubjectAuthorityBasis> ? false : true>,
+  Require<EmptyAuthorityBasis extends EligibleBasisParam<{ readonly visit: typeof Visit }, EmptyAuthorityBasis> ? false : true>,
+  Require<"visit" extends keyof BeginEligibleCtx ? true : false>,
+  Require<"mandate" extends keyof BeginEligibleCtx ? false : true>,
+  Require<string extends keyof BeginEligibleCtx ? false : true>,
+  Require<"visit" extends keyof RecordEligibleCtx ? true : false>,
+  Require<"drawer" extends keyof RecordEligibleCtx ? true : false>,
+  Require<"mandate" extends keyof RecordEligibleCtx ? false : true>,
+  Require<string extends keyof RecordEligibleCtx ? false : true>,
 ]
