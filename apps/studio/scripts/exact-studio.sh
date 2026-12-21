@@ -230,8 +230,9 @@ bun -e '
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
         parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
     const origin = parsed.origin
+    const template = file => file === "app.contract" || /^app-[a-z-]+\.contract$/.test(file)
     function sync(file) {
-      if (file === "app.contract" || file.endsWith(".norn.ts") || (mode === "dev" && file === "app.forma")) {
+      if (template(file) || file.endsWith(".norn.ts") || (mode === "dev" && file === "app.forma")) {
         const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
         const check = Bun.spawnSync(["bun",join(dir,"../scripts/open-screen.ts"),"--emit-overview",process.cwd(),...flags])
         if (check.exitCode !== 0) throw Error(check.stderr.toString() || "Interface refused")
@@ -288,7 +289,7 @@ bun -e '
     })
     const watcher = watch(dir, (_, file) => {
       if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
-      if (file && (files.includes(file) || file === "app.contract" || file.endsWith(".norn.ts"))) changed(file)
+      if (file && (files.includes(file) || template(file) || file.endsWith(".norn.ts"))) changed(template(file) ? "app.contract" : file)
     })
     const web = Bun.spawn(["bun", "exact.mjs", "web", "--port", process.env.EXACT_PORT, ...flags], { stdout: "inherit", stderr: "inherit" })
     for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => web.kill())
@@ -319,7 +320,7 @@ if [[ "$mode" == pack ]]; then
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
   cp controls.contract review.contract directory.contract views.contract chart.contract grid.contract "$generation/source/"
-  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
+  cp app.contract app-*.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
@@ -329,7 +330,7 @@ if [[ "$mode" == pack ]]; then
   mkdir -p "$generation/definitions/studio-ui/exact"
   cp "$pack_dir/norn.json" "$generation/definitions/studio-ui/"
   cp "$pack_dir"/exact/*.norn.ts "$generation/definitions/studio-ui/exact/"
-  cp ui-build.json app.forma "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
+  cp ui-build.json app.forma "$source_dir/app.contract" "$source_dir"/app-*.contract "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
   trap 'rm -rf -- "$tool_home"' EXIT

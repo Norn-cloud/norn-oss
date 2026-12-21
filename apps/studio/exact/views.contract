@@ -1,4 +1,4 @@
-use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph from "./controls.contract"
+use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 
@@ -208,6 +208,7 @@ component InstalledViews
     receipt: string
     hide: action
     saved: action
+  resource writing = exactPage() as shape Writing
   slot
   state search = ""
   resource locale = exactPage() as shape ViewLanguage
@@ -311,7 +312,7 @@ component InstalledViews
               row gap=10 align-items="center"
                 if narrow and detailOpen and !p.denied
                   button class=ViewLink press=list testId="rows-back"
-                    image glyph("back") class=IconControl aria-hidden=true
+                    image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
                     text t("Back to list")
                 else
                   button class=ViewLink press=enter("", "") testId="views-back"
@@ -403,6 +404,7 @@ component ViewRows
     startReview: action
     stopReview: action
     complete: action
+  resource writing = exactPage() as shape Writing
   derive firstId = match first(rows) { case some(r) => r.key, case none => "" }
   derive activeId = picked != "" ? picked : narrow ? "" : firstId
   resource locale = exactPage() as shape ViewLanguage
@@ -444,7 +446,7 @@ component ViewRows
             scroll max-height=(narrow ? 680 : 510)
               column gap=4
                 for item in rows key=item.key
-                  ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? "symbol:document" : "symbol:layers"), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
+                  ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? glyph("document") : glyph("layers")), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
           if page.atLimit
             text t("Showing the first page. Search covers only these rows.") font="type.meta" color="ink.muted" testId="view-limit"
       if showList and (showItem or adding)
@@ -456,7 +458,7 @@ component ViewRows
         column flex=1 min-width=0 gap=16
           if !narrow and picked != "" and focused.length == 0
             button class=ViewLink press=back align-self="flex-start" testId="rows-back"
-              image glyph("back") class=IconControl aria-hidden=true
+              image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
               text t("Back to list")
           match first(focused)
             case none
@@ -503,7 +505,7 @@ component ViewRows
                       if version.latest
                         text t("Current") color="ink.muted" font="type.meta"
                       if mode == ""
-                        image glyph("chevron") class=IconControl color="ink.faint" aria-hidden=true
+                        image glyphDir("forward", writing.dir) class=IconControl color="ink.faint" aria-hidden=true
               if item.metrics.length > 0
                 row gap=10 flex-wrap="wrap" min-width=0
                   for metric in item.metrics key=metric.id
@@ -548,6 +550,7 @@ component ReportEvidence
     pin: string
     identity: string
     rowKey: string
+  resource writing = exactPage() as shape Writing
   resource stored = reportEvidence(pin, identity, rowKey) as shape StoredEvidence else empty()
   state expanded = ""
   action reveal(id: string)
@@ -578,7 +581,7 @@ component ReportEvidence
                 text item.total color=(item.differs ? "ink.rose" : "ink.primary") font="type.strong" font-variant-numeric="tabular-nums" testId=`page-total-${item.id}` direction="ltr"
               else
                 text t("SHA-256") color="ink.muted" font="type.mono" direction="ltr"
-              image glyph(expanded == item.id ? "down" : "chevron") class=IconControl color="ink.faint" aria-hidden=true
+              image (expanded == item.id ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
             if expanded == item.id
               column class=Well padding=12
                 text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}` direction="ltr"
@@ -593,6 +596,7 @@ component FieldValues
     inspect: action
     sources: bool
     technical: bool
+  resource writing = exactPage() as shape Writing
   state search = ""
   derive term = search.trim().toLowerCase()
   state more = false
@@ -635,7 +639,7 @@ component FieldValues
               text field.source.field font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
           if field.markings != "" or field.purposes != ""
             image glyph("lock") class=IconControl color="ink.muted" aria-label=t("Access labels")
-          image glyph(field.id == inspected ? "down" : "chevron") class=IconControl color="ink.faint" aria-hidden=true
+          image (field.id == inspected ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
         if field.id == inspected
           column class=Well gap=8 padding=14 min-width=0 testId=`field-definition-${field.id}`
             text t("View definition") font="type.strong"
