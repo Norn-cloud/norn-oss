@@ -44,6 +44,7 @@ function run(args: string[], reject?: RegExp) {
     return
   }
   assert.equal(p.exitCode, 0, p.stderr.toString())
+  if (args[0] === "seed-orders") console.error(p.stderr.toString().trim())
   return JSON.parse(p.stdout.toString())
 }
 function digest() {
