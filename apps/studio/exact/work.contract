@@ -371,7 +371,7 @@ component WorkNotice
           button class=WorkIcon press=dismiss aria-label="Dismiss message"
             image glyph("close") font-size=13 aria-hidden=true
       else
-        ActionReceipt(status=(status == "partial" ? "partial" : "confirmed"), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+        ActionReceipt(status=(status == "partial" ? "partial" : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
 
 component WorkOffline
   props
@@ -1516,7 +1516,7 @@ component WorkSteps
           button class=WorkIcon press=close disabled=busy aria-label="Close" title="Close" background-color="surface.well"
             image glyph("close") font-size=14 aria-hidden=true
       if confirming
-        ActionConfirm(title=step.label, effect=step.consequence, policy=(step.recovery ? "Receipt found" : "Ready to confirm"), allowed=ready, confirmLabel=(step.recovery ? "Get receipt" : "Confirm"), busy=submitting, confirm=confirm, cancel=revise, tid="work-confirm")
+        ActionConfirm(title="", effect="", policy=(step.recovery ? "Receipt found" : "Ready to confirm"), allowed=ready, confirmLabel=(step.recovery ? "Get receipt" : "Confirm"), busyLabel=(step.recovery ? "Retrieving…" : "Recording…"), busy=submitting, confirm=confirm, cancel=revise, tid="work")
           if summarized
             column min-width=0 role="group" aria-label="Checked values" testId="work-checked-values"
               if step.inputs.length > 0

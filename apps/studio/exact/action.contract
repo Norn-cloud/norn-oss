@@ -41,23 +41,26 @@ component ActionConfirm
     policy: string
     allowed: bool
     confirmLabel: string
+    busyLabel: string
     busy: bool
     confirm: action
     cancel: action
     tid: string
   slot
   view
-    column gap=12 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=title aria-busy=busy testId=tid
-      column gap=4 min-width=0
-        text title font="type.strong" overflow-wrap="anywhere"
-        if effect != ""
-          text effect font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-effect`
+    column gap=12 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
+      if title != "" or effect != ""
+        column gap=4 min-width=0
+          if title != ""
+            text title font="type.strong" overflow-wrap="anywhere"
+          if effect != ""
+            text effect font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-effect`
       children
       if policy != ""
         ActionStatus(status=(allowed ? "confirmed" : "denied"), label=policy, tid=`${tid}-policy`)
       row gap=8 align-items="center" flex-wrap="wrap"
         button class=PrimaryAction press=confirm disabled=(busy or !allowed) testId=`${tid}-confirm`
-          text (busy ? t("Recording…") : confirmLabel) aria-live="polite"
+          text (!busy ? confirmLabel : busyLabel != "" ? busyLabel : t("Recording…")) aria-live="polite"
         button class=PillAction press=cancel disabled=busy testId=`${tid}-cancel`
           text t("Cancel")
 
@@ -83,9 +86,10 @@ component ActionReceipt
       row align-items="center" gap=10 min-width=0 role="status"
         image glyph("checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
         column flex=1 min-width=0
-          text actionTitle(status) font="type.strong" overflow-wrap="anywhere"
+          if actionTitle(status) != ""
+            text actionTitle(status) font="type.strong" overflow-wrap="anywhere"
           if message != ""
-            text message font="type.row" overflow-wrap="anywhere" testId=`${tid}-message`
+            text message font=(actionTitle(status) != "" ? "type.row" : "type.strong") overflow-wrap="anywhere" testId=`${tid}-message`
         button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
           image glyph("close") class=IconMicro aria-hidden=true
       if who != "" or at != "" or version != ""
