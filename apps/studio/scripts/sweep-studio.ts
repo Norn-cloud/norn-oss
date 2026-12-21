@@ -32,7 +32,7 @@ export function studio(url:string): SweepConfig {
         if (actual[0] !== expected || actual[1] !== theme) throw Error("Unexpected presentation: "+actual.join(" "))
       }
     },
-    async routes(browser) {
+    async routes(browser,errors) {
       const {spaces} = shellDefinition()
       const drafts = present(await (await fetch(url + "__norn/screens")).json()).map(item => item.page)
       const preview = spaces.flatMap(space => {
@@ -65,7 +65,17 @@ export function studio(url:string): SweepConfig {
           },
         }))
       })
-      return [...preview,...previewStates(url),...await workRoutes(browser),actionScreen,viewScreen]
+      const dashboards = preview.find(screen => screen.route.endsWith("/Dashboards"))
+      if (dashboards) preview.push({
+        ...dashboards,state:"loading",
+        async enter(page) {
+          await page.emulateMedia({reducedMotion:"reduce"})
+          await page.route(url+"__norn/screens?stream=1",() => {})
+          await page.goto(url,{waitUntil:"domcontentloaded"})
+        },
+        ready:page => page.getByTestId("loading-rows").filter({visible:true}).first().waitFor(),
+      })
+      return [...preview,...previewStates(url),...await workRoutes(browser,errors),actionScreen,viewScreen]
     },
   }
 }
