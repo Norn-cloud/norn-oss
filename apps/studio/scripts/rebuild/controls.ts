@@ -94,7 +94,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   assert.equal(opening.apps.length,0)
   assert.equal(opening.release,"Unpublished")
   const domains=new Set<string>()
-  const roles=new Map<string,string>()
+  const roles=new Set<string>()
   const marked=new Set<string>()
   const attempts:Attempt[]=[]
   const forms=new Map<string,StudioPanel>()

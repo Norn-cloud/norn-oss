@@ -44,7 +44,7 @@ export function securityControls(rows: Construct[], artifacts: Artifact[]) {
   }
 }
 
-export async function authorAccess(ui: Controls, { access, markings }: PolicyControls, roles: Map<string, string>) {
+export async function authorAccess(ui: Controls, { access, markings }: PolicyControls, roles: Set<string>) {
   const split = access.policyId.lastIndexOf(".")
   const namespace = access.policyId.slice(0, split),
     key = access.policyId.slice(split + 1)
@@ -79,8 +79,8 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
   for (const role of keys) {
     if (roles.has(role)) continue
     const item = await edit("security", "+role", "create-role", { key: role, label: names(role) })
-    if (!item.startsWith("role:")) throw Error("Role creation did not return a role")
-    roles.set(role, item.slice(5))
+    if (item !== "role:" + role) throw Error("Role creation changed the requested key")
+    roles.add(role)
   }
   const short = (id: string) => id.slice(namespace.length + 1)
   for (const { marking, fields } of markings) {
@@ -93,16 +93,14 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
       ...Object.fromEntries(fields.map((f) => [f, "yes"])),
     })
   }
-  const first = keys.values().next().value
-  if (!first) throw Error("A policy needs a role")
-  const item = await edit("security", "+policy", "create-policy", { label: names(key), key, reader: roles.get(first)! })
+  const item = await edit("security", "+policy", "create-policy", { label: names(key), key, reader: readers[0] ?? "" })
+  if (item !== "policy:" + key) throw Error("Policy creation changed the requested key")
   const choices: Record<string, string> = {}
   for (const role of keys) {
-    const duty = roles.get(role)!
-    choices["read:" + duty] = readers.includes(role) ? "yes" : "no"
-    for (const id of access.grants?.[role] ?? []) choices["act:" + duty + ":" + id] = "yes"
-    for (const id of access.reveal?.[role] ?? []) choices["reveal:" + duty + ":" + short(id)] = "yes"
-    for (const id of access.declassify?.[role] ?? []) choices["share:" + duty + ":" + short(id)] = "yes"
+    choices["read:" + role] = readers.includes(role) ? "yes" : "no"
+    for (const id of access.grants?.[role] ?? []) choices["act:" + role + ":" + id] = "yes"
+    for (const id of access.reveal?.[role] ?? []) choices["reveal:" + role + ":" + short(id)] = "yes"
+    for (const id of access.declassify?.[role] ?? []) choices["share:" + role + ":" + short(id)] = "yes"
   }
   for (const rule of conditions) {
     const fields = Object.entries(rule.resource)
@@ -110,7 +108,7 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
     for (const role of rule.roles)
       for (const id of rule.actions)
         await edit("security", item, "add-condition", {
-          when_role: roles.get(role)!,
+          when_role: role,
           when_action: id,
           when_field: fields[0]![0],
           when_value: fields[0]![1],
@@ -122,10 +120,14 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
   for (const rule of access.separationOfDuties ?? []) {
     const data: Record<string, string> = { action: rule.action, rule: rule.kind }
     if (rule.kind === "independentActor") {
-      if (!rule.actorFields.length || rule.actorFields.length > 2)
-        throw Error("Independent actor requires one or two person fields")
-      data.field = rule.actorFields[0]!
-      data.second = rule.actorFields[1] ?? ""
+      if (
+        !rule.actorFields.length ||
+        rule.actorFields.length > 8 ||
+        new Set(rule.actorFields).size !== rule.actorFields.length
+      )
+        throw Error("Independent actor requires one to eight distinct person fields")
+      for (const [index, field] of rule.actorFields.entries())
+        data[index === 0 ? "field" : index === 1 ? "second" : "actor" + (index + 1)] = field
     } else if (rule.kind === "priorApproval") {
       if (rule.approvalActions.length !== 1) throw Error("Prior approval requires a single approval action")
       data.approval = rule.approvalActions[0]!
