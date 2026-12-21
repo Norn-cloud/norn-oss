@@ -42,7 +42,15 @@ pub(super) fn money_matches(field: &Value, ty: &CoreType, fields: &Shape) -> boo
         && fields
             .get(property.id.as_str())
             .is_none_or(|declared| declared == ty)
-        && fields.get(source.property.as_str()) == Some(&CoreType::Currency)
+        && fields
+            .get(source.property.as_str())
+            .is_some_and(|currency| {
+                currency == &CoreType::Currency
+                    || matches!(currency,
+                        CoreType::Enum { values } if !values.is_empty()
+                            && values.iter().all(|code| norn_ir::is_currency_code(code))
+                    )
+            })
 }
 
 #[cfg(test)]
@@ -431,6 +439,38 @@ mod tests {
     }
 
     #[test]
+    fn same_record_prices_accept_only_required_iso_currency_sets() {
+        let ty = price_ty(2, "0.01", "100000.00", None);
+        let price = price_field(
+            "unit_price",
+            &json!({ "links": [], "property": "currency" }),
+        );
+        for (codes, accepted) in [
+            (vec!["EUR", "USD"], true),
+            (vec!["EGP", "USD"], true),
+            (vec!["EGP"], true),
+            (vec!["USD", "ZZZ"], false),
+            (vec!["usd"], false),
+            (vec![" USD"], false),
+            (vec![], false),
+        ] {
+            let currency = CoreType::Enum {
+                values: codes.iter().copied().map(str::to_owned).collect(),
+            };
+            let mut shape = monied_shape(&ty);
+            shape.insert("currency".to_owned(), currency.clone());
+            assert_eq!(money_matches(&price, &ty, &shape), accepted, "{codes:?}");
+            shape.insert(
+                "currency".to_owned(),
+                CoreType::Option {
+                    inner: Box::new(currency),
+                },
+            );
+            assert!(!money_matches(&price, &ty, &shape), "{codes:?}");
+        }
+    }
+
+    #[test]
     fn rejects_optional_incompatible_and_ambiguous_combinations() {
         let ty = price_ty(2, "0.01", "100000.00", None);
         let valid = price_field(
@@ -503,7 +543,7 @@ mod tests {
         for wrong_currency_ty in [
             CoreType::Text { max_bytes: 3 },
             CoreType::Enum {
-                values: BTreeSet::from(["EUR".to_owned(), "USD".to_owned()]),
+                values: BTreeSet::from(["EUR".to_owned(), "units".to_owned()]),
             },
             CoreType::Bool,
             ty.clone(),

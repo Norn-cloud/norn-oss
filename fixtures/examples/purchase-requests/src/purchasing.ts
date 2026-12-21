@@ -17,6 +17,9 @@ export const Supplier = Norn.object(purchasing, {
     currency: T.enum(["EGP", "USD"]),
   },
   unique: [["code"]],
+  invariants: {
+    code_present: (supplier) => E.len(E.trim(supplier.code)) > 0,
+  },
 })
 
 export const PurchaseRequest = Norn.object(purchasing, {
@@ -39,6 +42,12 @@ export const PurchaseRequest = Norn.object(purchasing, {
     amount_is_positive: (request) => E.gt(request.amount, E.dec("0.00")),
   },
   lifecycle: { states: ["draft", "submitted", "approved", "rejected"], initial: "draft" },
+})
+
+export const SupplierCurrencyBound = Norn.law(purchasing, {
+  id: "supplier_currency_bound",
+  on: PurchaseRequest,
+  invariant: (request) => request.currency === request.supplier.currency,
 })
 
 export const NotRequester = Norn.refusal(purchasing, { code: "not_requester", status: "permission" })

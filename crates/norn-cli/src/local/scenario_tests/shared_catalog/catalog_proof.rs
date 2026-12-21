@@ -17,7 +17,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) const ENTRY_LAWS: [&str; 2] = [CODE_PRESENT, INVENTORY_MATCHES_KIND];
 
-pub(super) struct CatalogEntryProof {
+pub(super) struct LinkedProof {
     pub(super) model_digests: BTreeMap<String, String>,
     pub(super) binding_digest: String,
 }
@@ -35,8 +35,27 @@ pub(super) fn assert_catalog_entry_proved(
     report: &Value,
     writers: &[&str],
     laws: &[&str],
-) -> Result<CatalogEntryProof> {
-    let row = object_row(report, CATALOG_ENTRY)?;
+) -> Result<LinkedProof> {
+    assert_linked_proof(
+        report,
+        CATALOG_ENTRY,
+        writers,
+        laws,
+        ("category", CLASSIFICATION),
+        Some(CODE_PRESENT),
+    )
+}
+
+pub(super) fn assert_linked_proof(
+    report: &Value,
+    subject: &str,
+    writers: &[&str],
+    laws: &[&str],
+    (link, target): (&str, &str),
+    trimmed: Option<&str>,
+) -> Result<LinkedProof> {
+    let row = object_row(report, subject)?;
+    assert_eq!(row.get("boundaries"), Some(&json!([])), "{row}");
     assert_eq!(str_at(row, "/status"), Some("checked-proof"), "{row}");
     assert_eq!(row.get("laws"), Some(&json!(laws)), "{row}");
     assert_eq!(row.get("writers"), Some(&json!(writers)), "{row}");
@@ -80,8 +99,8 @@ pub(super) fn assert_catalog_entry_proved(
     assert_eq!(
         pinned,
         &json!({
-            "objectType": CLASSIFICATION,
-            "link": "category",
+            "objectType": target,
+            "link": link,
             "bindingDigest": binding_digest,
         }),
         "{row}"
@@ -94,6 +113,7 @@ pub(super) fn assert_catalog_entry_proved(
         certs.keys().map(String::as_str).eq(writers.iter().copied()),
         "{row}"
     );
+    let mut certificates = BTreeSet::new();
     for &writer in writers {
         let map = certs
             .get(writer)
@@ -107,11 +127,16 @@ pub(super) fn assert_catalog_entry_proved(
             let cert = map
                 .get(law)
                 .ok_or_else(|| format!("missing certificate for {writer}/{law}"))?;
-            assert_sha256(str_at(cert, "/certificate").ok_or("missing certificate")?);
+            let digest = str_at(cert, "/certificate").ok_or("missing certificate")?;
+            assert_sha256(digest);
+            assert!(
+                certificates.insert(digest),
+                "duplicate certificate {digest}"
+            );
             assert!(u64_at(cert, "/branches").is_some_and(|n| n > 0), "{cert}");
             let observations = u64_at(cert, "/textObservations");
             assert!(observations.is_some(), "{cert}");
-            if law == CODE_PRESENT {
+            if Some(law) == trimmed {
                 assert!(observations.is_some_and(|n| n > 0), "{cert}");
             }
         }
@@ -172,7 +197,7 @@ pub(super) fn assert_catalog_entry_proved(
             "{grade}"
         );
     }
-    Ok(CatalogEntryProof {
+    Ok(LinkedProof {
         model_digests,
         binding_digest: binding_digest.to_owned(),
     })
