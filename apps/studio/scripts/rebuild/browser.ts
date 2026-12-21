@@ -80,7 +80,7 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       if (command==="publish") await capture("review")
       const refreshed=page.waitForResponse(r=>r.request().method()==="GET" && new URL(r.url()).pathname==="/api/studio")
       const [response]=await Promise.all([
-        page.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname==="/api/studio"),
+        page.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname==="/api/studio" && r.request().postDataJSON().input.command===command),
         click(button),
       ])
       const sent=response.request().postDataJSON().input

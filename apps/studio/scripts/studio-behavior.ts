@@ -1,6 +1,7 @@
 import type { DraftDomain } from "../exact/studio-schema.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
+import { declarationName } from "./studio-action-overview.ts"
 import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
 import { declarationItem, engineMessage } from "./studio-declarations.ts"
@@ -42,10 +43,10 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
   if (!domain) throw Error("Choose a domain.")
   const existing = domain.declarations.filter((d) => kinds.includes(d.kind))
   const rows = domains.flatMap((d) => [
-    entry(d.namespace, d.namespace, "", "Domain"),
+    entry(d.namespace, d.name || d.namespace, d.name && d.name !== d.namespace ? d.namespace : "", "Domain"),
     ...d.declarations
       .filter((x) => kinds.includes(x.kind))
-      .map((x) => entry(declarationItem(d, x), x.id, x.owner ?? d.namespace, x.kind)),
+      .map((x) => entry(declarationItem(d, x), declarationName(x), x.id, x.kind)),
   ])
   const count = rows.length
   f.list("Actions and rules", "Choose a declaration or add one to a domain.", "Model", rows)

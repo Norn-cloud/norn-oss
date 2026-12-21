@@ -102,6 +102,8 @@ theme
   radius.pill: length = 999px
   expression.spacing: length = 6px
   expression.toolbar: length = 8px
+  action.inset: length = 18px
+  action.space: length = 4px
   expression.menu: length = 224px
 
 icons
