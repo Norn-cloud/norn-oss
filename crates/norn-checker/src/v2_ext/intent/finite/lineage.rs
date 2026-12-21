@@ -101,18 +101,15 @@ pub(super) fn check_metadata(subject: &Subject<'_>, fields: &Shape) -> Result<()
         {
             return Err(format!("inconsistent definition of {name}"));
         }
-        if local && !state.links.is_empty() {
-            state.check_implicit_links(subject)?;
+        if local && !state.links.is_empty() && stored.get("links").is_none() {
+            state.check_unused_links(subject)?;
         }
         if !local {
             state.inherit(name, stored, typed, fields)?;
         } else if let Some(group) = super::linked::group(subject)? {
-            if !state.links.is_empty() {
-                return Err("required row links must be distinct and local".to_owned());
-            }
             for link in group.links() {
-                if fields.contains_key(link.name) {
-                    return Err("required link and field share a name".into());
+                if fields.contains_key(link.name) || state.links.contains_key(link.name) {
+                    return Err("required link must have a distinct name".into());
                 }
                 let declared = typed
                     .and_then(|object| object.get("links"))
@@ -182,18 +179,54 @@ fn typed_object(payload: &Value, local: bool) -> Result<Option<&Value>> {
     Ok(Some(object))
 }
 
+pub(super) fn inherited_links(subject: &Subject<'_>) -> Result<Map<String, Value>> {
+    let mut state = Metadata::default();
+    for ancestor in subject.ancestors.iter().rev() {
+        let stored = at(ancestor, "/objectType");
+        let typed = at(at(ancestor, EXT), "/object");
+        if stored.get("links").is_some() {
+            state.inherit_links(text(stored.get("name"))?, stored, !typed.is_null())?;
+        }
+        if !typed.is_null() {
+            state.check_links(typed)?;
+        }
+    }
+    if !state.links.is_empty() {
+        for link in state.links.values() {
+            if at(link, "/cardinality/from") != "many" || at(link, "/cardinality/to") != "one" {
+                return Err("mixed records require optional many-to-one inherited links".into());
+            }
+        }
+        state.check_unused_links(subject)?;
+    }
+    Ok(state.links)
+}
+
 impl<'a> Metadata<'a> {
-    fn check_implicit_links(&self, subject: &Subject<'_>) -> Result<()> {
+    fn check_unused_links(&self, subject: &Subject<'_>) -> Result<()> {
         let targets = self
             .links
             .values()
             .filter_map(|link| link.get("target")?.as_str())
             .collect::<BTreeSet<_>>();
         for (id, writer) in &subject.writers {
+            let action = at(writer.extension, "/action");
+            for edge in items(action, "linkWrites")? {
+                if self.links.contains_key(text(edge.get("link"))?) {
+                    return Err(format!("{id} writes an inherited link"));
+                }
+            }
+            for slice in items(action, "slice")? {
+                if let Some(key) = slice.pointer("/key/link")
+                    && self.links.contains_key(text(key.get("link"))?)
+                {
+                    return Err(format!("{id} follows an inherited link"));
+                }
+            }
             if !writer.creates {
                 continue;
             }
-            for binding in items(at(writer.extension, "/action/contract"), "bindings")? {
+            for binding in items(at(action, "/contract"), "bindings")? {
                 if text(binding.get("mode"))? != "produce"
                     && targets.contains(text(binding.get("objectType"))?)
                 {
@@ -247,6 +280,14 @@ impl<'a> Metadata<'a> {
                 return Err(format!("unsupported inherited field {name}.{id}"));
             }
         }
+        self.inherit_links(name, stored, typed.is_some())?;
+        if self.links.keys().any(|id| fields.contains_key(id)) {
+            return Err("inherited link and field share a name".into());
+        }
+        Ok(())
+    }
+
+    fn inherit_links(&mut self, name: &str, stored: &Value, typed: bool) -> Result<()> {
         for raw in items(stored, "links")? {
             let link =
                 serde_json::from_value::<Link>(raw.clone()).map_err(|why| why.to_string())?;
@@ -254,7 +295,7 @@ impl<'a> Metadata<'a> {
             let other = link.target.as_str() != name;
             if link.target.as_str().is_empty()
                 || (other
-                    && (typed.is_some()
+                    && (typed
                         || link.acyclic
                         || link.cardinality.to != Multiplicity::One
                         || link.cardinality.from != Multiplicity::Many))
@@ -262,7 +303,6 @@ impl<'a> Metadata<'a> {
                 || link.inverse.is_some()
                 || !link.properties.is_empty()
                 || id.is_empty()
-                || fields.contains_key(id)
                 || self.links.contains_key(id)
             {
                 return Err(format!(
@@ -327,6 +367,10 @@ impl<'a> Metadata<'a> {
         {
             return Err("row proofs require matching plain unique keys".to_owned());
         }
+        self.check_links(object)
+    }
+
+    fn check_links(&self, object: &Value) -> Result<()> {
         match object.get("links") {
             None if self.links.is_empty() => Ok(()),
             Some(Value::Object(links)) if !links.is_empty() && *links == self.links => Ok(()),

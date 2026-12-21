@@ -316,11 +316,9 @@ fn restates_numeric_bounds(ty: &CoreType) -> bool {
 }
 
 fn supported_default(ty: &CoreType, value: &Value, legacy: bool) -> bool {
-    match ty {
-        CoreType::Bool => value.is_boolean(),
-        CoreType::Enum { values } if legacy => value.as_str().is_some_and(|s| values.contains(s)),
-        _ => false,
-    }
+    (matches!(ty, CoreType::Bool) && value.is_boolean())
+        || (legacy
+            && matches!(ty, CoreType::Enum { values } if value.as_str().is_some_and(|s| values.contains(s))))
 }
 
 fn retain_supported_fields(

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod inherited_tests;
 pub(super) mod multiple;
 
 use std::collections::BTreeMap;
@@ -78,13 +80,6 @@ pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str
     let Some(raw_links) = stored_object.get("links") else {
         return Ok(BTreeMap::new());
     };
-    if subject.ancestors.iter().any(|ancestor| {
-        ancestor.pointer("/objectType/links").is_some()
-            || !at(at(ancestor, EXT), "/object/links").is_null()
-    }) {
-        return Err("local linked records cannot also declare inherited links".to_owned());
-    }
-
     let stored_links = raw_links.as_array().ok_or("malformed stored links")?;
     if !(1..=16).contains(&stored_links.len()) {
         return Err("expected 1 to 16 local mandatory links".to_owned());
@@ -98,13 +93,25 @@ pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str
     {
         return Err("inconsistent typed object name".to_owned());
     }
-    if typed_object
+    let typed = typed_object
         .get("links")
         .and_then(Value::as_object)
-        .map(Map::len)
-        != Some(stored_links.len())
-    {
+        .ok_or("missing typed links")?;
+    let inherited = super::lineage::inherited_links(subject)?;
+    if typed.len().checked_sub(inherited.len()) != Some(stored_links.len()) {
         return Err("link declarations differ in size".into());
+    }
+    let mut implicit_targets = std::collections::BTreeSet::new();
+    for (name, link) in &inherited {
+        if typed.get(name) != Some(link) {
+            return Err(format!("inconsistent inherited link {name}"));
+        }
+        check_no_property_collision(stored_object, typed_object, name)?;
+        implicit_targets.insert(
+            link.get("target")
+                .and_then(Value::as_str)
+                .ok_or("missing inherited target")?,
+        );
     }
     let mut links = BTreeMap::new();
     for stored_raw in stored_links {
@@ -122,6 +129,8 @@ pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str
         if name.is_empty()
             || target.is_empty()
             || target == subject.name
+            || inherited.contains_key(name)
+            || implicit_targets.contains(target)
             || parsed.id.as_str() != name
             || parsed.target.as_str() != target
             || parsed.cardinality != REQUIRED_TO_ONE

@@ -8,21 +8,21 @@ use super::text_guards::{assert_proved, assert_unproved};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const UNIT: &str = "structure.Unit";
-const RULE: &str = "structure.unit.identity_non_blank";
-const WRITERS: [&str; 2] = ["structure.create_unit", "structure.set_active"];
-const WRITERS_WITH_EDIT: [&str; 3] = [
+pub(super) const UNIT: &str = "structure.Unit";
+pub(super) const RULE: &str = "structure.unit.identity_non_blank";
+pub(super) const WRITERS: [&str; 2] = ["structure.create_unit", "structure.set_active"];
+pub(super) const WRITERS_WITH_EDIT: [&str; 3] = [
     "structure.create_unit",
     "structure.edit_unit",
     "structure.set_active",
 ];
-const FULL_GUARD: &str =
+pub(super) const FULL_GUARD: &str =
     "E.len(E.trim(ctx.input.display_name)) === 0 || E.len(E.trim(ctx.input.unit_code)) === 0";
-const NAME_ONLY_GUARD: &str = "E.len(E.trim(ctx.input.display_name)) === 0";
+pub(super) const NAME_ONLY_GUARD: &str = "E.len(E.trim(ctx.input.display_name)) === 0";
 const CODE_ONLY_GUARD: &str = "E.len(E.trim(ctx.input.unit_code)) === 0";
 
 #[derive(Clone, Copy)]
-enum EditWriter {
+pub(super) enum EditWriter {
     Absent,
     Unguarded,
     Guarded(&'static str),
@@ -38,9 +38,8 @@ fn refusal_parts(guard: Option<&str>) -> (&'static str, String) {
     }
 }
 
-fn source(create_guard: Option<&str>, edit: EditWriter) -> String {
-    let (create_refusal, create_refuse) = refusal_parts(create_guard);
-    let (edit_def, grants) = match edit {
+pub(super) fn edit_source(edit: EditWriter) -> (String, &'static str) {
+    match edit {
         EditWriter::Absent => (String::new(), "createUnit, setActive"),
         EditWriter::Unguarded => (
             "\nexport const editUnit = Norn.action(structure, { id: \"edit_unit\", pins: { unit: Unit }, input: { display_name: Unit.properties.display_name, unit_code: Unit.properties.unit_code }, decide: (ctx) => ({ write: { unit: { display_name: ctx.input.display_name, unit_code: ctx.input.unit_code } } }) })"
@@ -56,7 +55,12 @@ fn source(create_guard: Option<&str>, edit: EditWriter) -> String {
                 "createUnit, setActive, editUnit",
             )
         }
-    };
+    }
+}
+
+fn source(create_guard: Option<&str>, edit: EditWriter) -> String {
+    let (create_refusal, create_refuse) = refusal_parts(create_guard);
+    let (edit_def, grants) = edit_source(edit);
     let refusal_decl = if create_guard.is_some() || matches!(edit, EditWriter::Guarded(_)) {
         "\nexport const BlankIdentity = Norn.refusal(structure, { code: \"blank_identity\", status: \"precondition\" })"
     } else {
