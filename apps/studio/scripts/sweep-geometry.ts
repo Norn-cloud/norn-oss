@@ -12,7 +12,7 @@ export async function installGeometrySources(page:Page, directory = join(import.
     let component = ""
     for (const line of readFileSync(join(directory,file),"utf8").split("\n")) {
       if (/^\S/.test(line)) component = /^component\s+(\w+)/.exec(line)?.[1] ?? ""
-      const id = /\btestId="([^"]+)"/.exec(line)?.[1]
+      const id = /\b(?:testId|tid)="([^"]+)"/.exec(line)?.[1]
       if (!id || !component) continue
       const location = file + ":" + component
       sources[id] = id in sources && sources[id] !== location ? null : location
@@ -96,6 +96,62 @@ export function detectGeometry(): Finding[] {
   }
 
   const range = document.createRange()
+  const shown = (el:Element) => el.checkVisibility({opacityProperty:true,visibilityProperty:true})
+  const overlaps = (a:DOMRect,b:DOMRect) => Math.min(a.bottom,b.bottom) > Math.max(a.top,b.top)
+  function checkScroll(el:HTMLElement,box:DOMRect,css:CSSStyleDeclaration) {
+    if (!["auto","scroll"].includes(css.overflowX) || el.scrollWidth <= el.clientWidth + tolerance) return
+    const left = box.left + el.clientLeft, right = left + el.clientWidth
+    const bar = el.offsetHeight - el.clientHeight - el.clientTop - parseFloat(css.borderBottomWidth)
+    if (bar > tolerance && css.scrollbarWidth !== "none") return
+    const indicators = el.parentElement?.querySelectorAll('[role=scrollbar],[data-scroll-indicator],[aria-label^="Next "],[aria-label^="Previous "]') ?? []
+    for (const indicator of indicators) {
+      if (shown(indicator) && (el.contains(indicator) || (el.id && indicator.getAttribute("aria-controls") === el.id))) return
+    }
+    for (const item of el.querySelectorAll(":scope > *,button,[role=listitem],li,[data-testid]")) {
+      if (!shown(item)) continue
+      const r = item.getBoundingClientRect()
+      if (!overlaps(box,r) || r.width > el.clientWidth) continue
+      const amount = Math.min(right,r.right) - Math.max(left,r.left)
+      if (amount >= 8 && r.width - amount >= 8) return
+    }
+    report(el,"hidden-by-scroll",el.scrollWidth+"px in "+el.clientWidth+"px without a visible next item or indicator")
+  }
+  function checkIcon(el:Element,box:DOMRect) {
+    const row = el.parentElement
+    if (!row || ["absolute","fixed"].includes(style(el).position) ||
+        !style(row).flexDirection.startsWith("row")) return
+    const walker = document.createTreeWalker(row,NodeFilter.SHOW_TEXT)
+    let line = 0
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim() || el.contains(node) || !shown(node.parentElement!)) continue
+      range.selectNodeContents(node)
+      if (!overlaps(box,range.getBoundingClientRect())) continue
+      const css = style(node.parentElement!)
+      line = Math.max(line,parseFloat(css.lineHeight) || parseFloat(css.fontSize)*1.2)
+    }
+    const size = Math.max(box.width,box.height)
+    if (line && size > 1.5*line) report(el,"icon-scale",Math.round(size)+"px icon beside "+Math.round(line)+"px line")
+  }
+  function checkHeader(title:Element) {
+    const group = title.parentElement
+    const row = group?.parentElement
+    if (!group || !row || !style(row).flexDirection.startsWith("row")) return
+    const actions = [...row.querySelectorAll(control)].filter(el => !group.contains(el) && shown(el))
+    if (!actions.some(el => overlaps(el.getBoundingClientRect(),group.getBoundingClientRect()))) return
+    const subtitle = title.nextElementSibling
+    if (!subtitle || !shown(subtitle) || !subtitle.textContent?.trim() || subtitle.matches(control)) return
+    const text = document.createTreeWalker(subtitle,NodeFilter.SHOW_TEXT)
+    for (let node = text.nextNode(); node; node = text.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      range.selectNodeContents(node)
+      const lines = new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top)))
+      if (lines.size > 1) return report(title,"header-squeeze","Subtitle wraps beside a header action")
+    }
+  }
+  for (const icon of document.querySelectorAll('[data-symbol-source],img[aria-hidden=true],svg[aria-hidden=true],[data-icon]'))
+    if (shown(icon)) checkIcon(icon,icon.getBoundingClientRect())
+  for (const title of document.querySelectorAll('h1,[role=heading][aria-level="1"]'))
+    if (shown(title)) checkHeader(title)
   for (const el of document.body.querySelectorAll("*")) {
     if (!(el instanceof HTMLElement) || el.closest("select option,[data-exact-offpage],[data-exiting]") ||
         !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
@@ -104,6 +160,7 @@ export function detectGeometry(): Finding[] {
     const start = findings.length
     const content = el.matches(control + ",img,canvas,video,[data-testid],[data-exact-text]")
     const css = style(el)
+    checkScroll(el,box,css)
     const painted = el.childNodes.length || css.backgroundColor !== "rgba(0, 0, 0, 0)" ||
       css.backgroundImage !== "none" || el.clientLeft || el.clientTop || css.boxShadow !== "none"
     if (content || (painted && (box.left < 0 || box.right > root.clientWidth ||
@@ -122,6 +179,9 @@ export function detectGeometry(): Finding[] {
 
 export async function testGeometry(page:Page) {
   const cases = [
+    ["hidden-by-scroll",'<div style="width:60px;display:flex;overflow:auto;scrollbar-width:none"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>'],
+    ["icon-scale",'<div style="display:flex"><span>Row</span><span data-icon style="width:40px;height:40px"></span></div>'],
+    ["header-squeeze",'<div style="display:flex"><div style="width:70px"><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>'],
     ["horizontal-scroll",'<div style="width:120vw;height:20px">Wide</div>'],
     ["outside-viewport",'<button style="position:fixed;top:110vh">Save</button>'],
     ["outside-viewport",'<div style="position:absolute;left:-120px">Lost</div>'],
@@ -143,7 +203,12 @@ export async function testGeometry(page:Page) {
   deepStrictEqual(await render(`
     <div style="width:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Account</div>
     <div style="width:20px;overflow:hidden" title="Account">Account</div>
-    <div style="width:50px;height:40px;overflow:auto"><div style="width:200vw;height:200vh"><button>Account</button></div></div>
+    <div style="display:flex"><span>Row</span><span data-icon style="width:24px;height:24px"></span></div>
+    <div style="width:80px;display:flex;overflow:auto"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>
+    <div style="display:flex"><div><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>
+    <div style="width:50px;height:40px;overflow:auto"><span data-scroll-indicator>→</span><div style="width:200vw;height:200vh"><button>Account</button></div></div>
+    <div style="position:relative;display:flex"><svg aria-hidden="true" style="position:absolute;width:420px;height:80px"></svg><span>Diagram</span></div>
+    <div style="display:flex"><div><h1 style="line-height:1.4">Overview</h1><div><div>Owner</div><div>Manager</div></div></div><button>Review</button></div>
     <div style="display:none;width:200vw">Hidden</div>
     <div style="width:0;height:0;overflow:hidden"><div style="width:10000em;height:1em"></div></div>
     <div style="height:110vh"></div><button>Below fold</button>

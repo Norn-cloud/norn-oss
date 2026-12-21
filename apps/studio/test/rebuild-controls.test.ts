@@ -1,0 +1,63 @@
+import { beforeAll, expect, test } from "bun:test"
+import { publicTarget, rebuild } from "../scripts/check-studio-rebuild.ts"
+import { controls, drive, type Controls, type Kind } from "../scripts/rebuild/controls.ts"
+import { describe } from "../scripts/rebuild/describe.ts"
+import { scoreTrial } from "../scripts/rebuild/cold-trial.ts"
+
+const {expected,scenarios}=await publicTarget()
+const brief=describe(expected,scenarios)
+let report:Extract<Awaited<ReturnType<typeof rebuild>>,{summary:object}>
+
+beforeAll(async ()=>{
+  const result=await rebuild(expected,scenarios,true)
+  if (!("summary" in result)) throw Error("No published result")
+  report=result
+},120_000)
+
+for (const kind of Object.keys(controls) as Kind[]) {
+  test("control coverage and pack exclusion · "+kind,async ()=>{
+    const targets=brief.filter(c=>c.kind===kind)
+    expect(targets.length).toBeGreaterThan(0)
+    const row=report.summary[kind]!
+    expect(row.total).toBe(targets.length)
+    expect(row.created).toBeLessThanOrEqual(row.saved)
+    if (["object","field","numbering","key","link","marking"].includes(kind)) {
+      expect(row.saved).toBe(targets.length)
+      expect(row.created).toBe(targets.length)
+    }
+    const failures=report.gaps.filter(([reason])=>reason.startsWith(kind+" · "))
+    expect(failures.some(([reason])=>reason.includes("unmapped control"))).toBe(false)
+    expect(failures.reduce((n,[,count])=>n+count,0)+row.created).toBe(row.total)
+    const imported={
+      view:async (app:string,section:string,item:string)=>({
+        app,section,item,release:"Unpublished",apps:[],fields:[],controls:[{id:"import"},{id:"install"}],
+      }),
+      submit:async ()=>{throw Error("Pack reuse cannot supply a creation witness")},
+    } as unknown as Controls
+    const attempts=await drive(imported,targets,true)
+    expect(attempts.every(a=>!a.saved && !!a.gap)).toBe(true)
+  })
+}
+
+test("recovery, strict admission and replay expose missing workflow declarations",()=>{
+  expect(report).toMatchObject({published:true,restarted:true,restored:true,control:[{passed:true}],admitted:true,equal:false,unattempted:0,
+    first:{kind:"lifecycle",control:"changed on readback"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
+  expect(report.summary).toMatchObject({
+    action:{saved:3,total:6},binding:{created:4,total:7},write:{created:12,total:15},
+    guard:{created:2,total:6},invariant:{created:1,total:1},lifecycle:{saved:1,total:1},
+    law:{created:1,total:1},expression:{created:1,total:1},
+  })
+  expect(report.gaps.some(([message])=>message.includes("requires separation-of-duties policy control"))).toBe(true)
+  expect(report.summary.object!.created).toBe(report.summary.object!.total)
+  expect(report.summary.field!.created).toBe(report.summary.field!.total)
+})
+
+test("replay may not load a separate definition set",()=>{
+  expect(()=>describe(expected,[{name:"replacement",steps:[],pack:{source:"other"}}])).toThrow()
+  expect(()=>describe(expected,[{name:"replacement",steps:[{op:"apply"}]}])).toThrow()
+})
+
+test("an intervention caps unaided time and disqualifies a completed cold trial",()=>{
+  expect(scoreTrial(100,5100,[{at:1100,screen:"Fields",help:"Hint"}],"",1,1,true,true))
+    .toMatchObject({seconds:5,unaidedSeconds:1,passed:false})
+})

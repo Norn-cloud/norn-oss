@@ -3,12 +3,17 @@ on:
   push:
     branches: [product/harness]
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Record the public Studio rebuild trial
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     env:
       PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
       SWEEP_BASE: ${{ github.event.before || 'HEAD' }}
@@ -40,16 +45,16 @@ jobs:
           (cd sdk && bun install --frozen-lockfile)
           python3 scripts/tools/install-exact.py --archive tools-bundle/exact-tools.tar.gz \
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
-          cd "$RUNNER_TEMP"
-          for file in norn-linux-x86_64.tar.gz norn-registry.tar.gz; do
-            curl -fsSL --retry 3 -o "$file" "https://github.com/Norn-cloud/norn-oss/releases/download/cli-b60067dbcc45464138fbb5a3f7a58619aab5eb8e/$file"
-          done
-          echo '49ff7e32790c7f3c7d5ccbec822e204fd7031407e690c5eb8a635ad84f399f3d  norn-linux-x86_64.tar.gz' | sha256sum -c -
-          echo '157b892a68a538b475f405e0abed6d486368a57f66521133e7430fb882b23a5a  norn-registry.tar.gz' | sha256sum -c -
-          mkdir cli
-          tar xf norn-linux-x86_64.tar.gz -C cli
-          tar xf norn-registry.tar.gz -C cli
-          echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
+      - name: Build CLI from the same commit
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked -p norn-cli --bin norn
+          ln -s "$GITHUB_WORKSPACE/registry" target/debug/registry
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
       - name: Build sample and sweep screens
         working-directory: apps/studio
         run: |
@@ -59,10 +64,35 @@ jobs:
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
+      - name: Record the public rebuild
+        if: ${{ !cancelled() && inputs.rebuild }}
+        working-directory: apps/studio
+        run: bun scripts/rebuild/browser.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && inputs.rebuild }}
+        with:
+          name: studio-rebuild
+          path: apps/studio/dist/rebuild
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: studio-sweep
           path: apps/studio/dist/sweep
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: builder-recording
+          path: apps/studio/dist/sweep/builder.webm
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: work-recording
+          path: apps/studio/dist/sweep/work.webm
           if-no-files-found: error
           retention-days: 14

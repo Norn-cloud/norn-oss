@@ -46,6 +46,10 @@ function mergeValue(base: unknown, live: unknown, draft: unknown, path: string, 
   }
   if (equal(live,base)) return clone(draft)
   if (equal(draft,base) || equal(live,draft)) return clone(live)
+  if (path.startsWith("domains.")) {
+    conflict(ctx,path)
+    return clone(live)
+  }
   if (isPlainObject(base) && isPlainObject(live) && isPlainObject(draft)) {
     const result: Record<string,unknown> = {}
     for (const key of new Set([...Object.keys(base),...Object.keys(live),...Object.keys(draft)])) {
@@ -209,7 +213,9 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPo
   const apps=mergeKeyed(base.apps,live.apps,draft.apps,item=>item.id,"apps",ctx)
   const assignments=mergeAssignments(base.assignments,live.assignments,draft.assignments,ctx)
   const groups=mergeGroups(base.groups??[],live.groups??[],draft.groups??[],ctx)
-  const project:Blueprint={objects,duties,apps,assignments,groups}
+  const domains=mergeKeyed(base.domains ?? [],live.domains ?? [],draft.domains ?? [],item=>item.namespace,"domains",ctx)
+  const project:Blueprint={domains,objects,duties,apps,assignments,groups}
+  changed(ctx,"domains",base.domains ?? [],domains)
   const validDuties=new Set(duties.map(item=>item.id))
   const checkGrant=(duty:string,path:string)=>{
     if (!validDuties.has(duty)) conflict(ctx,path,"refers to a duty that no longer exists")
