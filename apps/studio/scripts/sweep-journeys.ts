@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import type { Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
@@ -62,6 +63,35 @@ export async function enterBuilder(page: Page) {
   await page.getByTestId("studio-action-create").or(page.getByTestId("studio-app-switch")).first().waitFor()
 }
 
+export function assertSampleAccess(gains:string[]) {
+  assert.deepEqual(gains.sort(),[
+    "Gain · Role Editor · can create Expenses (Editor)",
+    "Gain · Role Editor · can edit Expenses (Editor)",
+    "Gain · Role Editor · can read expenses (Editor)",
+    "Gain · Role Editor · can submit for review Expenses (Editor)",
+    "Gain · Role Reviewer · can approve Expenses (Reviewer)",
+    "Gain · Role Reviewer · can read expenses (Reviewer)",
+  ])
+}
+
+async function reviewAccess(page:Page) {
+  const wider = page.getByRole("radiogroup",{name:"Wider access",exact:true})
+  const heading = page.getByRole("heading",{name:"Access widens",exact:true})
+  if (!await wider.isVisible()) {
+    assert(!await heading.isVisible(),"Unconfirmed access gains")
+    return
+  }
+  const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
+  assert.equal(lines.shift(),"Access widens")
+  assertSampleAccess(lines)
+  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  const radio = (name:string) => wider.getByRole("radio",{name,exact:true})
+  assert.equal(await radio("Not confirmed").getAttribute("aria-checked"),"true")
+  const confirm = radio("I confirm these people gain access")
+  await confirm.click()
+  assert.equal(await confirm.getAttribute("aria-checked"),"true")
+}
+
 export const journeys: Record<string,Journey> = {
   async work(page,measure) {
     await enterWork(page)
@@ -89,7 +119,10 @@ export const journeys: Record<string,Journey> = {
     await page.getByTestId("studio-notice").filter({ hasText: "Saved to your draft." }).waitFor()
     await page.getByTestId("studio-review").click()
     await page.getByTestId("studio-action-review").click()
-    await measure(() => page.getByTestId("studio-action-publish").click(),
+    const publish = page.getByRole("button",{name:"Publish release",exact:true})
+    await publish.waitFor()
+    await reviewAccess(page)
+    await measure(() => publish.click(),
       () => page.getByTestId("studio-notice").filter({ hasText: "Release 1 is live." }).waitFor())
   },
 }

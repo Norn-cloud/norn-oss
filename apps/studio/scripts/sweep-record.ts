@@ -14,7 +14,7 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
     await context.tracing.start({screenshots:true,snapshots:true})
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
-    await installGeometrySources(page,config.contracts,config.fixtureText)
+    await installGeometrySources(page,config.contracts)
     const group = "journey/"+name
     const row:Result = {key:group,group,route:group,viewport:size,locale:"en",theme:"light",findings:[],screenshot:"",video:name+".webm"}
     rows.push(row)
@@ -25,7 +25,7 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
         await receipt()
         row.ms = {receipt:Math.round(performance.now()-begin)}
       })
-      if (pass === 1) row.findings = await page.evaluate(detectGeometry)
+      if (pass === 1) Object.assign(row,await page.evaluate(detectGeometry))
     } catch (error) {
       row.error = String(error)
       console.error(group,row.error,await page.locator("body").innerText().then(s=>s.slice(-600)))

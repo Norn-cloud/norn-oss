@@ -51,8 +51,6 @@ export async function workRoutes(browser:Browser,errors:string[]) {
   return routes
 }
 
-export const sampleNames = {sam:"Sam",kim:"Kim",alex:"Alex",practice:"Beacon Foods",team:"New company"}
-
 export async function startDemo(home:string) {
   const definitions = join(import.meta.dir,"../exact")
   const installed = installedAdapters(definitions)
@@ -64,13 +62,13 @@ export async function startDemo(home:string) {
     home,definitions,assets:join(process.env.EXACT_PREVIEW_HOME!,"sweep-work"),
     pages:() => pages,revision:() => revision,identity:{kind:"sample"},
     users:[
-      {id:"sam",name:sampleNames.sam,workspaceRoles:{practice:["collector","cashier"]}},
-      {id:"kim",name:sampleNames.kim,workspaceRoles:{practice:["reviewer","supervisor"]}},
-      {id:"alex",name:sampleNames.alex,workspaceRoles:{}},
+      {id:"sam",name:"Sam",workspaceRoles:{practice:["collector","cashier"]}},
+      {id:"kim",name:"Kim",workspaceRoles:{practice:["reviewer","supervisor"]}},
+      {id:"alex",name:"Alex",workspaceRoles:{}},
     ],
     workspaces:[
-      {id:"practice",name:sampleNames.practice,environmentId:"local",practice:true,sourcePaths},
-      {id:"team",name:sampleNames.team,environmentId:"local",practice:true,sourcePaths:{},
+      {id:"practice",name:"Beacon Foods",environmentId:"local",practice:true,sourcePaths},
+      {id:"team",name:"New company",environmentId:"local",practice:true,sourcePaths:{},
         studio:{members:["sam","kim","alex"],authors:["alex"],publishers:["alex"],managers:["alex"]}},
     ],
   })

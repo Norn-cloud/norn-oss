@@ -70,7 +70,8 @@ export function checkFindings(file:string|undefined,out:string,rows:{findings:{k
     for (const key of Object.keys(budget ?? {})) if (!belongs(key)) errors.push("Misplaced "+key+" in "+path)
     if (previous) errors.push(...growth(previous,budget ?? {}))
     if (previous && !budget) errors.push("Missing findings budget "+path)
-    if (budget || previous || !write || !path) errors.push(...growth(budget ?? {},actual))
+    if (budget || previous || !write || !path) errors.push(...growth(budget ?? {},
+      Object.fromEntries(Object.entries(actual).filter(([key]) => !key.startsWith("untranslated-chrome · ")))))
     Object.assign(limits,budget)
     if (path) updates.set(path,actual)
   }

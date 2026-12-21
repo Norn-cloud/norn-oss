@@ -24,7 +24,6 @@ export type SweepConfig = {
   budget?:string
   findingsBudget?:string
   chromeBudget?:string
-  fixtureText?:string[]
   leave?:(page:Page)=>Promise<void>
   breakpoints?:number[]
   configure?:(page:Page,locale:string,theme:string)=>Promise<void>
@@ -38,7 +37,8 @@ export type Result = {
   video?:string
   key:string
   screenshot:string
-  findings:ReturnType<typeof detectGeometry>
+  findings:ReturnType<typeof detectGeometry>["findings"]
+  chrome?:ReturnType<typeof detectGeometry>["chrome"]
   error?:string
   samples?:Timing[]
   ms?:Timing
@@ -153,7 +153,7 @@ async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result
     await ready(page)
     row.ms = await finish.evaluate(fn => fn())
   } finally { await finish.dispose() }
-  if (pass === 1) row.findings = await page.evaluate(detectGeometry)
+  if (pass === 1) Object.assign(row,await page.evaluate(detectGeometry))
 }
 
 async function tabs(page:Page,parent:Result,out:string,rows:Result[],pass:number) {
@@ -202,7 +202,7 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
           await close(page)
           page = await browser.newPage({viewport,locale,colorScheme:theme as "light"|"dark"})
           page.setDefaultTimeout(slow ? 15000 : 6000)
-          await installGeometrySources(page,config.contracts,config.fixtureText)
+          await installGeometrySources(page,config.contracts)
           role = screen.role
           if (screen.enter) await screen.enter(page)
           else await page.goto(config.url,{waitUntil:"domcontentloaded"})
