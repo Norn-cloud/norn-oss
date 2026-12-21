@@ -421,7 +421,19 @@ fn access(
             }
             let mut actions = Vec::new();
             for item in scope.list(value)? {
-                actions.push(action_ref(scope, registry, item)?);
+                let action = action_ref(scope, registry, item)?;
+                if let Some(admitting) = registry.locals.action_access.get(&action)
+                    && *admitting != policy_id
+                {
+                    return Err(CompileError::new(
+                        "NORN-V2-ACCESS",
+                        format!(
+                            "{action} is admitted through {admitting}; a grant in {policy_id} has no effect"
+                        ),
+                        item,
+                    ));
+                }
+                actions.push(action);
             }
             grants.insert(role.to_owned(), actions);
         }

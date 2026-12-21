@@ -1404,6 +1404,11 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
             "timer cannot fire",
         ),
         (
+            "roles: [\"auditor\"] }",
+            "roles: [\"auditor\"], grants: { auditor: [approve] } }",
+            "a grant in floor.audit has no effect",
+        ),
+        (
             "id: \"approve\",",
             "id: \"approve\", confidentialOutcome: [\"floor.nope\"],",
             "which no object or property carries",
