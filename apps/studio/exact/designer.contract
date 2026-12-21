@@ -206,7 +206,12 @@ component Designer
   resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
-  derive canvas = panel.graphs.length > 0 or panel.layouts.length > 0
+  state diagram = false
+  derive lifecycle = panel.section == "declarations" and panel.graphs.length > 0
+  derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0
+  action toggleDiagram
+    diagram = !diagram
+    inspecting = false
   derive splitCanvas = canvas and !compact
   derive mobileCanvas = canvas and compact
   derive tabsBelow = panel.apps.length > 0 and screenWidth < ((narrow or floating) ? 1160 : 1350) and !compact
@@ -214,7 +219,7 @@ component Designer
   derive inspectorWidth = editorWidth < 960 ? 332 : 392
   derive ontology = panel.section == "declarations" or panel.section == "ontology" or (panel.section == "model" and panel.app == "")
   derive activeTool = panel.section == "ontology" ? "model" : panel.section
-  derive wideModel = ontology and editorWidth >= 980 and panel.starters.length > 0
+  derive wideModel = ontology and !canvas and editorWidth >= 980 and panel.starters.length > 0
   derive beside = !ontology and panel.starters.length > 0 and editorWidth >= 1110
   state modelPane = "outline"
   action showModelPane(id: string)
@@ -303,6 +308,7 @@ component Designer
     error = false
     leaving = false
   action openEditor(target: string, area: string, entry: string)
+    diagram = false
     if area == "declarations"
       modelPane = entry == "" ? "outline" : entry.includes("/+") or modelPane == "members" ? "inspector" : "members"
     else if area == "ontology" or (area == "model" and target == "")
@@ -383,15 +389,15 @@ component Designer
         if result.ok
           if compact and (result.samples.length > 0 or (panel.section == "data" and command == "run") or result.section != panel.section)
             previewCanvas()
-          if result.section == "declarations" and command != "admit"
-            modelPane = result.item == "" ? "outline" : "members"
+          if result.section == "declarations" and command != "admit" and command != "validate"
+            modelPane = result.item == "" ? "outline" : result.item.includes("/type") ? "inspector" : "members"
           else if (result.section == "ontology" or (result.section == "model" and result.app == "")) and command != "check"
             modelPane = result.item == "" ? "outline" : command == "add" or command == "type" or command == "nested" or command.startsWith("member") or command == "parent" ? "inspector" : "members"
           if result.app != panel.app
             sampleRow = ""
           if result.restart
             work(command == "stop" ? "@studio" : panel.app)
-          else if command != "check" and command != "run"
+          else if command != "check" and command != "run" and command != "validate"
             edited = []
             rowQuery = ""
             app = result.app
@@ -479,7 +485,11 @@ component Designer
                   if error
                     button class=StudioPress press=reloadDraft align-self="flex-start"
                       text t("Reload draft")
-            if ontology and compact
+            if lifecycle
+              button class=StudioLink press=toggleDiagram aria-pressed=diagram testId="lifecycle-view" align-self="flex-start"
+                image glyph(diagram ? "list" : "activity") class=IconControl aria-hidden=true
+                text (diagram ? locale == "ar" ? "جدول الانتقالات" : "Transition table" : locale == "ar" ? "مخطط الحالات" : "State diagram") font="type.strong"
+            if ontology and compact and !canvas
               row padding="5px 12px" gap=4 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
                 button class=StudioLink flex=1 justify-content="center" press=showModelPane("outline") aria-pressed=(modelPane == "outline") background-color=(modelPane == "outline" ? "surface.well" : "transparent") testId="model-outline"
                   text t("Outline") font="type.meta" overflow-wrap="anywhere"
@@ -526,7 +536,7 @@ component Designer
                       DecisionTable(rows=panel.decisions, outcome=outcome, stopped=stopped, edit=editDecision, busy=busy)
                       if checks.length > 0
                         DecisionTrace(steps=checks)
-                  else if panel.graphs.length > 0 or panel.layouts.length > 0
+                  else if canvas
                     column flex=1 min-width=0 min-height=0 position="relative" z-index=1 display=(mobileCanvas and inspecting ? "none" : "flex")
                       background-color="surface.island" border-radius=(splitCanvas ? "radius.island" : 0) overflow=(splitCanvas ? "hidden" : "visible")
                       border-width=(splitCanvas ? 1 : 0) border-style="solid" border-color="line.border" box-shadow=(splitCanvas ? "shadow.island" : "none")
@@ -670,7 +680,7 @@ component Designer
                         if field.key == "exportText"
                           ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                         else if field.multiline and field.options.length > 0
-                          ExpressionDrawer(field=field, value=field.value, changeValue=changeValue, busy=busy, locale=locale)
+                          ExpressionDrawer(field=StudioInput(field, hint=(error and command == "validate" and notice.startsWith(field.label + " [") ? "! " + notice : field.hint)), value=field.value, changeValue=changeValue, busy=busy, locale=locale)
                         else
                           StudioField(field=field, changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
                       if panel.section == "decisions" and canSave

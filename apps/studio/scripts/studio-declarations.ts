@@ -1,5 +1,5 @@
 import type { DraftDeclaration, DraftDomain, DraftType } from "../exact/studio-schema.ts"
-import { ExpressionError, expressionOptions, formatExpression, parseExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
+import { ExpressionError, expressionRange, expressionOptions, formatExpression, parseExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
 import { fieldValue, type Form, type Values } from "./studio-form.ts"
 export { typeSource } from "./domain-source.ts"
 
@@ -24,14 +24,28 @@ export function saveDeclaration(f:Form,domain:DraftDomain,current:DraftDeclarati
   },"danger")
 }
 
-export function expressionField(f:Form,key:string,label:string,scope:ExpressionScope,tree?:Expression,expected?:DraftType) {
+const checks=new WeakMap<Form,{label:string;text:string;tree:Expression}[]>()
+export function engineMessage(f:Form,error:unknown) {
+  const message=error instanceof Error ? error.message : String(error)
+  const construct=message.split(" · ").at(-1)
+  if (construct) for (const {label,text,tree} of checks.get(f)??[]) {
+    const span=expressionRange(tree,construct)
+    if (span) return label+" ["+(span[0]+1)+"–"+span[1]+"] "+text.slice(...span)+" · "+message
+  }
+  return message
+}
+export function expressionField(f:Form,key:string,label:string,scope:ExpressionScope,tree?:Expression,expected?:DraftType,targets?:Record<string,DraftType>) {
   const hint=expected?.kind ?? ""
   f.field(key,label,tree ? formatExpression(tree) : "",expressionOptions(scope),hint,true)
   const types=Object.fromEntries(Object.entries(scope).map(([name,value])=>[name,value.type]))
-  f.panel.terms.push({id:key,kind:JSON.stringify({types,expected}),flag:true})
+  f.panel.terms.push({id:key,kind:JSON.stringify({types,expected,targets}),flag:true})
   return (values:Values)=>{
     const text=fieldValue(values,key)
-    try { return parseExpression(text,scope,expected) }
+    try {
+      const tree=parseExpression(text,scope,targets?.[values.target!]??expected)
+      checks.set(f,[...checks.get(f)??[],{label,text,tree}])
+      return tree
+    }
     catch (error) {
       if (!(error instanceof ExpressionError)) throw error
       throw Error(label+" · "+error.message+" · "+(error.start+1)+"–"+Math.max(error.start+1,error.end)+" "+text.slice(error.start,error.end))

@@ -27,6 +27,20 @@ async function seed(page:Page) {
   await visible(page,"studio-editor").waitFor()
 }
 
+export async function openDeclarations(page:Page) {
+  if (page.viewportSize()!.width<820) {
+    await visible(page,"switch-spaces").click()
+    await visible(page,"shortcut-declarations").click()
+  } else {
+    const rail=page.locator('[data-testid^="rail-"]:visible').first()
+    const toggle=rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
+    if (await toggle.isVisible()) await toggle.click()
+    const target=visible(page,"page-studio-declarations")
+    if (!await target.isVisible()) await visible(page,"pin-studio-flows").click()
+    await target.click()
+  }
+}
+
 export const actionScreen:Screen={
   role:"builder",route:"designer/declarations",state:"guard",
   async enter(page) {
@@ -34,17 +48,7 @@ export const actionScreen:Screen={
     await seed(page)
   },
   async prepare(page) {
-    if (page.viewportSize()!.width<820) {
-      await visible(page,"switch-spaces").click()
-      await visible(page,"shortcut-declarations").click()
-    } else {
-      const rail=page.locator('[data-testid^="rail-"]:visible').first()
-      const toggle=rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
-      if (await toggle.isVisible()) await toggle.click()
-      const target=visible(page,"page-studio-declarations")
-      if (!await target.isVisible()) await visible(page,"pin-studio-flows").click()
-      await target.click()
-    }
+    await openDeclarations(page)
     await visible(page,"studio-item-quality/action/review").click()
     return visible(page,"studio-member-quality/action/review/guards/0")
   },

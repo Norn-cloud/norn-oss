@@ -26,6 +26,15 @@ const tokenize = (s: string): Token[] => {
 const bp: Record<string, number> = { "||":1, "&&":2, "==":3, "!=":3, "<":3, "<=":3, ">":3, ">=":3, "+":4, "-":4, "*":5, "/":5 }
 const modes=["refuse","half_even","half_away_from_zero","floor","toward_zero"]
 const spans=new WeakMap<Expression,Token>()
+const sources=new WeakMap<Expression,string>()
+export function expressionRange(tree:Expression,construct:string):[number,number]|undefined {
+  const token=spans.get(tree)
+  if (token && sources.get(tree)===construct) return [token.start,token.end]
+  for (const arg of tree.args) if (arg && typeof arg==="object" && !Array.isArray(arg)) {
+    const span=expressionRange(arg,construct)
+    if (span) return span
+  }
+}
 const primitive=(t:DraftType):DraftType=>t.kind==="named"?primitive(t.inner):t
 const q=JSON.stringify
 export function parseExpression(text: string, scope: ExpressionScope, expected?: DraftType): Expression {
@@ -65,7 +74,7 @@ export function parseExpression(text: string, scope: ExpressionScope, expected?:
     else if (t.kind === "name") {
       left = { op:"ref", args:[t.text] }
     } else fail("Expected an expression", t)
-    if (!spans.has(left)) spans.set(left,t)
+    if (!spans.has(left)) spans.set(left,{...t,end:tokens[i-1]!.end})
     while (Object.hasOwn(bp,peek().text) && bp[peek().text]! > min) {
       const token=take(), op=token.text, right = parse(bp[op]!)
       left = { op:({"||":"or","&&":"and","==":"eq","!=":"ne","<":"lt","<=":"le",">":"gt",">=":"ge","+":"add","-":"sub","*":"mul","/":"div"} as Record<string,string>)[op]!, args:[left,right] }
@@ -96,6 +105,11 @@ const decimal=(scale:number):DraftType=>({kind:"decimal",lo:"-1e38",hi:"1e38",sc
 const infix:Record<string,string>={or:"||",and:"&&",eq:"==",ne:"!=",lt:"<",le:"<=",gt:">",ge:">=",add:"+",sub:"-",mul:"*",div:"/"}
 type Checked={type:DraftType;source:string}
 function check(e:Expression,scope:ExpressionScope,depth=0):Checked {
+  const result=lower(e,scope,depth)
+  sources.set(e,result.source)
+  return result
+}
+function lower(e:Expression,scope:ExpressionScope,depth:number):Checked {
   if (!e || typeof e!=="object" || typeof e.op!=="string" || !Array.isArray(e.args) || depth>128)
     throw Error("Invalid expression tree")
   const {op,args}=e
@@ -114,7 +128,7 @@ function check(e:Expression,scope:ExpressionScope,depth=0):Checked {
       op==="text" && typeof first==="string" ? string :
       op==="int" && Number.isSafeInteger(first) ? int :
       op==="dec" && typeof first==="string" && /^\d+\.\d+$/.test(first) ? decimal(first.split(".")[1]!.length) : fail("Invalid "+op+" literal")
-    return {type,source:"E."+op+"("+q(first)+")"}
+    return {type,source:op==="text"?q(first):"E."+op+"("+q(first)+")"}
   }
   const read=(index:number,local=scope)=>check(args[index] as Expression,local,depth+1)
   if (op==="fold") {

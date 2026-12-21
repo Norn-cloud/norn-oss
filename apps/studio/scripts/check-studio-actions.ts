@@ -21,6 +21,9 @@ export async function buildQualityWorkflow(builder:Pick<Builder,"run"|"get">) {
     await edit("action/"+id+"/bindings/+",{name:"inspection",object:"Inspection",mode:id==="open"?"produce":"pin"})
   }
   await edit("action/open/inputs/+",{name:"score",type:"Inspection.score"})
+  const type=await edit("action/open/inputs/0",{},"type")
+  assert.equal(type.item,"quality/action/open/inputs/0/type")
+  await edit("action/open/inputs/0/type",{lo:"0",hi:"100"})
   await edit("action/open/writes/+",{target:"inspection.score",value:"input.score"})
   await edit("action/review/bindings/+",{name:"finding",object:"Finding",mode:"produce"})
   await edit("action/review/writes/+",{target:"finding.observed",value:"inspection.score"})
@@ -28,6 +31,11 @@ export async function buildQualityWorkflow(builder:Pick<Builder,"run"|"get">) {
   await edit("lifecycle/+/Inspection",{id:"inspection_flow",states:"open, reviewed, closed",initial:"open"})
   for (const [from,to,action] of [["open","reviewed","review"],["reviewed","closed","close"]] as const)
     await edit("lifecycle/inspection_flow/transition/+",{from,to,action,refusal:"wrong_stage"})
+  const before=await builder.get("declarations","quality/action/review/guards/0","")
+  await edit("action/review/guards/0",{condition:"inspection.score < 55"},"validate")
+  const checked=await builder.get("declarations","quality/action/review/guards/0","")
+  assert.equal(checked.stamp,before.stamp)
+  assert.equal(checked.fields.find(f=>f.key==="condition")?.value,"(inspection.score < 60)")
   const machine=await builder.get("declarations","quality/lifecycle/inspection_flow","")
   assert.equal(machine.graphs[0]?.nodes.filter(n=>n.kind==="state").length,3)
   await edit("scenario/+",{id:"review_case"})
@@ -65,6 +73,14 @@ export async function checkStudioActions() {
       const data=await response.json()
       assert(response.ok || data?.refusal,response.status+" "+JSON.stringify(data))
       return data
+    }
+    const guest=await login(host,"kim")
+    for (const [actor,workspace] of [[guest,"company"],[user,"other"]] as const) {
+      const response=await actor.send("/api/host/v2/actions/quality.open?orgId="+workspace+"&environmentId=dev",{
+        method:"POST",headers:{...actor.pin,"x-norn-revision":(await actor.me()).revision},
+        body:JSON.stringify({ids:{inspection:"I1"},input:{score:85},idempotencyKey:"denied"}),
+      })
+      assert.equal(response.status,403)
     }
     await perform("open",{inspection:"I1"},{score:85},"open-1")
     const review=()=>perform("review",{inspection:"I1",finding:"F1"},{},"review-1")

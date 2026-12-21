@@ -3,7 +3,7 @@ import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
 import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
-import { declarationItem } from "./studio-declarations.ts"
+import { declarationItem, engineMessage } from "./studio-declarations.ts"
 import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
 
 const kinds=["refusal","ledger","action",...lawKinds,"scenario"]
@@ -55,6 +55,20 @@ export function declarations(f:Form,ctx:Context,compile:()=>Compilation) {
     else if (lawKinds.includes(kind)) lawForm(f,domain,kind,current)
     else scenarioForm(f,domains,domain,current)
     f.panel.starters=f.panel.rows.splice(count)
+  }
+  if (f.panel.terms.some(term=>term.flag)) {
+    f.action("validate","Check expression",async values=>{
+      const before=structuredClone(domain.declarations)
+      try {
+        await f.submit({command:"save",digest:"",values:f.panel.fields.map(field=>values[field.key])})
+        compile()
+        return {readOnly:true,message:"Expression admitted. Save to keep the change."}
+      } catch (error) {
+        throw Error(engineMessage(f,error))
+      } finally {
+        domain.declarations=before
+      }
+    },"quiet")
   }
   f.action("admit","Check draft",()=>{
     const result=compile()

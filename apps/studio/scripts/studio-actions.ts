@@ -3,6 +3,7 @@ import { decodeStrict, DraftTypeSchema, type DraftDeclaration, type DraftDomain,
 import { expressionSource, type Expression, type ExpressionScope } from "../exact/expression.ts"
 import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
 import { declarationItem, domainSource, expressionField, objectScope, objectSource, saveDeclaration, typeSource } from "./studio-declarations.ts"
+import { typeEditor } from "./studio-type-editor.ts"
 import { transitionsFor } from "./studio-laws.ts"
 
 export const actionKinds=["action","refusal","ledger"]
@@ -13,7 +14,9 @@ const expression=Schema.JsonObject
 const statuses=["precondition","permission","conflict","invalid","limit","visibility","internal"] as const
 const refusal=Schema.Struct({status:Schema.Literals(statuses),message:text,payload:Schema.Array(parameter)})
 const ledger=Schema.Struct({object:text,quantity:key,unit:text})
+const command=Schema.Struct({connector:text,operation:Schema.Literals(["create","submit","update","cancel"]),doctype:text,fields:Schema.Record(text,text),name:Schema.optional(text)})
 const action=Schema.Struct({
+  commands:Schema.Array(command),
   bindings:Schema.Array(Schema.Struct({name:key,mode:Schema.Literals(["pin","produce","consume"]),object:text})),
   inputs:Schema.Array(parameter),
   writes:Schema.Array(Schema.Struct({binding:key,property:key,expression})),
@@ -26,7 +29,17 @@ const action=Schema.Struct({
 const q=JSON.stringify
 export function actionSpec(d:DraftDeclaration) { return decodeStrict(action,d.spec) }
 type Action=ReturnType<typeof actionSpec>
-const empty=():Action=>({bindings:[],inputs:[],writes:[],guards:[],links:[],ownedRows:[],timers:[],transfers:[]})
+const empty=():Action=>({commands:[],bindings:[],inputs:[],writes:[],guards:[],links:[],ownedRows:[],timers:[],transfers:[]})
+function parameterType(type:DraftType):DraftType {
+  if (type.kind==="named") return parameterType(type.inner)
+  if (type.kind==="decimal") {
+    const {currencySource,additivity,...value}=type
+    return value
+  }
+  if ("inner" in type) return {...type,inner:parameterType(type.inner)}
+  if (type.kind==="record") return {...type,members:type.members.map(m=>({...m,type:parameterType(m.type)}))}
+  return type
+}
 function typeMap(items:{name:string;type:DraftType}[]) {
   return "{ "+items.map(i=>q(i.name)+": "+typeSource(i.type)).join(", ")+" }"
 }
@@ -129,6 +142,7 @@ export function actionSource(d:DraftDomain,decl:DraftDeclaration) {
     }
     fields.push("ownedRows: "+q(rows))
   }
+  if (s.commands.length) fields.push("commands: "+q(s.commands))
   if (s.timers.length) fields.push("timers: "+q(s.timers.map(t=>({...t,action:d.namespace+"."+lookup(d,"action",t.action).id}))))
   if (s.transfers.length) decision.push("transfers: ["+s.transfers.map(t=>{
     lookup(d,"ledger",t.ledger)
@@ -138,7 +152,7 @@ export function actionSource(d:DraftDomain,decl:DraftDeclaration) {
   return prefix+"action("+domain+", {\n  "+fields.join(",\n  ")+"\n})"
 }
 
-const groups={bindings:"Binding",inputs:"Input",writes:"Write",guards:"Guard",links:"Link",ownedRows:"Owned rows",timers:"Timer",transfers:"Transfer"}
+const groups={bindings:"Binding",inputs:"Input",writes:"Write",guards:"Guard",links:"Link",ownedRows:"Owned rows",timers:"Timer",transfers:"Transfer",commands:"Connector command"}
 function parameterEditor(f:Form,d:DraftDomain,old?:{name:string;type:DraftType}) {
   f.field("name","Name",old?.name)
   const types=new Map<string,DraftType>(d.objects.flatMap(o=>o.fields.map(field=>[o.name+"."+field.name,field.type] as const)))
@@ -147,13 +161,13 @@ function parameterEditor(f:Form,d:DraftDomain,old?:{name:string;type:DraftType})
   types.set("int",{kind:"int",lo:-2147483648,hi:2147483647})
   if (old) types.set("current",old.type)
   f.select("type","Type",[...types].map(([id,t])=>choice(id,id+" · "+t.kind)),old?"current":undefined,"Choose a model field to reuse its full type and bounds.")
-  return (v:Values)=>({name:fieldValue(v,"name"),type:types.get(fieldValue(v,"type"))!})
+  return (v:Values)=>({name:fieldValue(v,"name"),type:parameterType(types.get(fieldValue(v,"type"))!)})
 }
 export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclaration) {
   const id=current?.id ?? ""
   f.heading(id || "New "+kind,d.namespace)
   const base=declarationItem(d,{kind,id})
-  const [, , ,part,index]=f.panel.item.split("/")
+  const [, , ,part,index,sub,...nested]=f.panel.item.split("/")
   const objectNames=d.objects.map(o=>choice(o.name))
   if (kind==="ledger") {
     const old=current && decodeStrict(ledger,current.spec)
@@ -167,6 +181,26 @@ export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclar
   const group=part && Object.hasOwn(groups,part) ? part as keyof Action : undefined
   const items=group ? s[group] : r.payload
   const position=index==="+" ? items.length : Number(index)
+  function parameterRow(parameters:Action["inputs"]) {
+    const field=parameters[position]
+    const path=base+"/"+part+"/"+index
+    if (sub==="type" && current && field) {
+      const owner={name:id,fields:parameters,links:[]}
+      const editor:Form={...f,action(command,label,submit,tone) {
+        f.action(command,label,async (values,digest)=>{
+          const result=await submit(values,digest)
+          if (!result.readOnly) {
+            field.type=parameterType(field.type)
+            current.spec=decodeStrict(Schema.JsonObject,kind==="action"?decodeStrict(action,s):decodeStrict(refusal,r))
+          }
+          return result.item ? {...result,item:result.item.replace(base+"/field/"+index,path)} : result
+        },tone)
+      }}
+      return typeEditor(editor,d,owner,base,["field",index!,sub,...nested])
+    }
+    editRow(parameterEditor(f,d,field))
+    if (field) f.action("type","Edit type",()=>({item:path+"/type",readOnly:true}),"quiet")
+  }
   function editRow(prepare:(v:Values)=>unknown) {
     const update=(value?:unknown)=>{
       if (!current || !(index==="+" || (Number.isInteger(position)&&position>=0&&position<items.length))) throw Error("Select an existing row.")
@@ -183,7 +217,7 @@ export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclar
     return saveDeclaration(f,d,current,v=>({kind,id:fieldValue(v,"id"),spec:decodeStrict(Schema.JsonObject,s)}))
   }
   if (kind==="refusal") {
-    if (part==="payload") return editRow(parameterEditor(f,d,r.payload[position]))
+    if (part==="payload") return parameterRow(r.payload)
     f.select("status","Category",statuses.map(x=>choice(x)),r.status)
     f.field("message","Builder note",r.message,[],"The runtime returns the refusal code and payload.")
     if (current) f.panel.rows.push(...r.payload.map((p,i)=>entry(base+"/payload/"+i,p.name,id,"Payload")),entry(base+"/payload/+","Add payload field",id))
@@ -191,7 +225,7 @@ export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclar
   }
   for (const [k,label] of Object.entries(groups)) {
     const rows=s[k as keyof Action]
-    f.panel.rows.push(...rows.map((row,i)=>entry(base+"/"+k+"/"+i,"name" in row ? row.name : "property" in row ? row.binding+"."+row.property : "refusal" in row ? row.refusal : "ledger" in row ? row.ledger : "collection" in row ? row.collection : row.id,id,label)),entry(base+"/"+k+"/+","Add "+label.toLowerCase(),id))
+    f.panel.rows.push(...rows.map((row,i)=>entry(base+"/"+k+"/"+i,"connector" in row ? row.connector+" · "+row.operation : "name" in row ? row.name : "property" in row ? row.binding+"."+row.property : "refusal" in row ? row.refusal : "ledger" in row ? row.ledger : "collection" in row ? row.collection : row.id,id,label)),entry(base+"/"+k+"/+","Add "+label.toLowerCase(),id))
   }
   if (!group) {
     f.note(...Object.entries(groups).map(([k,label])=>label+" · "+s[k as keyof Action].length))
@@ -206,7 +240,25 @@ export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclar
     f.select("mode","Mode",["pin","produce","consume"].map(x=>choice(x)),b?.mode)
     return editRow(v=>({name:v.name,object:v.object,mode:v.mode}))
   }
-  if (group==="inputs") return editRow(parameterEditor(f,d,s.inputs[position]))
+  if (group==="inputs") return parameterRow(s.inputs)
+  if (group==="commands") {
+    const c=s.commands[position]
+    f.field("connector","Connector",c?.connector)
+    f.select("operation","Operation",["create","submit","update","cancel"].map(x=>choice(x)),c?.operation)
+    f.field("doctype","Document type",c?.doctype)
+    f.field("name","Document reference",c?.name,[],"Required except when creating a document.")
+    f.field("fields","Fields",Object.entries(c?.fields??{}).map(([k,v])=>k+"="+v).join("\n"),[],"One field=reference per line, for example ticket=ids.ticket",true)
+    return editRow(v=>{
+      const fields:Record<string,string>=Object.create(null)
+      for (const line of v.fields!.split("\n").filter(l=>l.trim())) {
+        const [name,ref,...rest]=line.split("=").map(x=>x.trim())
+        if (!name || !ref || rest.length || Object.hasOwn(fields,name)) throw Error("Enter each field and its reference once.")
+        fields[name]=ref
+      }
+      return {connector:fieldValue(v,"connector"),operation:v.operation,doctype:fieldValue(v,"doctype"),fields,
+        ...(v.operation!=="create" || v.name ? {name:fieldValue(v,"name")} : {})}
+    })
+  }
   if (group==="timers") {
     const t=s.timers[position]
     f.field("id","Timer",t?.id)
@@ -248,6 +300,7 @@ export function actionForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclar
     f.field("input","Row input",s.ownedRows[position]?.input)
     return editRow(v=>({binding:target(v).binding,collection:target(v).property,input:v.input}))
   }
-  const value=expressionField(f,"value","Value",scope,s.writes[position]?.expression as Expression)
+  const types=Object.fromEntries(s.bindings.flatMap(b=>bound(d,s,b.name).fields.map(field=>[b.name+"."+field.name,field.type])))
+  const value=expressionField(f,"value","Value",scope,s.writes[position]?.expression as Expression,undefined,types)
   editRow(v=>({...target(v),expression:value(v)}))
 }

@@ -131,7 +131,9 @@ export function studioIntent(section: string, locale: string, title: string, ter
     const checked=fields.map(field=>{
       const term=terms.find(t=>t.id===field.key)
       if (!field.multiline || !term || !field.value.trim()) return field
-      const {types,expected}=JSON.parse(term.kind) as {types:Record<string,DraftType>,expected?:DraftType}
+      const meta=JSON.parse(term.kind) as {types:Record<string,DraftType>,expected?:DraftType,targets?:Record<string,DraftType>}
+      const {types}=meta
+      const expected=meta.targets?.[fields.find(f=>f.key==="target")?.value??""]??meta.expected
       const scope=Object.fromEntries(Object.entries(types).map(([name,type])=>[name,{type,source:name}]))
       try {
         parseExpression(field.value,scope,expected)

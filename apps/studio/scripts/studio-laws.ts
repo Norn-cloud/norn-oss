@@ -10,7 +10,7 @@ const key=Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/))
 const machine=Schema.Struct({states:Schema.Array(key),initial:key,transitions:Schema.Array(Schema.Struct({
   from:key,to:key,action:key,refusal:key,when:Schema.optional(Schema.JsonObject),
 }))})
-const predicate=Schema.Struct({expression:Schema.JsonObject})
+const predicate=Schema.Struct({expression:Schema.JsonObject,alias:Schema.optional(key)})
 const interval=Schema.Struct({partitionBy:Schema.Array(key),start:key,end:key})
 const q=JSON.stringify
 const names=(text:string)=>text.split(",").map(s=>s.trim()).filter(Boolean)
@@ -28,8 +28,8 @@ export function transitionsFor(d:DraftDomain,owner:string,action:string) {
   return {initial:spec.initial,transition:spec.transitions.find(t=>t.action===action)}
 }
 function invariant(d:DraftDomain,owner:string,decl:DraftDeclaration) {
-  const tree=decodeStrict(predicate,decl.spec).expression
-  return "(item) => "+expressionSource(tree as Expression,objectScope(d,owner,"item","item"))
+  const {expression,alias="item"}=decodeStrict(predicate,decl.spec)
+  return "("+alias+") => "+expressionSource(expression as Expression,objectScope(d,owner,"item",alias))
 }
 export function lawSource(d:DraftDomain,decl:DraftDeclaration) {
   const object=d.objects.find(o=>o.name===decl.owner)
@@ -122,7 +122,8 @@ export function lawForm(f:Form,d:DraftDomain,kind:string,current?:DraftDeclarati
     f.field("partitionBy","Group by",old?.partitionBy.join(", "),[],"Separate field names with commas.")
     saveDeclaration(f,d,current,v=>({kind,owner:o.name,id:current?.id??fieldValue(v,"id"),spec:{start:v.start!,end:v.end!,partitionBy:names(v.partitionBy!)}}))
   } else {
+    if (kind==="law") f.field("alias","Rule binding",String(spec?.alias??"item"),[],"Reference this object as item in the expression.")
     const parse=expressionField(f,"expression","Must hold",scope,spec?.expression as Expression,{kind:"bool"})
-    saveDeclaration(f,d,current,v=>({kind,owner:o.name,id:current?.id??fieldValue(v,"id"),spec:{expression:parse(v)}}))
+    saveDeclaration(f,d,current,v=>({kind,owner:o.name,id:current?.id??fieldValue(v,"id"),spec:{expression:parse(v),...(kind==="law"?{alias:decodeStrict(key,v.alias)}:{})}}))
   }
 }

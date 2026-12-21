@@ -78,7 +78,7 @@ export function form(panel: StudioPanel) {
     for (const {key,index,multiline,options} of panel.fields) {
       const value = values[index]
       if (value === undefined || value.length > (multiline ? 262144 : 512) ||
-          (options.length && !multiline && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))
+          (options.length && !(multiline && panel.terms.some(t=>t.id===key && t.flag)) && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))
         throw Error("Check the value of " + key + ".")
       output[key] = multiline ? value : value.trim()
     }
