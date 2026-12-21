@@ -139,7 +139,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     }
     return rows.map(row => {
       const {revision,author,at,blueprint,receipt} = decode(row)
-      return {revision,author,at,receipt,titles:blueprint.apps.map(a => a.title)}
+      return {revision,author,at,receipt,titles:[...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
     })
   }
   function previous(revision: number) {
