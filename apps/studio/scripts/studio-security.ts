@@ -6,7 +6,7 @@ import {
 } from "../exact/security-model.ts"
 import { checkBlueprint } from "./studio-project.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
-import { choice, entry, fieldValue, keyFor, quantity, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, names, quantity, type Active, type Form, type Values } from "./studio-form.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 
 type Scope = Omit<Active, "app"> & { app?: AppDesign; namespace?: string }
@@ -102,6 +102,17 @@ export function securityPolicies(f: Form, ctx: Scope) {
     f.heading("Who can do what", "Plain-language summary of every authored rule on " + catalog.label + ".")
     const lines = abilities(project).filter(ability => ability.namespace === catalog.namespace && ability.source !== "generated").map(ability => abilitySummary(ability, project))
     f.note(...(lines.length ? [...new Set(lines)] : ["Only the generated record policy applies. Add a policy to grant more."]))
+    const domain = catalog.generated ? undefined : (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
+    const access = domain?.access.startsWith(catalog.namespace + ".") ? domain.access.slice(catalog.namespace.length + 1) : ""
+    if (access && !policies.some(policy => policy.id === access)) {
+      f.note("Actions on " + catalog.label + " run under the policy " + domain!.access + ", which is not declared yet. Publishing is refused until it exists.")
+      if (editor.assign) f.action("add-access-policy", "Add policy " + access, () => {
+        change(ctx, catalog.namespace, declarations => {
+          declarations.push({ kind: "policy", id: access, spec: spec<PolicySpec>({ label: names(access), readers: [], grants: [], reveal: [], declassify: [] }) })
+        })
+        return { item: "policy:" + access, message: "Policy added. Grant actions and reveals, then review the release." }
+      })
+    }
     return
   }
   if (item === "+role") {
