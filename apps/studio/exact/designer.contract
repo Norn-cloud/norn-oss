@@ -97,6 +97,7 @@ shape StudioPanel
   rail: WorkspaceViews
   stamp: string
   app: string
+  activeTool: string
   section: string
   item: string
   release: string
@@ -243,7 +244,7 @@ component Designer
   derive inspectorWidth = editorWidth < 960 ? 332 : 392
   derive ontology = panel.section == "declarations" or panel.section == "ontology" or (panel.section == "model" and panel.app == "")
   derive studioPages = localizedPages(panel.rail.pages)
-  derive activeTool = panel.section == "ontology" ? "model" : panel.section
+  derive activeTool = panel.activeTool
   derive wideModel = ontology and !canvas and editorWidth >= 980 and panel.starters.length > 0
   derive beside = !ontology and panel.starters.length > 0 and editorWidth >= 1110
   derive editingModel = ontology and (panel.section != "declarations" or panel.item.includes("/type"))

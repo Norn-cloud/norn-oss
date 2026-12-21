@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test"
 import { rmSync } from "node:fs"
 import { studioFixture, login } from "../scripts/check-studio-authoring.ts"
-import { localizeBehavior } from "../exact/behavior-locale.ts"
+import { expressionNotice, formatNotice, localizeBehavior } from "../exact/behavior-locale.ts"
 
 test("Arabic workflow and scenario controls preserve authored names, selection and signed edits", async () => {
   const { start, home } = await studioFixture(false)
@@ -22,6 +22,13 @@ test("Arabic workflow and scenario controls preserve authored names, selection a
     await editor.submit(view, "save", { label: "Editor" })
     const changed = localizeBehavior(await editor.get("workflow", "submit"), "ar")
     expect(changed.heading).toBe("Editor")
+    const template = "Transition {first} has no assigned duty. Choose an existing role."
+    const diagnostic = formatNotice(template, ["Editor"])
+    expect(localizeBehavior({ ...original, notes: [diagnostic] }, "ar").notes).toEqual([
+      "لم تُعيّن مسؤولية للانتقال Editor. اختر دورًا موجودًا.",
+    ])
+    expect(expressionNotice("Unknown name Editor", "ar")).toBe("اسم غير معروف Editor")
+    expect(expressionNotice("Cannot compare text and int", "ar")).toContain("مع")
     expect(changed.graphs[0]?.nodes.find((n) => n.id === "submit")?.title).toBe("Editor")
     const scenario = localizeBehavior(await editor.get("scenarios", "+create"), "ar")
     expect(scenario.heading).toBe("إضافة إنشاء")

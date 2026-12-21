@@ -16,16 +16,6 @@ shape StudioInput
 
 fn priorValue(item: option<StudioInput>): string = match item { case some(f) => f.value, case none => "" }
 
-fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale == "es" ? "Elegir…" : locale == "ar" ? "اختر…" : "Choose…"
-
-fn findOptionLabel(locale: string): string = locale == "fr" ? "Rechercher une option" : locale == "es" ? "Buscar una opción" : locale == "ar" ? "ابحث عن خيار" : "Find an option"
-
-fn findFieldLabel(locale: string, label: string): string = locale == "fr" ? "Rechercher " + label : locale == "es" ? "Buscar " + label : locale == "ar" ? "بحث في " + label : "Find " + label
-
-fn limitOptionsLabel(locale: string): string = locale == "fr" ? "Affichage des 32 premières options. Saisissez pour filtrer." : locale == "es" ? "Mostrando las primeras 32 opciones. Escribe para filtrar." : locale == "ar" ? "عرض أول ٣٢ خيارًا. اكتب للتصفية." : "Showing the first 32 options. Type to filter."
-
-fn noOptionsLabel(locale: string): string = locale == "fr" ? "Aucune option correspondante" : locale == "es" ? "No hay opciones coincidentes" : locale == "ar" ? "لا توجد خيارات مطابقة" : "No matching options"
-
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
   gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius=9 cursor="pointer"
@@ -80,7 +70,7 @@ component StudioOptions
   derive palette = field.key == "accent"
   derive menu = !direct and !palette and !symbols and (inspector or field.options.length > 3)
   derive matches = field.options.filter(o => o.label.toLowerCase().includes(search.toLowerCase()))
-  derive selected = match first(field.options.filter(o => o.id == value)) { case some(o) => o.label, case none => chooseLabel(locale) }
+  derive selected = match first(field.options.filter(o => o.id == value)) { case some(o) => o.label, case none => t("Choose…") }
   action searchOptions(term: string)
     search = term
   action toggle
@@ -106,11 +96,11 @@ component StudioOptions
       if !menu or opened
         column gap=5 min-width=0 padding=(menu ? 5 : 0) background-color=(menu ? "surface.raised" : "transparent") box-shadow=(menu ? "shadow.control" : "none") border-width=(menu ? 1 : 0) border-style="solid" border-color="line.hairline" border-radius=10
           if field.options.length > 10
-            input class=StudioText value=search input=searchOptions aria-label=findFieldLabel(locale, field.label) placeholder=findOptionLabel(locale) disabled=busy id=("studio-options-" + field.key)
+            input class=StudioText value=search input=searchOptions aria-label=(t("Find") + " " + field.label) placeholder=t("Find an option") disabled=busy id=("studio-options-" + field.key)
             if matches.length > 32
-              text limitOptionsLabel(locale) font="type.meta" color="ink.muted"
+              text t("Showing the first 32 options. Type to filter.") font="type.meta" color="ink.muted"
             if matches.length == 0
-              text noOptionsLabel(locale) font="type.meta" color="ink.muted" padding=8 role="status"
+              text t("No matching options") font="type.meta" color="ink.muted" padding=8 role="status"
           row flex-direction=(menu ? "column" : "row") flex-wrap=(menu ? "nowrap" : "wrap") role="radiogroup" aria-label=field.label aria-describedby=describedBy gap=(menu ? 1 : 4) min-width=0 max-height=(menu ? 254 : "none") overflow=(menu ? "auto" : "visible")
             for opt in matches.slice(0,32) key=opt.id
               button class=StudioLink role="radio" aria-label=opt.label title=opt.label aria-checked=(opt.id == value) press=choose(opt.id) disabled=busy flex-shrink=0 max-width="100%" gap=7
@@ -211,31 +201,31 @@ component IntentLine
         padding="13px 0"
       row align-items="center" gap=8 flex-wrap="wrap"
         text intent.label font="type.meta" color="ink.muted" flex=1 min-width=75
-        row align-items="center" gap=2 padding=3 border-radius=9 background-color="surface.well" role="group" aria-label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language")
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("en") aria-pressed=(locale == "en") background-color=(locale == "en" ? "surface.island" : "transparent") color=(locale == "en" ? "ink.primary" : "ink.muted") box-shadow=(locale == "en" ? "shadow.control" : "none") aria-label="English"
+        row align-items="center" gap=2 padding=3 border-radius=9 background-color="surface.well" role="group" aria-label=t("Sentence language")
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("en") aria-pressed=(locale == "en") background-color=(locale == "en" ? "surface.island" : "transparent") color=(locale == "en" ? "ink.primary" : "ink.muted") box-shadow=(locale == "en" ? "shadow.control" : "none") aria-label=t("English")
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
-            text "EN" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("fr") aria-pressed=(locale == "fr") background-color=(locale == "fr" ? "surface.island" : "transparent") color=(locale == "fr" ? "ink.primary" : "ink.muted") box-shadow=(locale == "fr" ? "shadow.control" : "none") aria-label="Français"
+            text t("EN") font="type.meta"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("fr") aria-pressed=(locale == "fr") background-color=(locale == "fr" ? "surface.island" : "transparent") color=(locale == "fr" ? "ink.primary" : "ink.muted") box-shadow=(locale == "fr" ? "shadow.control" : "none") aria-label=t("French")
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
-            text "FR" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("es") aria-pressed=(locale == "es") background-color=(locale == "es" ? "surface.island" : "transparent") color=(locale == "es" ? "ink.primary" : "ink.muted") box-shadow=(locale == "es" ? "shadow.control" : "none") aria-label="Español"
+            text t("FR") font="type.meta"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("es") aria-pressed=(locale == "es") background-color=(locale == "es" ? "surface.island" : "transparent") color=(locale == "es" ? "ink.primary" : "ink.muted") box-shadow=(locale == "es" ? "shadow.control" : "none") aria-label=t("Spanish")
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
-            text "ES" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("ar") aria-pressed=(locale == "ar") background-color=(locale == "ar" ? "surface.island" : "transparent") color=(locale == "ar" ? "ink.primary" : "ink.muted") box-shadow=(locale == "ar" ? "shadow.control" : "none") aria-label="العربية"
+            text t("ES") font="type.meta"
+          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius=6 padding="4px 9px" press=language("ar") aria-pressed=(locale == "ar") background-color=(locale == "ar" ? "surface.island" : "transparent") color=(locale == "ar" ? "ink.primary" : "ink.muted") box-shadow=(locale == "ar" ? "shadow.control" : "none") aria-label=t("Arabic")
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
             @media (max-width: 819px)
               min-height=44 min-width=44 padding="8px 11px"
-            text "AR" font="type.meta"
+            text t("AR") font="type.meta"
       row min-width=0 align-items="center" flex-wrap="wrap" gap="6px 6px" direction=(locale == "ar" ? "rtl" : "ltr")
         for word in intent.words key=word.id
           match first(word.input)

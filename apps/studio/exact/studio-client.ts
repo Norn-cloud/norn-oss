@@ -33,7 +33,7 @@ export async function studioView(send: Send,pin:string,app:string,section:string
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const view = localizeBehavior(panel as StudioPanel,locale)
-  return {...view,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,activeTool:view.section==="ontology"?"model":view.section,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown,locale?:string]): Promise<Outcome> {
@@ -43,7 +43,7 @@ export async function studioEdit(send: Send,...args: [...Route,stamp:string,inpu
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
     return localizeOutcome(data as Outcome,locale,section)
   } catch (error) {
-    return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,message:error instanceof Error ? error.message : "Check the connection and reload.",
-      restart:false,lines:[],samples:[]}
+    return localizeOutcome({ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,message:error instanceof Error ? error.message : "Check the connection and reload.",
+      restart:false,lines:[],samples:[]},locale,section)
   }
 }
