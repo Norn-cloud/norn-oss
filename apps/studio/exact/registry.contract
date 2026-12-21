@@ -398,12 +398,16 @@ component WorkspaceFrame
     space: string
     spaces: Choice[]
     selected: string
+    destination: string
     items: Choice[]
     pins: Applet[]
     pick: action
     switchSpace: action
     account: string
     sample: bool
+    readOnly: bool
+    workspaceLabel: string
+    sectionTabs: bool
     orgName: string
     orgInitials: string
     orgLogo: string
@@ -416,14 +420,92 @@ component WorkspaceFrame
     compact: bool
     narrow: bool
     dark: bool
+    ready: bool
+    bare: bool
+    route: string
+    composed: bool
     pillLimit: number
     settings: action
     toggleRail: action
     toggleTheme: action
   slot
+    open
+    toggleSpaces
+    compact
+    ready
+    floating
+    overlay
+    hideSidebar
+    narrow
+    orgName
+    orgInitials
+    orgLogo
+    orgTone
+    orgContext
+    orgCanSwitch
+    orgOpen
+    openOrganizations
+    settings
+    account
+    tint
+    toggleRail
+    dark
+    toggleTheme
+    workspaceLabel
+    sectionTabs
+    readOnly
+    sample
+    items
+    pins
+    title
+    spaces
+    selected
+    destination
+    space
+    openView
+    openSpace
+  provide
+    open
+    toggleSpaces
+    compact
+    ready
+    floating
+    overlay
+    hideSidebar
+    narrow
+    orgName
+    orgInitials
+    orgLogo
+    orgTone
+    orgContext
+    orgCanSwitch
+    orgOpen
+    openOrganizations
+    settings
+    account
+    tint
+    toggleRail
+    dark
+    toggleTheme
+    workspaceLabel
+    sectionTabs
+    readOnly
+    sample
+    items
+    pins
+    title
+    spaces
+    selected
+    destination
+    space
+    openView
+    openSpace
   state choosing = false
+  state chosenAt = ""
+  derive open = compact and choosing and chosenAt == route and !bare
   action toggleSpaces
-    choosing = !choosing
+    chosenAt = route
+    choosing = !open
   derive overlay = floating and !narrow
   action hideSidebar
     if overlay
@@ -438,31 +520,116 @@ component WorkspaceFrame
     switchSpace(id)
   view
     column flex=1 min-height=0 min-width=0 background-color=tint
-      row position="relative" flex=1 min-width=0 min-height=0 display=(compact and choosing ? "none" : "flex")
-        if !compact
-          RailDock(floating=floating, overlay=overlay, dismiss=hideSidebar)
-            SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel="", sectionTabs=true, readOnly=false, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=selected, space=space, pick=openView, switchSpace=openSpace)
-        column flex=1 min-height=0 min-width=0 overflow="hidden" position="relative" z-index=1 inert=overlay
+      row position="relative" flex=1 min-width=0 min-height=0
+        if !composed
+          FrameRail()
+        column flex=1 min-height=0 min-width=0 overflow="hidden" position="relative" z-index=1 flex-direction=(composed ? "row" : "column") display=(open and !composed ? "none" : "flex") inert=(overlay and !composed)
           children
-      if compact and choosing
-        column flex=1 min-height=0 padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
-          row align-items="center" gap=10
-            image "assets/norn.png" width=26 height=26 aria-hidden=true
-            text title font="type.stat" role="heading" aria-level=1 flex=1 overflow-wrap="anywhere"
-            button class=RailAction press=settings aria-label=t("Settings") testId="compact-settings" width=44 height=44 padding=0 justify-content="center"
-              image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
-            button class=RailAction press=toggleTheme aria-label=t("Toggle theme") width=44 height=44 padding=0 justify-content="center"
-              image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
-            button class=RailAction press=toggleSpaces testId="close-spaces" height=44
-              text t("Done")
-          row flex-wrap="wrap" align-items="center" gap=4 role="group" aria-label=t("Spaces")
-            for destination in spaces key=destination.id
-              button class=SpaceChoice press=openSpace(destination.id) aria-label=destination.label aria-current=(space == destination.id ? "true" : "false") background-color=(space == destination.id ? "rail.current" : "transparent")
-                image iconSource(destination.icon) class=IconAction color=tagInk(destination.tone) aria-hidden=true
-                text destination.label font="type.strong"
-          MobileApplets(destination=selected, pins=pins, items=items, selected=selected, pick=openView)
-      else if compact
-        MobileBar(limit=pillLimit, items=items, selected=selected, pick=openView, studio=(space == "studio"), published=true, tint=tint, count=pins.length, toggleSpaces=toggleSpaces)
+        if open and !composed
+          FrameOverview()
+            row flex-wrap="wrap" align-items="center" gap=4 role="group" aria-label=t("Spaces")
+              for destination in spaces key=destination.id
+                button class=SpaceChoice press=openSpace(destination.id) aria-label=destination.label aria-current=(space == destination.id ? "true" : "false") background-color=(space == destination.id ? "rail.current" : "transparent")
+                  image iconSource(destination.icon) class=IconAction color=tagInk(destination.tone) aria-hidden=true
+                  text destination.label font="type.strong"
+      if compact and !bare and !open
+        MobileBar(limit=pillLimit, items=items, selected=selected, pick=openView, studio=(space == "studio"), published=sectionTabs, tint=tint, count=pins.length, toggleSpaces=toggleSpaces)
+
+component FrameMain
+  inject
+    open: bool
+  slot
+  view
+    row position="relative" flex=1 min-width=0 min-height=0 display=(open ? "none" : "flex")
+      children
+
+component FrameOverview
+  inject
+    open: bool
+    title: string
+    dark: bool
+    ready: bool
+    destination: string
+    selected: string
+    items: Choice[]
+    pins: Applet[]
+    settings: action
+    toggleTheme: action
+    toggleSpaces: action
+    openView: action
+  slot
+  view
+    column display=(open ? "flex" : "none") flex=1 min-height=0 padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
+      if open
+        row align-items="center" gap=10
+          image "assets/norn.png" width=26 height=26 aria-hidden=true
+          text title font="type.stat" role="heading" aria-level=1 flex=1 overflow-wrap="anywhere"
+          button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") testId="compact-settings" width=44 height=44 padding=0 justify-content="center"
+            image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
+          button class=RailAction press=toggleTheme aria-label=t("Toggle theme") title=t("Toggle theme") width=44 height=44 padding=0 justify-content="center"
+            image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
+          button class=RailAction press=toggleSpaces testId="close-spaces" height=44
+            text t("Done")
+      children
+      if open
+        if ready
+          MobileApplets(destination=destination, pins=pins, items=items, selected=selected, pick=openView)
+        else
+          column gap=4 role="status" testId="applets-unavailable"
+            text t("Navigation unavailable") font="type.strong"
+            text t("Check your connection, then try again.") font="type.meta" color="space.caption"
+
+component FrameRail
+  inject
+    compact: bool
+    ready: bool
+    floating: bool
+    overlay: bool
+    hideSidebar: action
+    narrow: bool
+    orgName: string
+    orgInitials: string
+    orgLogo: string
+    orgTone: string
+    orgContext: string
+    orgCanSwitch: bool
+    orgOpen: bool
+    openOrganizations: action
+    settings: action
+    account: string
+    tint: string
+    toggleRail: action
+    dark: bool
+    toggleTheme: action
+    workspaceLabel: string
+    sectionTabs: bool
+    readOnly: bool
+    sample: bool
+    items: Choice[]
+    pins: Applet[]
+    title: string
+    spaces: Choice[]
+    selected: string
+    destination: string
+    space: string
+    openView: action
+    openSpace: action
+  state query = ""
+  action search(value: string)
+    query = value
+  action closeMatches
+    query = ""
+  slot
+    railQuery = query
+    closeRailSearch = closeMatches
+  view
+    if !compact
+      RailDock(floating=floating, overlay=overlay, dismiss=hideSidebar)
+        if !ready
+          view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
+        else
+          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search)
+            children
 
 component RailDock
   props
@@ -611,8 +778,9 @@ component SpaceRail
     accountName: string
     toggleTheme: action
     dark: bool
+    query: string
+    search: action
   resource writing = exactPage() as shape Writing
-  state query = ""
   state choosing = false
   state recent: string[] = []
   derive term = query.toLowerCase()
@@ -622,28 +790,26 @@ component SpaceRail
   derive flat = pins.filter(pin => pin.pageIds.length > 1).length == 0
   derive shortcuts = recent.map(saved => items.filter(item => !flat and item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
   derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : flat or item.owner == owner)
-  action search(value: string)
-    query = value
   action jump
     if narrow
       toggleRail()
     focus(`jump-${space}`)
   action clearSearch
-    query = ""
+    search("")
     jump()
   action clearRecent
     recent = []
   action openPage(id: string)
-    query = ""
+    search("")
     if id != selected and items.map(item => item.id).includes(selected)
       recent = [recentKey(space, selected)].concat(recent.filter(saved => saved != recentKey(space, selected))).slice(0, 6)
     pick(id)
   action visit(id: string)
-    query = ""
+    search("")
     choosing = false
     switchSpace(id)
   action browseSpaces
-    query = ""
+    search("")
     if narrow
       toggleRail()
     if !choosing
@@ -655,19 +821,15 @@ component SpaceRail
     else
       visit(id)
   action resizeRail
-    query = ""
+    search("")
     choosing = false
     toggleRail()
-  action closeMatches
-    query = ""
   slot
-    railQuery = query
-    closeRailSearch = closeMatches
   view
     column role="navigation" aria-label=title width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 padding=(narrow ? "8px 6px" : "8px") gap=6 background-color=tint testId=`rail-${space}`
       row flex-direction=(narrow ? "column" : "row") align-items="center" gap=4
         OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=narrow, raised=false, choose=openOrganizations, tid=`org-${space}`)
-        button class=RailAction press=resizeRail aria-keyshortcuts="Mod+B" aria-label=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) aria-expanded=(!narrow) width=32 flex-shrink=0 padding=0 justify-content="center"
+        button class=RailAction press=resizeRail aria-keyshortcuts="Mod+B" aria-label=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) title=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) aria-expanded=(!narrow) width=32 flex-shrink=0 padding=0 justify-content="center"
           image glyphDir("sidebar", writing.dir) class=IconControl color="space.caption" aria-hidden=true
       if narrow
         button class=RailAction press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") title=t("Search workspace") width=32 align-self="center" padding=0 justify-content="center"
@@ -682,7 +844,7 @@ component SpaceRail
               background-color="rail.current"
           image glyph("search") position="absolute" inset-inline-start=9 pointer-events="none" class=IconSmall color="space.caption" aria-hidden=true
           if query != ""
-            button class=RailAction position="absolute" inset-inline-end=0 padding=0 press=clearSearch aria-label=t("Clear search") width=32 justify-content="center"
+            button class=RailAction position="absolute" inset-inline-end=0 padding=0 press=clearSearch aria-label=t("Clear search") title=t("Clear search") width=32 justify-content="center"
               image glyph("close") class=IconSmall color="space.caption" aria-hidden=true
           else
             button class=RailAction position="absolute" inset-inline-end=4 height=24 padding=0 press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius=6
@@ -745,7 +907,7 @@ component SpaceRail
       column gap=2 border-top-width=1 border-top-style="solid" border-top-color="rail.rule" padding-top=8
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "2px 0")
           if !narrow
-            button class=RailAction press=settings aria-label=t("Account") flex=1 height=36 gap=6 padding="0 3px" min-width=0
+            button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=36 gap=6 padding="0 3px" min-width=0
               row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=12 background-color="rail.current" box-shadow="shadow.control"
                 image glyph("person") class=IconControl color="ink.primary" aria-hidden=true
               column flex=1 gap=2 min-width=0
@@ -759,13 +921,8 @@ component SpaceRail
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" gap=(narrow ? 0 : 3) testId=`space-list-${space}` role="group" aria-label=t("Spaces")
           if query == "" and !choosing
             for destination in quick key=destination.id
-              button class=RailAction press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center"
-                if sectionTabs and destination.id.startsWith("group-")
-                  text destination.short font="type.strong" color=(space == destination.id ? "ink.primary" : "ink.muted") aria-hidden=true
-                else if space == destination.id
-                  view height=12 width=12 border-radius=6 background-color=vizColor(destination.tone)
-                else
-                  image iconSource(destination.icon) class=IconAction color="space.caption" aria-hidden=true
+              button class=RailAction press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center" background-color=(space == destination.id ? "rail.current" : "transparent")
+                image iconSource(destination.icon) class=IconAction color=(space == destination.id ? "ink.primary" : "space.caption") aria-hidden=true
           button class=RailAction press=browseSpaces aria-label=t("All spaces") title=t("All spaces") testId=`all-spaces-${space}` aria-expanded=choosing width=32 padding=0 justify-content="center"
             image glyph(choosing ? "close" : "more") class=IconControl color="space.caption" aria-hidden=true
 
