@@ -2,8 +2,7 @@ use glyph, IconAction, IconLarge, IconSmall, PillAction, PrimaryAction, TextFiel
 use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode from "./app-frame.contract"
-use LoadingRows from "./app-state.contract"
-use PageNotice from "./shell.contract"
+use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use LocalComposer, DashboardDraft from "./app-dashboards.contract"
 use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
 
@@ -182,10 +181,9 @@ component ObjectBrowser
     if expected != ""
       retryAccess()
   view
-    row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px") gap=8
-      if pending(pages)
-        column class=Island flex=1 padding=24
-          LoadingRows(still=viewport.prefersReducedMotion)
+    BrowserFrame(width=width)
+      if !current(pages)
+        RecordsSkeleton(width=width, still=viewport.prefersReducedMotion)
       else if failed(pages)
         column class=Island flex=1 align-items="center" justify-content="center" gap=14
           PageNotice(title=t("Objects unavailable in this workspace"), detail="", urgent=true, tid="objects-error")
@@ -216,12 +214,131 @@ component ObjectBrowser
             else
               RecordExplorer(page=p, definitions=definitions, width=width, choose=chooseRecordType, navigate=navigate, previous=previous, openLinked=openLinked, backType=fromType, selected=(recordOwner == p.id ? retainedRecord : ""), retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord)
 
+component BrowserFrame
+  props
+    width: number
+  slot
+  view
+    row flex=1 min-width=0 min-height=0 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px") gap=8
+      children
+
+component RecordPanes
+  slot
+  view
+    row flex=1 gap=8 min-height=0 min-width=0
+      children
+
+component RecordListPane
+  props
+    small: bool
+    graph: bool
+  slot
+  view
+    column class=Island width=(small ? "100%" : graph ? "50%" : "296px")
+      children
+
+component RecordListHead
+  slot
+  view
+    row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6
+      children
+
+component RecordSearch
+  slot
+  view
+    row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+      children
+
+component RowText
+  slot
+  view
+    column flex=1 min-width=0 gap=4
+      children
+
+component DetailHead
+  props
+    small: bool
+  slot
+  view
+    row align-items="center" padding=(small ? "16px" : "24px 24px 20px") gap=10 flex-wrap="wrap"
+      children
+
+component DetailTabs
+  props
+    small: bool
+  slot
+  view
+    row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
+      children
+
+component DetailBody
+  props
+    small: bool
+  slot
+  view
+    scroll flex=1 min-height=0
+      column gap=26 padding=(small ? "22px 16px" : "26px")
+        children
+
+component RecordsSkeleton
+  props
+    width: number
+    still: bool
+  view
+    RecordPanes()
+      RecordListPane(small=(width < 1000), graph=false)
+        Skeleton(still=still, tid="records-loading")
+          RecordListHead()
+            column flex=1 min-width=0 gap=3
+              SkeletonLine(size="strong", width="44%")
+              SkeletonLine(size="meta", width="58%")
+          RecordSearch()
+            AvatarDisc(size=30, tint="viz.track")
+            column flex=1 min-width=0
+              SkeletonBlock(kind="field", width="100%")
+          for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=line
+            row class=RecordButton cursor="default"
+              view width="segment.inset" flex-shrink=0
+              AvatarDisc(size=36, tint="viz.track")
+              RowText()
+                SkeletonLine(size="strong", width=(line % 3 == 0 ? "38%" : line % 3 == 1 ? "56%" : "46%"))
+                SkeletonLine(size="meta", width=(line % 2 == 0 ? "28%" : "34%"))
+      if width >= 1000
+        column class=Island flex=1
+          Skeleton(still=still, tid="record-loading")
+            DetailHead(small=false)
+              AvatarDisc(size=46, tint="viz.track")
+              column flex=1 min-width=100 gap=3
+                SkeletonLine(size="stat", width="34%")
+                SkeletonLine(size="row", width="20%")
+            DetailTabs(small=false)
+              for tab in [1, 2, 3] key=tab
+                row min-height="segment.compact" align-items="center"
+                  SkeletonLine(size="strong", width="4.5rem")
+            DetailBody(small=false)
+              column gap=5
+                column padding-bottom=7
+                  SkeletonLine(size="strong", width="16%")
+                for line in [1, 2, 3, 4, 5, 6] key=line
+                  row class=Line
+                    SkeletonLine(size="row", width="30%")
+                    SkeletonLine(size="row", width=(line % 2 == 0 ? "36%" : "44%"))
+
+component AvatarDisc
+  props
+    size: number
+    tint: string
+  slot
+  view
+    row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius=30 background-color=tint
+      children
+
 component Avatar
   props
     item: Entity
     size: number
   view
-    row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius=30 background-color=(item.tint == 0 ? "viz.violet.soft" : item.tint == 1 ? "viz.sky.soft" : item.tint == 2 ? "viz.emerald.soft" : "viz.amber.soft")
+    AvatarDisc(size=size, tint=(item.tint == 0 ? "viz.violet.soft" : item.tint == 1 ? "viz.sky.soft" : item.tint == 2 ? "viz.emerald.soft" : "viz.amber.soft"))
       text item.initials font="type.strong" color=(item.tint == 0 ? "ink.violet" : item.tint == 1 ? "ink.sky" : item.tint == 2 ? "ink.emerald" : "ink.amber")
 
 component RecordRow
@@ -234,7 +351,7 @@ component RecordRow
     button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? softColor(tone) : "surface.island")
       view width=3 height=38 border-radius=3 background-color=(active ? vizColor(tone) : "transparent")
       Avatar(item=item, size=36)
-      column flex=1 min-width=0 gap=4
+      RowText()
         text item.name class=RecordLabel font="type.strong"
         row gap=6 align-items="center" width="100%"
           if item.state != "Unknown"
@@ -339,21 +456,21 @@ component RecordExplorer
   action toggleChat
     chat = chatting ? "" : activeId
   view
-    row flex=1 gap=8 min-height=0 min-width=0
+    RecordPanes()
       if showList
-        column class=Island width=(small ? "100%" : graph ? "50%" : "296px")
-          row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6
+        RecordListPane(small=small, graph=graph)
+          RecordListHead()
             column flex=1 min-width=0 gap=3
               if backType != ""
                 button class=PillAction press=openType(backType) testId="back-to-linked-type" gap=6
                   image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
                   text backType font="type.meta"
               if page.types.length > 1
-                button press=changeType min-height=32 title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start" display="flex" flex-direction="row" align-items="center" gap=6
+                button press=changeType min-height="segment.desktop" title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start" display="flex" flex-direction="row" align-items="center" gap=6
                   :focus-visible
                     outline="2px solid rail.focus" outline-offset=-2
                   @media (max-width: 819px)
-                    min-height=44
+                    min-height="segment.compact"
                   text heading text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
                   image glyph("dropdown") class=IconAction color=tagInk(page.tone) aria-hidden=true
               else
@@ -380,8 +497,8 @@ component RecordExplorer
                     button class=RailView press=setStage(s.id) height=34
                       text s.label flex=1 text-align="start" font="type.row"
                       text `${s.count}` font="type.meta" color="ink.muted"
-          row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-            row width=30 height=30 align-items="center" justify-content="center" background-color="surface.well" border-radius=16
+          RecordSearch()
+            AvatarDisc(size=30, tint="surface.well")
               image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
             input class=TextField value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0
             text `${found.length}` color="ink.muted" font="type.mono" testId="record-count" direction="ltr"
@@ -460,7 +577,7 @@ component RecordExplorer
             case some(detail)
               if !solo
                 column class=Island flex=1
-                  row align-items="center" padding=(small ? "16px" : "24px 24px 20px") gap=10 flex-wrap="wrap"
+                  DetailHead(small=small)
                     Avatar(item=item, size=46)
                     column flex=1 min-width=100 gap=3
                       text item.name font="type.stat" role="heading" aria-level=1
@@ -475,86 +592,85 @@ component RecordExplorer
                     if small
                       button class=Tool press=select("") aria-label="Close record"
                         image glyph("close") class=IconAction aria-hidden=true
-                  row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
+                  DetailTabs(small=small)
                     for tab in detail.tabs key=tab.id
-                      button min-height=44 press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
+                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
                         :focus-visible
                           outline="2px solid rail.focus" outline-offset=-2
                         text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id) font="type.strong"
-                  scroll flex=1 min-height=0
-                    column gap=26 padding=(small ? "22px 16px" : "26px")
-                      if section == "Overview" and item.state != "Unknown"
-                        row align-items="center" gap=8
-                          view width=8 height=8 border-radius=4 background-color="viz.violet"
-                          text item.stateLabel font="type.row"
-                      if !page.sample and section == "History"
-                        if page.reads.history
-                          HistoryTimeline(page=page, item=item)
-                        else
-                          column gap=8
-                            row align-items="center" gap=12
-                              text t("Current version") font="type.strong"
-                              text `${item.version}` font="type.mono" color=tagInk(page.tone) direction="ltr"
-                            text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
-                      else if section == "Lineage"
-                        if focusField != ""
-                          FieldTrace(page=page, item=item, detail=detail, field=focusField, definitions=current, history=openSection)
-                        else
-                          if !page.sample and page.reads.lineage
-                            Evidence(page=page, item=item, section=section, selectedField=focusField)
-                          for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
-                            column gap=6
-                              text t("Where did these values come from?") font="type.stat"
-                              if !page.sample and !page.reads.fieldSources
-                                text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
-                                text t("Select a field to inspect its value and any mapping rules.") font="type.row" color="ink.muted"
-                              else
-                                text t("Select a field to see its source and mapping rules.") font="type.row" color="ink.muted"
-                              if overview.values.length == 0
-                                text t("Record value unavailable") font="type.row" color="ink.muted"
-                              for v in overview.values key=v.id
-                                button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
-                                  image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
-                                  text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
-                                  text v.value class=RecordLabel max-width="48%" font="type.strong"
-                                  image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
-                      for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
-                        column gap=5
-                          text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
-                          if section == "Overview"
-                            row class=Line
-                              text "Record ID" width="35%" color="ink.muted" font="type.row"
-                              text item.id testId="detail-id" font="type.mono" padding="4px 8px" background-color="surface.well" border-radius=7 overflow-wrap="anywhere" direction="ltr"
-                          if tab.values.length == 0
-                            text "No additional information available." font="type.row" color="ink.muted"
-                          for field in tab.values key=field.id
-                            row class=Line
-                              if page.sample and (section == "History" or section == "Lineage")
-                                view width=9 height=9 border-radius=5 background-color=(section == "History" ? "viz.violet" : "viz.indigo")
-                              text (match first(members.filter(f => f.id == field.id)) { case some(f) => f.label, case none => field.id }) width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
-                              text field.value testId=`detail-field-${field.id}` flex=1 font="type.row" overflow-wrap="anywhere"
-                              if section == "Overview"
-                                button class=RailView press=openFieldLineage(field.id) min-height=32 height="auto" padding="0 8px" color="ink.muted" testId=`trace-field-${field.id}` aria-label=`Trace ${field.id}`
-                                  @media (max-width: 819px)
-                                    min-height=44
-                                  text "Trace" font="type.meta"
-                      if section == "Overview" and page.sample and page.id == "Order"
-                        row align-items="center" gap=12
-                          text "Related evidence" font="type.strong" flex=1
-                          button class=PillAction press=openSection("History")
-                            text "Order history"
-                          if detail.note != ""
-                            button class=PillAction press=openSection("Lineage")
-                              text "Compare deposit"
-                      if section == "History" and page.sample and page.id == "Order"
-                        text "The sample includes the order date only. No commit time was recorded." font="type.meta" color="ink.muted"
-                      if section == "Overview" and !page.sample and !graph
-                        if page.reads.links
-                          RecordLinks(page=page, item=item, openLinked=browseLinked)
-                        else if small
-                          ModelRelationships(definitions=current, openType=openType)
-                      if page.sample and page.id == "Order" and detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
-                        text detail.note font="type.row"
+                  DetailBody(small=small)
+                    if section == "Overview" and item.state != "Unknown"
+                      row align-items="center" gap=8
+                        view width=8 height=8 border-radius=4 background-color="viz.violet"
+                        text item.stateLabel font="type.row"
+                    if !page.sample and section == "History"
+                      if page.reads.history
+                        HistoryTimeline(page=page, item=item)
+                      else
+                        column gap=8
+                          row align-items="center" gap=12
+                            text t("Current version") font="type.strong"
+                            text `${item.version}` font="type.mono" color=tagInk(page.tone) direction="ltr"
+                          text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
+                    else if section == "Lineage"
+                      if focusField != ""
+                        FieldTrace(page=page, item=item, detail=detail, field=focusField, definitions=current, history=openSection)
+                      else
+                        if !page.sample and page.reads.lineage
+                          Evidence(page=page, item=item, section=section, selectedField=focusField)
+                        for overview in detail.tabs.filter(t => t.id == "Overview") key=overview.id
+                          column gap=6
+                            text t("Where did these values come from?") font="type.stat"
+                            if !page.sample and !page.reads.fieldSources
+                              text t("This host doesn’t provide recorded field sources.") font="type.row" color="ink.muted"
+                              text t("Select a field to inspect its value and any mapping rules.") font="type.row" color="ink.muted"
+                            else
+                              text t("Select a field to see its source and mapping rules.") font="type.row" color="ink.muted"
+                            if overview.values.length == 0
+                              text t("Record value unavailable") font="type.row" color="ink.muted"
+                            for v in overview.values key=v.id
+                              button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
+                                image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
+                                text v.value class=RecordLabel max-width="48%" font="type.strong"
+                                image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+                    for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
+                      column gap=5
+                        text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
+                        if section == "Overview"
+                          row class=Line
+                            text "Record ID" width="35%" color="ink.muted" font="type.row"
+                            text item.id testId="detail-id" font="type.mono" padding="4px 8px" background-color="surface.well" border-radius=7 overflow-wrap="anywhere" direction="ltr"
+                        if tab.values.length == 0
+                          text "No additional information available." font="type.row" color="ink.muted"
+                        for field in tab.values key=field.id
+                          row class=Line
+                            if page.sample and (section == "History" or section == "Lineage")
+                              view width=9 height=9 border-radius=5 background-color=(section == "History" ? "viz.violet" : "viz.indigo")
+                            text (match first(members.filter(f => f.id == field.id)) { case some(f) => f.label, case none => field.id }) width="35%" color="ink.muted" font="type.row" overflow-wrap="anywhere"
+                            text field.value testId=`detail-field-${field.id}` flex=1 font="type.row" overflow-wrap="anywhere"
+                            if section == "Overview"
+                              button class=RailView press=openFieldLineage(field.id) min-height="segment.desktop" height="auto" padding="0 8px" color="ink.muted" testId=`trace-field-${field.id}` aria-label=`Trace ${field.id}`
+                                @media (max-width: 819px)
+                                  min-height="segment.compact"
+                                text "Trace" font="type.meta"
+                    if section == "Overview" and page.sample and page.id == "Order"
+                      row align-items="center" gap=12
+                        text "Related evidence" font="type.strong" flex=1
+                        button class=PillAction press=openSection("History")
+                          text "Order history"
+                        if detail.note != ""
+                          button class=PillAction press=openSection("Lineage")
+                            text "Compare deposit"
+                    if section == "History" and page.sample and page.id == "Order"
+                      text "The sample includes the order date only. No commit time was recorded." font="type.meta" color="ink.muted"
+                    if section == "Overview" and !page.sample and !graph
+                      if page.reads.links
+                        RecordLinks(page=page, item=item, openLinked=browseLinked)
+                      else if small
+                        ModelRelationships(definitions=current, openType=openType)
+                    if page.sample and page.id == "Order" and detail.note != "" and section == "Lineage" and (focusField == "" or focusField == "Received" or focusField == "Outstanding")
+                      text detail.note font="type.row"
               if chatting
                 RecordAssistant(item=item, detail=detail, page=page, solo=solo, close=toggleChat, follow=openSection)
 
@@ -638,11 +754,22 @@ component LiveObjectGraph
           text "Authorized cell links" font="type.meta" color="ink.muted"
         text "One hop from the selected object. Open a linked record to continue." font="type.meta" color="ink.muted"
         column gap=10 align-items="stretch" max-width=720 align-self="center" width="100%"
-          column class=GraphNode gap=4
+          GraphCard()
             text item.name font="type.strong"
             text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
-          if pending(related)
-            LoadingRows(still=viewport.prefersReducedMotion)
+          if !current(related)
+            Skeleton(still=viewport.prefersReducedMotion, tid="graph-loading")
+              column gap=10
+                for lane in [1, 2, 3] key=lane
+                  GraphLane()
+                    GraphCard()
+                      SkeletonLine(size="meta", width="5rem")
+                      SkeletonLine(size="strong", width="7rem")
+                    column flex=1 align-items="center"
+                      SkeletonLine(size="meta", width="50%")
+                    GraphCard()
+                      SkeletonLine(size="strong", width="7rem")
+                      SkeletonLine(size="meta", width="9rem")
           else if failed(related)
             text "Connections unavailable in this workspace." font="type.row" color="ink.muted"
           else
@@ -653,7 +780,7 @@ component LiveObjectGraph
                 if result.items.length == 0
                   text "No linked records are available." font="type.row" color="ink.muted"
                 for link in result.items.slice(0, 20) key=`graph-${link.direction}-${link.relation}-${link.type}-${link.id}`
-                  row gap=0 align-items="center" padding="4px 0" direction="ltr"
+                  GraphLane()
                     button class=GraphNode press=openLinked(link.type, page.pin, link.id) testId=`graph-node-${link.id}` aria-label=`Open ${link.type} ${link.id}`
                       column gap=4 align-items="flex-start"
                         text link.type font="type.meta" color=tagInk(link.tone)
@@ -666,11 +793,29 @@ component LiveObjectGraph
                         view flex=1 height=2 background-color=tagInk(link.tone)
                         if link.direction != "Outgoing"
                           image glyphDir("forward", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
-                    column class=GraphNode gap=4
+                    GraphCard()
                       text item.name font="type.strong"
                       text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
                 if result.items.length > 20 or result.more
                   text t("Only some connections are shown.") font="type.meta" color="ink.muted"
+
+component GraphLane
+  slot
+  view
+    row gap=0 align-items="center" padding="4px 0" direction="ltr"
+      children
+
+component GraphCard
+  slot
+  view
+    column class=GraphNode gap=4
+      children
+
+component LinkLine
+  slot
+  view
+    row align-items="center" gap=10 padding="12px 0" padding-inline-start=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+      children
 
 component RecordLinks
   props
@@ -687,8 +832,19 @@ component RecordLinks
     column gap=8
       text "Relationships" font="type.strong"
       text "Links admitted for this object in the active workspace." font="type.meta" color="ink.muted"
-      if pending(related)
-        LoadingRows(still=viewport.prefersReducedMotion)
+      if !current(related)
+        Skeleton(still=viewport.prefersReducedMotion, tid="links-loading")
+          column padding="8px 0" box-sizing="border-box" justify-content="center"
+            @media (max-width: 819px)
+              min-height="segment.compact"
+            SkeletonLine(size="strong", width="28%")
+          for line in [1, 2, 3] key=line
+            LinkLine()
+              RowText()
+                SkeletonLine(size="strong", width=(line == 2 ? "26%" : "34%"))
+                SkeletonLine(size="row", width="48%")
+                SkeletonLine(size="meta", width="18%")
+              SkeletonBlock(kind="button", width="3.75rem")
       else if failed(related)
         text "Links unavailable for this record." font="type.row" color="ink.muted"
       else
@@ -701,19 +857,19 @@ component RecordLinks
             for group in ["Incoming", "Outgoing", "Related"] key=group
               if result.items.filter(link => link.direction == group).length > 0
                 column
-                  button press=toggleGroup(group) aria-expanded=(!collapsed.includes(group)) align-items="center" min-height=32 padding="8px 0" border-width=0 background-color="surface.island" color="ink.primary" cursor="pointer"
+                  button press=toggleGroup(group) aria-expanded=(!collapsed.includes(group)) align-items="center" min-height="segment.desktop" padding="8px 0" border-width=0 background-color="surface.island" color="ink.primary" cursor="pointer"
                     :focus-visible
                       outline="2px solid rail.focus" outline-offset=-2
                     @media (max-width: 819px)
-                      min-height=44
+                      min-height="segment.compact"
                     row gap=8 align-items="center"
                       image (collapsed.includes(group) ? glyphDir("forward", writing.dir) : glyph("dropdown")) font-size=13 color="ink.muted" aria-hidden=true
                       text (group == "Incoming" ? t("Incoming") : group == "Outgoing" ? t("Outgoing") : t("Related")) font="type.strong"
                       text `${result.items.filter(link => link.direction == group).length}` direction="ltr" font="type.meta" color="ink.muted"
                   if !collapsed.includes(group)
                     for link in result.items.filter(link => link.direction == group) key=`${group}-${link.relation}-${link.type}-${link.id}`
-                      row align-items="center" gap=10 padding="12px 0" padding-inline-start=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                        column flex=1 min-width=0 gap=4
+                      LinkLine()
+                        RowText()
                           text link.relation font="type.strong" color=tagInk(link.tone)
                           text `${link.type} · ${link.id}` font="type.row" overflow-wrap="anywhere" direction="ltr"
                           text `Version ${link.version}` font="type.mono" color="ink.muted" direction="ltr"
@@ -735,8 +891,8 @@ component Evidence
     column gap=8
       text section font="type.strong"
       if selectedField != ""
-        if pending(fieldFacts)
-          LoadingRows(still=viewport.prefersReducedMotion)
+        if !current(fieldFacts)
+          LineSkeleton(count=6, still=viewport.prefersReducedMotion, tid="lineage-loading")
         else if failed(fieldFacts)
           text "Field lineage unavailable in this workspace." font="type.row" color="ink.muted"
         else
@@ -775,8 +931,8 @@ component Evidence
                   text trace.recordedAt font="type.mono" flex=1 overflow-wrap="anywhere" direction="ltr"
                 if trace.upstream.length > 0
                   text `Upstream · ${trace.upstream.join(" → ")}` font="type.meta" color="ink.muted"
-      else if pending(facts)
-        LoadingRows(still=viewport.prefersReducedMotion)
+      else if !current(facts)
+        LineSkeleton(count=4, still=viewport.prefersReducedMotion, tid="evidence-loading")
       else if failed(facts) or facts.length == 0
         text "No information available for this section." font="type.row" color="ink.muted"
       else
@@ -786,6 +942,19 @@ component Evidence
           row class=Line
             text fact.id font="type.meta" color="ink.muted" width="32%"
             text fact.value font="type.row" flex=1 overflow-wrap="anywhere"
+
+component LineSkeleton
+  props
+    count: number
+    still: bool
+    tid: string
+  view
+    Skeleton(still=still, tid=tid)
+      column gap=8
+        for line in [1, 2, 3, 4, 5, 6].slice(0, count) key=line
+          row class=Line
+            SkeletonLine(size="meta", width="30%")
+            SkeletonLine(size="row", width=(line % 2 == 0 ? "38%" : "50%"))
 
 component FieldTrace
   props
@@ -883,8 +1052,13 @@ component HistoryTimeline
         text "Logical time orders commits. It does not tell you when the source event occurred. Reported sources are the writer’s declarations." font="type.meta" color="ink.muted"
       else
         text "This cell records when each version was committed. It does not expose a separate effective-time history." font="type.meta" color="ink.muted"
-      if pending(result)
-        LoadingRows(still=viewport.prefersReducedMotion)
+      if !current(result)
+        Skeleton(still=viewport.prefersReducedMotion, tid="history-loading")
+          for step in [1, 2, 3] key=step
+            TimelineStep(tone="viz.track")
+              SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
+              SkeletonLine(size="meta", width="58%")
+              SkeletonLine(size="meta", width="36%")
       else if failed(result)
         text "History unavailable in this workspace." font="type.row" color="ink.muted"
       else
@@ -897,22 +1071,30 @@ component HistoryTimeline
             else
               column gap=0
                 for event in timeline.events key=event.id
-                  row gap=12 min-height=92
-                    column width=18 align-items="center"
-                      view width=9 height=9 border-radius=5 background-color="viz.violet" margin-top=6
-                      view flex=1 width=1 background-color="line.hairline"
-                    column flex=1 gap=7 padding-bottom=18
-                      row gap=8 align-items="center" flex-wrap="wrap"
-                        text event.writer font="type.strong" flex=1
-                        text `Version ${event.version}` font="type.mono" color="ink.muted" direction="ltr"
-                      text `${event.recordedAt} · Commit ${event.commit}` font="type.meta" color="ink.muted"
-                      if event.source != "Source details unavailable"
-                        text `Source · ${event.source}` font="type.row"
-                        if event.document != ""
-                          text `Document · ${event.document}` font="type.meta" color="ink.muted"
-                        text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
+                  TimelineStep(tone="viz.violet")
+                    row gap=8 align-items="center" flex-wrap="wrap"
+                      text event.writer font="type.strong" flex=1
+                      text `Version ${event.version}` font="type.mono" color="ink.muted" direction="ltr"
+                    text `${event.recordedAt} · Commit ${event.commit}` font="type.meta" color="ink.muted"
+                    if event.source != "Source details unavailable"
+                      text `Source · ${event.source}` font="type.row"
+                      if event.document != ""
+                        text `Document · ${event.document}` font="type.meta" color="ink.muted"
+                      text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
               if timeline.truncated
                 text "Earlier versions were omitted by the history limit." font="type.meta" color="ink.muted"
+
+component TimelineStep
+  props
+    tone: string
+  slot
+  view
+    row gap=12 min-height=92
+      column width=18 align-items="center"
+        view width=9 height=9 border-radius=5 background-color=tone margin-top=6
+        view flex=1 width=1 background-color="line.hairline"
+      column flex=1 gap=7 padding-bottom=18
+        children
 
 component RecordAssistant
   props
@@ -969,8 +1151,11 @@ component RecordAssistant
                 text `Ask about ${item.name} or compare the records on this page.` color="ink.muted" font="type.row"
             else
               text asked align-self="flex-end" max-width="90%" font="type.row" background-color="space.studio" border-radius=17 padding="11px 15px" overflow-wrap="anywhere"
-              if pending(blocks)
-                LoadingRows(still=viewport.prefersReducedMotion)
+              if !current(blocks)
+                Skeleton(still=viewport.prefersReducedMotion, tid="answer-loading")
+                  SkeletonLine(size="strong", width="52%")
+                  SkeletonLine(size="row", width="88%")
+                  SkeletonLine(size="row", width="64%")
               else if failed(blocks)
                 ReviewAlert(title=t("Couldn’t load the answer."), message="", code="", actionLabel=t("Try again"), act=retryAnswer, tid="answer-error", actionTid="answer-retry")
               else if blocks.length == 0
