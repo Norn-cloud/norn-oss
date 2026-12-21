@@ -1,5 +1,5 @@
 fn glyph(name: string): string = `symbol:icon.${name}`
-fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:book", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:globe", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:package", "symbol:people", "symbol:person", "symbol:refresh", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
+fn iconSource(source: string): string = source.startsWith("symbol:") and !source.startsWith("symbol:icon.") ? glyph(source.slice(7)) : source
 
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0

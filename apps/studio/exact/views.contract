@@ -444,7 +444,7 @@ component ViewRows
             scroll max-height=(narrow ? 680 : 510)
               column gap=4
                 for item in rows key=item.key
-                  ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? "symbol:document" : "symbol:layers"), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
+                  ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? glyph("document") : glyph("layers")), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
           if page.atLimit
             text t("Showing the first page. Search covers only these rows.") font="type.meta" color="ink.muted" testId="view-limit"
       if showList and (showItem or adding)

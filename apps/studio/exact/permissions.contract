@@ -55,7 +55,7 @@ component AccessGrant
       text "—" font="type.row" color="ink.faint" aria-label="No grant"
     else
       row gap=5 align-items="center" padding="4px 0" min-width=0
-        image (cell.state == "constrained" ? "symbol:lock" : "symbol:checkmark") font-size=13 color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
+        image (cell.state == "constrained" ? glyph("lock") : glyph("checkmark")) font-size=13 color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
         text cell.label font="type.meta" color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") overflow-wrap="anywhere"
 
 component AccessMatrixView
@@ -86,10 +86,10 @@ component AccessMatrixView
               width="100%"
       row gap=14 align-items="center" flex-wrap="wrap" aria-label="Grant legend"
         row gap=5 align-items="center"
-          image "symbol:checkmark" font-size=12 color="ink.emerald" aria-hidden=true
+          image glyph("checkmark") font-size=12 color="ink.emerald" aria-hidden=true
           text "Granted" font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
-          image "symbol:lock" font-size=12 color="ink.amber" aria-hidden=true
+          image glyph("lock") font-size=12 color="ink.amber" aria-hidden=true
           text "Granted with checks" font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
           text "—" font="type.meta" color="ink.faint" aria-hidden=true
@@ -265,7 +265,7 @@ component DirectDuties
                     if cell.options.length == 1
                       column gap=4 align-items="center" min-width=0
                         row gap=5 align-items="center" min-height=40
-                          image "symbol:lock" font-size=13 color="ink.muted" aria-hidden=true
+                          image glyph("lock") font-size=13 color="ink.muted" aria-hidden=true
                           text (cell.value == "yes" ? "Direct + inherited" : "Inherited") font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere"
                         for grant in cell.options key=grant.id
                           text grant.label font="type.meta" text-align="center" color="ink.muted" overflow-wrap="anywhere"

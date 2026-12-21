@@ -1,7 +1,7 @@
 use vizColor, ZenChip from "./registry.contract"
 use WorkPrimary, WorkButton, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
 use StudioInput from "./intent.contract"
-use PillAction from "./controls.contract"
+use PillAction, glyph from "./controls.contract"
 
 shape LayoutField
   id: string
@@ -122,7 +122,7 @@ component LayoutCanvas
       else
         row align-items="center" gap=10 flex-shrink=0 flex-wrap="wrap" padding=(compact ? "4px 0 12px" : "14px 18px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           row height=32 width=32 flex-shrink=0 border-radius="radius.card" background-color="surface.well" align-items="center" justify-content="center"
-            image ("symbol:" + preview.icon) color=vizColor(preview.accent) font-size=18 aria-hidden=true
+            image glyph(preview.icon) color=vizColor(preview.accent) font-size=18 aria-hidden=true
           column flex=1 min-width=0 gap=2
             text preview.title font="type.strong" overflow-wrap="anywhere" testId="layout-page-title"
             row gap=5 flex-wrap="wrap" min-width=0 testId="layout-page-space"
@@ -136,7 +136,7 @@ component LayoutCanvas
             button press=pick(item.id) aria-label=`Add ${item.label}` testId=`layout-${item.id}` class=ZenChip box-sizing="border-box" display="flex" flex-direction="row" align-items="center" gap=5 padding="5px 9px" min-width=32 min-height=32 border-radius="radius.search" border-width=1 border-style="solid" border-color=(layout.selected == item.id ? "rail.focus" : "line.hairline") background-color=(layout.selected == item.id ? "rail.wash" : "surface.island") color="ink.primary" cursor="pointer"
               @media (max-width: 819px)
                 min-width=44 min-height=44
-              image "symbol:add" width=12 height=12 color="ink.muted" aria-hidden=true
+              image glyph("plus") width=12 height=12 color="ink.muted" aria-hidden=true
               text item.label font="type.meta" overflow-wrap="anywhere"
         if preview.blocks.filter(item => item.kind == "count" or item.kind == "total" or item.kind == "list").length > 0
           column gap=8 flex-shrink=0 padding=(compact ? "12px 0" : "12px 18px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="layout-queue-summary"
@@ -171,11 +171,11 @@ component LayoutCanvas
                   button class=ZenChip aria-label=t("Previous page") disabled=(preview.previous == "") press=selectRecord(preview.previous) testId="layout-previous" width=36 height=36 padding=0 border-radius="radius.search" display="flex" justify-content="center" align-items="center"
                     @media (max-width: 819px)
                       width=44 height=44
-                    image "symbol:back" font-size=14 aria-hidden=true
+                    image glyph("back") font-size=14 aria-hidden=true
                   button class=ZenChip aria-label=t("Next page") disabled=(preview.next == "") press=selectRecord(preview.next) testId="layout-next" width=36 height=36 padding=0 border-radius="radius.search" display="flex" justify-content="center" align-items="center"
                     @media (max-width: 819px)
                       width=44 height=44
-                    image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                    image glyph("chevron") font-size=14 aria-hidden=true
           if !layered
             view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
           column flex=(layered ? "none" : 1) min-width=0 gap=22 padding="24px 26px" testId="layout-record"

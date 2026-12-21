@@ -566,29 +566,8 @@ component PinMark
   props
     pin: Applet
   view
-    if pin.id == "requests"
-      image "assets/requests.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "history"
-      image "assets/history.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "lake"
-      image "assets/lake.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "ontology"
-      image "assets/ontology.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "mapper"
-      image "assets/mapper.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "connections"
-      image "assets/connections.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "flows"
-      image "assets/flows.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "purchasing"
-      image "assets/purchasing.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "collections"
-      image "assets/collections.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else if pin.id == "dashboards"
-      image "assets/dashboards.svg" width=22 height=22 object-fit="contain" aria-hidden=true
-    else
-      column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
-        image iconSource(pin.icon) class=IconControl color=tagInk(pin.tone) aria-hidden=true
+    column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
+      image (["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(pin.id) ? glyph(pin.id) : iconSource(pin.icon)) class=IconControl color=tagInk(pin.tone) aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height=32 padding="0 7px" gap=7

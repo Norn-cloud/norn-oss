@@ -1,0 +1,11 @@
+{
+  "contracts": "exact",
+  "forma": "exact/app.forma",
+  "iconPrefix": "lucide-",
+  "helpers": ["glyph", "iconSource"],
+  "drawing": ["TypeNeighbors", "TypeMappings", "OntologyMap", "FlowDiagram", "PipelineShowcase", "ProvenanceWeave", "ReviewWire"],
+  "content": ["OrgMark", "EvidenceMap"],
+  "brandMarks": ["assets/erpnext.svg", "assets/shopify.svg", "assets/odoo.svg", "assets/norn.png"],
+  "markDirs": ["exact/marks"],
+  "budget": "ui-budget.json"
+}

@@ -1,4 +1,4 @@
-use glyph, IconAction, IconControl, PillAction, PrimaryAction, TextField from "./controls.contract"
+use glyph, IconAction, IconControl, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, iconSource from "./controls.contract"
 use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
@@ -1008,11 +1008,11 @@ component App
               text t("Done")
         row role="tablist" aria-label=t("Spaces") testId="spaces" flex-wrap="wrap" align-items="center" gap=4
           button class=SpaceChoice role="tab" aria-controls="panel-operations" aria-selected=(nav.tab == "operations") press=switchSpace("operations") testId="tab-operations" background-color=(nav.tab == "operations" ? "rail.current" : "transparent")
-            image "@space.operations.icon" class=IconAction color="ink.indigo" aria-hidden=true
+            image glyph("list") class=IconAction color="ink.indigo" aria-hidden=true
             text "@space.operations.label" font="type.strong"
           if canLaunch
             button class=SpaceChoice role="tab" aria-controls="panel-studio" aria-selected=(nav.tab == "studio") press=switchSpace("studio") testId="tab-studio" background-color=(nav.tab == "studio" ? "rail.current" : "transparent")
-              image "@space.studio.icon" class=IconAction color="ink.violet" aria-hidden=true
+              image glyph("layers") class=IconAction color="ink.violet" aria-hidden=true
               text "@space.studio.label" font="type.strong"
         if choosingSpace
           if nav.tab == "operations" and current(c)
@@ -1124,10 +1124,10 @@ component Preferences
         row align-items="center" gap=12
           text t("Settings") role="heading" aria-level=2 font="type.stat" flex=1
           button class=Tool commandfor="preferences" command="close" aria-label=t("Close settings")
-            image "symbol:close" font-size=15 color="ink.primary" aria-hidden=true
+            image glyph("close") font-size=15 color="ink.primary" aria-hidden=true
         row gap=12 align-items="center"
           row width=42 height=42 border-radius=22 background-color="viz.violet.soft" align-items="center" justify-content="center"
-            image "symbol:person" font-size=22 color="ink.violet" aria-hidden=true
+            image glyph("person") font-size=22 color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample ? t("Local sample · No signed-in account") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -1136,13 +1136,13 @@ component Preferences
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
             text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
-            image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
+            image glyph("chevron") font-size=13 color="ink.muted" aria-hidden=true
         if showHome
           button class=SettingChoice press=accountHome testId="workspace-home"
             text t("Back to workspace") font="type.strong"
         column gap=12
           row align-items="center" gap=8
-            image "symbol:moon" font-size=16 color="ink.muted" aria-hidden=true
+            image glyph("moon") font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
           row class=SegmentTrack role="group" aria-label=t("Appearance") testId="theme" align-self="stretch"
             for mode in ["@panel.appearance.options"] key=mode
@@ -1157,7 +1157,7 @@ component Preferences
                 text "@panel.tint.label" font="type.meta"
         column gap=12
           row align-items="center" gap=8
-            image "symbol:globe" font-size=16 color="ink.muted" aria-hidden=true
+            image glyph("globe") font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
           row class=SegmentTrack role="group" aria-label=t("Language") testId="language" align-self="stretch"
             for tag in ["@panel.language.options"] key=tag
@@ -1252,7 +1252,7 @@ component SavedDashboards
                 for c in p.choices key=c.id
                   button class=RailView press=openDashboard(c.id, p.pin) testId=`saved-open-${c.id}`
                     text c.label font="type.row" text-align="start" flex=1
-                    image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                    image glyph("chevron") font-size=14 aria-hidden=true
             if p.more
               text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
           else
@@ -1347,7 +1347,7 @@ component DashboardContent
                             text o.customer font="type.row" flex=1
                             text (trace.id == "due" ? o.amount + " − " + o.received : o.id) color="ink.muted" font="type.meta" direction="ltr"
                             text (trace.id == "total" ? o.amount : trace.id == "received" ? o.received : o.due) font="type.strong" direction="ltr"
-                            image "symbol:forward-chevron" font-size=14 color="ink.muted" aria-hidden=true
+                            image glyph("chevron") font-size=14 color="ink.muted" aria-hidden=true
               else if block.kind == "note"
                 text block.text color="ink.muted" font="type.row"
               else if block.kind == "review"
@@ -1381,9 +1381,9 @@ component OrderChart
         text t("Outstanding") color="ink.muted" font="type.meta"
         if bars.length > limit
           button class=Tool press=pageTo(start - limit) disabled=(start == 0) aria-label="Previous orders"
-            image "symbol:back" font-size=14 aria-hidden=true
+            image glyph("back") font-size=14 aria-hidden=true
           button class=Tool press=pageTo(start + limit) disabled=(start + limit >= bars.length) aria-label="Next orders"
-            image "symbol:forward-chevron" font-size=14 aria-hidden=true
+            image glyph("chevron") font-size=14 aria-hidden=true
       row background-color="surface.island" border-radius="radius.well" padding="14px 8px" align-items="flex-end" overflow-x="auto" border-width=1 border-style="solid" border-color="line.well"
         for bar in bars.slice(start, start + limit) key=bar.id
           button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
@@ -1447,7 +1447,7 @@ component OrderRows
               row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
                 text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
                 text (o.open ? `${o.due} due` : "Paid in full") font="type.meta" color="ink.muted" direction="ltr"
-              image "symbol:forward-chevron" width=34 font-size=13 color="ink.muted" aria-hidden=true
+              image glyph("chevron") width=34 font-size=13 color="ink.muted" aria-hidden=true
       if destination != "" and visibleOrders.length > limit
         button class=PillAction press=pick(destination)
           text (destination == "@route.orders" ? "View all orders" : destination == "@route.flagged" ? "View flagged orders" : "View outstanding orders")
@@ -1525,7 +1525,7 @@ component CashDesk
       if success
         row align-items="center" gap=12 flex-wrap="wrap" testId="drawer-opened" role="status"
           row width=38 height=38 border-radius=20 align-items="center" justify-content="center" background-color="viz.emerald.soft"
-            image "symbol:checkmark" font-size=19 color="ink.emerald" aria-hidden=true
+            image glyph("checkmark") font-size=19 color="ink.emerald" aria-hidden=true
           column flex=1 min-width=144 gap=3
             text t("Drawer opened") font="type.strong"
             text `${drawer} · ${currency}` font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -1579,7 +1579,7 @@ component OrderInbox
           if page == "@route.orders"
             OptionControl(options=book.scopes, selected=filter, label="Order filter", pick=scope, tid="order-filter")
         row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-          image "symbol:search" font-size=15 color="ink.muted" aria-hidden=true
+          image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
           input class=TextField value=query input=search placeholder="Order or customer" aria-label="Order or customer" flex=1 min-width=0
           text `${rows.length}` color="ink.muted" font="type.meta" testId="order-count"
         if rows.length == 0
@@ -1628,7 +1628,7 @@ component OrderSummary
           text `${o.id} · ${o.day}` font="type.meta" color="ink.muted" direction="ltr"
         if o.canReview
           button class=PillAction press=flag(o.id, o.version, !o.flagged) disabled=(status == "saving") testId="flag" gap=7
-            image "symbol:bookmark" font-size=15 color=(o.flagged ? "ink.rose" : "ink.muted") aria-hidden=true
+            image glyph("bookmark") font-size=15 color=(o.flagged ? "ink.rose" : "ink.muted") aria-hidden=true
             text (reviewing == o.id and status == "saving" ? "Saving…" : o.flagged ? "Undo flag" : "Flag for review") testId="flag-label" direction="ltr"
         else
           text t("Read only") font="type.meta" color="ink.muted"
@@ -1662,7 +1662,7 @@ component TraceAmount
     button class=RailView press=select(label) padding="0 0 12px" height=38 border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid" border-radius=0 aria-label=`Trace ${label} · ${value}`
       text label font="type.row" color="ink.muted" flex=1
       text value font="type.strong" font-variant-numeric="tabular-nums" testId=tid direction="ltr"
-      image "symbol:forward-chevron" font-size=14 color="ink.muted" aria-hidden=true
+      image glyph("chevron") font-size=14 color="ink.muted" aria-hidden=true
 
 component AmountLine
   props
@@ -1705,7 +1705,7 @@ component DepositHistory
       column gap=0
         row gap=12 align-items="center"
           row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
-            image "assets/purchasing.svg" width=21 height=21 aria-hidden=true
+            image glyph("purchasing") class=IconAction color=tagInk("violet") aria-hidden=true
           column gap=4 flex=1
             text "Order placed" font="type.strong"
             text order.day font="type.meta" color="ink.muted"
@@ -1715,7 +1715,7 @@ component DepositHistory
             view width=2 height=18 margin-inline-start=16 background-color="line.border"
             row gap=12 align-items="center"
               row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
-                image "symbol:mail" font-size=17 color=tagInk("amber") aria-hidden=true
+                image glyph("mail") font-size=17 color=tagInk("amber") aria-hidden=true
               column gap=4 flex=1
                 text "Transfer reported" font="type.strong"
                 text order.reference font="type.meta" color="ink.muted" direction="ltr"
@@ -1723,7 +1723,7 @@ component DepositHistory
           view width=2 height=18 margin-inline-start=16 background-color="line.border"
           row gap=12 align-items="center"
             row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
-              image "assets/lake.svg" width=21 height=21 aria-hidden=true
+              image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
             column gap=4 flex=1
               text "Receipt total" font="type.strong"
               text "Order ledger" font="type.meta" color="ink.muted"
@@ -1810,7 +1810,7 @@ component Connectors
         button class=PillAction press=refreshHub disabled=pending(change)
           text "Refresh"
       row background-color="surface.well" border-radius=14 padding="0 14px" gap=10 align-items="center"
-        image "symbol:search" font-size=16 color="ink.muted" aria-hidden=true
+        image glyph("search") font-size=16 color="ink.muted" aria-hidden=true
         input class=TextField value=query input=search aria-label="Search connectors" placeholder="Search by app or account" height=44 flex=1 min-width=0 background-color="transparent"
       if pending(hub)
         LoadingRows(still=viewport.prefersReducedMotion)
@@ -1961,7 +1961,7 @@ component Studio
             scroll max-height=455
               column gap=2
                 for item in visible key=item.id
-                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? "symbol:timer" : item.kind == "bars" ? "symbol:layers" : "symbol:document"), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
+                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? glyph("timer") : item.kind == "bars" ? glyph("layers") : glyph("document")), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
             text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.faint" padding="10px 12px 0"
           for ds in visible.filter(d => d.id == chosen) key=ds.id
             column flex="1 1 415px" min-width=0 gap=18
@@ -1979,8 +1979,9 @@ component Studio
                   if ds.explanation != ""
                     button class=PillAction press=toggleDraft
                       text (draft ? "Close draft" : "Try changes")
-                  button class=PillAction press=openField("") testId="browse-mappings"
-                    text "Mappings →"
+                  button class=PillAction press=openField("") testId="browse-mappings" gap=6
+                    text "Mappings"
+                    image glyph("next") class=IconAction aria-hidden=true
                 if draft
                   text "Testing changes below in an isolated draft" font="type.meta" color="ink.muted"
                 else
@@ -1992,7 +1993,7 @@ component Studio
                         :focus-visible
                           outline="2px solid rail.focus" outline-offset=-2
                         text m.from flex=1 font="type.mono" color="ink.muted" direction="ltr"
-                        text "→" font="type.row" color="ink.faint" aria-hidden=true
+                        image glyph("next") class=IconAction color="ink.faint" aria-hidden=true
                         text m.to flex=1 font="type.row"
                         text m.zen font="type.meta" color="ink.faint"
                       view height=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
@@ -2052,13 +2053,15 @@ component FieldExplorer
         row align-items="flex-start" gap=20 flex-wrap="wrap"
           column gap=4 flex="1 1 150px" min-width=145
             for m in results key=m.id
-              ReviewRow(itemId=m.id, title=m.label, subtitle=m.from, icon="symbol:layers", tone=ds.tone, accent=ds.tone, complete=false, active=(active == m.id), select=selectField, busy=false, tid=`map-${m.id}`)
+              ReviewRow(itemId=m.id, title=m.label, subtitle=m.from, icon=glyph("layers"), tone=ds.tone, accent=ds.tone, complete=false, active=(active == m.id), select=selectField, busy=false, tid=`map-${m.id}`)
           for f in results.filter(x => x.id == active) key=f.id
             column flex="2 1 260px" min-width=0 gap=14
               row gap=10 align-items="center" flex-wrap="wrap"
                 text f.label font="type.strong" flex=1 testId="selected-field" overflow-wrap="anywhere"
-                button class=PillAction press=inspectField(f.id) testId="record-lineage"
-                  text (trace ? "View mapping" : "Lineage →")
+                button class=PillAction press=inspectField(f.id) testId="record-lineage" gap=6
+                  text (trace ? "View mapping" : "Lineage")
+                  if !trace
+                    image glyph("next") class=IconAction aria-hidden=true
               column class=Well gap=0 padding=16 border-radius="radius.panel"
                 ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
@@ -2598,7 +2601,7 @@ component ObjectSpace
             else if tab == "Records" and !directory
               row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
                 button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
-                  image "symbol:back" font-size=15 aria-hidden=true
+                  image glyph("back") font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
                   text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
@@ -2615,10 +2618,10 @@ component ObjectSpace
                       row align-items="center" gap=8
                         if single
                           button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width=44 height=44
-                            image "symbol:back" font-size=15 aria-hidden=true
+                            image glyph("back") font-size=15 aria-hidden=true
                         OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
                       row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
-                        image "symbol:search" color="ink.muted" font-size=14 aria-hidden=true
+                        image glyph("search") color="ink.muted" font-size=14 aria-hidden=true
                         input class=TextField value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 background-color="transparent"
                         text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     scroll flex=1 min-height=0
@@ -2628,7 +2631,7 @@ component ObjectSpace
                         for t in results key=t.id
                           button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
                             row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
-                              image t.icon font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                              image iconSource(t.icon) font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
                             text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
@@ -2640,9 +2643,9 @@ component ObjectSpace
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
                         if single
                           button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width=44 height=44
-                            image "symbol:back" font-size=15 aria-hidden=true
+                            image glyph("back") font-size=15 aria-hidden=true
                         row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
-                          image item.icon font-size=26 color="surface.island" aria-hidden=true
+                          image iconSource(item.icon) font-size=26 color="surface.island" aria-hidden=true
                         column flex=1 gap=4 min-width=120
                           text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
                           row gap=12 align-items="center" flex-wrap="wrap"
@@ -2656,9 +2659,9 @@ component ObjectSpace
                           SampleChip()
                         if item.sourceCount > 0 and tab != "Lineage"
                           button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
-                            image "symbol:link" font-size=14 color=tagInk(item.tone) aria-hidden=true
+                            image glyph("link") font-size=14 color=tagInk(item.tone) aria-hidden=true
                             text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
-                            image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                            image glyph("chevron") font-size=12 aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
@@ -2673,7 +2676,7 @@ component ObjectSpace
                                   text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
                                   text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
                                 text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
-                                image (sourceId == src.id ? "symbol:checkmark" : "symbol:forward-chevron") font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
+                                image (sourceId == src.id ? glyph("checkmark") : glyph("chevron")) font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
                         if tab == "Relationships"
                           TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                           if item.previewFields.length > 0
@@ -2684,7 +2687,7 @@ component ObjectSpace
                                 if item.fields.length > item.previewFields.length
                                   button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
                                     text "View all" font="type.meta" color="ink.muted"
-                                    image "symbol:forward-chevron" font-size=11 color="ink.faint" aria-hidden=true
+                                    image glyph("chevron") font-size=11 color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
                           ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
                         else if tab == "Fields"
@@ -2706,7 +2709,7 @@ component SystemMark
     else if system == "Odoo"
       image "assets/odoo.svg" width=(size + 12) height=size object-fit="contain" aria-hidden=true
     else
-      image "symbol:document" font-size=size color="ink.muted" aria-hidden=true
+      image glyph("document") font-size=size color="ink.muted" aria-hidden=true
 
 style SourceTile
   display="flex" flex-direction="row" flex="1 1 240px" align-items="center" min-width=0 max-width="100%" box-sizing="border-box" gap=12 cursor="pointer" padding="11px 14px"
@@ -2754,7 +2757,7 @@ component TypeFields
               @media (max-width: 819px)
                 min-height=44
               text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
-              image "symbol:forward-chevron" font-size=11 color="ink.faint" aria-hidden=true
+              image glyph("chevron") font-size=11 color="ink.faint" aria-hidden=true
 
 component TypeRelationships
   props
@@ -2777,7 +2780,7 @@ component TypeRelationships
             button class=RailView min-height=32 height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
               @media (max-width: 819px)
                 min-height=44
-              image (details ? "symbol:layers" : "symbol:list") font-size=14 aria-hidden=true
+              image (details ? glyph("layers") : glyph("list")) font-size=14 aria-hidden=true
               text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
         if canDraw and !details
           column padding="20px 0" align-items="center" overflow="hidden" border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
@@ -2788,7 +2791,7 @@ component TypeRelationships
               button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
                 row gap=8 align-items="center"
                   row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
-                    image item.icon font-size=16 color=tagInk(item.tone) aria-hidden=true
+                    image iconSource(item.icon) font-size=16 color=tagInk(item.tone) aria-hidden=true
                   text item.label class=RecordLabel font="type.strong" color="ink.primary"
                 if item.datasets.length > 0
                   column gap=4
@@ -2800,7 +2803,7 @@ component TypeRelationships
                       text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
                 row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
                   text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
-                  image "symbol:forward-chevron" font-size=12 color=tagInk(item.tone) aria-hidden=true
+                  image glyph("chevron") font-size=12 color=tagInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
             column
@@ -2825,7 +2828,7 @@ component LinkProperty
           text edge.description font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
       text edge.property font="type.meta" color=tagInk(edge.tone) max-width=140 overflow-wrap="anywhere"
       text (incoming ? "Incoming" : "Outgoing") font="type.meta" color="ink.muted"
-      image "symbol:forward-chevron" color="ink.muted" font-size=14 aria-hidden=true
+      image glyph("chevron") color="ink.muted" font-size=14 aria-hidden=true
 
 component TypeNeighbors
   props
@@ -2842,7 +2845,7 @@ component TypeNeighbors
       button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius="radius.well" border-color="line.hairline" box-shadow="shadow.panel" background-color="surface.island" overflow="visible"
         row gap=7 align-items="center" min-width=0
           row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
-            image node.icon color=tagInk(node.tone) font-size=16 aria-hidden=true
+            image iconSource(node.icon) color=tagInk(node.tone) font-size=16 aria-hidden=true
           text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
         text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
@@ -2913,15 +2916,15 @@ component TypeMappings
         if target != "" or origin != ""
           button class=PillAction press=exitFilter testId="mapping-clear" gap=5
             text t("Show all") font="type.meta"
-            image "symbol:close" font-size=11 aria-hidden=true
+            image glyph("close") font-size=11 aria-hidden=true
         if item.mappings.length > 0
           input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" class=TextField width=162
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
-            image "symbol:back" font-size=14 aria-hidden=true
+            image glyph("back") font-size=14 aria-hidden=true
           button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
-            image "symbol:forward-chevron" font-size=14 aria-hidden=true
+            image glyph("chevron") font-size=14 aria-hidden=true
       if item.mappings.length == 0
         text "No field mappings are available for this type." font="type.row" color="ink.muted"
       else if results.length == 0
@@ -2935,10 +2938,10 @@ component TypeMappings
                   SystemMark(system=m.system, size=20)
                   text (m.gap ? t("No source mapped") : m.source + " · " + m.from) font="type.strong" color=tagInk(m.tone) overflow-wrap="anywhere" min-width=0
                 row gap=10 align-items="center" padding-inline=14
-                  text "↓" aria-hidden=true color="ink.muted"
+                  image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
                   text m.rule font="type.row" color="ink.muted" overflow-wrap="anywhere" flex=1 min-width=0
                 button class=MappingRow press=selectTarget(m.to) aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") height="auto" min-height=44 testId=`mapping-target-${m.position}`
-                  image item.icon font-size=19 color=tagInk(item.tone) aria-hidden=true
+                  image iconSource(item.icon) font-size=19 color=tagInk(item.tone) aria-hidden=true
                   text (item.label + " · " + m.target) font="type.strong" color=tagInk(m.tone) overflow-wrap="anywhere" min-width=0
         else
           row class=Well padding=12 min-width=0 align-items="center" testId="mapping-weave" direction="ltr"
@@ -2961,7 +2964,7 @@ component TypeMappings
                   path d=wire(visible.filter(v => v.position < m.position).length, shift + targets.filter(v => v.rank < m.rank and v.to != m.to).length) fill="none" stroke=vizColor(m.tone) stroke-width=(m.id == chosen ? 2 : 1.5) opacity=(m.id == chosen ? 1 : 0.55)
             column min-width=0 flex=1 padding="0 0 6px"
               row height=40 padding="0 14px" gap=8 align-items="center"
-                image item.icon font-size=19 color=tagInk(item.tone) aria-hidden=true
+                image iconSource(item.icon) font-size=19 color=tagInk(item.tone) aria-hidden=true
                 text item.label class=RecordLabel font="type.strong"
               for m in targets key=m.id
                 button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
@@ -3064,17 +3067,17 @@ component OntologyMap
           SampleChip()
         if slice.hasLinks
           button class=PillAction gap=6 press=toggleConnections aria-pressed=across testId="map-connections"
-            image "symbol:link" font-size=15 aria-hidden=true
+            image glyph("link") font-size=15 aria-hidden=true
             text (across ? "Back to map" : "Cross-page links")
         if slice.total > 1
           button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
-            image "symbol:back" font-size=15 aria-hidden=true
+            image glyph("back") font-size=15 aria-hidden=true
           text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted" direction="ltr"
           button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label="Next map page"
-            image "symbol:forward-chevron" font-size=15 aria-hidden=true
+            image glyph("chevron") font-size=15 aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
-          image "symbol:adjust" font-size=14 aria-hidden=true
+          image glyph("adjust") font-size=14 aria-hidden=true
           text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
@@ -3113,7 +3116,7 @@ component OntologyMap
                             outline="2px solid rail.focus" outline-offset=2
                           row gap=10 align-items="center" min-width=0
                             row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                              image node.icon font-size=14 aria-hidden=true color=tagInk(node.tone)
+                              image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
                             text node.label flex=1 min-width=0 font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
                             text node.summary font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex-shrink=0
                           if node.outLabels.length > 0
@@ -3155,7 +3158,7 @@ component OntologyMap
                         outline="2px solid rail.focus" outline-offset=2
                       row width="100%" height="100%" box-sizing="border-box" gap=9 padding="0 10px" align-items="center" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow=(node.id == item.id ? "shadow.overlay" : "shadow.control")
                         row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                          image node.icon font-size=14 aria-hidden=true color=tagInk(node.tone)
+                          image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
                         column flex=1 min-width=0 gap=1 align-items="stretch"
                           text node.label font="type.strong" color="ink.primary" text-align="start" line-clamp=(node.isolated ? 1 : 2) overflow-wrap="anywhere"
                           text node.summary font="type.meta" color="ink.muted" text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -3175,11 +3178,13 @@ component OntologyMap
                 for edge in item.incoming key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
-                    text `← ${edge.label} ← ${edge.name}` font="type.meta" overflow-wrap="anywhere"
+                    image glyph("previous") class=IconSmall aria-hidden=true
+                    text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
                 for edge in item.outgoing key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
-                    text `→ ${edge.label} → ${edge.name}` font="type.meta" overflow-wrap="anywhere"
+                    image glyph("next") class=IconSmall aria-hidden=true
+                    text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
             if lines.filter(e => e.x < 0).length > 0
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-overflow-labels"
                 text "Additional links" font="type.meta" color="ink.muted"
@@ -3452,15 +3457,17 @@ component RecordExplorer
           row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6
             column flex=1 min-width=0 gap=3
               if backType != ""
-                button class=PillAction press=openType(backType) testId="back-to-linked-type"
-                  text `← ${backType}` font="type.meta"
+                button class=PillAction press=openType(backType) testId="back-to-linked-type" gap=6
+                  image glyph("previous") class=IconSmall aria-hidden=true
+                  text backType font="type.meta"
               if page.types.length > 1
-                button press=changeType min-height=32 title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start"
+                button press=changeType min-height=32 title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start" display="flex" flex-direction="row" align-items="center" gap=6
                   :focus-visible
                     outline="2px solid rail.focus" outline-offset=-2
                   @media (max-width: 819px)
                     min-height=44
-                  text `${heading} ⌄` text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
+                  text heading text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
+                  image glyph("dropdown") class=IconAction color=tagInk(page.tone) aria-hidden=true
               else
                 text (page.sample and page.id == "Order" ? "Orders" : heading) font="type.strong" color=tagInk(page.tone)
               text (page.sample ? (page.total > 0 ? `Sample · ${formatNumber(page.total, "decimal")}` : "Sample objects") : (page.total > 0 ? `Workspace objects · ${formatNumber(page.total, "decimal")}` : "Workspace objects")) font="type.meta" color="ink.muted"
@@ -3487,18 +3494,19 @@ component RecordExplorer
                       text `${s.count}` font="type.meta" color="ink.muted"
           row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
             row width=30 height=30 align-items="center" justify-content="center" background-color="surface.well" border-radius=16
-              image "symbol:search" font-size=15 color="ink.muted" aria-hidden=true
+              image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
             input class=TextField value=query input=search placeholder=(page.next != "" or page.after != "" ? "Search this page" : "Search records") aria-label="Search records" flex=1 min-width=0
             text `${found.length}` color="ink.muted" font="type.mono" testId="record-count" direction="ltr"
             if found.length > 1
               button class=Tool press=flipOrder aria-label="Reverse order" aria-pressed=reverse
-                text (reverse ? "↑" : "↓") font-size=18
+                image glyph(reverse ? "up" : "down") class=IconAction aria-hidden=true
             if page.states.length > 1 or stage != ""
               button class=Tool press=toggleFilter aria-label="Filter by status" aria-expanded=filters
-                image "symbol:adjust" font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
+                image glyph("adjust") font-size=17 aria-hidden=true color=(stage == "" ? "ink.primary" : "ink.violet")
           if stage != ""
-            button class=PillAction press=setStage("")
-              text (match first(page.states.filter(s => s.id == stage)) { case some(s) => `${s.label} ×`, case none => `${stage} ×` })
+            button class=PillAction press=setStage("") gap=6
+              text (match first(page.states.filter(s => s.id == stage)) { case some(s) => s.label, case none => stage })
+              image glyph("close") class=IconSmall aria-hidden=true
           if page.incomplete
             column padding="4px 18px 10px"
               text t("Some records are unavailable. Only visible records are shown.") font="type.meta" color="ink.muted" role="status" testId="partial-records"
@@ -3540,14 +3548,14 @@ component RecordExplorer
                 text `${page.rows.length} ${page.rows.length == 1 ? "record" : "records"}` font="type.meta" color="ink.muted" flex=1
               if page.after != ""
                 button class=PageStep press=navigate(page.id, page.pin, "") aria-label=t("First page") title=t("First page") testId="first-records"
-                  image "symbol:skip-next" rotate="180deg" font-size=14 color="ink.primary" aria-hidden=true
+                  image glyph("last") rotate="180deg" font-size=14 color="ink.primary" aria-hidden=true
               button class=PageStep press=previous(page.previous) disabled=(page.after == "") aria-label=t("Previous page") title=t("Previous page") testId="previous-records"
-                image "symbol:back" font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyph("back") font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               button class=PageStep press=navigate(page.id, page.pin, page.next) disabled=(page.next == "") aria-label=t("Next page") title=t("Next page") testId="next-records"
-                image "symbol:forward-chevron" font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyph("chevron") font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               if page.last != "" and page.last != page.after
                 button class=PageStep press=navigate(page.id, page.pin, page.last) aria-label=t("Last page") title=t("Last page") testId="last-records"
-                  image "symbol:skip-next" font-size=14 color="ink.primary" aria-hidden=true
+                  image glyph("last") font-size=14 color="ink.primary" aria-hidden=true
       if !small and activeId == ""
         column class=Island flex=1 padding=30 gap=12
           text (page.sample and page.id == "Order" ? "Orders" : page.id) role="heading" aria-level=1 font="type.stat"
@@ -3575,10 +3583,10 @@ component RecordExplorer
                         text "Ask Norn" font="type.strong"
                     if !small and (!chatting or width >= 1430)
                       button class=Tool press=resize aria-label="Toggle full width"
-                        text (wide ? "↙" : "↗") font-size=19
+                        image glyph(wide ? "collapse" : "expand") class=IconAction aria-hidden=true
                     if small
                       button class=Tool press=select("") aria-label="Close record"
-                        text "×" font-size=21
+                        image glyph("close") class=IconAction aria-hidden=true
                   row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
                     for tab in detail.tabs key=tab.id
                       button min-height=44 press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
@@ -3618,10 +3626,10 @@ component RecordExplorer
                                 text t("Record value unavailable") font="type.row" color="ink.muted"
                               for v in overview.values key=v.id
                                 button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
-                                  image "symbol:link" font-size=15 color=tagInk(page.tone) aria-hidden=true
+                                  image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
                                   text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
                                   text v.value class=RecordLabel max-width="48%" font="type.strong"
-                                  image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
+                                  image glyph("chevron") font-size=13 color="ink.muted" aria-hidden=true
                       for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
                         column gap=5
                           text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
@@ -3682,10 +3690,9 @@ component SampleObjectGraph
               text item.name font="type.strong"
           view width=2 height=16 background-color="ink.violet"
           text "Placed" font="type.meta" color="ink.violet" padding="3px 8px"
-          svg width=12 height=20 aria-hidden=true
-            path d="M5 0 H7 V12 H12 L6 20 L0 12 H5 Z" fill="ink.violet"
+          image glyph("down") class=IconAction color="ink.violet" aria-hidden=true
           button class=GraphNode press=follow("History") border-color=tagInk(page.tone) background-color="surface.island" box-shadow="shadow.control" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer" color="ink.primary"
-            image "assets/purchasing.svg" width=30 height=30 aria-hidden=true
+            image glyph("purchasing") class=IconLarge color=tagInk(page.tone) aria-hidden=true
             column gap=3 align-items="flex-start"
               text page.id font="type.meta" color=tagInk(page.tone)
               text item.id font="type.strong" direction="ltr"
@@ -3699,11 +3706,10 @@ component SampleObjectGraph
                   row width="100%" height=2
                     view flex=1 height=2 background-color=(field.id == "Email" ? "transparent" : "line.border")
                     view flex=1 height=2 background-color=(field.id == "ERP" ? "transparent" : "line.border")
-                  svg width=12 height=18 aria-hidden=true
-                    path d="M5 0 H7 V10 H12 L6 18 L0 10 H5 Z" fill="ink.muted"
+                  image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
                   button class=GraphNode press=follow("Lineage") testId=`source-node-${field.id}` display="flex" flex-direction="column" gap=7 align-items="center" padding="14px 5px" width="93%" border-radius=14 background-color="surface.island" color="ink.primary" box-shadow="shadow.control" cursor="pointer"
                     row height=30 width=30 align-items="center" justify-content="center" border-radius=10 background-color=softColor(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo")
-                      image (field.id == "Email" ? "symbol:mail" : field.id == "PDF" ? "symbol:document" : "symbol:layers") font-size=16 color=tagInk(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo") aria-hidden=true
+                      image (field.id == "Email" ? glyph("mail") : field.id == "PDF" ? glyph("document") : glyph("layers")) font-size=16 color=tagInk(field.id == "Email" ? "violet" : field.id == "PDF" ? "rose" : "indigo") aria-hidden=true
                     text field.id font="type.meta" color="ink.muted"
                     text field.value font="type.strong" overflow-wrap="anywhere"
         if detail.note != ""
@@ -3768,12 +3774,10 @@ component LiveObjectGraph
                       text `${link.direction} · ${link.relation}` font="type.meta" color=tagInk(link.tone) text-align="center" overflow-wrap="anywhere"
                       row width="100%" align-items="center" gap=0 direction="ltr"
                         if link.direction != "Incoming"
-                          svg width=9 height=12 aria-hidden=true
-                            path d="M0 6 L9 0 L9 12 Z" fill=tagInk(link.tone)
+                          image glyph("back") class=IconAction color=tagInk(link.tone) aria-hidden=true
                         view flex=1 height=2 background-color=tagInk(link.tone)
                         if link.direction != "Outgoing"
-                          svg width=9 height=12 aria-hidden=true
-                            path d="M9 6 L0 0 L0 12 Z" fill=tagInk(link.tone)
+                          image glyph("chevron") class=IconAction color=tagInk(link.tone) aria-hidden=true
                     column class=GraphNode gap=4
                       text item.name font="type.strong"
                       text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
@@ -3814,7 +3818,7 @@ component RecordLinks
                     @media (max-width: 819px)
                       min-height=44
                     row gap=8 align-items="center"
-                      image "symbol:forward-chevron" rotate=(collapsed.includes(group) ? "0deg" : "90deg") font-size=13 color="ink.muted" aria-hidden=true
+                      image glyph("chevron") rotate=(collapsed.includes(group) ? "0deg" : "90deg") font-size=13 color="ink.muted" aria-hidden=true
                       text (group == "Incoming" ? t("Incoming") : group == "Outgoing" ? t("Outgoing") : t("Related")) font="type.strong"
                       text `${result.items.filter(link => link.direction == group).length}` direction="ltr" font="type.meta" color="ink.muted"
                   if !collapsed.includes(group)
@@ -3908,7 +3912,7 @@ component FieldTrace
       row align-items="center" gap=10 flex-wrap="wrap"
         text t("Where did this value come from?") font="type.stat" flex=1
         button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
-          image "symbol:list" font-size=14 aria-hidden=true
+          image glyph("list") font-size=14 aria-hidden=true
           text t("Other fields") font="type.meta"
       column gap=10 padding=18 border-radius=16 background-color=softColor(page.tone)
         row align-items="center" flex-wrap="wrap" gap=12
@@ -3937,11 +3941,11 @@ component FieldTrace
       for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
         FieldRules(item=definition, field=field)
       button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
-        image "symbol:back" font-size=14 aria-hidden=true
+        image glyph("back") font-size=14 aria-hidden=true
         text t("Back to record") font="type.meta"
       if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
         button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
-          image "symbol:timer" font-size=14 aria-hidden=true
+          image glyph("timer") font-size=14 aria-hidden=true
           text (!page.sample and !page.reads.history ? t("Current version") : t("View record history")) font="type.meta"
 
 component FieldRules
@@ -3969,7 +3973,7 @@ component FieldRules
                   text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
                   text rule.source class=RecordLabel font="type.row" color="ink.muted"
                 text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
-                image "symbol:forward-chevron" rotate=(expanded == rule.id ? "90deg" : "0deg") font-size=14 color="ink.muted" aria-hidden=true
+                image glyph("chevron") rotate=(expanded == rule.id ? "90deg" : "0deg") font-size=14 color="ink.muted" aria-hidden=true
               if expanded == rule.id
                 text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
 
@@ -4039,19 +4043,19 @@ component MappingPipeline
         for ds in datasets key=ds.id
           row align-items="center" gap=0
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.indigo" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
-              image "assets/lake.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.file font="type.strong" class=RecordLabel direction="ltr"
                 text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
-              image "assets/mapper.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text "Map fields" font="type.strong" class=RecordLabel
                 text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
-              image "assets/ontology.svg" width=20 height=20 flex-shrink=0 aria-hidden=true
+              image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.target font="type.strong" class=RecordLabel
                 text "Destination" font="type.meta" color="ink.faint" text-align="start"
@@ -4066,7 +4070,7 @@ component MappingPipeline
             for f in ds.fields key=f.id
               row class=Line gap=16 flex-wrap="nowrap"
                 text f.from font="type.mono" color="ink.muted" width="22%" overflow-wrap="anywhere" direction="ltr"
-                text "→" font="type.row" color="ink.faint" aria-hidden=true
+                image glyph("next") class=IconAction color="ink.faint" aria-hidden=true
                 text f.to font="type.strong" width="25%" overflow-wrap="anywhere"
                 text f.rule font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
       if editing and chosen != ""
@@ -4529,9 +4533,9 @@ component RecordAssistant
         text "Ask Norn" flex=1 font="type.strong"
         if asked != ""
           button class=Tool press=clear aria-label="New question"
-            text "+" font-size=20
+            image glyph("plus") class=IconAction aria-hidden=true
         button class=Tool press=close aria-label="Close assistant"
-          text "×" font-size=20
+          image glyph("close") class=IconAction aria-hidden=true
       if canDraft
         button class=PillAction press=toggleDraft
           text (drafting ? "Return to record" : page.sample ? "Build a dashboard" : "Draft dashboard with AI")
@@ -4594,8 +4598,9 @@ component RecordAssistant
                               text field.id font="type.meta" color="ink.muted" flex=1 overflow-wrap="anywhere"
                               text field.value font="type.strong" max-width="60%" overflow-wrap="anywhere"
                   if block.kind == "Link" and (page.sample or ((block.target != "Lineage" or page.reads.lineage) and (block.target != "History" or page.reads.history)))
-                    button class=PillAction press=follow(block.target) align-self="flex-start"
-                      text `Open ${block.target} ↗`
+                    button class=PillAction press=follow(block.target) align-self="flex-start" gap=6
+                      text `Open ${block.target}`
+                      image glyph("external") class=IconAction aria-hidden=true
         row flex-wrap="wrap" gap=6
           button class=PillAction press=ask("Summarize this record")
             text "Summarize" font="type.meta"
@@ -4608,8 +4613,8 @@ component RecordAssistant
           input class=TextField value=draft input=write submit=submit placeholder="Ask about this record" aria-label="Ask about this record" min-width=0
           row align-items="center" gap=8
             row align-items="center" gap=6 background-color="space.studio" border-radius=14 padding="5px 10px" min-width=0
-              image "symbol:layers" font-size=14 color="ink.violet" aria-hidden=true
+              image glyph("layers") font-size=14 color="ink.violet" aria-hidden=true
               text item.id font="type.meta" color="ink.violet" overflow-wrap="anywhere" direction="ltr"
             button class=PrimaryAction width=36 height=36 padding=0 margin-inline-start="auto" press=submit aria-label="Send question" disabled=(draft == "")
-              text "↑" font-size=21
+              image glyph("send") class=IconAction aria-hidden=true
         text (page.sample ? "Sample data · Read-only answers" : "Workspace data · Read-only answers") align-self="center" font="type.meta" color="ink.muted"

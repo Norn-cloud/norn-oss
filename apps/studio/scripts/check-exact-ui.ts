@@ -659,7 +659,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("ask-sources").click()
     await text("Deposit by source").waitFor()
     await capture("ontology-assistant")
-    await button("Open Lineage ↗").click()
+    await button("Open Lineage").click()
     await button("Status chart").click()
     await text("Status across 6 records").waitFor()
     await button("Close assistant").click()
