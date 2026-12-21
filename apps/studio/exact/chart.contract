@@ -16,6 +16,12 @@ shape ChartValue
   present: bool
   top: bool
   hollow: bool
+  x: number
+  w: number
+  y: number
+  h: number
+  corners: string
+  edge: string
 
 shape ChartPoint
   id: string
@@ -26,6 +32,8 @@ shape ChartPoint
 shape ChartTick
   value: number
   label: string
+  y: number
+  zero: bool
 
 shape ChartData
   kind: string
@@ -38,6 +46,8 @@ shape ChartData
   everyWide: number
   everyMid: number
   everyNarrow: number
+  lined: bool
+  group: string
   series: ChartSeries[]
   points: ChartPoint[]
   ticks: ChartTick[]
@@ -162,7 +172,7 @@ component Chart
             column flex=1 min-height="size.row" box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair"
               view flex=1 position="relative"
                 for tick in chart.ticks key=tick.value
-                  row position="absolute" inset-inline-end=0 top=`${(chart.high - tick.value) / (chart.high - chart.low) * 100}%` height=0 align-items="center"
+                  row position="absolute" inset-inline-end=0 top=`${tick.y}%` height=0 align-items="center"
                     text tick.label font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
             view height="size.line" flex-shrink=0
           column flex=1 min-width=0 gap="space.sm"
@@ -171,8 +181,22 @@ component Chart
                 row position="absolute" inset=0 aria-hidden=true
                   for p, i in chart.points key=p.id
                     view flex=1 min-width=0 border-radius="radius.row" background-color=(i == active ? "viz.track" : "transparent")
-              canvas surface=chartGrid(chart, rtl) position="absolute" inset=0 width="100%" height="100%" color="line.hairline" aria-hidden=true
-              if ready
+              column position="absolute" inset=0 box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair" aria-hidden=true
+                view flex=1 position="relative"
+                  for tick in chart.ticks key=tick.value
+                    view position="absolute" inset-inline-start=0 width="100%" top=`${tick.y}%` height="space.hair" background-color="line.hairline" opacity=(tick.zero ? 1 : 0.6)
+                  if ready and !chart.lined
+                    row position="absolute" inset=0
+                      for p, i in chart.points key=p.id
+                        row flex=1 min-width=0 justify-content="center" opacity=(active >= 0 and active != i ? 0.4 : 1)
+                          view position="relative" width="68%" max-width=chart.group
+                            for v in p.values key=v.id
+                              if v.present and v.h > 0
+                                view position="absolute" inset-inline-start=`${v.x}%` width=`${v.w}%` top=`${v.y}%` height=`${v.h}%` box-sizing="border-box" padding-inline=(chart.kind == "stacked" ? 0 : "space.hair")
+                                  view position="relative" width="100%" height="100%" box-sizing="border-box" overflow="hidden" border-radius=v.corners border-style="solid" border-width=v.edge border-color=(v.hollow ? chartInk(v.tone) : "surface.ground") background-color=(v.hollow ? "transparent" : chartInk(v.tone))
+                                    if v.hollow
+                                      view position="absolute" inset=0 background-color=chartInk(v.tone) opacity=0.18
+              if ready and chart.lined
                 for s, i in chart.series key=s.id
                   canvas surface=chartSeries(chart, i, active, rtl) position="absolute" inset=0 width="100%" height="100%" color=chartInk(s.tone) aria-hidden=true
               view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=chart.summary aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`

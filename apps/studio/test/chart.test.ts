@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bandCenter, barBox, chartData, drawChart, formatTick, formatValue, niceScale, plotY, type ChartInput, labelSteps, plotWidths } from "../exact/chart.ts"
+import { bandCenter, chartData, drawChart, formatTick, formatValue, niceScale, type ChartInput, labelSteps, plotWidths } from "../exact/chart.ts"
 
 function random(seed: number) {
   let s = seed >>> 0
@@ -152,7 +152,7 @@ test("each drawn band sits inside the hit cell the row lays out, in both directi
   }
 })
 
-test("bars stay inside the plot for every kind and direction", () => {
+test("bars are laid out in plot percentages that stay inside the plot and stack without gaps", () => {
   const next = random(23)
   for (const kind of ["bar", "grouped", "stacked"] as const) {
     for (let i = 0; i < 300; i++) {
@@ -162,43 +162,52 @@ test("bars stay inside the plot for every kind and direction", () => {
         values: Array.from({ length: seriesCount }, () => next() < 0.1 ? null : Math.round(sample(next) * 100) / 100) }))
       const c = chartData({ kind, format: { style: "number" }, series: Array.from({ length: seriesCount }, (_, s) => ({ id: "s" + s, label: "S" + s })), points })
       if (c.state !== "ready") continue
-      const width = 200 + next() * 1200, height = 120 + next() * 300, rtl = next() < 0.5
-      c.points.forEach((point, p) => point.values.forEach((v, s) => {
-        if (!v.present) return
-        const box = barBox(c, p, s, v, count, width, height, rtl)
-        expect(box.x).toBeGreaterThanOrEqual(-1e-6)
-        expect(box.x + box.w).toBeLessThanOrEqual(width + 1e-6)
-        expect(box.y).toBeGreaterThanOrEqual(plotY(c, c.high, height) - 1e-6)
-        expect(box.y + box.h).toBeLessThanOrEqual(plotY(c, c.low, height) + 1e-6)
-      }))
+      expect(c.lined).toBe(false)
+      const zero = c.ticks.find(t => t.zero)!
+      for (const point of c.points) {
+        for (const v of point.values) {
+          expect(v.y).toBeGreaterThanOrEqual(0)
+          expect(v.y + v.h).toBeLessThanOrEqual(100 + 1e-9)
+          expect(v.x + v.w).toBeLessThanOrEqual(100 + 1e-9)
+          if (!v.present || kind === "stacked") continue
+          expect(v.value >= 0 ? v.y + v.h : v.y).toBeCloseTo(zero.y, 6)
+        }
+        if (kind !== "stacked") continue
+        const up = point.values.filter(v => v.present && v.value > 0)
+        for (let k = 1; k < up.length; k++) expect(up[k]!.y + up[k]!.h).toBeCloseTo(up[k - 1]!.y, 6)
+      }
     }
   }
 })
 
+test("stacked segments above the first keep a hairline gap and only the top one rounds", () => {
+  const c = chartData(orders)
+  expect(c.points[0]!.values.map(v => [v.edge, v.corners])).toEqual([["0", "0px 0px 0 0"], ["0 0 1px 0", "3px 3px 0 0"]])
+  expect(c.group).toBe("44px")
+  expect(chartData({ ...orders, kind: "grouped" }).group).toBe("44px")
+  expect(chartData({ ...orders, kind: "grouped" }).points[0]!.values.map(v => [v.x, v.w])).toEqual([[0, 50], [50, 50]])
+})
+
 function recorder(ops: string[]) {
   const ctx: Record<string, unknown> = { fillStyle: "", strokeStyle: "", lineWidth: 1, lineJoin: "miter", lineCap: "butt", globalAlpha: 1 }
-  for (const name of ["clearRect", "beginPath", "moveTo", "lineTo", "closePath", "arc", "roundRect", "setLineDash", "fill", "stroke"])
+  for (const name of ["clearRect", "beginPath", "moveTo", "lineTo", "closePath", "arc", "setLineDash", "fill", "stroke"])
     ctx[name] = (...args: number[]) => { ops.push(name); if (args.some(a => typeof a === "number" && !Number.isFinite(a))) throw Error("non-finite " + name) }
   return ctx as unknown as Parameters<typeof drawChart>[2]
 }
 
-test("surfaces draw marks in the canvas's own colour and dim the others while one is read", () => {
-  const c = chartData(orders)
-  const ops: string[] = []
-  const ctx = recorder(ops)
-  drawChart("chartSeries", [c, 1, 0, false], ctx, { width: 300, height: 200 })
-  expect(ops.filter(o => o === "roundRect")).toHaveLength(3)
-  expect((ctx as unknown as { fillStyle: string }).fillStyle).toBe("currentColor")
-  const grid: string[] = []
-  drawChart("chartGrid", [c, false], recorder(grid), { width: 300, height: 200 })
-  expect(grid.filter(o => o === "stroke")).toHaveLength(c.ticks.length)
+test("only line and area charts draw on canvas, in the canvas's own colour", () => {
+  const bars: string[] = []
+  drawChart("chartSeries", [chartData(orders), 1, 0, false], recorder(bars), { width: 300, height: 200 })
+  expect(bars).toEqual(["clearRect"])
   const line: string[] = []
   const gaps = chartData({ ...orders, kind: "area", points: [...orders.points, { id: "d", label: "4 Dec", values: [5, 5] }] })
-  drawChart("chartSeries", [gaps, 0, 3, true], recorder(line), { width: 300, height: 200 })
+  const pen = recorder(line)
+  drawChart("chartSeries", [gaps, 0, 3, true], pen, { width: 300, height: 200 })
+  expect((pen as unknown as { strokeStyle: string }).strokeStyle).toBe("currentColor")
   expect(line.filter(o => o === "stroke")).toHaveLength(2)
   expect(line.filter(o => o === "arc")).toHaveLength(2)
   const none: string[] = []
-  drawChart("chartSeries", [c, 0, -1, false], recorder(none), { width: 0, height: 200 })
+  drawChart("chartSeries", [gaps, 0, -1, false], recorder(none), { width: 0, height: 200 })
   expect(none).toEqual(["clearRect"])
 })
 
@@ -212,15 +221,10 @@ test("a formatter owns every value text, so charts read like the table beside th
   expect(c.summary).toContain("scale $0 to $")
 })
 
-test("hollow series stay distinct without colour: tinted fill, solid outline, dashed line", () => {
+test("hollow series stay distinct without colour: outlined bars, dashed lines", () => {
   const c = chartData({ ...orders, series: [orders.series[0]!, { ...orders.series[1]!, hollow: true }] })
   expect(c.series.map(s => s.hollow)).toEqual([false, true])
-  expect(c.points[0]!.values.map(v => v.hollow)).toEqual([false, true])
-  const solid: string[] = [], hollow: string[] = []
-  drawChart("chartSeries", [c, 0, -1, false], recorder(solid), { width: 300, height: 200 })
-  drawChart("chartSeries", [c, 1, -1, false], recorder(hollow), { width: 300, height: 200 })
-  expect(solid.filter(o => o === "stroke")).toHaveLength(0)
-  expect(hollow.filter(o => o === "stroke")).toHaveLength(3)
+  expect(c.points[0]!.values.map(v => [v.hollow, v.edge])).toEqual([[false, "0"], [true, "1.5px"]])
   const dashes: number[][] = []
   const ctx = recorder([]) as unknown as Record<string, unknown>
   ctx.setLineDash = (d: number[]) => dashes.push(d)

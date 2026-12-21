@@ -9,13 +9,16 @@ export type ChartInput = {
   loading?: boolean
   formatter?: (value: number) => string
 }
-export type ChartValue = { id: string; series: string; tone: string; value: number; base: number; shown: string; present: boolean; top: boolean; hollow: boolean }
+export type ChartValue = {
+  id: string; series: string; tone: string; value: number; base: number; shown: string; present: boolean; top: boolean; hollow: boolean
+  x: number; w: number; y: number; h: number; corners: string; edge: string
+}
 export type ChartPoint = { id: string; label: string; total: string; values: ChartValue[] }
-export type ChartTick = { value: number; label: string }
+export type ChartTick = { value: number; label: string; y: number; zero: boolean }
 export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean }
 export type ChartData = {
   kind: ChartKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
-  low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number
+  low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number; lined: boolean; group: string
   series: ChartSeries[]; points: ChartPoint[]; ticks: ChartTick[]
 }
 export type Scale = { low: number; high: number; step: number; values: number[] }
@@ -149,13 +152,21 @@ export function chartData(input: ChartInput): ChartData {
     ? niceScale(least(layered.map(l => l.down)), most(layered.map(l => l.up)), 5, true)
     : niceScale(least(present), most(present), 5, zero)
   const reach = Math.max(Math.abs(scale.low), Math.abs(scale.high))
-  const ticks = scale.values.map(value => ({ value, label: state !== "ready" ? "" : input.formatter ? show(value) : formatTick(value, scale.step, format, reach) }))
+  const lined = input.kind === "line" || input.kind === "area"
+  const groups = stacked || lined ? 1 : series.length
+  const level = Math.min(scale.high, Math.max(scale.low, 0))
+  const at = (value: number) => exact(Math.min(100, Math.max(0, (scale.high - value) / (scale.high - scale.low) * 100)))
+  const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === level, label: state !== "ready" ? "" : input.formatter ? show(value) : formatTick(value, scale.step, format, reach) }))
   const points = state === "loading" ? [] : input.points.map((p, i) => {
     const layer = layered[i]!
-    const values = p.values.map((v, s) => ({
-      id: series[s]!.id, series: series[s]!.label, tone: series[s]!.tone, hollow: series[s]!.hollow, value: v ?? 0, base: stacked ? layer.values[s]!.base : 0, present: v !== null,
-      shown: v === null ? "—" : show(v), top: stacked ? layer.tops[s]! : v !== null,
-    }))
+    const values = p.values.map((v, s) => {
+      const value = v ?? 0, base = stacked ? layer.values[s]!.base : 0, top = stacked ? layer.tops[s]! : v !== null
+      const from = at(stacked ? base : level), to = at(stacked ? base + value : value)
+      return {
+        id: series[s]!.id, series: series[s]!.label, tone: series[s]!.tone, hollow: series[s]!.hollow, value, base, present: v !== null,
+        shown: v === null ? "—" : show(v), top, ...barShape(groups, stacked ? 0 : s, Math.min(from, to), Math.abs(from - to), value >= 0, top, series[s]!.hollow, stacked && base !== 0),
+      }
+    })
     const sum = p.values.reduce<number>((a, v) => exact(a + (v ?? 0)), 0)
     return { id: p.id, label: p.label, total: series.length > 1 && values.some(v => v.present) ? show(sum) : "", values }
   })
@@ -165,10 +176,21 @@ export function chartData(input: ChartInput): ChartData {
     `, ${points.length} ${points.length === 1 ? "point" : "points"} from ${first!.label} to ${last!.label}` +
     `, scale ${show(scale.low)} to ${show(scale.high)}`
   return {
-    kind: input.kind, state, unit, summary, low: scale.low, high: scale.high,
+    kind: input.kind, state, unit, summary, low: scale.low, high: scale.high, lined, group: (groups === 1 ? 44 : groups * 22) + "px",
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
     series, points, ticks,
+  }
+}
+
+const hollowStroke = 1.5
+
+function barShape(groups: number, slot: number, y: number, h: number, up: boolean, top: boolean, hollow: boolean, cut: boolean) {
+  const corner = top ? 3 : 0
+  return {
+    x: exact(slot * 100 / groups), w: exact(100 / groups), y, h,
+    corners: up ? `${corner}px ${corner}px 0 0` : `0 0 ${corner}px ${corner}px`,
+    edge: hollow ? `${hollowStroke}px` : !cut ? "0" : up ? "0 0 1px 0" : "1px 0 0 0",
   }
 }
 
@@ -191,26 +213,6 @@ export function bandCenter(index: number, count: number, width: number, rtl: boo
   return rtl ? width - (index + 0.5) * band : (index + 0.5) * band
 }
 
-export function barBox(chart: Pick<ChartData, "kind" | "series" | "low" | "high">, point: number, series: number,
-  value: ChartValue, count: number, width: number, height: number, rtl: boolean) {
-  const band = width / count
-  const center = bandCenter(point, count, width, rtl)
-  const groups = chart.kind === "stacked" ? 1 : chart.series.length
-  const group = Math.min(band * 0.68, chart.kind === "stacked" || groups === 1 ? 44 : groups * 22)
-  const slot = group / groups
-  const gap = groups > 1 && slot > 6 ? 2 : 0
-  const order = chart.kind === "stacked" ? 0 : rtl ? groups - 1 - series : series
-  const x = center - group / 2 + order * slot + gap / 2
-  const zero = Math.min(chart.high, Math.max(chart.low, 0))
-  const from = plotY(chart, chart.kind === "stacked" ? value.base : zero, height)
-  const to = plotY(chart, chart.kind === "stacked" ? value.base + value.value : value.value, height)
-  const lift = chart.kind === "stacked" && value.base !== 0 ? 1 : 0
-  const top = Math.min(from, to), bottom = Math.max(from, to), w = Math.max(1, slot - gap)
-  if (value.value >= 0) return { x, y: top, w, h: Math.max(0, bottom - lift - top), up: true }
-  const y = Math.min(bottom, top + lift)
-  return { x, y, w, h: bottom - y, up: false }
-}
-
 type Ctx = {
   clearRect(x: number, y: number, w: number, h: number): void
   beginPath(): void
@@ -218,7 +220,6 @@ type Ctx = {
   lineTo(x: number, y: number): void
   closePath(): void
   arc(x: number, y: number, r: number, start: number, end: number): void
-  roundRect(x: number, y: number, w: number, h: number, radii: number | number[]): void
   setLineDash(segments: number[]): void
   fill(): void
   stroke(): void
@@ -232,53 +233,7 @@ type Ctx = {
 type Frame = { width: number; height: number }
 type DrawChart = Pick<ChartData, "kind" | "state" | "low" | "high" | "series" | "points" | "ticks">
 
-export const hollowStroke = 1.5
-export const hollowTint = 0.18
-
-export const chartSurfaces = { chartGrid: 2, chartSeries: 4 }
-
-function drawGrid(chart: DrawChart, ctx: Ctx, frame: Frame) {
-  ctx.strokeStyle = "currentColor"
-  ctx.lineWidth = 1
-  const zero = Math.min(chart.high, Math.max(chart.low, 0))
-  for (const tick of chart.ticks) {
-    const y = Math.round(plotY(chart, tick.value, frame.height)) + 0.5
-    ctx.globalAlpha = tick.value === zero ? 1 : 0.6
-    ctx.beginPath()
-    ctx.moveTo(0, y)
-    ctx.lineTo(frame.width, y)
-    ctx.stroke()
-  }
-  ctx.globalAlpha = 1
-}
-
-function drawBars(chart: DrawChart, index: number, active: number, rtl: boolean, ctx: Ctx, frame: Frame) {
-  const count = chart.points.length
-  const hollow = chart.series[index]?.hollow === true
-  ctx.fillStyle = "currentColor"
-  ctx.strokeStyle = "currentColor"
-  ctx.lineWidth = hollowStroke
-  chart.points.forEach((point, i) => {
-    const value = point.values[index]
-    if (!value?.present || value.value === 0) return
-    const box = barBox(chart, i, index, value, count, frame.width, frame.height, rtl)
-    if (box.h <= 0) return
-    const r = value.top ? Math.min(3, box.w / 2, box.h) : 0
-    const radii = box.up ? [r, r, 0, 0] : [0, 0, r, r]
-    const dim = active >= 0 && active !== i ? 0.4 : 1
-    ctx.globalAlpha = hollow ? hollowTint * dim : dim
-    ctx.beginPath()
-    ctx.roundRect(box.x, box.y, box.w, box.h, radii)
-    ctx.fill()
-    if (!hollow || box.w <= hollowStroke || box.h <= hollowStroke) return
-    const inset = hollowStroke / 2
-    ctx.globalAlpha = dim
-    ctx.beginPath()
-    ctx.roundRect(box.x + inset, box.y + inset, box.w - hollowStroke, box.h - hollowStroke, radii.map(x => Math.max(0, x - inset)))
-    ctx.stroke()
-  })
-  ctx.globalAlpha = 1
-}
+export const chartSurfaces = { chartSeries: 4 }
 
 function drawLine(chart: DrawChart, index: number, active: number, rtl: boolean, ctx: Ctx, frame: Frame) {
   const count = chart.points.length
@@ -326,11 +281,9 @@ export function drawChart(surface: string, args: unknown, ctx: Ctx, frame: Frame
   const list = args as readonly unknown[]
   const chart = list[0] as DrawChart
   if (chart.state !== "ready" || frame.width <= 0 || frame.height <= 0) return false
-  if (surface === "chartGrid") drawGrid(chart, ctx, frame)
-  else if (surface === "chartSeries") {
+  if (surface === "chartSeries" && (chart.kind === "line" || chart.kind === "area")) {
     const [, index, active, rtl] = list as [unknown, number, number, boolean]
-    if (chart.kind === "line" || chart.kind === "area") drawLine(chart, index, active, rtl, ctx, frame)
-    else drawBars(chart, index, active, rtl, ctx, frame)
+    drawLine(chart, index, active, rtl, ctx, frame)
   }
   return false
 }
