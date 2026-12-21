@@ -7,8 +7,9 @@ import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
 import { declarationItem, engineMessage } from "./studio-declarations.ts"
 import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
 
-const kinds = ["refusal", "ledger", "action", ...lawKinds, "scenario"]
+const declarationKinds = () => ["refusal", "ledger", "action", ...lawKinds, "scenario"]
 export function declarationSources(domain: DraftDomain) {
+  const kinds = declarationKinds()
   const sources: string[] = []
   const ids = new Set<string>()
   for (const x of domain.declarations) {
@@ -36,6 +37,7 @@ export function declarationSources(domain: DraftDomain) {
 }
 
 export function declarations(f: Form, ctx: Context, compile: () => Compilation) {
+  const kinds = declarationKinds()
   const domains = ctx.project.domains ?? []
   const selected = f.panel.item || domains[0]!.namespace
   const [ns, kind, id] = selected.split("/")

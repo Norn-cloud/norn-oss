@@ -750,7 +750,7 @@ component Designer
                         else if panel.section == "declarations" and field.key == "refusal" and field.options.length > 0
                           RefusalChoice(field=field, changeValue=changeValue, busy=busy)
                         else
-                          StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
+                          StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before action guards") : t("After action guards")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
                       if panel.section == "decisions" and canSave
                         text t("Saving keeps these people and sample values in the draft and its release history. Use invented data.") font="type.meta" color="ink.muted"
                       row flex-wrap="wrap" gap=9 align-items="center"

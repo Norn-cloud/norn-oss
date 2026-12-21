@@ -400,7 +400,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     return saveDeclaration(f, d, current, (v) => ({
       kind,
       id: fieldValue(v, "id"),
-      spec: decodeStrict(Schema.JsonObject, { ...s, label: v.label }),
+      spec: decodeStrict(Schema.JsonObject, { ...s, ...(v.label?.trim() ? { label: v.label.trim() } : {}) }),
     }))
   }
   if (kind === "refusal") {
@@ -444,7 +444,12 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
   }
   if (!group) {
     f.field("label", "Display name", current.spec.label as string | undefined)
-    return saveDeclaration(f, d, current, (v) => ({ ...current, spec: { ...current.spec, label: v.label! } }))
+    return saveDeclaration(f, d, current, (v) => {
+      const spec = { ...current.spec }
+      if (v.label?.trim()) spec.label = v.label.trim()
+      else delete spec.label
+      return { ...current, spec }
+    })
   }
   f.heading(groups[group][0], declarationName(current))
   const bindings = s.bindings.map((b) => choice(b.name, b.name + " · " + b.object))

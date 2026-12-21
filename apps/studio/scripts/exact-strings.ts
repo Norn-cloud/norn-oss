@@ -90,6 +90,8 @@ const messages = {
   "Remove guard": "حذف الشرط",
   "Remove": "حذف",
   "Save": "حفظ",
+  "Before action guards": "قبل شروط الإجراء",
+  "After action guards": "بعد شروط الإجراء",
   "Check state": "التحقق من الحالة",
   "Add transfer": "إضافة تحويل",
   "Add owned rows": "إضافة صفوف تابعة",
