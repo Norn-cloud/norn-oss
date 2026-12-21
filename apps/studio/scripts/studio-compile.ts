@@ -15,7 +15,7 @@ import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { securityLowering } from "./security-source.ts"
-import { isOverlay } from "../exact/security-model.ts"
+import { isOverlay, workAccess } from "../exact/security-model.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
@@ -62,8 +62,8 @@ export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<
   if (sources.size) throw Error("Unexpected admitted page in the app packs")
 }
 
-function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
-  const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
+function pagesFor(dir: string, blueprint: Blueprint, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+  const baseAdapter = app.kind === "records" ? recordsAdapter(app,workAccess(blueprint,new Set([app.source]))[0]) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
   const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
   const plan = pagePlan(dir,app)
@@ -101,7 +101,7 @@ export function installedPages(dir:string,target:Target,release:LiveVersion,cata
   return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pagesFor(dir,app,local,catalog.receiptSha256)
+    return pagesFor(dir,release.blueprint,app,local,catalog.receiptSha256)
   })
 }
 
@@ -173,7 +173,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
     if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")
-    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,project,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }

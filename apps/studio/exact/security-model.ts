@@ -3,6 +3,7 @@ import type { Blueprint, CompanyObject, DraftDeclaration, DraftDomain } from "./
 import { decodeStrict } from "./studio-schema.ts"
 import { modelNamespace, modelRole } from "./blueprint.ts"
 import { recordAccess } from "./records.ts"
+import type { WorkAccess } from "./studio-boundary.ts"
 
 export const securityKinds = ["policy", "separation", "marking"] as const
 export type SecurityKind = typeof securityKinds[number]
@@ -229,6 +230,19 @@ export function separationSummary(rule: Separation, catalog: SecurityCatalog | u
 export function conditionSummary(when: readonly Condition[], catalog: SecurityCatalog | undefined, object: string) {
   const fields = catalog?.objects.find(item => item.name === object)?.fields ?? []
   return when.map(condition => (fields.find(field => field.name === condition.field)?.label ?? humanize(condition.field)) + " is " + condition.equals).join(" and ")
+}
+
+export function workAccess(project: Blueprint, sources: ReadonlySet<string>): WorkAccess[] {
+  const security = readSecurity(project)
+  return project.objects.filter(object => object.kind === "records" && sources.has(object.source)).flatMap(object => {
+    const namespace = modelNamespace(object)
+    const grants = security.policies.filter(policy => policy.namespace === namespace).flatMap(policy => policy.spec.grants)
+      .map(grant => ({ role: grant.role, action: grant.action, when: [...grant.when ?? []] }))
+    const separate = security.separations.filter(rule => rule.namespace === namespace).flatMap(rule =>
+      rule.spec.rule === "makerChecker" ? [{ action: rule.action, fields: [rule.spec.requesterField] }]
+        : rule.spec.rule === "independentActor" ? [{ action: rule.action, fields: [...rule.spec.actorFields] }] : [])
+    return grants.length || separate.length ? [{ source: object.source, grants, separate }] : []
+  })
 }
 
 export function abilities(project: Blueprint): Ability[] {

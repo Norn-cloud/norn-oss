@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import type { login } from "./check-studio-authoring.ts"
+import { adapters } from "../exact/operations.ts"
+import { openWork, workSession } from "../exact/work-session.ts"
 
 type Session = Awaited<ReturnType<typeof login>>
 export type ProofOutcome = { id: string; label: string; passed: boolean; detail: string }
@@ -28,6 +30,16 @@ async function host(user: Session) {
       { property, expectedVersion: version, purpose: "Review submitted count", idempotencyKey: crypto.randomUUID() }, { "if-match": `"${version}"` })
   }
   return { act, read, reveal }
+}
+
+async function workOffers(user: Session) {
+  const snapshot = workSession(await user.me(), adapters)
+  const page = snapshot.pages.find(item => snapshot.installed.some(adapter => adapter.id === item.id && adapter.namespace === namespace))
+  if (!page) return { listed: false, offers: [] as string[] }
+  const { adapter, context } = await openWork(user.send, adapters, page.id, snapshot.pin, { snapshot })
+  const list = await adapter.load(context)
+  const offers = [...list.offers.map(offer => "new:" + offer.action), ...list.rows.flatMap(row => row.offers.map(offer => row.id + ":" + offer.action))]
+  return { listed: true, offers: [...new Set(offers)].sort() }
 }
 
 const value = (document: Record<string, unknown>, field: string) => {
@@ -72,6 +84,8 @@ export async function securityProof(users: { alex: Session; sam: Session; kim: S
     const submitted = await asSam.act("submit", id, 2, { previous: 1 })
     assert.equal(submitted.status, 200, JSON.stringify(submitted.data))
   }
+  const work = await workOffers(pat)
+  const expected = ["req-1:" + namespace + ".approve", "req-2:" + namespace + ".approve"]
   const makerChecker = await asSam.act("approve", "req-1", 3, { previous: 2 })
   const granted = await asPat.act("approve", "req-1", 3, { previous: 2 })
   await record({ id: "granted", label: "Granted action succeeds for the new role", passed: granted.status === 200, detail: "pat · approve · " + granted.status + " " + JSON.stringify(granted.data).slice(0, 300) })
@@ -79,6 +93,8 @@ export async function securityProof(users: { alex: Session; sam: Session; kim: S
   await record({ id: "ungranted", label: "Ungranted action is refused", passed: ungranted.status === 403, detail: "pat · create · " + ungranted.status + " " + JSON.stringify(ungranted.data).slice(0, 200) })
   await record({ id: "second-actor", label: "Maker-checker refuses the person who created the record", passed: makerChecker.status === 403,
     detail: "sam (creator, holds Auditor) · approve · " + makerChecker.status + " " + JSON.stringify(makerChecker.data).slice(0, 300) })
+  await record({ id: "work", label: "Work offers the new role exactly its granted action", passed: work.listed && JSON.stringify(work.offers) === JSON.stringify(expected),
+    detail: "pat · Work " + (work.listed ? "lists Requests" : "hides Requests") + " · offers " + (work.offers.join(", ") || "none") })
   const masked = await asKim.read("req-1")
   const kimReveal = await asKim.reveal("req-1", "account")
   const patRead = await asPat.read("req-1")

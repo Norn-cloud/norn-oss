@@ -10,7 +10,7 @@ import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkDomains } from "./domain-source.ts"
 import { checkModel, starterModel } from "./model-source.ts"
-import { checkSecurity, securityKinds } from "../exact/security-model.ts"
+import { checkSecurity, securityKinds, workAccess } from "../exact/security-model.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkVocabulary } from "./studio-vocabulary.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
@@ -87,7 +87,8 @@ export function appsForGrants({blueprint,pages}:Installation, granted:readonly {
     for (const page of routes) ids.add(page.id)
     return {...shared,surfaces:routes}
   })
-  const catalog=decodeStrict(WorkCatalogSchema,{objects,apps})
+  const access=workAccess(blueprint,used)
+  const catalog=decodeStrict(WorkCatalogSchema,{objects,apps,...(access.length ? {access} : {})})
   return {catalog,pages:pages.filter(page=>ids.has(page.id))}
 }
 
