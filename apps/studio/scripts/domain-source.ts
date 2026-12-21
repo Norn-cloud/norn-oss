@@ -60,6 +60,7 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
     }
     for (const setting of settings) checkType(setting.type,namespace+"."+setting.key)
     if (!publishing) continue
+    if (!domain.access) throw Error(namespace+" · Choose an access policy before publishing.")
     for (const dependency of pack?.requires ?? []) if (!packs.has(dependency)) throw Error(namespace+" · Missing pack "+dependency+".")
     declarationSources(domain)
   }
@@ -113,7 +114,7 @@ export function domainProgram(domains:DraftDomain[]) {
     const {namespace,version,scope,access,timezone,readerRoles}=d
     const domain="domain"+index
     result.push("export const "+domain+" = Norn.domain("+literal({namespace,version,scope,access,timezone})+")")
-    if (readerRoles) {
+    if (readerRoles?.length) {
       if (!access.startsWith(namespace+".")) throw Error(namespace+" · The reader policy must belong to this domain.")
       result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id:access.slice(namespace.length+1),roles:readerRoles})+")")
     }

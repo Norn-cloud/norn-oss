@@ -122,7 +122,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
         }
       } else if (kind==="object") {
         if (!domains.has(ns)) {
-          await edit(ui,"+","save",{name:ns,namespace:ns,...construct.domain})
+          await edit(ui,"+","save",{name:ns,namespace:ns,...(construct.domain?.accessId ? {access:"__new__"} : {}),...construct.domain})
           domains.add(ns)
         }
         await edit(ui,ns+"/object/+","save",{name})

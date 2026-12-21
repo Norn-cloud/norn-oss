@@ -103,6 +103,10 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
   for (const [i, t] of targets.entries()) {
     if (t?.domain) {
       const ns = t.domain.namespace
+      if (t.domain.access.startsWith(ns + "."))
+        for (const row of rows)
+          if (row.kind === "object" && row.domain && row.owner.slice(0, row.owner.lastIndexOf(".")) === ns)
+            row.domain.accessId = t.domain.access.slice(ns.length + 1)
       for (const r of t.refusals ?? [])
         add(find("refusal", r.code), ns + "/refusal/+", { id: short(r.code), status: r.category })
     }

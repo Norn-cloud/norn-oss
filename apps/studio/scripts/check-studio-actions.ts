@@ -8,7 +8,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
     builder.run("ontology", item, command, values, "")
   const edit = (item: string, values: Record<string, string>, command = "save") =>
     builder.run("declarations", "quality/" + item, command, values, "")
-  await model("+", "save", { namespace: "quality", readerRoles: "company_register_editor" })
+  await model("+", "save", { namespace: "quality", access: "__new__", accessId: "reader", readerRoles: "company_register_editor" })
   for (const [name, field] of [
     ["Inspection", "score"],
     ["Finding", "observed"],
