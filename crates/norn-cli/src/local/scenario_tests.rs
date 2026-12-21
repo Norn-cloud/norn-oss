@@ -315,7 +315,9 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         }
     }
     let path = ws.write("scoped.scenario.json", &doc.to_string())?;
-    let run = execute_test(&args_for(vec![path]));
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
     assert_eq!(run.exit_code, 0, "{run:?}");
     Ok(())
 }

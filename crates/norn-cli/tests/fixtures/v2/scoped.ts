@@ -5,19 +5,19 @@ const name = T.text({ maxBytes: 64 })
 
 export const Expense = Norn.object(floor, {
   name: "Expense",
-  implements: ["core.Entity"],
+  implements: ["core.Process"],
   properties: { company: name, branch: name, approved: T.bool() },
 })
 
 export const Mandate = Norn.object(floor, {
   name: "Mandate",
-  implements: ["core.Entity"],
+  implements: ["core.Process"],
   properties: { holder: T.text({ maxBytes: 256 }), company: name, branch: name },
 })
 
 export const Period = Norn.object(floor, {
   name: "Period",
-  implements: ["core.Entity"],
+  implements: ["core.Process"],
   properties: { closed: T.bool() },
 })
 
