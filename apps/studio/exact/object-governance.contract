@@ -1,0 +1,241 @@
+use PillAction, glyph from "./controls.contract"
+use vizColor, ShellCard, StatusPill, Well from "./registry.contract"
+
+shape MarkedFieldPolicy
+  id: string
+  label: string
+  kind: string
+  marking: string
+  tone: string
+  sampleValue: string
+  maskedValue: string
+  ownerAccess: string
+  reviewerAccess: string
+  operatorAccess: string
+  auditorAccess: string
+  revealReceipt: string
+
+shape GovernanceRole
+  id: string
+  label: string
+  summary: string
+  readLevel: string
+  readTone: string
+  writeLevel: string
+  writeTone: string
+  revealAllowed: bool
+  revealLabel: string
+  revealTone: string
+
+shape GovernanceLaw
+  id: string
+  title: string
+  expression: string
+  scope: string
+  enforcement: string
+  tone: string
+
+shape GovernanceAction
+  id: string
+  title: string
+  transition: string
+  guard: string
+  actorRole: string
+  receipted: bool
+  tone: string
+
+shape ObjectGovernanceData
+  markedCount: number
+  lawCount: number
+  actionCount: number
+  roleCount: number
+  markedFields: MarkedFieldPolicy[]
+  roles: GovernanceRole[]
+  laws: GovernanceLaw[]
+  actions: GovernanceAction[]
+
+style GovernanceStat
+  display="flex" flex-direction="column" align-items="stretch" gap=8 cursor="pointer"
+  flex="1 1 150px" min-width=0 box-sizing="border-box" padding="12px 14px" border-radius="radius.well"
+  border-width=1 border-style="solid" color="ink.primary" text-align="start"
+  transition="background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+style GovernanceSegment
+  display="flex" align-items="center" justify-content="center" cursor="pointer"
+  border-radius="radius.segment" min-height="segment.desktop" padding="0 11px" border-width=0
+  flex-shrink=0 white-space="nowrap" color="ink.primary"
+  transition="background-color 140ms ease, box-shadow 140ms ease"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 639px)
+    min-height="segment.compact"
+
+style GovernanceReveal
+  display="flex" flex-direction="row" align-items="center" justify-content="center" flex-shrink=0
+  min-height=28 padding="0 11px" border-radius="radius.pill" cursor="pointer" white-space="nowrap"
+  font="type.meta" color="ink.muted" background-color="surface.island"
+  border-width=1 border-style="solid" border-color="line.border"
+  transition="background-color 120ms ease, border-color 120ms ease, color 120ms ease"
+  :hover
+    background-color="surface.subtle" border-color="line.input" color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 819px)
+    min-height=44
+
+style GovernanceLine
+  align-items="center" gap=12 min-width=0 padding-top=10 padding-bottom=10
+
+style GovernanceRule
+  border-top-width=1 border-top-style="solid" border-top-color="line.well"
+
+component ObjectGovernance
+  props
+    governance: ObjectGovernanceData
+    objectLabel: string
+    fieldCount: number
+    linkCount: number
+    mappingCount: number
+    openRecords: action
+    openMappings: action
+  state pillar = "all"
+  state activeRole = "reviewer"
+  state revealedId = ""
+  action choosePillar(value: string)
+    revealedId = ""
+    pillar = pillar == value ? "all" : value
+  action showAll
+    pillar = "all"
+  action chooseRole(value: string)
+    revealedId = ""
+    activeRole = value
+  action reveal(id: string)
+    revealedId = id
+  view
+    column gap=14 min-width=0 testId="object-governance"
+      column gap=12 min-width=0
+        row gap=8 align-items="center" flex-wrap="wrap"
+          column flex=1 min-width=180 gap=3
+            text "Object governance · Data, security, logic & actions" role="heading" aria-level=2 font="type.section" color="ink.primary"
+            text `${objectLabel} · ${fieldCount} ${fieldCount == 1 ? "field" : "fields"} · ${linkCount} ${linkCount == 1 ? "link" : "links"} · ${mappingCount} ${mappingCount == 1 ? "mapping" : "mappings"}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+          if pillar != "all"
+            button class=PillAction press=showAll testId="governance-all"
+              text "All pillars"
+          button class=PillAction press=openRecords testId="governance-records"
+            text "Records"
+          button class=PillAction press=openMappings testId="governance-mappings"
+            text "Mappings"
+        row gap=8 flex-wrap="wrap"
+          button class=GovernanceStat press=choosePillar("security") aria-pressed=(pillar == "security") testId="governance-stat-data" background-color=(pillar == "security" ? "surface.island" : "surface.well") border-color=(pillar == "security" ? "line.border" : "line.well") box-shadow=(pillar == "security" ? "shadow.panel" : "none")
+            column gap=8 min-width=0 testId="governance-count-data"
+              StatusPill(label="Data & Markings", tone="rose", tid="governance-label-data")
+              text `${governance.markedCount}` font="type.figure" font-variant-numeric="tabular-nums"
+          button class=GovernanceStat press=choosePillar("security") aria-pressed=(pillar == "security") testId="governance-stat-roles" background-color=(pillar == "security" ? "surface.island" : "surface.well") border-color=(pillar == "security" ? "line.border" : "line.well") box-shadow=(pillar == "security" ? "shadow.panel" : "none")
+            column gap=8 min-width=0 testId="governance-count-roles"
+              StatusPill(label="Security Roles", tone="indigo", tid="governance-label-roles")
+              text `${governance.roleCount}` font="type.figure" font-variant-numeric="tabular-nums"
+          button class=GovernanceStat press=choosePillar("logic") aria-pressed=(pillar == "logic") testId="governance-stat-logic" background-color=(pillar == "logic" ? "surface.island" : "surface.well") border-color=(pillar == "logic" ? "line.border" : "line.well") box-shadow=(pillar == "logic" ? "shadow.panel" : "none")
+            column gap=8 min-width=0 testId="governance-count-logic"
+              StatusPill(label="Logic & Laws", tone="emerald", tid="governance-label-logic")
+              text `${governance.lawCount}` font="type.figure" font-variant-numeric="tabular-nums"
+          button class=GovernanceStat press=choosePillar("actions") aria-pressed=(pillar == "actions") testId="governance-stat-actions" background-color=(pillar == "actions" ? "surface.island" : "surface.well") border-color=(pillar == "actions" ? "line.border" : "line.well") box-shadow=(pillar == "actions" ? "shadow.panel" : "none")
+            column gap=8 min-width=0 testId="governance-count-actions"
+              StatusPill(label="Actions & Flows", tone="amber", tid="governance-label-actions")
+              text `${governance.actionCount}` font="type.figure" font-variant-numeric="tabular-nums"
+        text "Illustrative preview derived from this type's fields and links. No record values or installed policy are read." font="type.meta" color="ink.faint" testId="governance-preview-note"
+
+      if pillar == "all" or pillar == "security"
+        row min-width=0
+          ShellCard(title="Security & Markings", icon=glyph("lock"), meta=`${governance.markedCount} marked`, tid="governance-security", grow=1)
+            column gap=12 min-width=0
+              column gap=10 min-width=0 padding="4px 6px 0"
+                row role="radiogroup" aria-label="Preview role" align-self="flex-start" max-width="100%" flex-wrap="wrap" padding="segment.inset" gap=2 border-radius="radius.segmentTrack" background-color="surface.well"
+                  for r in governance.roles key=r.id
+                    button class=GovernanceSegment role="radio" aria-checked=(activeRole == r.id) press=chooseRole(r.id) testId=`governance-role-${r.id}`
+                      background-color=(activeRole == r.id ? "segment.active" : "transparent")
+                      box-shadow=(activeRole == r.id ? "shadow.control" : "none")
+                      text r.label font="type.row" font-weight=(activeRole == r.id ? 500 : 400) color=(activeRole == r.id ? "ink.primary" : "ink.muted")
+                for r in governance.roles.filter(r => r.id == activeRole) key=r.id
+                  column gap=6 padding-inline=4 testId="governance-grant"
+                    text r.summary font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                    row gap="2px 16px" flex-wrap="wrap"
+                      StatusPill(label=`Read · ${r.readLevel}`, tone=r.readTone, tid="governance-grant-read")
+                      StatusPill(label=`Write · ${r.writeLevel}`, tone=r.writeTone, tid="governance-grant-write")
+                      StatusPill(label=`Reveal · ${r.revealLabel}`, tone=r.revealTone, tid="governance-grant-reveal")
+              if governance.markedFields.length == 0
+                column class=Well padding=16
+                  text "No restricted fields declared on this type" role="status" font="type.row" color="ink.muted" testId="governance-unrestricted"
+              else
+                column class=Well padding-inline=14 overflow="hidden"
+                  column margin-top=-1 min-width=0
+                    for f in governance.markedFields key=f.id
+                      column class=GovernanceRule min-width=0 testId=`governance-field-${f.id}`
+                        row class=GovernanceLine flex-wrap="wrap"
+                          column flex="1 1 140px" min-width=0 gap=1
+                            text f.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+                            text f.kind font="type.meta" color="ink.faint"
+                          StatusPill(label=f.marking, tone=f.tone, tid=`governance-marking-${f.id}`)
+                          if activeRole == "owner"
+                            text f.sampleValue font="type.mono" color="ink.primary" direction="ltr" testId=`governance-value-${f.id}`
+                            StatusPill(label=f.ownerAccess, tone="emerald", tid=`governance-access-${f.id}`)
+                          else
+                            text (activeRole == "reviewer" and revealedId == `${objectLabel}:${f.id}` ? f.sampleValue : f.maskedValue) font="type.mono" color=(activeRole == "reviewer" and revealedId == `${objectLabel}:${f.id}` ? "ink.primary" : "ink.faint") direction="ltr" testId=`governance-value-${f.id}`
+                            if activeRole == "reviewer"
+                              button class=GovernanceReveal press=reveal(`${objectLabel}:${f.id}`) testId=`governance-reveal-${f.id}`
+                                text "Reveal with receipt" font="type.meta"
+                            else
+                              button class=GovernanceReveal press=reveal(`${objectLabel}:${f.id}`) testId=`governance-try-${f.id}`
+                                text "Try reveal" font="type.meta"
+                        if activeRole != "owner" and revealedId == `${objectLabel}:${f.id}`
+                          if activeRole == "reviewer"
+                            row padding-bottom=10
+                              StatusPill(label=`Preview reveal · ${f.revealReceipt}`, tone="emerald", tid=`governance-receipt-${f.id}`)
+                          else
+                            text `Refused · Role lacks reveal grant for ${f.marking}` role="alert" font="type.meta" color="ink.rose" padding-bottom=10 testId=`governance-refusal-${f.id}`
+              column min-width=0 padding="0 10px 4px" testId="governance-matrix"
+                row gap=10 padding-bottom=6 aria-hidden=true
+                  @media (max-width: 639px)
+                    display="none"
+                  text "Role" font="type.meta" color="ink.faint" flex="1 1 110px" min-width=0
+                  text "Read" font="type.meta" color="ink.faint" flex="1 1 110px" min-width=0
+                  text "Write" font="type.meta" color="ink.faint" flex="1 1 110px" min-width=0
+                  text "Reveal" font="type.meta" color="ink.faint" flex="1 1 110px" min-width=0
+                for r in governance.roles key=r.id
+                  row class=GovernanceRule align-items="center" gap=10 padding-top=8 padding-bottom=8 flex-wrap="wrap" testId=`governance-matrix-${r.id}`
+                    text r.label font="type.row" font-weight=(activeRole == r.id ? 500 : 400) color=(activeRole == r.id ? "ink.primary" : "ink.muted") flex="1 1 110px" min-width=0
+                    row flex="1 1 110px" min-width=0
+                      StatusPill(label=r.readLevel, tone=r.readTone, tid=`governance-read-${r.id}`)
+                    row flex="1 1 110px" min-width=0
+                      StatusPill(label=r.writeLevel, tone=r.writeTone, tid=`governance-write-${r.id}`)
+                    row flex="1 1 110px" min-width=0
+                      StatusPill(label=r.revealLabel, tone=r.revealTone, tid=`governance-revealing-${r.id}`)
+
+      if pillar == "all" or pillar == "logic"
+        row min-width=0
+          ShellCard(title="Logic & Laws", icon=glyph("review"), meta=`${governance.lawCount} ${governance.lawCount == 1 ? "law" : "laws"}`, tid="governance-logic", grow=1)
+            column gap=4 min-width=0
+              for law in governance.laws key=law.id
+                column class=Well gap=10 padding="12px 14px" min-width=0 testId=`governance-law-${law.id}`
+                  row gap="4px 10px" align-items="center" flex-wrap="wrap"
+                    view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(law.tone) aria-hidden=true
+                    column flex=1 min-width=140 gap=1
+                      text law.title font="type.strong" color="ink.primary"
+                      text law.scope font="type.mono" color="ink.faint" overflow-wrap="anywhere" direction="ltr"
+                    StatusPill(label=law.enforcement, tone="emerald", tid=`governance-enforcement-${law.id}`)
+                  column padding="9px 12px" border-radius="radius.search" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                    text law.expression font="type.mono" color="ink.primary" direction="ltr" overflow-wrap="anywhere"
+
+      if pillar == "all" or pillar == "actions"
+        row min-width=0
+          ShellCard(title="Actions & Workflows", icon=glyph("activity"), meta=`${governance.actionCount} ${governance.actionCount == 1 ? "action" : "actions"}`, tid="governance-actions", grow=1)
+            row gap=4 flex-wrap="wrap" min-width=0
+              for a in governance.actions key=a.id
+                column class=Well gap=8 flex="1 1 240px" padding="12px 14px" min-width=0 testId=`governance-action-${a.id}`
+                  row gap="4px 10px" align-items="center" flex-wrap="wrap"
+                    text a.title font="type.strong" color="ink.primary" flex=1 min-width=140
+                    if a.receipted
+                      StatusPill(label="Receipted action", tone="emerald", tid=`governance-pinned-${a.id}`)
+                  StatusPill(label=a.transition, tone=a.tone, tid=`governance-transition-${a.id}`)
+                  text `${a.actorRole} · ${a.guard}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"

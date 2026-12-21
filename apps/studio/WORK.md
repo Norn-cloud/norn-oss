@@ -109,7 +109,11 @@ Choose **Apps → Reuse app → Duplicate app** to copy the page, views and mapp
 
 To start an independent object, choose **Export design** and **Save app file**. Read the file before sharing it. Labels, conditions, descriptions and mapping constants may contain private information.
 
-In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space. Run **Check design**, then **Import app**. A finance template installs its object once using the original address, `receivables` or `cash-count`. Select that object to add another app.
+In a destination workspace, choose **Reuse app → Import design**. Choose a UTF-8 Studio file of up to 128 KB or paste the JSON. Choose a new name, address and space.
+
+If the same record model already exists here, select it under **Matching record type** and explain why the new object needs separate records. For example, a travel request and an expense claim can share a reference while requiring independent reviews. **Check design** shows the two record types and your reason. Only that pair is covered. The reason stays in the destination workspace and is omitted from exported app files.
+
+Run **Check design**, then **Import app**. A finance template installs its object once using the original address, `receivables` or `cash-count`. Select that object to add another app.
 
 The design includes field definitions, permissions, rules, workflow, page layout, views, vocabulary and mappings. Studio gives imported record designs fresh object and duty IDs. Records, assigned people, groups, test inputs, saved tests, shared pages and record source connections stay in the original workspace. Assign the new duties or bind existing ones explicitly. Test the draft and review a release before use. A reference such as `T-1` can exist independently on two different objects.
 

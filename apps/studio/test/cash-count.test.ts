@@ -89,7 +89,7 @@ describe("cash count work adapter", () => {
       "treasury.CashAccount": [{ ...account("counted"), values: { ...account("counted").values, expected_balance: "1000.00" } }],
       "treasury.CashCount": [count(true)],
     }))
-    expect(revealed.rows[0]?.facts).toContainEqual({ label: "Variance", value: "-$5.00" })
+    expect(revealed.rows[0]?.facts).toContainEqual(expect.objectContaining({ label: "Calculated difference", value: "−$5.00" }))
     expect(revealed.rows[0]?.offers[0]?.action).toBe("treasury.reconcile_count")
     expect(revealed.rows[0]?.offers[0]?.command("")).toEqual({
       action: "treasury.reconcile_count",
@@ -116,8 +116,8 @@ describe("cash count work adapter", () => {
     const rows = { "treasury.CashAccount":[till], "treasury.CashCount":[submitted] }
     const supervisor = context("reviewer",["supervisor"],rows)
     const result = (await cashCount.load(supervisor)).rows[0]!
-    expect(result.amount).toBe("EGP 1000.00")
-    expect(result.facts).toContainEqual({ label:"Variance", value:"-EGP 5.00" })
+    expect(result.amount).toBe("EGP\u00a01,000.00")
+    expect(result.facts).toContainEqual(expect.objectContaining({ label:"Calculated difference", value:"−EGP\u00a05.00" }))
     expect(result.offers[0]?.action).toBe("treasury.reconcile_count")
     till.state = "open"
     const cashier = context("cashier",["cashier"],rows)

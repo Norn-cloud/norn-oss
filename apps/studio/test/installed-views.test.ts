@@ -102,7 +102,7 @@ test("purchasing needs a consistent admitted catalog, permitted rows and a curre
   const balances = {viewId:"purchasing.balances",snapshotVersion:1,limit:1,rows:[{orders:0,total:0,received:0}]}
   const open = {viewId:"purchasing.outstanding",snapshotVersion:1,limit:1,rows:[{unpaid:0}]}
   const data = session(me,definitions,balances,open,orders,definitions,me)
-  expect(await data.purchases()).toEqual({rows:[],total:0,received:0,unpaid:0})
+  expect(await data.purchases()).toEqual({rows:[],currency:"USD",total:0,received:0,unpaid:0})
   const scoped = "?limit=1&"+query.slice(1)
   const summary = ["/api/me",defs,"/api/host/v1/views/purchasing.balances"+scoped,"/api/host/v1/views/purchasing.outstanding"+scoped]
   expect(data.paths).toEqual([...summary,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),defs,"/api/me"])
