@@ -25,7 +25,35 @@ async function signIn(page: Page, actor: "sam" | "kim" | "alex", workspace: "pra
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
-  await page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first().waitFor()
+  await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
+}
+
+export async function queueTarget(page:Page,id:string) {
+  const visible = (key:string) => page.getByTestId(key).filter({visible:true})
+  const inbox = visible("inbox-refresh")
+  if (await inbox.isVisible()) {
+    if (id === "@inbox") return inbox
+    const profile = await (await page.request.get(sample+"/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
+    const app = profile.operationPages.find((item:{id:string}) => item.id === id)
+    if (!app) throw Error("No assigned app "+id)
+    return page.getByRole("button",{name:"Open "+app.title+" queue",exact:true})
+  }
+  const link = visible("app-link-"+id).or(visible("mobile-"+id))
+  if (await link.isVisible()) {
+    if (await link.getAttribute("aria-current") === "page") return visible("work-refresh")
+    return link
+  }
+  const rail = page.locator('[data-testid^="rail-"]:visible').first()
+  if (await rail.isVisible()) {
+    const active = (await rail.getAttribute("data-testid"))!.slice(5)
+    if (id === "@inbox") return visible("space-"+active+"-inbox")
+    const pin = visible("pin-"+active+"-work-"+id)
+    if (await pin.getAttribute("aria-current") === "true") return visible("work-refresh")
+    return pin
+  }
+  if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()
+  if (id === "@inbox") return page.getByRole("button",{name:"My work",exact:true}).filter({visible:true}).first()
+  return visible("shortcut-"+id)
 }
 
 export async function enterBuilder(page: Page) {
@@ -37,6 +65,7 @@ export async function enterBuilder(page: Page) {
 export const journeys: Record<string,Journey> = {
   async work(page,measure) {
     await enterWork(page)
+    if (!await page.getByTestId("try-sample").isVisible()) await (await queueTarget(page,"receivables")).click()
     await page.getByTestId("try-sample").click()
     await page.getByTestId("record-import").click()
     await page.getByTestId("work-finish-import").click()

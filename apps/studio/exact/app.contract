@@ -5,7 +5,8 @@ use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
 use Workspace, MobileBar, RailAction, RailDock, SpaceChoice, MobileApplets, PreviewScreen, Applet, Choice, OrgTrigger, SpaceRail, SwitchResult from "./registry.contract"
 use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
-use ShellState, ShellLoading, PageNotice, LoadingRows from "./app-state.contract"
+use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
+use ActionRefusal from "./action.contract"
 use Profile, SessionResult, Preferences, OrganizationSwitcher, AccountEntry from "./app-account.contract"
 use SavedPage, Book, SavedDashboards, Operations, DashboardContent, LocalScreen from "./app-dashboards.contract"
 use ActionResult, CashDesk, OrderInbox, OrderDetail from "./app-orders.contract"
@@ -54,24 +55,19 @@ shape Catalog
   spaces: Choice[]
   pages: Choice[]
 
-style Canvas
-  width="100%" max-width="70rem" margin-inline="auto" box-sizing="border-box"
-  gap=20 padding="34px 48px"
-  @media (min-width: 820px) and (max-width: 1019px)
-    padding="24px 24px 28px"
-  @media (max-width: 819px)
-    padding="max(12px, var(--exact-safe-area-inset-top)) 16px 32px" gap=16
-
 component App
   resource viewport = exactViewport() as shape Viewport
   resource c = catalog() as shape Catalog else empty()
   state mountedPin = ""
   derive identityReady = current(identity) and !pending(identity) and !failed(identity) and mountedPin == identity.workspacePin
-  derive accountOnly = identityReady and !identity.signedOut and identity.pin != "" and identity.org == ""
-  derive watchingOrders = identityReady and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
+  derive identityShown = current(identity) and !failed(identity) and mountedPin == identity.workspacePin
+  derive accountOnly = painted and !failed(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
+  derive watchingOrders = identityShown and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
   derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
   resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
+  derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
+  derive bookKnown = !failed(b) and (b.local or (b.pin != "" and b.pin == identity.workspacePin))
   resource locale = exactPage() as shape Language
   derive arabic = locale.lang.startsWith("ar")
   state narrow = false persist
@@ -95,6 +91,11 @@ component App
   state changing = false
   state tabSelection = "" persist window
   resource identity = profile(tabSelection) as shape Profile else empty()
+  state painted = false
+  action markPainted
+    painted = true
+  task firstPaint when identityShown and !painted
+    after(1, markPainted)
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -247,21 +248,23 @@ component App
     appearance(dark ? "light" : "dark")
   derive contextRoute = top(nav).name == "order" ? top(back(nav)) : top(nav)
   derive viewRoute = top(nav).name == "viewPage" or top(nav).name == "viewRecord"
-  derive canView = bookReady and !b.local and b.pages.map(p => p.id).includes("@route.views")
+  derive canView = bookKnown and !b.local and b.pages.map(p => p.id).includes("@route.views")
   derive viewsHome = top(nav).name == "operations" and canView and !b.connected
   derive work = contextRoute.name == "work" ? contextRoute.params.page : contextRoute.name == "dashboard" ? "@route.drafts" : viewsHome or viewRoute ? "@route.views" : "@route.summary"
-  derive accessReady = identityReady and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
+  derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
   resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
-  derive studioPins = c.work.local ? c.pins : scoped ? access.pins : []
-  derive studioPages = c.work.local ? c.pages : scoped ? access.pages : []
+  derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
+  derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
+  derive studioPages = c.work.local ? c.pages : accessKnown ? access.pages : []
+  derive studioSettling = !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (!identityShown and !failed(identity)) or (accessReady and pending(access) and !scoped))
   derive canInspect = studioPages.length > 0
   derive canLaunch = canInspect or identity.designer
-  derive workspaceHome = scoped ? access.home : "@route.datasets"
+  derive workspaceHome = accessKnown ? access.home : "@route.datasets"
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch)
-  derive publishedSpaces = scoped and canInspect and !identity.designer ? identity.spaces.concat(access.spaces) : identity.spaces
+  derive publishedSpaces = accessKnown and canInspect and !identity.designer ? identity.spaces.concat(access.spaces) : identity.spaces
   action retryAccess
     refresh identity
     refresh access
@@ -311,8 +314,8 @@ component App
     layout = id
   state selected = ""
   state scope = ""
-  derive workBook = bookReady ? b : c.work
-  derive watchingDashboards = !changing and identityReady and !identity.signedOut and !usingApps and current(c) and c.work.local
+  derive workBook = bookKnown ? b : c.work
+  derive watchingDashboards = !changing and identityShown and !identity.signedOut and !usingApps and current(c) and c.work.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
   derive dashboards = previews.map(d => d.page)
   derive workPages = dashboards.length == 0 ? workBook.pages : workBook.pages.filter(p => p.id != "@route.drafts").concat(dashboards)
@@ -456,7 +459,7 @@ component App
   derive compact = viewport.width < 820
   state showSpaces = false
   derive switching = compact and showSpaces and top(nav).name != "order"
-  derive coreShell = !pending(identity) and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive)
+  derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
   derive choosingSpace = coreShell and switching
   derive retainedPageLimit = 24
   action follow(url: string)
@@ -515,7 +518,7 @@ component App
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
   derive agentReady = identityReady and !identity.signedOut and !accountOnly and !usingApps and !changing and !preferencesOpen and current(c) and (c.work.local or (identity.browserTools and identity.workspacePin != "")) and accessSettled
   derive agentPreview = agentReady and watchingDashboards and current(previews) and !pending(previews) and !failed(previews)
-  derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityReady and !identity.signedOut and !changing
+  derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
   derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
   resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
@@ -572,7 +575,7 @@ component App
       display="flex" flex-direction="column" color="ink.primary" font-family="family.sans" direction=(locale.dir == "rtl" ? "rtl" : "ltr") letter-spacing=(arabic ? "0" : "-0.003em")
       dialog id="preferences" close=closedPreferences closedby="any" aria-label=t("Settings") width=410 max-width="90vw" padding=0 border-radius="radius.island" border-width=1 border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
         if preferencesOpen
-          if pending(identity)
+          if !painted and !failed(identity)
             text t("Loading…") role="status" padding=24 font="type.row"
           else
             Preferences(profile=identity, showHome=usingApps and !identity.operations, accountHome=accountHome, unavailable=failed(identity), scheme=scheme, accent=accent, setAccent=chooseAccent, setAppearance=appearance, orgName=orgName, canSwitch=(orgCanSwitch and !accountOnly), switchOrganization=settingsOrganizations)
@@ -581,8 +584,8 @@ component App
           width="100%" max-width="100%" box-sizing="border-box" margin-top="auto" margin-bottom=0 margin-inline=0 border-radius="16px 16px 0 0" padding-bottom="env(safe-area-inset-bottom)"
         if organizationsOpen
           OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=identity.sample, standalone=false, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=hasUnsaved, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=organizationSettings, signOut=signOutEverywhere)
-      if pending(identity) or (current(identity) and !failed(identity) and mountedPin != identity.workspacePin)
-        ShellLoading(still=viewport.prefersReducedMotion)
+      if !painted and !failed(identity)
+        ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if failed(identity)
         ShellState(title=t("Couldn’t load your workspace."), detail=t("Check your connection or sign in again."), urgent=true, tid="workspace-unavailable")
           button class=PrimaryAction press=restartSession align-self="center" testId="workspace-retry"
@@ -599,7 +602,7 @@ component App
             button class=PrimaryAction press=restartSession align-self="center"
               text t("Reload")
         else
-          ShellLoading(still=viewport.prefersReducedMotion)
+          ShellBoot(still=viewport.prefersReducedMotion, compact=compact, narrow=slim, tint=tint)
       else if accountOnly
         if identity.sample
           WorkspacePicker(pin=identity.pin, account=identity.name, sample=true, choose=pickAccount, switchOrganization=openOrganizations)
@@ -608,9 +611,7 @@ component App
             column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
               column width=420 max-width="100%" border-radius="radius.island" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island" overflow="hidden"
                 OrganizationSwitcher(pin=identity.pin, accountName=identity.name, accountEmail=identity.email, sample=false, standalone=true, signedIn=orgCanSwitch, settling=pending(identity), offline=failed(identity), hasUnsaved=false, busy=pending(switched), target=switchTarget, problem=(switchProblem != "" ? switchProblem : failed(switched) and switchTarget != "" ? t("Couldn’t switch organization. Check your connection, then try again.") : ""), select=chooseOrganization, retry=retryOrganizations, dismiss=dismissOrganizations, evict=evictOrganization, settings=openPreferences, signOut=signOutEverywhere)
-      else if !usingApps and nav.tab == "studio" and ((!current(c) and !failed(c)) or (accessReady and pending(access) and !scoped))
-        ShellLoading(still=viewport.prefersReducedMotion)
-      else if !usingApps and nav.tab == "studio" and !studioActive
+      else if !usingApps and nav.tab == "studio" and !studioActive and !studioSettling
         ShellState(title=(failed(c) or failed(access) ? t("Studio couldn’t reach this workspace.") : t("This page isn’t available in this workspace.")), detail=(failed(c) or failed(access) ? t("Check your connection, then try again.") : t("Open a page your access includes.")), urgent=true, tid="studio-unavailable")
           if canInspect
             button class=PrimaryAction press=chooseData(workspaceHome) align-self="center" testId="studio-home"
@@ -651,20 +652,22 @@ component App
             button class=PillAction press=openOrganizations testId="app-switch-organization"
               text t("Switch organization")
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
-        Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
+        column flex=1 min-height=0 min-width=0 inert=!identityShown
+          Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
       else if usingApps
-        WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
+        column flex=1 min-height=0 min-width=0 inert=!identityShown
+          WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "surface.ground" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList)
       else
-        column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex")
+        column flex=1 min-height=0 position="relative" display=(switching ? "none" : "flex") inert=!identityShown
           for t in nav.tabs key=t.name
             row display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0 background-color=tint
               if !compact
                 RailDock(floating=floating, overlay=overlay, dismiss=hideRail)
                   if !current(c)
-                    LoadingRows(still=viewport.prefersReducedMotion)
+                    view width=(slim ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
                   else if t.name == "operations"
                     SpaceRail(orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, sample=(c.work.local and (identity.pin == "" or identity.sample)), items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
-                      if showingViews and chosenView == "" and current(readings) and !pending(readings) and !failed(readings)
+                      if showingViews and chosenView == "" and current(readings) and !failed(readings)
                         match first(readings)
                           case some(catalogPage)
                             ReviewQuickFind(title=t("Installed views"), entries=catalogPage.choices, pick=chooseListedView, busy=false, tid="views-quick-find")
@@ -688,13 +691,13 @@ component App
                             ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
                       row flex=1 min-height=0 background-color=tint
                         if exploring
-                          ObjectSpace(catalog=(c.work.local ? sampleTypes : access.index), loading=(c.work.local ? pending(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
-                        if !compact and e.name == "work" and bookReady and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
+                          ObjectSpace(catalog=(c.work.local or !scoped ? sampleTypes : access.index), loading=(c.work.local ? !current(sampleTypes) : !scoped), unavailable=(c.work.local ? failed(sampleTypes) : failed(access)), retry=retryTypes, width=viewport.width, expected=identity.workspacePin, initialMap=legacyMap, selected=studioObject, remember=rememberObject, tab=studioTab, setTab=changeObjectTab, recordOwner=recordOwner, retainedRecord=studioRecord, retainedSection=recordSection, retainedField=recordField, keepRecord=rememberRecord)
+                        if !compact and e.name == "work" and bookShown and b.connected and b.rows.length > 0 and (e.params.page == "@route.orders" or e.params.page == "@route.flagged" or e.params.page == "@route.paid" or e.params.page == "@route.outstanding")
                           for queue in [e.params.page] key=queue
                             OrderInbox(book=b, page=queue, flag=flag, reviewing=reviewing, status=reviewStatus)
                         else
                           scroll id=`content-${e.id}` class=Workspace flex=1 min-width=0 min-height=0 display=(exploring ? "none" : "flex")
-                            column class=Canvas
+                            column class=PageCanvas
                               if compact and e.name != "order"
                                 row gap=8 align-items="center" testId="shell-header"
                                   OrgTrigger(name=orgName, initials=identity.orgInitials, logo=identity.orgLogo, tone=identity.orgTone, context=identity.orgContext, canSwitch=orgCanSwitch, open=organizationsOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
@@ -703,7 +706,9 @@ component App
                                     ShellLinks(work=(identity.workApps.length > 0), studio=identity.designer, open=openPublished)
                               if compact and c.work.local
                                 text t("Sample workspace · Local changes only") font="type.meta" color="ink.muted"
-                              if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
+                              if !identityShown or (!current(c) and !failed(c))
+                                SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                              else if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
                                 if !current(c)
                                   PageNotice(title=t("Navigation unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="navigation-unavailable")
                                     button class=PillAction press=retryCatalog
@@ -712,8 +717,8 @@ component App
                                   PageNotice(title=t("Couldn’t load your workspace."), detail=t("Check your connection, then try again."), urgent=true, tid="orders-unavailable")
                                     button class=PillAction press=retryOrders
                                       text t("Try again")
-                                else if watchingOrders and !bookReady
-                                  LoadingRows(still=viewport.prefersReducedMotion)
+                                else if watchingOrders and !bookShown
+                                  SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                 else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local) or (viewRoute and (c.work.local or !workBook.pages.map(p => p.id).includes("@route.views")))
                                   PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="work-page-unavailable")
                                     if canView
@@ -725,7 +730,7 @@ component App
                                       button class=PillAction press=syncScreens
                                         text t("Try again")
                                   else if !current(previews)
-                                    LoadingRows(still=viewport.prefersReducedMotion)
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                   else if previews.length == 0
                                     PageNotice(title=t("No dashboards yet"), detail="", urgent=false, tid="screens-empty")
                                   else
@@ -745,16 +750,16 @@ component App
                                               button class=PrimaryAction press=keep(draft.id, draft.ticket, true) disabled=pending(kept) testId="save-page"
                                                 text (draft.revision == 1 ? t("Save page") : t("Apply update"))
                                           if failed(kept) and lastTicket == draft.ticket
-                                            text t("The page changed. Refresh before saving.") role="alert" font="type.row" color="ink.rose"
+                                            ActionRefusal(status="stale", reason=t("The page changed. Refresh before saving."), code="", busy=pending(previews), again=syncScreens, tid="save-page-refused")
                                           if draft.drawer
                                             CashDesk()
                                           DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
                                 else if e.name == "work" and e.params.page == "@route.saved"
-                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=(pending(pages) or !current(pages)), openDashboard=openDashboard, reloadPage=reloadPage)
+                                  SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=!current(pages), openDashboard=openDashboard, reloadPage=reloadPage)
                                 else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
                                   InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !floating and !slim)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
-                                    LoadingRows(still=viewport.prefersReducedMotion)
-                                else if !bookReady or !b.connected
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                else if !bookShown or !b.connected
                                   PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="orders-disconnected")
                                     if canView
                                       button class=PillAction press=chooseWork("@route.views")
@@ -770,12 +775,12 @@ component App
                                   PageNotice(title=t("Catalog unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="catalog-unavailable")
                                     button class=PillAction press=retryCatalog
                                       text t("Try again")
-                                else if pending(c)
-                                  LoadingRows(still=viewport.prefersReducedMotion)
                                 else if c.id == ""
                                   PageNotice(title=t("No datasets"), detail="", urgent=false, tid="datasets-empty")
                                 else
-                                  if !studioPages.map(p => p.id).includes(data)
+                                  if (studioSettling and !studioActive) or (inspectingData and !c.work.local and !scoped)
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                  else if !studioPages.map(p => p.id).includes(data)
                                     PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="studio-page-unavailable")
                                   else if data == "@route.flows"
                                     Automation(expected=identity.workspacePin, datasets=c.datasets)

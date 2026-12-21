@@ -2,6 +2,7 @@ import type { Page } from "playwright-core"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Screen } from "./sweep.ts"
 import { enterBuilder } from "./sweep-journeys.ts"
+import { openStudioSection } from "./sweep-builder.ts"
 import { publicTarget } from "./check-studio-rebuild.ts"
 import { edit as change, route, valueType, type Controls } from "./rebuild/controls.ts"
 import { describe } from "./rebuild/describe.ts"
@@ -73,17 +74,7 @@ export const viewScreen:Screen = {
     await seed(page)
   },
   async prepare(page) {
-    if (page.viewportSize()!.width < 820) {
-      await visible(page,"switch-spaces").click()
-      await visible(page,"shortcut-model").click()
-    } else {
-      const rail = page.locator('[data-testid^="rail-"]:visible').first()
-      const toggle = rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
-      if (await toggle.isVisible()) await toggle.click()
-      const target = visible(page,"page-studio-model")
-      if (!await target.isVisible()) await visible(page,"pin-studio-ontology").click()
-      await target.click()
-    }
+    await openStudioSection(page,"model")
     await visible(page,"studio-item-"+space).click()
     return visible(page,"studio-member-"+report)
   },

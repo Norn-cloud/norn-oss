@@ -127,9 +127,6 @@ style Well
   border-radius="radius.well" background-color="surface.well"
   border-width=1 border-style="solid" border-color="line.well"
 
-style PanelHead
-  align-items="center" gap=6 height=30 flex-shrink=0 padding-inline=10
-
 style TableRow
   align-items="center" gap=10 padding-top=7 padding-bottom=7
   border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.well"
@@ -155,7 +152,7 @@ component ShellCard
     column class=Shell flex-grow=grow flex-shrink=1 flex-basis=0 min-width=0 testId=tid
       @media (max-width: 819px)
         flex-basis="auto"
-      row class=PanelHead
+      row align-items="center" gap=6 height=30 flex-shrink=0 padding-inline=10
         image iconSource(icon) class=IconSmall color="ink.faint" aria-hidden=true
         text title role="heading" aria-level=3 font="type.row" flex=1 min-width=0
         text meta font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums"
@@ -667,7 +664,7 @@ component SpaceRail
     railQuery = query
     closeRailSearch = closeMatches
   view
-    column role="navigation" aria-label=title width=(narrow ? 48 : 224) flex-shrink=0 padding=(narrow ? "8px 6px" : "8px") gap=6 background-color=tint testId=`rail-${space}`
+    column role="navigation" aria-label=title width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 padding=(narrow ? "8px 6px" : "8px") gap=6 background-color=tint testId=`rail-${space}`
       row flex-direction=(narrow ? "column" : "row") align-items="center" gap=4
         OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=narrow, raised=false, choose=openOrganizations, tid=`org-${space}`)
         button class=RailAction press=resizeRail aria-keyshortcuts="Mod+B" aria-label=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) aria-expanded=(!narrow) width=32 flex-shrink=0 padding=0 justify-content="center"
@@ -1035,6 +1032,11 @@ component HairlineTable
     column border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
       children
 
+style MetricTile
+  flex=1 min-width=96 gap=8 padding="16px 18px" border-radius="radius.card" background-color="surface.island" box-shadow="shadow.frame"
+  @media (max-width: 599px)
+    padding="6px 0" border-width=0 box-shadow="none"
+
 component Metric
   props
     share: number
@@ -1044,9 +1046,7 @@ component Metric
     tid: string
   resource locale = exactPage() as shape PageLocale
   view
-    column flex=1 min-width=96 gap=8 padding="16px 18px" border-radius="radius.card" background-color="surface.island" box-shadow="shadow.frame"
-      @media (max-width: 599px)
-        padding="6px 0" border-width=0 box-shadow="none"
+    column class=MetricTile
       text label font="type.meta" color="ink.muted"
       text value font="type.figure" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") font-variant-numeric="tabular-nums" testId=tid
       row height=4 border-radius=999 background-color="viz.track" overflow="hidden" aria-hidden=true
