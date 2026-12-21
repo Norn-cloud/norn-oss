@@ -133,13 +133,12 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "Links point to a qualified object type and set the permitted number of targets.",
     )
     f.field("name", "Relationship name", current?.name ?? "")
-    f.field(
-      "target",
-      "Target object",
-      current?.target ?? "",
-      [],
-      "Enter a qualified name, including for an object in another domain.",
-    )
+    f.select("object", "Target object", [
+      { id: "", label: "Enter another type" },
+      ...declarations.map((id) => ({ id, label: id })),
+    ], current && declarations.includes(current.target) ? current.target : "")
+    f.field("target", "Other target", current && !declarations.includes(current.target) ? current.target : "", [],
+      "Use a qualified name for types outside this draft.")
     f.select(
       "cardinality",
       "Cardinality",
@@ -148,7 +147,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     )
     f.action(current ? "save" : "create", current ? "Save relationship" : "Add relationship", (values) => {
       const name = text(fieldValue(values, "name")),
-        target = text(fieldValue(values, "target")),
+        target = fieldValue(values, "object") || text(fieldValue(values, "target")),
         cardinality = fieldValue(values, "cardinality")
       if (!validKey(name) || !qualified(target)) throw Error("Enter a valid relationship name and qualified target.")
       if (
@@ -239,15 +238,16 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Implemented interface" : "Implement interface",
       "Objects inherit the required properties and links declared by each interface.",
     )
-    f.field(
-      "interface",
-      "Interface",
-      current ?? "",
-      [],
-      "Enter a qualified custom interface such as sales.Partner. Core interfaces such as core.Process are also supported.",
-    )
+    const interfaces = (project.domains ?? []).flatMap((domain) =>
+      domain.interfaces.map((item) => domain.namespace + "." + item.name))
+    f.select("contract", "Interface", [
+      { id: "", label: "Enter another interface" },
+      ...interfaces.map((id) => ({ id, label: id })),
+    ], current && interfaces.includes(current) ? current : "")
+    f.field("interface", "Other interface", current && !interfaces.includes(current) ? current : "", [],
+      "Use a qualified name for a foundation interface such as core.Process.")
     f.action(current ? "save" : "create", current ? "Save interface" : "Implement interface", (values) => {
-      const selected = fieldValue(values, "interface")
+      const selected = fieldValue(values, "contract") || fieldValue(values, "interface")
       if (!qualified(selected)) throw Error("Enter a qualified interface name.")
       if (owner.implements.some((name, i) => name === selected && i !== index))
         throw Error("That interface is already implemented.")

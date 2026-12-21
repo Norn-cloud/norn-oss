@@ -46,7 +46,9 @@ function at(root: DraftType, path: string[]): DraftType {
       continue
     }
     if (part === "member" && value.kind === "record") {
-      value = value.members[int(path[++i]!, "member index")]!.type
+      const member = value.members[int(path[++i]!, "member index")]
+      if (!member) throw Error("The member changed. Reload the draft.")
+      value = member.type
       continue
     }
     throw Error("The nested type path changed. Reload the draft.")
@@ -106,6 +108,21 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     f.field("name", "Field name", field.name)
     f.note("Type · " + field.type.kind)
     f.action("type", "Edit type", () => ({ item: loc(base, index, []), readOnly: true }), "quiet")
+    const object = owner && "unique" in owner ? owner : undefined
+    const display = object?.presentation?.[field.name]
+    f.field("label", "Display label", display?.label ?? "")
+    const flags = [{id:"", label:"Default"}, ...choices(["yes", "no"])]
+    for (const key of ["hidden", "technical"] as const) {
+      f.select(key, key === "hidden" ? "Hide field" : "Technical field", flags,
+        display?.[key] === undefined ? "" : display[key] ? "yes" : "no")
+    }
+    const names = field.type.kind === "enum" ? field.type.values : []
+    for (const [i, name] of names.entries()) {
+      const item = display?.values?.[name]
+      f.field("label/" + i, "Label · " + name, item?.label ?? "")
+      f.select("tone/" + i, "Tone · " + name, [{id:"", label:"Default"},
+        ...choices(["neutral","info","positive","warning","critical"])], item?.tone ?? "")
+    }
     f.field("marking", "Information marking", field.marking ?? "")
     f.select("collaborative", "Collaborative editing", choices(["no", "yes"]), field.collaborative ? "yes" : "no")
     if (field.collaborative) {
@@ -117,6 +134,23 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       if (owner && "unique" in owner && field.name !== v.name) {
         owner.unique = owner.unique.map((key) => key.map((name) => (name === field.name ? v.name! : name)))
         if (owner.namingSeries?.property === field.name) owner.namingSeries.property = v.name!
+      }
+      if (object) {
+        const next: NonNullable<typeof display> = {}
+        if (v.label) next.label = v.label
+        for (const key of ["hidden", "technical"] as const) if (v[key]) next[key] = v[key] === "yes"
+        const labels: NonNullable<typeof next.values> = Object.create(null)
+        for (const [i, name] of names.entries()) {
+          const label = v["label/" + i], tone = v["tone/" + i]
+          if (tone && !label) throw Error("Enter a label for " + name + " before choosing a tone.")
+          if (label) labels[name] = {label, ...(tone ? {tone: tone as typeof labels[string]["tone"]} : {})}
+        }
+        if (Object.keys(labels).length) next.values = labels
+        if (object.presentation) delete object.presentation[field.name]
+        if (Object.keys(next).length) (object.presentation ??= {})[v.name!] = next
+        else if (object.presentation && !Object.keys(object.presentation).length) delete object.presentation
+        if (object.titleProperty === field.name) object.titleProperty = v.name!
+        if (object.summaryColumns) object.summaryColumns = object.summaryColumns.map(name => name === field.name ? v.name! : name)
       }
       field.name = v.name!
       field.marking = v.marking || undefined
@@ -136,6 +170,10 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       () => {
         if (owner && "unique" in owner && owner.unique.some((key) => key.includes(field.name)))
           throw Error("Remove this field from its unique keys first.")
+        if (object?.presentation) {
+          delete object.presentation[field.name]
+          if (!Object.keys(object.presentation).length) delete object.presentation
+        }
         fields.splice(index, 1)
         return { item: base, message: "Field deleted." }
       },
