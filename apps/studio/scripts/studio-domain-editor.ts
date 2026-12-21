@@ -57,6 +57,7 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
     f.field("title","Display name",object?.title)
     f.field("description","Description",object?.description)
     f.field("extends","Parent type",object?.extends,[],"Optional qualified name")
+    f.field("markings","Object markings",object?.markings?.join(", "),[],"Separate marking names with commas.")
     f.select("consumption","Consumption",[choice("","Inherit"),choice("unrestricted","Unrestricted"),choice("affine","Affine"),choice("linear","Linear")],object?.consumption ?? "")
     f.field("titleProperty","Title field",object?.titleProperty)
     f.field("summaryColumns","Summary fields",object?.summaryColumns?.join(", "))
@@ -76,6 +77,8 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
         if (values[key]) next[key]=values[key]
         else delete next[key]
       }
+      if (values.markings) next.markings=list(values.markings)
+      else delete next.markings
       if (values.consumption) next.consumption=values.consumption as DraftObject["consumption"]
       else delete next.consumption
       if (values.summaryColumns) next.summaryColumns=list(values.summaryColumns)
@@ -153,6 +156,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     return
   }
   if (!domain) {
+    if (selected!=="+") throw Error("This domain is no longer available. Reload the model.")
     f.panel.item="+"
     domainForm(f,project)
     return
@@ -164,6 +168,10 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     const declaration=domain.declarations[Number(name)]
     if (declaration) f.heading(declaration.id,declaration.kind+" · View only")
   } else if (owner && parts.length) {
+    if (!("unique" in owner)) throw Error("Choose an object to edit its members.")
+    const [member,index,sub]=parts
+    if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+index) ||
+        (sub!==undefined && (member!=="field" || index==="+" || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
     if (parts[0]==="field") typeEditor(f,domain,owner,base,parts)
     else memberEditor(f,project,owner,base,parts)
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
@@ -172,7 +180,8 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
       const id=domain.namespace+"."+owner.name
       f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Implements")))
     }
-  } else domainForm(f,project,domain)
+  } else if (!kind) domainForm(f,project,domain)
+  else throw Error("This declaration changed. Reload the model.")
   f.action("check","Check model",()=>{
     const result=compile()
     return {readOnly:true,message:"Model admitted.",lines:["Definition receipt · "+result.receipt]}

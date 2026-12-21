@@ -1,5 +1,5 @@
 use vizColor, softColor, tagInk, Shell, Well from "./registry.contract"
-use PillAction from "./controls.contract"
+use PillAction, iconSource from "./controls.contract"
 
 shape PipelineChoice
   id: string
@@ -179,7 +179,7 @@ component PipelineShowcase
                     outline="2px solid rail.focus" outline-offset=2
                   row align-items="flex-start" gap=7 min-width=0
                     row position="relative" width=20 height=20 flex-shrink=0 align-items="center" justify-content="center" border-radius=6 background-color=(step.selected ? "surface.island" : softColor(step.tone)) aria-hidden=true
-                      image step.icon font-size=12 color=tagInk(step.tone) aria-hidden=true
+                      image iconSource(step.icon) font-size=12 color=tagInk(step.tone) aria-hidden=true
                       view position="absolute" right=-3 bottom=-3 width=8 height=8 box-sizing="border-box" border-radius="radius.pill" background-color=vizColor(step.tone) border-width=2 border-style="solid" border-color=pipelineStepFill(step) testId=`pipeline-status-${step.id}`
                     text step.title font="type.strong" color=(step.status == "skipped" ? "ink.muted" : "ink.primary") flex=1 min-width=0 overflow-wrap="break-word" line-clamp=2
                   row align-items="center" justify-content="space-between" gap=6 min-width=0

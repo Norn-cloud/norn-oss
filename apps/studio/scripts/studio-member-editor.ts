@@ -92,28 +92,27 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     )
     const series = owner.namingSeries
     f.field("prefix", "Prefix", series?.prefix ?? "")
-    f.field("pad", "Number width", String(series?.pad ?? 4))
+    f.field("pad", "Number width", String(series?.pad ?? ""))
     f.select(
       "reset",
       "Reset period",
-      ["none", "yearly", "monthly"].map((value) => ({ id: value, label: value })),
-      series?.reset ?? "none",
+      [{ id: "", label: "Not set" }, ...["none", "yearly", "monthly"].map((value) => ({ id: value, label: value }))],
+      series?.reset ?? "",
     )
-    f.field("property", "Number field", series?.property ?? "number", [], "A new name creates a text field automatically.")
+    f.field("property", "Number field", series?.property ?? "", [], "A new name creates a text field automatically.")
     f.action(series ? "save" : "create", series ? "Save series" : "Add numbering series", (values) => {
-      const pad = Number(fieldValue(values, "pad")),
+      const pad = values.pad ? Number(values.pad) : undefined,
+        reset = fieldValue(values, "reset") as "" | "none" | "yearly" | "monthly",
         prefix = text(fieldValue(values, "prefix")),
         property = fieldValue(values, "property")
       if (
-        !validKey(property) ||
+        (property && !validKey(property)) ||
         new TextEncoder().encode(prefix).length > 32 ||
         /[{}]/.test(prefix) ||
-        !Number.isInteger(pad) ||
-        pad < 1 ||
-        pad > 18
+        (pad !== undefined && (!Number.isInteger(pad) || pad < 1 || pad > 18))
       )
         throw Error("Use a literal prefix up to 32 bytes and a number width from 1 to 18.")
-      owner.namingSeries = { prefix, pad, reset: fieldValue(values, "reset") as "none" | "yearly" | "monthly", property }
+      owner.namingSeries = { prefix, ...(pad !== undefined ? {pad} : {}), ...(reset ? {reset} : {}), ...(property ? {property} : {}) }
       return { item: base + "/series/0" }
     })
     if (series)
@@ -133,13 +132,12 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "Links point to a qualified object type and set the permitted number of targets.",
     )
     f.field("name", "Relationship name", current?.name ?? "")
-    f.field(
-      "target",
-      "Target object",
-      current?.target ?? "",
-      [],
-      "Enter a qualified name, including for an object in another domain.",
-    )
+    f.select("object", "Target object", [
+      { id: "", label: "Enter another type" },
+      ...declarations.map((id) => ({ id, label: id })),
+    ], current && declarations.includes(current.target) ? current.target : "")
+    f.field("target", "Other target", current && !declarations.includes(current.target) ? current.target : "", [],
+      "Use a qualified name for types outside this draft.")
     f.select(
       "cardinality",
       "Cardinality",
@@ -148,7 +146,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     )
     f.action(current ? "save" : "create", current ? "Save relationship" : "Add relationship", (values) => {
       const name = text(fieldValue(values, "name")),
-        target = text(fieldValue(values, "target")),
+        target = fieldValue(values, "object") || text(fieldValue(values, "target")),
         cardinality = fieldValue(values, "cardinality")
       if (!validKey(name) || !qualified(target)) throw Error("Enter a valid relationship name and qualified target.")
       if (
@@ -197,10 +195,11 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "cascade",
       "Delete child rows with owner",
       [
+        { id: "", label: "Not set" },
         { id: "yes", label: "Yes" },
         { id: "no", label: "No" },
       ],
-      current?.cascade === false ? "no" : "yes",
+      current?.cascade === undefined ? "" : current.cascade ? "yes" : "no",
     )
     f.action(current ? "save" : "create", current ? "Save collection" : "Add collection", (values) => {
       const name = text(fieldValue(values, "name")),
@@ -217,7 +216,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         ...(max === undefined ? {} : { max }),
         ...(text(fieldValue(values, "rowId")) ? { rowId: text(fieldValue(values, "rowId")) } : {}),
         ...(text(fieldValue(values, "order")) ? { order: text(fieldValue(values, "order")) } : {}),
-        cascade: fieldValue(values, "cascade") === "yes",
+        ...(values.cascade ? {cascade: values.cascade === "yes"} : {}),
       }
       if (current) owner.ownedRows[index] = value
       else owner.ownedRows.push(value)
@@ -239,15 +238,16 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Implemented interface" : "Implement interface",
       "Objects inherit the required properties and links declared by each interface.",
     )
-    f.field(
-      "interface",
-      "Interface",
-      current ?? "",
-      [],
-      "Enter a qualified custom interface such as sales.Partner. Core interfaces such as core.Process are also supported.",
-    )
+    const interfaces = (project.domains ?? []).flatMap((domain) =>
+      domain.interfaces.map((item) => domain.namespace + "." + item.name))
+    f.select("contract", "Interface", [
+      { id: "", label: "Enter another interface" },
+      ...interfaces.map((id) => ({ id, label: id })),
+    ], current && interfaces.includes(current) ? current : "")
+    f.field("interface", "Other interface", current && !interfaces.includes(current) ? current : "", [],
+      "Use a qualified name for a foundation interface such as core.Process.")
     f.action(current ? "save" : "create", current ? "Save interface" : "Implement interface", (values) => {
-      const selected = fieldValue(values, "interface")
+      const selected = fieldValue(values, "contract") || fieldValue(values, "interface")
       if (!qualified(selected)) throw Error("Enter a qualified interface name.")
       if (owner.implements.some((name, i) => name === selected && i !== index))
         throw Error("That interface is already implemented.")

@@ -91,4 +91,4 @@ Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggl
 
 Derive `canPropose` from the authenticated actor's current grant. For read-only records, omit candidates and pass `reviewChoices({ kind: "collection" }, [])`. Keep suggestions separate from selections. Recheck the actor, grant, record, revision and choice on the server before submitting a typed action. A proposal still requires any separate approval.
 
-Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `IntentComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app.contract) shows the directory and comparison controls.
+Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `IntentComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app-data.contract) shows the directory and comparison controls.
