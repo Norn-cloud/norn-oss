@@ -125,6 +125,7 @@ shape StudioPanel
   testing: string
 
 shape StudioCommand
+  locale: string
   command: string
   values: string[]
   digest: string
@@ -324,7 +325,7 @@ component Designer
     after(600, checkDraftValue)
   action checkDraftValue
     sentRevision = expressionRevision
-    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="validate", values=values.map(v => v.value), digest=""), pageLocale.lang)
+    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="validate", values=values.map(v => v.value), digest="", locale=pageLocale.lang))
   action acceptAdmission
     match admission
       case some(result)
@@ -428,7 +429,7 @@ component Designer
       notice = ""
       output = []
       leaving = false
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)), pageLocale.lang)
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review), locale=pageLocale.lang))
   action applyAnswer
     match answer
       case some(result)

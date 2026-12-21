@@ -5,6 +5,8 @@ import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
 type Route = [pin: string, app: string, section: string, item: string]
+export type StudioViewArgs = [...Route, locale?:string]
+export type StudioEditArgs = [...Route, stamp:string, input:unknown]
 
 async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
@@ -28,7 +30,8 @@ async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp
   return data
 }
 
-export async function studioView(send: Send,pin:string,app:string,section:string,item:string,locale="en") {
+export async function studioView(send: Send,...args: StudioViewArgs) {
+  const [pin,app,section,item,locale="en"] = args
   const panel = await request(send,[pin,app,section,item])
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
@@ -36,8 +39,11 @@ export async function studioView(send: Send,pin:string,app:string,section:string
   return {...view,activeTool:view.section==="ontology"?"model":view.section,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
-export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown,locale?:string]): Promise<Outcome> {
-  const [pin,app,section,item,stamp,input,locale="en"] = args
+export async function studioEdit(send: Send,...args: StudioEditArgs): Promise<Outcome> {
+  const [pin,app,section,item,stamp,command] = args
+  const {locale:language,...values} = record(command) ? command : {}
+  const locale = typeof language==="string" ? language : "en"
+  const input = record(command) ? values : command
   try {
     const data = await request(send,[pin,app,section,item],{stamp,input})
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
