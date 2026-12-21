@@ -149,7 +149,7 @@ export function detectGeometry() {
       const marker = el.closest("[data-sweep-text]")?.getAttribute("data-sweep-text")
       const [kind,file,component,line] = marker?.split(":") ?? []
       if (!kind) chrome.unmarked++
-      if (kind === "data") chrome.bound++
+      if (kind === "data" || kind === "identifier") chrome.bound++
       else if (file && component) findings.push({kind:"untranslated-chrome",source:file+":"+component,
         detail:kind+" line "+line+" · "+text.trim().slice(0,80)})
       else report(el,"untranslated-chrome",text.trim().slice(0,80))
@@ -284,7 +284,7 @@ export async function testGeometry(page:Page) {
   }
   deepStrictEqual(await render(`
     <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
-    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button>
+    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button><button data-sweep-text="identifier">EN</button>
     <div style="width:40px">Test app</div><div>Source and key</div>
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])

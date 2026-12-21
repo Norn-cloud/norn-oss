@@ -18,7 +18,8 @@ Use enter(page) for role setup, configure(page,locale,theme) for app preferences
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
 The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
 Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
-Set budget and findingsBudget to paths relative to the project root. Use chromeBudget for a separate chrome baseline.
+Set budget, noise and findingsBudget to paths relative to the project root.
+Generate noise with bun scripts/sweep-noise.ts SHA RUN FIRST_TIMINGS SECOND_TIMINGS from two runs of the same commit. Use chromeBudget and localeBudget for separate chrome and translation baselines.
 Mark bound text with data-sweep-text="data" or data-user-data and identifiers with data-identifier.
 Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
   process.exit(0)

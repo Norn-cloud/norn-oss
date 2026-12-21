@@ -44,11 +44,15 @@ function origin(value:string):string {
 
 export function markText(file:string,source:string) {
   let component = ""
+  let languageDepth = Infinity
   return source.split("\n").map((line,i) => {
     if (/^\S/.test(line)) component = /^component\s+(\w+)/.exec(line)?.[1] ?? ""
+    const depth = line.search(/\S/)
+    if (depth >= 0 && depth <= languageDepth) languageDepth = Infinity
+    if (/^\s*button\b.*\bpress=(?:useLanguage|language)\(/.test(line)) languageDepth = depth
     const text = /^\s+text\s+(.+)$/.exec(line)?.[1]
     if (!component || !text || /^\w+=/.test(text)) return line
-    const kind = origin(expression(text))
+    const kind = depth > languageDepth ? "identifier" : origin(expression(text))
     return line+' data-sweep-text="'+kind+':'+file+':'+component+':'+(i+1)+'"'
   }).join("\n")
 }
