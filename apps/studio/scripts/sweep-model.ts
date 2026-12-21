@@ -1,3 +1,4 @@
+import { openStudioSection } from "./sweep-builder.ts"
 import type { Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { actionScreen } from "./sweep-actions.ts"
@@ -6,10 +7,7 @@ import { enterBuilder } from "./sweep-journeys.ts"
 const visible = (page: Page, id: string) => page.getByTestId(id).filter({ visible: true }).first()
 
 async function openModel(page: Page) {
-  if (page.viewportSize()!.width < 820) {
-    await visible(page, "switch-spaces").click()
-    await visible(page, "shortcut-model").click()
-  } else await visible(page, "pin-studio-ontology").click()
+  await openStudioSection(page,"model")
   await visible(page, "studio-item-+").waitFor()
 }
 

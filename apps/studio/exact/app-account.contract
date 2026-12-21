@@ -1,7 +1,8 @@
 use glyph, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
 use EntryOption, WorkApp from "./work.contract"
 use PublishedSpace, Segment, SegmentTrack, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection from "./registry.contract"
-use NoticeCard, Language, Tool from "./app-frame.contract"
+use Language, Tool from "./app-frame.contract"
+use NoticeCard from "./shell.contract"
 
 shape Profile
   workspacePin: string

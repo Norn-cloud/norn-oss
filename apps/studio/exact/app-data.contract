@@ -2,8 +2,9 @@ use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir f
 use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
-use Line, Language, Title, SectionTab, SampleChip from "./app-frame.contract"
-use PageNotice from "./app-state.contract"
+use Line, Language, Viewport, SectionTab, SampleChip from "./app-frame.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
+use ActionRefusal from "./action.contract"
 
 shape SourceValues
   label: string
@@ -137,13 +138,9 @@ component Studio
       traceView = id
   view
     column gap=20 testId="studio"
-      row align-items="center" gap=12 flex-wrap="wrap"
-        column flex="1 1 240px" gap=6 min-width=0
-          row align-items="center" gap=10 flex-wrap="wrap"
-            Title(label=page, level=1, grow=false, tid="data-title")
-            if expected == ""
-              SampleChip()
-          text (lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules") font="type.row" color="ink.muted"
+      PageHeader(title=page, subtitle=(lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules"), ltr=false, level=1, tid="data-title")
+        if expected == ""
+          SampleChip()
         if !lake
           button class=PillAction press=datasetsPage testId="lake"
             text "Browse datasets"
@@ -278,6 +275,12 @@ component FieldExplorer
               if trace
                 text (ds.kind == "definition" ? (live ? "Open a record in Ontology to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
 
+component SheetGrid
+  slot
+  view
+    column min-width=640 gap=10
+      children
+
 component SheetEditor
   props
     label: string
@@ -286,6 +289,7 @@ component SheetEditor
   state selected = 3
   state mode = "Rows"
   state history: string[] = []
+  resource viewport = exactViewport() as shape Viewport
   resource draft = checkSheet(label, slots, values) as shape Draft else empty()
   action editCell(index: number, value: string)
     values = draft.values.map((v, i) => i == index ? value : v)
@@ -312,12 +316,21 @@ component SheetEditor
           button class=PrimaryAction press=runChecks testId=`check-${label}`
             text "Run checks"
       if failed(draft)
-        text "Some mapped values are held. Edit them in Rows to recover."
+        ActionRefusal(status="invalid", reason="Some mapped values are held. Edit them in Rows to recover.", code="", busy=false, again=showRows, tid=`sheet-held-${label}`)
       if !current(draft)
-        text "Checking sample…"
+        Skeleton(still=viewport.prefersReducedMotion, tid=`sheet-loading-${label}`)
+          SheetGrid()
+            for line in [1, 2, 3, 4, 5] key=line
+              row gap=8
+                for cell in [1, 2, 3, 4] key=cell
+                  if line == 1
+                    SkeletonLine(size="row", width="23%")
+                  else
+                    SkeletonBlock(kind="field", width="23%")
+          SkeletonLine(size="meta", width="58%")
       else if mode == "Rows"
         scroll max-height=360
-          column min-width=640 gap=10
+          SheetGrid()
             row gap=8
               for col in draft.columns key=col.id
                 text col.id flex=1 font="type.mono" color="ink.muted" direction="ltr"

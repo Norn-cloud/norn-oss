@@ -77,7 +77,8 @@
         "DESIGN.md",
         "apps/studio/exact/app.contract",
         "apps/studio/exact/app-frame.contract",
-        "apps/studio/exact/app-state.contract",
+        "apps/studio/exact/shell.contract",
+        "apps/studio/exact/action.contract",
         "apps/studio/exact/app-account.contract",
         "apps/studio/exact/app-connectors.contract"
       ],
