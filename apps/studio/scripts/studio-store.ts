@@ -156,7 +156,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     for (const object of current.objects) if (!objects.some(item=>item.source===object.source)) objects.push(object)
     const duties = [...current.duties,...prior.duties.filter(duty=>!current.duties.some(item=>item.id===duty.id))]
-    return {...current,apps:prior.apps,objects,duties}
+    return {...current,domains:prior.domains ?? [],apps:prior.apps,objects,duties}
   }
   function assertCurrent(editor: Editor, stamp: string, discard = false) {
     const current = draft(editor.id)

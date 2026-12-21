@@ -30,7 +30,7 @@ import type { LiveVersion } from "../exact/studio-boundary.ts"
 export type { LiveVersion } from "../exact/studio-boundary.ts"
 
 export const appIcons = ["list","chart","layers","timer","bookmark","activity","checkmark","adjust","link"]
-export const blank = (): Blueprint => ({ objects:[], duties:[], apps:[], assignments:[], groups:[] })
+export const blank = (): Blueprint => ({ domains:[], objects:[], duties:[], apps:[], assignments:[], groups:[] })
 export const initial = (): LiveVersion => ({
   revision:0, digest:"", nativeVersion:1, receipt:"", author:"", at:"", blueprint:blank(), pages:[],
 })
