@@ -24,6 +24,7 @@
     "scripts/check-template-*.ts",
     "scripts/check-work-recovery.ts",
     "scripts/check-work-package.ts",
-    "scripts/pack-operations.ts"
+    "scripts/pack-operations.ts",
+    "scripts/coverage-admission.ts"
   ]
 }

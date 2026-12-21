@@ -22,6 +22,7 @@ type Job = { id:string; title:string; source:Source; current?:ImpactRun; candida
 type ImpactRequest = { live:LiveVersion; project:Blueprint; compiled:Compilation; plan:DefinitionsPlan; stamp:string }
 export type ImpactSession = {
   binding:string
+  visibleCount?:(project:Blueprint,type:string)=>Promise<number|undefined>
   capture:(request:ImpactRequest)=>Promise<Replay[]>
 }
 export type ImpactRuntime = {
@@ -54,6 +55,8 @@ export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePoli
       return [...readers.map(role=>({role,capability:"read "+object.source})),
         ...actions.flatMap(action=>action.roles.map(role=>({role,capability:action.id})))]
     }),
+    ...(project.domains ?? []).flatMap(domain=>(domain.readerRoles ?? []).flatMap(role=>
+      domain.objects.map(object=>({role,capability:"read "+domain.namespace+"."+object.name})))),
     ...roleViews(project,policy,pages,reports),
   ]
   return compareCapabilities(

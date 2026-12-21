@@ -6,7 +6,27 @@ import { chromium } from "playwright-core"
 import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
 
-const dist = process.argv[2]!
+const sweep = process.argv[2] === "--sweep"
+if (sweep && process.argv[3] === "--help") {
+  console.log(`Run from apps/studio with Chromium and FFmpeg installed by playwright-core.
+Studio requires EXACT_CHECKOUT, EXACT_PREVIEW_HOME and norn on PATH.
+Run bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
+For a different app run bun scripts/check-exact-ui.ts --sweep ./config.ts on its browser host.
+Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contracts (directory),
+routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
+Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
+Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
+A budget path is relative to the project root. Compare observed.json before accepting an initial baseline.`)
+  process.exit(0)
+}
+if (sweep && process.argv[3]) {
+  const { runConfig } = await import("./sweep.ts")
+  await runConfig(process.argv[3])
+  process.exit(process.exitCode ?? 0)
+}
+const pack = sweep ? process.env.EXACT_PREVIEW_HOME : process.env.EXACT_LIVE_TEST
+if (sweep && !pack) throw Error("Set EXACT_PREVIEW_HOME and run bun run pack:preview first, or pass --sweep ./config.ts")
+const dist = sweep ? join(pack!,readFileSync(join(pack!,"current"),"utf8").trim(),"dist") : process.argv[2]!
 const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
 const db = join(temp, "preview.db")
 const file = join(temp, "collections.screen.ts")
@@ -128,7 +148,6 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
 }
 
 const before = digest()
-const pack = process.env.EXACT_LIVE_TEST
 const themePath = join(temp, "app.forma")
 const original = readFileSync(join(import.meta.dir, "../exact/app.forma"), "utf8")
 writeFileSync(themePath, original)
@@ -145,7 +164,15 @@ try {
   const ready = await proc.stdout.getReader().read()
   const url = new TextDecoder().decode(ready.value).trim()
   assert.equal(url, "http://127.0.0.1:8765/")
-  if (process.argv[3] === "--contract") {
+  if (sweep) {
+    const { runSweep } = await import("./sweep.ts")
+    const { studio } = await import("./sweep-studio.ts")
+    const { startDemo } = await import("./sweep-work.ts")
+    const work = await startDemo(join(temp,"sample"))
+    try {
+      await runSweep(studio(url))
+    } finally { await work.close() }
+  } else if (process.argv[3] === "--contract") {
     const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
       stdout: "inherit", stderr: "inherit",
     })

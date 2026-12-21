@@ -8,6 +8,7 @@ import { adapters } from "../exact/operations.ts"
 import { checkFeeds } from "./studio-feeds.ts"
 import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
+import { checkDomains } from "./domain-source.ts"
 import { checkModel, starterModel } from "./model-source.ts"
 import { checkSecurity, securityKinds } from "../exact/security-model.ts"
 import { checkViews } from "../exact/record-views.ts"
@@ -127,8 +128,8 @@ export function makeDesign(kind:string,title:string,space:string,address:string,
 }
 
 function accessSignature(blueprint: Blueprint) {
-  const security=(blueprint.domains ?? []).map(domain=>[domain.namespace,domain.readerRoles ?? [],domain.declarations.filter(item=>(securityKinds as readonly string[]).includes(item.kind))])
-  return JSON.stringify([security,blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(objectPolicy),blueprint.apps.map(a => [a.id,a.source,a.feed,
+  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])]),
+    d.declarations.filter(item=>(securityKinds as readonly string[]).includes(item.kind))]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(objectPolicy),blueprint.apps.map(a => [a.id,a.source,a.feed,
     (a.surfaces ?? []).map(page=>[page.id,page.role] as const).sort(([a],[b])=>a.localeCompare(b)),
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null])])
 }
@@ -140,8 +141,9 @@ export function checkAccessChange(from: Blueprint, to: Blueprint, editor: Editor
 
 export function checkBlueprint(blueprint: Blueprint, people: Person[], publishing = false) {
   decodeBlueprint(blueprint)
+  checkDomains(blueprint,publishing)
   const { assignments, objects, duties, groups=[] } = blueprint
-  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length))
+  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length))
     throw Error("Each workspace supports up to 12 apps, 512 direct assignments and 128 groups. Add a company object before publishing.")
   const sources=new Set<string>()
   const dutyIds=new Set<string>()
