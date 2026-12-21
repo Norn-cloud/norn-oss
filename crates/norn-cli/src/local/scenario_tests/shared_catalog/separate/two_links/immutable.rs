@@ -158,8 +158,7 @@ fn assert_two_links_proved(report: &Value) -> Result<(String, String, Value)> {
         law_goals.push(goals);
         law_grades.push(grade);
     }
-    let receipt = str_at(report, "/receiptSha256").ok_or("receiptSha256")?;
-    assert_sha256(receipt);
+    let receipt = super::super::receipt_hash(report)?;
     Ok((
         receipt.to_owned(),
         binding.to_owned(),

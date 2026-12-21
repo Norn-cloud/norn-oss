@@ -309,6 +309,13 @@ impl<'a> Projection<'a> {
                 .count();
             if inputs.len().saturating_add(additional) <= MAX_FIELDS {
                 scale = scale.max(candidate.scale);
+                if candidate
+                    .used
+                    .iter()
+                    .any(|(key, ty)| inputs.get(key).is_some_and(|present| present != ty))
+                {
+                    return Err("inconsistent proposal input types".into());
+                }
                 inputs.extend(candidate.used);
                 refusals.push((candidate.index, candidate.guard));
             }

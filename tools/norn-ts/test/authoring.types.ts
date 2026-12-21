@@ -62,6 +62,8 @@ const fill = Norn.action(pay, {
 })
 type Entry = Parameters<typeof fill.decide>[0]["input"]["entries"] extends Expr<readonly (infer Row)[]> ? Row : never
 
+const threshold = Norn.setting(pay, { key: "threshold", type: T.int({ lo: 0, hi: 100 }), value: 10, effectiveFrom: "2026-01-01" })
+const effectiveThreshold = E.readSetting(threshold)
 const wall = E.resolveLocalTimestamp("2026-10-25T02:30:00", "Europe/Paris", "later")
 const elapsed = E.secondsBetween(wall, E.resolveLocalTimestamp("2026-10-25T03:30:00", "Europe/Paris", "reject"))
 const pairs = E.param<readonly { page: number; line: number; bucket: string; valid: boolean }[]>("pairs")
@@ -217,6 +219,9 @@ export type AuthoringContract = [
   Require<Reversal["other"] extends WriteShape<typeof Original>["reverses"] ? false : true>,
   Require<Issued["invoice"] extends WriteShape<typeof Invoice>["currency"] ? false : true>,
   Require<"payments" extends keyof WriteShape<typeof Evidence> ? false : true>,
+  Require<typeof effectiveThreshold extends number & Expr<number> ? true : false>,
+  Require<number extends Parameters<typeof E.readSetting>[0] ? false : true>,
+  Require<Expr<number> extends Parameters<typeof E.readSetting>[0] ? false : true>,
   Require<typeof elapsed extends Expr<Decimal> ? true : false>,
   Require<typeof nearest extends Expr<readonly Decimal[]> ? true : false>,
   Require<typeof consistent extends Expr<boolean> ? true : false>,

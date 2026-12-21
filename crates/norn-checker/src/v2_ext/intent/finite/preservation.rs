@@ -1,6 +1,7 @@
 mod aliases;
 mod links;
 mod refusals;
+mod settings;
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,7 @@ fn proposal_inputs(action: &Value) -> Result<Shape> {
         }
         inputs.extend(system);
     }
+    settings::check_inputs(&inputs)?;
     Ok(inputs)
 }
 
@@ -61,22 +63,20 @@ struct Group<'a> {
     inputs: &'a Shape,
     action: &'a Value,
     reference: links::Selection<'a>,
+    settings: settings::Mode,
 }
 
 impl Group<'_> {
     fn assignment(&self, entry: &Value, key: &str, fields: &Shape) -> Result<Program> {
         limited(entry, &["binding", "objectType", "property", "rule"])?;
         let ty = fields.get(key).ok_or("unknown assignment type")?;
-        Ok(Program::for_proposal(
-            decode(at(entry, "/rule"))?,
-            self.slice,
-            self.members,
-            self.peers,
-            self.inputs,
-            fields,
-            ty,
-        )?
-        .identify_peer(self.reference.alias()))
+        self.proposal(decode(at(entry, "/rule"))?, fields, ty)
+    }
+
+    fn proposal(&self, mut rule: RulePayloadV3, row: &Shape, ty: &CoreType) -> Result<Program> {
+        let inputs = self.settings.bind(&mut rule, self.inputs)?;
+        Program::for_proposal(rule, self.slice, self.members, self.peers, &inputs, row, ty)
+            .map(|program| program.identify_peer(self.reference.alias()))
     }
 
     fn assignments(
@@ -108,17 +108,7 @@ impl Group<'_> {
     }
 
     fn guard(&self, rule: &RulePayloadV3, row: &Shape) -> Option<Program> {
-        Program::for_proposal(
-            rule.clone(),
-            self.slice,
-            self.members,
-            self.peers,
-            self.inputs,
-            row,
-            &CoreType::Bool,
-        )
-        .ok()
-        .map(|program| program.identify_peer(self.reference.alias()))
+        self.proposal(rule.clone(), row, &CoreType::Bool).ok()
     }
 }
 
@@ -316,6 +306,7 @@ impl<'a> Context<'a> {
                 inputs: &inputs,
                 action,
                 reference,
+                settings: settings::Mode::EffectiveDay,
             };
             proofs.push(self.case(predicate, &group, fuel)?);
         }

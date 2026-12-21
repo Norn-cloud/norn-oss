@@ -1,4 +1,5 @@
 mod alias_tests;
+mod setting_reads;
 
 use norn_ir::v2::core::Op;
 use norn_ir::v2::intent::Intent;

@@ -103,8 +103,8 @@ impl<'a> Dependency<'a> {
         };
         Ok(Self {
             group,
-            target,
             samples,
+            target,
         })
     }
 

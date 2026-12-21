@@ -101,6 +101,44 @@ impl<'a> Core<'a> {
             .map(|binding| binding.value.clone()))
     }
 
+    pub(super) fn read_setting(
+        &mut self,
+        argument: P<Node>,
+        call: P<Node>,
+    ) -> Result<Lowered, CompileError> {
+        let invalid = || {
+            CompileError::new(
+                "NORN-V2-SETTING",
+                "E.readSetting in an action needs a module-level Norn.setting binding",
+                argument,
+            )
+        };
+        let super::LexicalScope::Decision(decide) = &self.env.lexical else {
+            return Err(invalid());
+        };
+        let node = Scope::unwrap(argument);
+        if node.kind() != tsrs_ast::Kind::Identifier
+            || self.list_binding(node)?.is_some()
+            || (decide.contains(node) && decide.binds(node.text()))
+        {
+            return Err(invalid());
+        }
+        let setting = self
+            .scope
+            .symbol(node)
+            .and_then(|name| self.env.settings.get(name))
+            .filter(|value| value.value.is_some())
+            .ok_or_else(invalid)?;
+        self.bind(
+            setting.ty.clone(),
+            Op::ReadSetting {
+                key: setting.key.clone(),
+                as_of: None,
+            },
+            call,
+        )
+    }
+
     pub(super) fn fields(
         &mut self,
         (mut id, mut ty): Lowered,

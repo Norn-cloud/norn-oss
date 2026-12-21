@@ -1,4 +1,6 @@
 mod conditional;
+mod metadata;
+mod settings;
 mod two_links;
 
 use std::error::Error;
@@ -34,6 +36,15 @@ export const categoryCodeMatches = Norn.law(dispatch, { id: "category_code_match
 export const InactiveCategory = Norn.refusal(dispatch, { code: "inactive_category" })
 export const openRequest = Norn.action(dispatch, { id: "open_request", pins: { category: "catalog.Classification" }, produces: { request: Request }, refusal: [InactiveCategory], decide: (ctx) => ({ refuse: [Norn.refuseIf(!ctx.category.active, InactiveCategory)], write: { request: { category_code: ctx.category.code, category: ctx.category } } }) })
 export const ops = Norn.access(dispatch, { id: "ops", roles: ["dispatcher"], grants: { dispatcher: [openRequest] } })"#;
+
+fn receipt_hash(report: &Value) -> Result<&str> {
+    let receipt = str_at(report, "/receiptSha256").ok_or("receiptSha256")?;
+    assert!(
+        receipt.len() == 64 && receipt.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')),
+        "{receipt}"
+    );
+    Ok(receipt)
+}
 
 fn check_project(roots: &[&str], dispatch_source: &str) -> Result<CommandOutput> {
     let ws = TempWorkspace::new("shared-catalog-separate")?;
@@ -112,8 +123,7 @@ fn assert_request_proved(report: &Value) -> Result<(String, Value)> {
     assert_eq!(str_at(grade, "/evidenceKind"), Some("checked-proof"));
     assert_eq!(str_at(grade, "/modelDigest"), Some(digest), "{grade}");
     assert_eq!(grade.get("meetsProofPolicy"), Some(&json!(false)));
-    let receipt = str_at(report, "/receiptSha256").ok_or("receiptSha256")?;
-    Ok((receipt.to_owned(), json!([row, goals, grade])))
+    Ok((receipt_hash(report)?.to_owned(), json!([row, goals, grade])))
 }
 
 #[test]

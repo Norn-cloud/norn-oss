@@ -1,3 +1,4 @@
+mod effective_settings;
 mod reuse;
 mod shared_catalog;
 

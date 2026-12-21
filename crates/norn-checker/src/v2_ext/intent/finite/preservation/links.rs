@@ -175,6 +175,7 @@ impl<'a> Target<'a> {
                 inputs: &inputs,
                 action,
                 reference: Selection::Retained(None),
+                settings: super::settings::Mode::Closed,
             };
             let mut fields = BTreeSet::new();
             for entry in super::array(at(action, "/writes")) {

@@ -665,9 +665,10 @@ impl Program {
         each_op(program, &mut |op| {
             if let Op::Param { param } = op {
                 if let Some(slot) = program.params.get(*param) {
-                    inputs
+                    valid &= inputs
                         .entry(slot.name.clone())
-                        .or_insert_with(|| slot.ty.clone());
+                        .or_insert_with(|| slot.ty.clone())
+                        == &slot.ty;
                 } else {
                     valid = false;
                 }

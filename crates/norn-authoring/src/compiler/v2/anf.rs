@@ -457,6 +457,7 @@ impl<'a> Core<'a> {
             return self.binary(fun, *lhs, *rhs, call, depth);
         }
         match (name, args) {
+            ("readSetting", [binding]) => self.read_setting(*binding, call),
             ("param", [param]) => {
                 let input = self.scope.string(*param)?;
                 self.input(input, *param)

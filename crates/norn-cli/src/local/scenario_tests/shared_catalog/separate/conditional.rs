@@ -10,8 +10,8 @@ use super::{
 const WRITERS: [&str; 2] = ["dispatch.note_request", "dispatch.open_request"];
 const NOTE_BODY: &str = "pins: { request: Request }, input: { note: Request.properties.note }, decide: (ctx) => ({ write: { request: { note: ctx.input.note } } })";
 const RELINK_BODY: &str = r#"pins: { request: Request, other: "catalog.Classification" }, input: { note: Request.properties.note }, decide: (ctx) => ({ write: { request: { note: ctx.input.note, category: ctx.other } } })"#;
-const RELABEL_ACTION: &str = r#"export const relabelCategory = Norn.action(catalog, { id: "relabel_category", pins: { category: Classification }, input: { label: Classification.properties.label }, decide: (ctx) => ({ write: { category: { label: ctx.input.label } } }) })"#;
-const REKEY_ACTION: &str = r#"export const rekeyCategory = Norn.action(catalog, { id: "rekey_category", pins: { category: Classification }, refusal: [BlankCode], input: { code: Classification.properties.code }, decide: (ctx) => ({ refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, BlankCode)], write: { category: { code: ctx.input.code } } }) })"#;
+pub(super) const RELABEL_ACTION: &str = r#"export const relabelCategory = Norn.action(catalog, { id: "relabel_category", pins: { category: Classification }, input: { label: Classification.properties.label }, decide: (ctx) => ({ write: { category: { label: ctx.input.label } } }) })"#;
+pub(super) const REKEY_ACTION: &str = r#"export const rekeyCategory = Norn.action(catalog, { id: "rekey_category", pins: { category: Classification }, refusal: [BlankCode], input: { code: Classification.properties.code }, decide: (ctx) => ({ refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.code)) === 0, BlankCode)], write: { category: { code: ctx.input.code } } }) })"#;
 
 fn conditional_dispatch() -> String {
     let note_decl = format!(
@@ -36,7 +36,7 @@ fn conditional_dispatch() -> String {
     replace_once(&s, "[openRequest]", "[openRequest, noteRequest]")
 }
 
-fn check_catalog(action: &str, name: &str, id: &str, dispatch: &str) -> Result<Value> {
+pub(super) fn check_catalog(action: &str, name: &str, id: &str, dispatch: &str) -> Result<Value> {
     let added = replace_once(
         CATALOG_TS,
         "export const editor = ",

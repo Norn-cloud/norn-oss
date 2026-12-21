@@ -13,7 +13,7 @@ import {
   mint,
 } from "./brand.ts"
 import { Define, collaborative, link, marking } from "./define.ts"
-import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
+import type { DomainDef, DomainLaw, ObjectDef, ObjectView, SettingDef } from "./define.ts"
 import { constraint, goal, objective } from "./intent.ts"
 import { lexicon } from "./lexicon.ts"
 import { view } from "./view.ts"
@@ -100,6 +100,7 @@ export const T = {
 } as const
 
 export const E = {
+  readSetting: <V>(setting: SettingDef<string, V>): Native<V> => expr("readSetting", setting),
   param: <V = unknown>(name: string): Native<V> => expr("param", name),
   read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Native<V> => expr("read", alias, ...path),
   exists: (alias: string, ...path: readonly [string, ...string[]]): Native<boolean> => expr("exists", alias, ...path),
