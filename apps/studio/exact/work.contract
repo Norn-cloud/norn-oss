@@ -75,12 +75,19 @@ shape WorkDetail
   evidence: ReviewSource[]
   history: WorkEvent[]
 
+shape WorkFieldOption
+  id: string
+  label: string
+
 shape WorkFormField
   key: string
   label: string
   kind: string
   required: bool
   value: string
+  unit: string
+  hint: string
+  options: WorkFieldOption[]
 
 shape WorkFormAnswer
   key: string
@@ -100,6 +107,8 @@ shape WorkStep
   recovery: bool
   reveal: bool
   choices: ReviewChoices
+  effects: string[]
+  effectSummary: string
 
 shape WorkResult
   status: string

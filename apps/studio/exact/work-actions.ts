@@ -78,13 +78,16 @@ function people(choices: Offer["choices"]) {
   })))
 }
 
+const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
+  ({ ...field, unit: field.unit ?? "", hint: field.hint ?? "", options: field.options ?? [] }))
+
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const allowed = offers.filter(o => permit(work, o.action, scope))
   const direct = allowed.filter(o => !o.recovery && !o.optional)
   const primary = direct.length === 1 ? direct[0]!.id : undefined
   return allowed.map(o => ({
-    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false, primary: o.id === primary,
+    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
   }))
 }
 
@@ -232,7 +235,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true,
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)

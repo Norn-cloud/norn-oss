@@ -96,13 +96,22 @@ export type WorkContext = {
 
 export type Command = WorkCommand
 
+export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
+  "currency" | "quantity" | "reference" | "json"
+export type WorkFieldOption = { id: string; label: string }
+
 export type WorkFormField = {
   key: string
   label: string
-  kind: "text" | "int" | "bool" | "date"
+  kind: WorkFieldKind
   required: boolean
   value: string
+  unit?: string
+  hint?: string
+  options?: WorkFieldOption[]
 }
+
+export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
@@ -117,6 +126,8 @@ export type Offer = {
   choices?: { id: string; name: string }[]
   optional?: boolean
   recovery?: boolean
+  effects?: WorkEffect[]
+  effectSummary?: string
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command
 }
