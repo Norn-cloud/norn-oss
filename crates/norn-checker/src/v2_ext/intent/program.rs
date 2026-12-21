@@ -198,12 +198,40 @@ pub(super) fn display(row: &Row) -> Value {
     )
 }
 
+#[derive(Clone)]
+enum PeerSlot {
+    Plain(String),
+    Linked { link: String, key: String },
+}
+
+impl PeerSlot {
+    fn linked(link: &str, field: &str) -> Self {
+        Self::Linked {
+            link: link.to_owned(),
+            key: peer_key(link, field),
+        }
+    }
+
+    fn key(&self) -> &str {
+        match self {
+            Self::Plain(key) | Self::Linked { key, .. } => key,
+        }
+    }
+
+    fn field<'a>(&'a self, path: &'a ReadPath) -> &'a str {
+        match self {
+            Self::Plain(_) => path.property.as_str(),
+            Self::Linked { key, .. } => key,
+        }
+    }
+}
+
 pub(super) struct Program {
     id: String,
     output: CoreType,
     facts: ProgramFacts,
     reads: BTreeSet<ReadPath>,
-    peers: BTreeMap<ReadPath, String>,
+    peers: BTreeMap<ReadPath, PeerSlot>,
     read_conversions: BTreeMap<ReadPath, ReadConversion>,
 }
 
@@ -252,7 +280,7 @@ fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        Self::direct(decode(value)?, alias, object, inputs, None)
+        Self::direct(decode(value)?, alias, object, inputs, &[])
     }
 
     fn direct(
@@ -260,7 +288,7 @@ impl Program {
         alias: &str,
         object: &str,
         inputs: &Shape,
-        link: Option<&str>,
+        links: &[&str],
     ) -> Result<Self> {
         if rule.slice.len() > 1
             || rule.slice.iter().any(|entry| {
@@ -275,14 +303,14 @@ impl Program {
                 rule.rule_id
             ));
         }
-        let direct = Self::admit(rule, inputs, link)?;
+        let direct = Self::admit(rule, inputs, links)?;
         if direct.reads.iter().any(|path| path.alias != alias) {
             return Err(format!("{} reads outside a plain row", direct.id));
         }
         Ok(direct)
     }
 
-    fn admit(rule: RulePayloadV3, inputs: &Shape, link: Option<&str>) -> Result<Self> {
+    fn admit(rule: RulePayloadV3, inputs: &Shape, links: &[&str]) -> Result<Self> {
         if rule.params.keys().any(|key| is_peer_key(key))
             || rule
                 .program
@@ -306,7 +334,7 @@ impl Program {
             if let Op::Read { path } = op {
                 unsupported |= match path.hops.as_slice() {
                     [] => false,
-                    [hop] => Some(hop.as_str()) != link,
+                    [hop] => !links.contains(&hop.as_str()),
                     _ => true,
                 };
                 reads.insert(path.clone());
@@ -358,15 +386,16 @@ impl Program {
         alias: &str,
         object: &str,
         row: &Shape,
-        link: &str,
+        links: &[&str],
         immutable: &Shape,
     ) -> Result<Self> {
-        let mut law = Self::direct(decode(value)?, alias, object, &Shape::new(), Some(link))?;
+        let mut law = Self::direct(decode(value)?, alias, object, &Shape::new(), links)?;
         for path in std::mem::take(&mut law.reads) {
             if path.hops.is_empty() {
                 law.reads.insert(path);
             } else {
                 let key = path.property.as_str();
+                let link = path.hops.first().ok_or("missing link name")?.as_str();
                 let ty = immutable.get(key).ok_or_else(|| {
                     format!(
                         "{} requires a public constructor-only field {link}.{key}",
@@ -379,7 +408,11 @@ impl Program {
                         law.id
                     ));
                 }
-                let slot = peer_key("", key);
+                let slot = if links.len() > 1 {
+                    PeerSlot::linked(link, key)
+                } else {
+                    PeerSlot::Plain(peer_key("", key))
+                };
                 law.peers.insert(path, slot);
             }
         }
@@ -406,7 +439,7 @@ impl Program {
         let mut rule: RulePayloadV3 = decode(value)?;
         let stored = rule.output.clone();
         let raw = proposal_output(&mut rule, target);
-        let mut site = Self::direct(rule, alias, object, inputs, None)?.in_row(row, &raw)?;
+        let mut site = Self::direct(rule, alias, object, inputs, &[])?.in_row(row, &raw)?;
         site.output = stored;
         Ok(site)
     }
@@ -435,7 +468,7 @@ impl Program {
         }
         let stored = rule.output.clone();
         let expected = proposal_output(&mut rule, expected);
-        let mut site = Self::admit(rule, inputs, None)?;
+        let mut site = Self::admit(rule, inputs, &[])?;
         for path in std::mem::take(&mut site.reads) {
             let alias = path.alias.as_str();
             let key = path.property.as_str();
@@ -463,12 +496,22 @@ impl Program {
                 if inputs.contains_key(&name) {
                     return Err("named input overlaps a peer field".into());
                 }
-                site.peers.insert(path, name);
+                site.peers.insert(path, PeerSlot::Plain(name));
             }
         }
         let mut checked = site.in_row(row, &expected)?;
         checked.output = stored;
         Ok(checked)
+    }
+
+    pub(super) fn with_link_slots(mut self, aliases: &BTreeMap<&str, &str>) -> Result<Self> {
+        for (path, slot) in &mut self.peers {
+            let link = aliases
+                .get(path.alias.as_str())
+                .ok_or("unmapped required reference")?;
+            *slot = PeerSlot::linked(link, path.property.as_str());
+        }
+        Ok(self)
     }
 
     pub(super) fn with_single_peer(mut self) -> Result<Self> {
@@ -479,7 +522,7 @@ impl Program {
             return Err("cannot identify multiple peer bindings as one required link".into());
         }
         for (path, key) in &mut self.peers {
-            *key = peer_key("", path.property.as_str());
+            *key = PeerSlot::Plain(peer_key("", path.property.as_str()));
         }
         Ok(self)
     }
@@ -488,7 +531,7 @@ impl Program {
         if let Some(alias) = alias {
             for (path, key) in &mut self.peers {
                 if path.alias.as_str() == alias {
-                    *key = peer_key("", path.property.as_str());
+                    *key = PeerSlot::Plain(peer_key("", path.property.as_str()));
                 }
             }
         }
@@ -502,15 +545,29 @@ impl Program {
     ) -> Analysis<()> {
         for (path, slot) in &self.peers {
             let value = peer
-                .and_then(|row| row.get(path.property.as_str()))
+                .and_then(|row| row.get(slot.field(path)))
                 .ok_or("missing required peer field")?;
-            inputs.to_mut().insert(slot.clone(), value.clone());
+            inputs.to_mut().insert(slot.key().to_owned(), value.clone());
         }
         Ok(())
     }
 
     pub(super) fn peer_input(&self, path: &ReadPath) -> Option<&str> {
-        self.peers.get(path).map(String::as_str)
+        self.peers.get(path).map(PeerSlot::key)
+    }
+
+    pub(super) fn peer_field<'a>(&'a self, path: &'a ReadPath) -> Option<&'a str> {
+        self.peers.get(path).map(|slot| slot.field(path))
+    }
+
+    pub(super) fn reference_fields(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        self.peers.iter().map(|(path, slot)| {
+            let link = match slot {
+                PeerSlot::Linked { link, .. } => Some(link.as_str()),
+                PeerSlot::Plain(_) => None,
+            };
+            (link, path.property.as_str())
+        })
     }
 
     pub(super) fn read_conversion(&self, path: &ReadPath) -> Option<ReadConversion> {
@@ -596,7 +653,11 @@ impl Program {
                 .read_types()
                 .get(path)
                 .ok_or("missing peer type")?;
-            if inputs.entry(name.clone()).or_insert_with(|| ty.clone()) != ty {
+            if inputs
+                .entry(name.key().to_owned())
+                .or_insert_with(|| ty.clone())
+                != ty
+            {
                 return Err("inconsistent peer field types".into());
             }
         }
@@ -672,7 +733,8 @@ impl Program {
                 reads.insert(path.clone(), value.clone());
             }
         }
-        for (path, key) in &self.peers {
+        for (path, slot) in &self.peers {
+            let key = slot.key();
             let cell = input
                 .get(key)
                 .ok_or_else(|| format!("missing peer input {key}"))?;

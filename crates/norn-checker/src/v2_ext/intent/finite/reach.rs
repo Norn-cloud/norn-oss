@@ -62,13 +62,30 @@ impl Samples {
     }
 }
 
+#[derive(Default)]
+struct Published {
+    groups: Vec<Vec<Row>>,
+    count: usize,
+}
+
+impl Published {
+    fn insert(&mut self, row: Row) -> Analysis<()> {
+        let group = self.groups.last_mut().ok_or("missing witness context")?;
+        if self.count < MAX_ROWS && !group.contains(&row) {
+            group.push(row);
+            self.count = self.count.saturating_add(1);
+        }
+        Ok(())
+    }
+}
+
 struct Search<'a> {
     laws: &'a BTreeMap<String, Program>,
     effective: Option<&'a super::EffectiveObjectType>,
     target: usize,
     trials: usize,
     limit: usize,
-    published: Option<Vec<Row>>,
+    published: Option<Published>,
     reached: Vec<Row>,
     witnessed: BTreeSet<&'a str>,
 }
@@ -144,11 +161,8 @@ impl<'a> Search<'a> {
                 }
                 let fresh = self.witnessed.insert(*id);
                 if fresh {
-                    if let Some(samples) = &mut self.published
-                        && samples.len() < MAX_ROWS
-                        && !samples.contains(&after)
-                    {
-                        samples.push(after.clone());
+                    if let Some(samples) = &mut self.published {
+                        samples.insert(after.clone())?;
                     }
                     if self.witnessed.len() == self.target {
                         let extra = if self.published.is_some() {
@@ -457,10 +471,10 @@ pub(super) fn sample_inputs(
 pub(super) fn establish(
     prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
-    peers: Option<&[Row]>,
+    peers: Option<&[Vec<Row>]>,
     retain: bool,
     fuel: &mut TurnFuel,
-) -> Analysis<Vec<Row>> {
+) -> Analysis<Vec<Vec<Row>>> {
     if fuel.remaining() == 0 {
         return Err(FUEL_ERROR.into());
     }
@@ -493,7 +507,7 @@ pub(super) fn establish(
         target: actions.len(),
         trials: 0,
         limit: MAX_TRIALS,
-        published: retain.then(Vec::new),
+        published: retain.then(Published::default),
         reached: Vec::new(),
         witnessed: BTreeSet::new(),
     };
@@ -502,12 +516,15 @@ pub(super) fn establish(
     let direct = peers.is_none().then_some(None);
     for peer in direct
         .into_iter()
-        .chain(peers.into_iter().flatten().map(Some))
+        .chain(peers.into_iter().flatten().flatten().map(Some))
     {
         if search.trials >= MAX_TRIALS {
             break;
         }
         search.reached.clear();
+        if let Some(samples) = &mut search.published {
+            samples.groups.push(Vec::new());
+        }
         search.run(&producers, &Row::new(), cap, peer, fuel)?;
         let mut cursor = 0_usize;
         while !pins.is_empty() && search.trials < search.limit {
@@ -520,17 +537,13 @@ pub(super) fn establish(
         peak_rows = peak_rows.max(search.reached.len());
         if search.witnessed.len() == search.target {
             let Some(mut samples) = search.published else {
-                return Ok(search.reached);
+                return Ok(Vec::new());
             };
             for row in search.reached {
-                if samples.len() >= MAX_ROWS {
-                    break;
-                }
-                if !samples.contains(&row) {
-                    samples.push(row);
-                }
+                samples.insert(row)?;
             }
-            return Ok(samples);
+            samples.groups.retain(|group| !group.is_empty());
+            return Ok(samples.groups);
         }
     }
     let missing: Vec<&str> = actions

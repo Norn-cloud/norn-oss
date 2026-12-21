@@ -1,5 +1,9 @@
+mod product;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_core::TurnFuel;
 use norn_ir::SliceDeclaration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,12 +35,13 @@ impl Immutable {
 pub(super) struct Target {
     pub(super) immutable: Immutable,
     pub(super) shape: Shape,
-    pub(super) samples: Vec<Row>,
+    pub(super) samples: Vec<Vec<Row>>,
     pub(super) binding: [u8; 32],
 }
 
 pub(super) struct Dependency<'a> {
-    pub(super) link: linked::Link<'a>,
+    pub(super) group: &'a linked::Group<'a>,
+    samples: Cow<'a, [Vec<Row>]>,
     pub(super) target: &'a Target,
 }
 
@@ -76,14 +81,35 @@ pub(super) fn pinned_binding(local: [u8; 32], target: [u8; 32]) -> [u8; 32] {
 }
 
 pub(super) fn pinned_evidence(link: linked::Link<'_>, binding: &[u8; 32]) -> Result<Value> {
-    let digest = exact_commitment(b"norn.typed-pinned-record/1", &[binding])
-        .map_err(|why| why.to_string())?;
-    Ok(json!({"objectType":link.target,"link":link.name,"bindingDigest":digest}))
+    Ok(json!({"objectType":link.target,"link":link.name,"bindingDigest":pin_digest(binding)?}))
 }
 
-impl Dependency<'_> {
-    pub(super) fn rows(&self) -> &[Row] {
-        &self.target.samples
+fn pin_digest(binding: &[u8; 32]) -> Result<String> {
+    exact_commitment(b"norn.typed-pinned-record/1", &[binding]).map_err(|why| why.to_string())
+}
+
+impl<'a> Dependency<'a> {
+    pub(super) fn new(
+        group: &'a linked::Group<'a>,
+        target: &'a Target,
+        parent: &Subject<'_>,
+        fuel: &mut TurnFuel,
+    ) -> super::Analysis<Self> {
+        let samples = match group {
+            linked::Group::Single(_) => Cow::Borrowed(target.samples.as_slice()),
+            linked::Group::Pair(links) => {
+                Cow::Owned(vec![product::samples(links, target, parent, fuel)?])
+            }
+        };
+        Ok(Self {
+            group,
+            target,
+            samples,
+        })
+    }
+
+    pub(super) fn rows(&self) -> &[Vec<Row>] {
+        &self.samples
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {
@@ -91,14 +117,20 @@ impl Dependency<'_> {
     }
 
     pub(super) fn evidence(&self) -> Result<Value> {
-        pinned_evidence(self.link, &self.target.binding)
+        match self.group {
+            linked::Group::Single(link) => pinned_evidence(*link, &self.target.binding),
+            linked::Group::Pair([a, b]) => Ok(json!({
+                "objectType": a.target, "links": [a.name, b.name],
+                "bindingDigest": pin_digest(&self.target.binding)?
+            })),
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
     Direct,
-    Pinned(linked::Link<'a>, &'a Target),
+    Pinned(&'a linked::Group<'a>, &'a Target),
     Coupled {
         source: &'a str,
         link: linked::Link<'a>,
@@ -109,15 +141,18 @@ pub(super) enum Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn law_target(self, name: &str) -> Option<(&'a str, &'a Shape)> {
+    pub(super) fn law_target(self, name: &str) -> Option<(Vec<&'a str>, &'a Shape)> {
         match self {
-            Self::Pinned(link, target) => Some((link.name, &target.immutable.0)),
+            Self::Pinned(group, target) => Some((
+                group.links().iter().map(|link| link.name).collect(),
+                &target.immutable.0,
+            )),
             Self::Coupled {
                 source,
                 link,
                 immutable: Some(fields),
                 ..
-            } if source == name => Some((link.name, &fields.0)),
+            } if source == name => Some((vec![link.name], &fields.0)),
             Self::Direct | Self::Coupled { .. } => None,
         }
     }
@@ -127,6 +162,7 @@ pub(super) struct Site<'a> {
     pub(super) primary: &'a ResourceBinding,
     sibling: Option<&'a ResourceBinding>,
     peers: BTreeMap<&'a str, &'a Shape>,
+    aliases: BTreeMap<&'a str, &'a str>,
     slice: Vec<SliceDeclaration>,
 }
 
@@ -160,13 +196,28 @@ impl<'a> Site<'a> {
                 primary,
                 sibling: None,
                 peers: BTreeMap::new(),
+                aliases: BTreeMap::new(),
                 slice: Vec::new(),
             });
         }
         let (primary, other, fields, slice, sibling) = match scope {
             Scope::Direct => return Err("multiple or absent row bindings".to_owned()),
-            Scope::Pinned(link, target) => {
-                let (primary, pinned, slice) = linked::bindings(name, link, action, bindings)?;
+            Scope::Pinned(linked::Group::Pair(links), target) => {
+                let site = linked::multiple::bindings(name, links, action, bindings)?;
+                return Ok(Self {
+                    primary: site.primary,
+                    sibling: None,
+                    peers: site
+                        .aliases
+                        .keys()
+                        .map(|&alias| (alias, &target.shape))
+                        .collect(),
+                    aliases: site.aliases,
+                    slice: site.slice,
+                });
+            }
+            Scope::Pinned(linked::Group::Single(link), target) => {
+                let (primary, pinned, slice) = linked::bindings(name, *link, action, bindings)?;
                 (primary, pinned, &target.shape, slice, None)
             }
             Scope::Coupled {
@@ -202,6 +253,7 @@ impl<'a> Site<'a> {
             primary,
             sibling,
             peers,
+            aliases: BTreeMap::new(),
             slice,
         })
     }
@@ -234,7 +286,7 @@ impl<'a> Site<'a> {
                 target,
             );
         }
-        Program::for_proposal(
+        let rule = Program::for_proposal(
             decode(value)?,
             &self.slice,
             std::slice::from_ref(self.primary),
@@ -242,7 +294,11 @@ impl<'a> Site<'a> {
             inputs,
             row,
             target,
-        )?
-        .with_single_peer()
+        )?;
+        if self.aliases.is_empty() {
+            rule.with_single_peer()
+        } else {
+            rule.with_link_slots(&self.aliases)
+        }
     }
 }

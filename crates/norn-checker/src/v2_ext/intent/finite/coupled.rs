@@ -142,7 +142,7 @@ impl<'a> Pair<'_, 'a> {
         let peer = retain.then_some(Target {
             immutable,
             shape: parent.shape,
-            samples,
+            samples: samples.into_iter().map(|row| vec![row]).collect(),
             binding,
         });
         Ok((Outcome::new(a, None), Outcome::new(b, peer)))

@@ -23,7 +23,7 @@ impl Outcome {
 
 type Results<'a> = BTreeMap<&'a str, Analysis<Outcome>>;
 
-type Step<'g, 'a> = (&'g Subject<'a>, Option<linked::Link<'a>>);
+type Step<'g, 'a> = (&'g Subject<'a>, Option<linked::Group<'a>>);
 
 fn path<'g, 'a>(
     mut row: &'g Subject<'a>,
@@ -51,12 +51,12 @@ fn path<'g, 'a>(
             steps.push((row, None));
             break;
         }
-        let edge = linked::inspect(row)?;
+        let edge = linked::group(row)?;
         steps.push((row, edge));
         let Some(link) = edge else { break };
         row = graph
             .subjects
-            .get(link.target)
+            .get(link.target())
             .ok_or("missing link target")?;
     }
     Ok(steps)
@@ -64,29 +64,34 @@ fn path<'g, 'a>(
 
 fn with_peer(
     subject: &Subject<'_>,
-    link: linked::Link<'_>,
+    link: linked::Group<'_>,
+    graph: &Graph<'_>,
     types: &ResolvedTypes<'_, '_>,
     results: &Results<'_>,
     retain: bool,
     fuel: &mut TurnFuel,
 ) -> Analysis<Outcome> {
     let outcome = results
-        .get(link.target)
+        .get(link.target())
         .ok_or("missing pinned record analysis")?
         .as_ref()
-        .map_err(|why| why.on_target(link.target))?;
+        .map_err(|why| why.on_target(link.target()))?;
     let target = outcome
         .target
         .as_ref()
         .filter(|t| !t.samples.is_empty() && outcome.assessment.local_proof().is_some())
-        .ok_or_else(|| format!("{} needs a proved and reachable pinned record", link.target))?;
-    analyze(
-        subject,
-        types,
-        Some(&Dependency { link, target }),
-        retain,
-        fuel,
-    )
+        .ok_or_else(|| {
+            format!(
+                "{} needs a proved and reachable pinned record",
+                link.target()
+            )
+        })?;
+    let parent = graph
+        .subjects
+        .get(link.target())
+        .ok_or("missing link target")?;
+    let dependency = Dependency::new(&link, target, parent, fuel)?;
+    analyze(subject, types, Some(&dependency), retain, fuel)
 }
 
 pub(in super::super) fn assess<'g, 'a>(
@@ -113,7 +118,7 @@ pub(in super::super) fn assess<'g, 'a>(
                 for (row, edge) in steps.into_iter().rev() {
                     if planned.insert(row.name) {
                         if let Some(link) = edge {
-                            last_use.insert(link.target, row.name);
+                            last_use.insert(link.target(), row.name);
                         }
                         jobs.push((row, edge));
                     }
@@ -141,9 +146,9 @@ pub(in super::super) fn assess<'g, 'a>(
         let retain = last_use.contains_key(subject.name);
         let outcome = match edge {
             Some(link) => {
-                let outcome = with_peer(subject, link, types, &results, retain, fuel);
-                if last_use.get(link.target).copied() == Some(subject.name)
-                    && let Some(Ok(owner)) = results.get_mut(link.target)
+                let outcome = with_peer(subject, link, graph, types, &results, retain, fuel);
+                if last_use.get(link.target()).copied() == Some(subject.name)
+                    && let Some(Ok(owner)) = results.get_mut(link.target())
                 {
                     owner.target = None;
                 }

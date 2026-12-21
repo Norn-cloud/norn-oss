@@ -1,5 +1,6 @@
 mod alternatives;
 mod chain;
+mod contexts;
 mod linked_laws;
 
 use std::collections::{BTreeMap, BTreeSet};

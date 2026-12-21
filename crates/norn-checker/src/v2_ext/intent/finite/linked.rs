@@ -1,3 +1,5 @@
+pub(super) mod multiple;
+
 use std::collections::BTreeMap;
 
 use norn_ir::{Link as StoredLink, LinkCardinality, Multiplicity, SliceDeclaration, SliceKey};
@@ -15,6 +17,37 @@ const REQUIRED_TO_ONE: LinkCardinality = LinkCardinality {
 pub(super) struct Link<'a> {
     pub(super) name: &'a str,
     pub(super) target: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Group<'a> {
+    Single(Link<'a>),
+    Pair([Link<'a>; 2]),
+}
+
+impl<'a> Group<'a> {
+    pub(super) fn target(self) -> &'a str {
+        match self {
+            Self::Single(link) | Self::Pair([link, _]) => link.target,
+        }
+    }
+
+    pub(super) fn links(&self) -> &[Link<'a>] {
+        match self {
+            Self::Single(link) => std::slice::from_ref(link),
+            Self::Pair(links) => links,
+        }
+    }
+}
+
+pub(super) fn group<'a>(subject: &Subject<'a>) -> Result<Option<Group<'a>>> {
+    let declared: Vec<_> = declarations(subject)?.into_values().collect();
+    match declared.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(Group::Single(*only))),
+        [left, right] if left.target == right.target => Ok(Some(Group::Pair([*left, *right]))),
+        _ => Err("row induction needs one or two mandatory links to a common type".into()),
+    }
 }
 
 pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {

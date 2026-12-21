@@ -105,11 +105,17 @@ fn accepts_dedicated_input_and_strips_public_target() -> Result<()> {
     ]);
     let mut second = row.clone();
     second.insert("secret".to_owned(), Cell::Text("another".into()));
-    let target = marked.public_target(shape(), vec![row, second], [7_u8; 32], &BTreeMap::new());
+    let target = marked.public_target(
+        shape(),
+        vec![vec![row, second]],
+        [7_u8; 32],
+        &BTreeMap::new(),
+    );
     assert_eq!(target.binding, [7_u8; 32]);
     assert!(!target.shape.contains_key("secret") && target.shape.get("note") == Some(&t(16)));
     assert_eq!(target.samples.len(), 1);
-    for sample in &target.samples {
+    assert_eq!(target.samples.iter().flatten().count(), 1);
+    for sample in target.samples.iter().flatten() {
         assert!(!sample.contains_key("secret") && sample.get("note") == Some(&ok));
     }
     Ok(())

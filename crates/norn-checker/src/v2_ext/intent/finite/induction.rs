@@ -175,7 +175,7 @@ fn prove_writer<'a>(
 
 pub(super) struct Proven {
     pub(super) assessment: Assessment,
-    pub(super) samples: Vec<super::Row>,
+    pub(super) samples: Vec<Vec<super::Row>>,
     pub(super) binding: [u8; 32],
 }
 
@@ -247,16 +247,28 @@ fn certificates(
         "omittedRefusals":omitted_guards,
         "writerCertificates":evidence
     });
-    let linked_fields: BTreeSet<_> = laws
-        .values()
-        .flat_map(super::Program::peer_reads)
-        .map(|(_, key)| key)
-        .collect();
-    if !linked_fields.is_empty() {
+    let mut plain = BTreeSet::new();
+    let mut indexed = BTreeMap::<_, BTreeSet<_>>::new();
+    for (link, field) in laws.values().flat_map(super::Program::reference_fields) {
+        if let Some(link) = link {
+            indexed.entry(link).or_default().insert(field);
+        } else {
+            plain.insert(field);
+        }
+    }
+    if !plain.is_empty() || !indexed.is_empty() {
+        if !plain.is_empty() && !indexed.is_empty() {
+            return Err("inconsistent linked record slots".into());
+        }
+        let fields = if plain.is_empty() {
+            json!(indexed)
+        } else {
+            json!(plain)
+        };
         report
             .as_object_mut()
             .ok_or("missing evidence record")?
-            .insert("linkedFields".to_owned(), json!(linked_fields));
+            .insert("linkedFields".to_owned(), fields);
     }
     if columns.active() {
         report

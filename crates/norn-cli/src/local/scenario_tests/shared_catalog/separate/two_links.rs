@@ -1,4 +1,5 @@
 mod change;
+mod immutable;
 
 use serde_json::{Value, json};
 
@@ -12,7 +13,7 @@ type Claim = Option<(String, String)>;
 const LAWS: [&str; 2] = [LAW, SECONDARY_LAW];
 const WRITERS: [&str; 2] = ["dispatch.note_request", "dispatch.open_request"];
 const ROOT_ORDERS: [[&str; 2]; 2] = [["catalog", "dispatch"], ["dispatch", "catalog"]];
-const NOTE_BODY: &str = r#"pins: { request: Request }, input: { note: Request.properties.note }, decide: (ctx) => ({ write: { request: { note: ctx.input.note } } })"#;
+const NOTE_BODY: &str = "pins: { request: Request }, input: { note: Request.properties.note }, decide: (ctx) => ({ write: { request: { note: ctx.input.note } } })";
 
 fn two_links_dispatch() -> String {
     let secondary_law = "export const secondaryCodeMatches = Norn.law(dispatch, { id: \"secondary_code_matches\", on: Request, invariant: (row) => row.secondary_code === row.secondary.code })\nexport const InactiveCategory = ";
@@ -52,6 +53,12 @@ fn two_links_dispatch() -> String {
 fn relink_body(link: &str) -> String {
     format!(
         r#"pins: {{ request: Request, other: "catalog.Classification" }}, decide: (ctx) => ({{ write: {{ request: {{ note: ctx.other.scheme, {link}: ctx.other }} }} }})"#
+    )
+}
+
+fn copy_note_body(field: &str) -> String {
+    format!(
+        "pins: {{ request: Request, source: Request }}, decide: (ctx) => ({{ write: {{ request: {{ {field}: ctx.source.note }} }} }})"
     )
 }
 
@@ -114,7 +121,7 @@ fn assert_two_links(
 
 #[test]
 fn two_required_links_prove_each_law_preservation_in_both_orders() -> Result<()> {
-    let source = two_links_dispatch();
+    let source = replace_once(&two_links_dispatch(), NOTE_BODY, &copy_note_body("note"));
     let mut prior = None;
     for roots in ROOT_ORDERS {
         let rep = check_with_catalog(&roots, &source)?;
@@ -167,10 +174,7 @@ fn swapping_linked_copy_removes_affected_proof_in_both_orders() -> Result<()> {
 #[test]
 fn copying_an_unrelated_field_from_a_second_row_keeps_both_reference_claims() -> Result<()> {
     for (field, proved) in [("note", true), ("category_code", false)] {
-        let edit = format!(
-            r#"pins: {{ request: Request, source: Request }}, decide: (ctx) => ({{ write: {{ request: {{ {field}: ctx.source.note }} }} }})"#
-        );
-        let source = replace_once(&two_links_dispatch(), NOTE_BODY, &edit);
+        let source = replace_once(&two_links_dispatch(), NOTE_BODY, &copy_note_body(field));
         let report = check_with_catalog(&ROOT_ORDERS[0], &source)?;
         let claims = assert_two_links(&report, proved, true)?;
         assert_eq!(claims.each_ref().map(Option::is_some), [proved, true]);

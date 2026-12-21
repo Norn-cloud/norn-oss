@@ -66,7 +66,7 @@ impl Alignment {
 
 fn scan_block<'a>(
     block: &'a Block,
-    ctx: (&'a CoreProgram, &Program, &Action),
+    ctx: (&'a CoreProgram, &'a Program, &Action),
     defs: &mut BTreeMap<ValueId, Leaf<'a>>,
     candidates: &mut Candidates,
     fuel: &mut TurnFuel,
@@ -84,8 +84,11 @@ fn scan_block<'a>(
         } else if let Op::Read { path } = &term.op
             && path.hops.is_empty()
         {
-            let peer = refusal.peer_input(path).is_some();
-            defs.insert(term.id, Leaf::Field(peer, path.property.as_str()));
+            let peer = refusal.peer_field(path);
+            defs.insert(
+                term.id,
+                Leaf::Field(peer.is_some(), peer.unwrap_or(&path.property.0)),
+            );
         } else if let Op::Bin {
             fun: BinOp::Ne,
             lhs,

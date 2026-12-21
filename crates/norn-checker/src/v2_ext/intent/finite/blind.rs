@@ -153,20 +153,22 @@ impl Columns {
     pub(super) fn public_target(
         &self,
         mut shape: Shape,
-        mut samples: Vec<Row>,
+        mut samples: Vec<Vec<Row>>,
         binding: [u8; 32],
         actions: &BTreeMap<String, Action>,
     ) -> dependency::Target {
         if self.active() {
             shape.retain(|name, _| !self.names.contains(name));
-            let mut public = Vec::new();
-            for mut row in samples {
-                row.retain(|name, _| !self.names.contains(name));
-                if !public.contains(&row) {
-                    public.push(row);
+            for group in &mut samples {
+                let mut public = Vec::new();
+                for mut row in std::mem::take(group) {
+                    row.retain(|name, _| !self.names.contains(name));
+                    if !public.contains(&row) {
+                        public.push(row);
+                    }
                 }
+                *group = public;
             }
-            samples = public;
         }
         dependency::Target {
             immutable: dependency::Immutable::from_writers(&shape, actions),
