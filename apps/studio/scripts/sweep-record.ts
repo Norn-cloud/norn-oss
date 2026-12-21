@@ -14,7 +14,7 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
     await context.tracing.start({screenshots:true,snapshots:true})
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
-    await installGeometrySources(page,config.contracts)
+    await installGeometrySources(page,config.contracts,config.fixtureText)
     const group = "journey/"+name
     const row:Result = {key:group,group,route:group,viewport:size,locale:"en",theme:"light",findings:[],screenshot:"",video:name+".webm"}
     rows.push(row)

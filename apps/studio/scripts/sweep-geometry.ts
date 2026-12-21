@@ -6,7 +6,7 @@ import type { Page } from "playwright-core"
 type Sources = Record<string, string | null>
 type Finding = {kind:string, source:string, detail:string}
 
-export async function installGeometrySources(page:Page, directory = join(import.meta.dir, "../exact")) {
+export async function installGeometrySources(page:Page, directory = join(import.meta.dir, "../exact"), fixtureText:string[] = []) {
   const sources: Sources = Object.create(null)
   for (const file of readdirSync(directory).filter(name => name.endsWith(".contract") && !name.endsWith(".test.contract"))) {
     let component = ""
@@ -18,14 +18,16 @@ export async function installGeometrySources(page:Page, directory = join(import.
       sources[id] = id in sources && sources[id] !== location ? null : location
     }
   }
-  await page.addInitScript(map => {
-    Object.defineProperty(window,"studioGeometrySources",{value:map})
-  }, sources)
+  await page.addInitScript(({sources,fixtureText}) => {
+    Object.defineProperty(window,"studioGeometrySources",{value:sources})
+    Object.defineProperty(window,"studioFixtureText",{value:new Set(fixtureText)})
+  }, {sources,fixtureText})
 }
 
 export function detectGeometry(): Finding[] {
   const findings: Finding[] = []
   const sources = (window as Window & {studioGeometrySources?:Sources}).studioGeometrySources
+  const fixtureText = (window as Window & {studioFixtureText?:Set<string>}).studioFixtureText
   const root = document.documentElement
   const tolerance = 2
   const control = "button,input,textarea,select,a[href],[role=button],[role=tab],[role=checkbox],[data-exact-on~=press]"
@@ -143,8 +145,11 @@ export function detectGeometry(): Finding[] {
     const text = node.data
     range.selectNodeContents(node)
     if (!visibleRect(el,range.getBoundingClientRect())) return
-    if (arabic && el.closest(chrome) && !el.closest(data) && /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(text.trim()))
-      report(el,"untranslated-chrome",text.trim().slice(0,80))
+    const value = text.trim()
+    const identifier = /^[a-zA-Z]*[a-z][A-Z][a-zA-Z]*$/.test(value)
+    if (arabic && el.closest(chrome) && !el.closest(data) && !identifier && !fixtureText?.has(value) &&
+        /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(value))
+      report(el,"untranslated-chrome",value.slice(0,80))
     const font = parseFloat(style(el).fontSize)
     for (const match of text.matchAll(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu)) {
       const i = match.index
@@ -159,7 +164,7 @@ export function detectGeometry(): Finding[] {
       range.setEnd(node,i+2)
       const right = range.getBoundingClientRect()
       if (overlaps(left,right) && visibleRect(el,left) && visibleRect(el,right))
-        report(el,"collapsed-space",label(el)+" space at "+i+" advances "+space.width.toFixed(2)+"px at "+font+"px")
+        report(el,"collapsed-space",label(el)+" space at "+i+" advances "+space.width.toFixed(2)+"px at "+font+"px · "+text.slice(Math.max(0,i-24),i+25))
     }
   }
   function checkScroll(el:HTMLElement,box:DOMRect,css:CSSStyleDeclaration) {
@@ -275,7 +280,7 @@ export async function testGeometry(page:Page) {
   }
   deepStrictEqual(await render(`
     <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
-    <button data-identifier>Order</button><button data-user-data>Example Customer</button>
+    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button>RecordKey</button><button data-identifier>RK</button>
     <div style="width:40px">Test app</div><div>Source and key</div>
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])

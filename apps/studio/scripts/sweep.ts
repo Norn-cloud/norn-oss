@@ -23,6 +23,8 @@ export type SweepConfig = {
   journeys?:Record<string,Journey>
   budget?:string
   findingsBudget?:string
+  chromeBudget?:string
+  fixtureText?:string[]
   leave?:(page:Page)=>Promise<void>
   breakpoints?:number[]
   configure?:(page:Page,locale:string,theme:string)=>Promise<void>
@@ -200,7 +202,7 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
           await close(page)
           page = await browser.newPage({viewport,locale,colorScheme:theme as "light"|"dark"})
           page.setDefaultTimeout(slow ? 15000 : 6000)
-          await installGeometrySources(page,config.contracts)
+          await installGeometrySources(page,config.contracts,config.fixtureText)
           role = screen.role
           if (screen.enter) await screen.enter(page)
           else await page.goto(config.url,{waitUntil:"domcontentloaded"})
@@ -268,7 +270,7 @@ export async function runSweep(config:SweepConfig) {
     const timing = checkBudget(config.budget,out,rows)
     timings = timing.timings
     const write = process.argv.includes("--write") && complete && !timing.errors.some(error => error.startsWith("Missing "))
-    errors.push(...checkFindings(config.findingsBudget,out,rows,write),...timing.errors)
+    errors.push(...checkFindings(config.findingsBudget,out,rows,write,config.chromeBudget),...timing.errors)
   } catch (error) {
     errors.push(String(error))
     throw error

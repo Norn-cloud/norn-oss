@@ -2,18 +2,25 @@ import { modelScreens } from "./sweep-model.ts"
 import { actionScreen } from "./sweep-actions.ts"
 import { journeys, leaveSample } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
-import { workRoutes } from "./sweep-work.ts"
+import { sampleOrders } from "../exact/samples.ts"
+import { provenanceWeave } from "../exact/provenance-weave.ts"
+import { sampleNames, workRoutes } from "./sweep-work.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { present } from "../exact/screens.ts"
 import { shellDefinition } from "./shell-admission.ts"
 import type { SweepConfig, Screen } from "./sweep.ts"
 
 export function studio(url:string): SweepConfig {
+  const names = [...Object.values(sampleNames),...sampleOrders.map(order => order.customer)]
+  const initials = names.map(name => name.split(" ").map(part => part[0]).join("").toUpperCase())
   return {
     url,
     journeys,
     budget:"sweep-budget.json",
     findingsBudget:"sweep-findings.json",
+    chromeBudget:"sweep-chrome.json",
+    fixtureText:[...names,...initials,"GN","GS","CURR","EN","AR","ES","FR","F",
+      ...provenanceWeave("","","").fields.filter(field => field.matched).map(field => field.value)],
     leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
