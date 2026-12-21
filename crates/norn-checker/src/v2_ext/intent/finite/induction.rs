@@ -274,10 +274,7 @@ fn certificates(
         report
             .as_object_mut()
             .ok_or("missing evidence record")?
-            .insert(
-                "writeOnlyFieldCount".to_owned(),
-                json!(columns.field_count()),
-            );
+            .insert(columns.count_key().to_owned(), json!(columns.field_count()));
     }
     if !weakened.is_empty() {
         report

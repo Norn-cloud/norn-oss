@@ -21,6 +21,7 @@ fn t(max_bytes: u32) -> CoreType {
 fn cols(names: &[&str]) -> Columns {
     Columns {
         names: names.iter().copied().map(str::to_owned).collect(),
+        ..Columns::default()
     }
 }
 

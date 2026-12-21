@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::classification::{arr_at, assert_sha256, object_row, str_at, u64_at};
 use super::customization::{
-    assert_not_full_grade, check_report, object_preservation, replace_once,
+    assert_not_full_grade, check_outcome, check_report, object_preservation, replace_once,
 };
 use crate::red_team::intent_tests::check_entry;
 
@@ -37,7 +37,6 @@ fn with_action(src: &str, decl: &str, grant: &str) -> String {
 
 fn assert_cov(r: &Value, complete: usize, checked: usize, finite: usize, cond: usize) {
     let unproved = 1usize.saturating_sub(checked).saturating_sub(finite);
-    assert_eq!(r.get("admitted"), Some(&json!(true)), "{r}");
     assert_eq!(r.pointer("/obligations/intent/records"), Some(&json!([])));
     let cov = json!({ "records": { "total": 1, "complete": complete, "withoutLaws": 0 }, "applications": { "total": 1, "checkedProof": checked, "exhaustiveFinite": finite, "unproved": unproved, "conditionalPreservation": cond } });
     assert_eq!(r.pointer("/obligations/intent/coverage"), Some(&cov));
@@ -69,6 +68,7 @@ fn assert_full(
     term: &[&str],
 ) -> Result<String> {
     let checked = st == CHECKED;
+    assert_eq!(r.get("admitted"), Some(&json!(true)), "{r}");
     assert_cov(r, 1, usize::from(checked), usize::from(!checked), 0);
     let row = object_row(r, obj)?;
     assert_eq!(str_at(row, "/status"), Some(st), "{row}");
@@ -120,6 +120,7 @@ fn assert_full(
 }
 
 fn assert_reuse(r: &Value, (obj, law): (&str, &str), ws: &[&str], missing: &str) -> Result<()> {
+    assert_eq!(r.get("admitted"), Some(&json!(true)), "{r}");
     assert_cov(r, 0, 0, 0, 1);
     let row = object_row(r, obj)?;
     assert!(row.get("laws") == Some(&json!([law])) && row.get("writers") == Some(&json!(ws)));
@@ -146,11 +147,25 @@ fn boolean_affine_consume_proves_exhaustively_and_rejects_reuse_or_violation() -
     let reuse = check_report(&with_action(CLAIM_SRC, AUDIT, "audit"))?;
     let audit_ws = ["claims.audit", "claims.issue", "claims.redeem"];
     assert_reuse(&reuse, CLAIM, &audit_ws, "claims.audit")?;
-    let broken = check_report(&replace_once(
+    let invalid = replace_once(
         CLAIM_SRC,
         "write: { claim: { redeemed: true } }",
         "write: { claim: { redeemed: true, approved: false } }",
-    ))?;
+    );
+    let broken = check_outcome(&[("claims.ts", &invalid)], 1)?;
+    assert_eq!(broken.get("admitted"), Some(&json!(false)));
+    let [diagnostic] = arr_at(&broken, "/diagnostics/diagnostics")? else {
+        return Err("expected one refused transition".into());
+    };
+    assert_eq!(str_at(diagnostic, "/code"), Some("v2.mc.law_violation"));
+    assert_eq!(
+        str_at(diagnostic, "/artifactId"),
+        Some("claims.Claim.entity")
+    );
+    assert!(
+        str_at(diagnostic, "/message")
+            .is_some_and(|text| text.contains(CLAIM.1) && text.contains("claims.redeem"))
+    );
     assert_cov(&broken, 0, 0, 0, 0);
     let row = object_row(&broken, CLAIM.0)?;
     assert_eq!(str_at(row, "/status"), Some("counterexample"), "{row}");

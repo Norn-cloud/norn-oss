@@ -188,15 +188,13 @@ impl<'a> Search<'a> {
     }
 }
 
-fn literals(
-    laws: &BTreeMap<String, Program>,
-    actions: &BTreeMap<String, Action>,
-) -> Analysis<Vec<Cell>> {
+fn literals(record: &super::Prepared) -> Analysis<Vec<Cell>> {
     let mut hints = Vec::new();
-    let rules = actions
-        .values()
-        .flat_map(|action| action.refusals.iter().chain(action.writes.values()));
-    for rule in rules.chain(laws.values()) {
+    let mut rules = Vec::new();
+    for action in record.actions.values() {
+        rules.extend(record.columns.public_rules(action)?);
+    }
+    for rule in rules.into_iter().chain(record.laws.values()) {
         for term in &rule.total_program()?.body.lets {
             let Op::Const { value } = &term.op else {
                 continue;
@@ -454,7 +452,7 @@ pub(super) fn sample_inputs(
         plain.remove(norn_ir::v2::ingress::TODAY);
         fixed.insert(norn_ir::v2::ingress::TODAY.to_owned(), Cell::Date(today));
     }
-    for key in private {
+    for key in private.into_keys() {
         let ty = plain.remove(key).ok_or("missing dedicated input")?;
         let seed = field_samples(key, &ty, &[])?
             .into_iter()
@@ -485,7 +483,7 @@ pub(super) fn establish(
         columns,
         ..
     } = prepared;
-    let hints = literals(laws, actions)?;
+    let hints = literals(prepared)?;
     let (mut producers, mut pins) = (Vec::new(), Vec::new());
     for (id, action) in actions {
         let inputs = Samples::new(action, columns, &hints, fuel).map_err(|why| why.writer(id))?;

@@ -102,7 +102,7 @@ fn writers<'a>(
             return Err("no constructor action can produce a concrete initial row".into());
         }
         ids.extend(record.actions.keys().map(String::as_str));
-        for sample in super::literals(&record.laws, &record.actions)? {
+        for sample in super::literals(record)? {
             if !hints.contains(&sample) && hints.len() < MAX_SAMPLES / 2 {
                 hints.push(sample);
             }

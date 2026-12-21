@@ -64,6 +64,10 @@ pub(super) fn check_report(source: &str) -> Result<Value> {
 }
 
 pub(super) fn check_modules(files: &[(&str, &str)]) -> Result<Value> {
+    check_outcome(files, 0)
+}
+
+pub(super) fn check_outcome(files: &[(&str, &str)], expected_exit: u8) -> Result<Value> {
     let ws = TempWorkspace::new("catalog-evidence")?;
     let source = if let [(name, text)] = files {
         ws.write(name, text)?
@@ -80,7 +84,11 @@ pub(super) fn check_modules(files: &[(&str, &str)]) -> Result<Value> {
     args.scope.org = Some("org_demo".into());
     args.scope.env = Some("dev".into());
     let out = run_check_args_with_boundary(&args, None, Some(args.output_format())).output;
-    assert_eq!(out.exit_code, 0, "{} {}", out.stdout, out.stderr);
+    assert_eq!(
+        out.exit_code, expected_exit,
+        "{} {}",
+        out.stdout, out.stderr
+    );
     Ok(serde_json::from_str(&out.stdout)?)
 }
 

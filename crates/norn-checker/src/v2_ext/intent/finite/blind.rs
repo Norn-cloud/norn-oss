@@ -10,6 +10,9 @@ use super::{
     stored_fields,
 };
 
+mod classification;
+#[cfg(test)]
+mod classification_tests;
 #[cfg(test)]
 mod metadata;
 #[cfg(test)]
@@ -19,8 +22,11 @@ mod samples;
 #[cfg(test)]
 mod tests;
 
+#[derive(Default)]
 pub(super) struct Columns {
     names: BTreeSet<String>,
+    amounts: BTreeMap<String, BTreeSet<String>>,
+    classifications: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn markings(field: &Value) -> Result<BTreeSet<&str>> {
@@ -87,6 +93,8 @@ impl Columns {
         let object = at(at(subject.payload, EXT), "/object");
         let props = at(object, "/properties");
         let mut names = BTreeSet::new();
+        let mut amounts = BTreeMap::new();
+        let mut classifications = BTreeMap::new();
         if effective.is_some_and(|entity| {
             entity.name.as_str() != subject.name || !entity.markings.is_empty()
         }) {
@@ -102,14 +110,20 @@ impl Columns {
             if labels.is_empty() {
                 continue;
             }
-            if !shape.get(key).is_some_and(supported)
+            let ty = shape.get(key).ok_or("missing marked field type")?;
+            if !(supported(ty) || matches!(ty, CoreType::Enum { .. }))
+                || (key == "status"
+                    && (object.get("lifecycle").is_some()
+                        || at(subject.payload, "/objectType")
+                            .get("lifecycles")
+                            .is_some()))
                 || prop.get("named").is_some()
                 || array(at(object, "/unique"))
                     .iter()
                     .flat_map(array)
                     .any(|p| p == key)
             {
-                return Err("marked data must be local non-key text or decimal columns".into());
+                return Err("marked data must be local non-key text, decimal or classification fields outside the lifecycle".into());
             }
             let entity = effective.ok_or("missing effective markings")?;
             let storage = super::named::unique_effective_property(entity, key)
@@ -127,6 +141,17 @@ impl Columns {
                         .collect::<BTreeSet<_>>()
             {
                 return Err("inconsistent effective markings".into());
+            }
+            if matches!(ty, CoreType::Decimal(_)) {
+                amounts.insert(
+                    key.to_owned(),
+                    labels.into_iter().map(str::to_owned).collect(),
+                );
+            } else if matches!(ty, CoreType::Enum { .. }) {
+                classifications.insert(
+                    key.to_owned(),
+                    labels.into_iter().map(str::to_owned).collect(),
+                );
             }
             names.insert(key.to_owned());
         }
@@ -151,7 +176,11 @@ impl Columns {
                 );
             }
         }
-        Ok(Self { names })
+        Ok(Self {
+            names,
+            amounts,
+            classifications,
+        })
     }
 
     pub(super) fn retain_amounts<'a>(
@@ -240,18 +269,6 @@ impl Columns {
         }
     }
 
-    pub(super) fn inputs<'a>(&self, action: &'a Action) -> Result<BTreeSet<&'a str>> {
-        let mut private = BTreeSet::new();
-        for key in &self.names {
-            if let Some(rule) = action.writes.get(key)
-                && !private.insert(direct_input(rule)?)
-            {
-                return Err("each marked column needs a dedicated input".into());
-            }
-        }
-        Ok(private)
-    }
-
     pub(super) fn check(
         &self,
         scope: dependency::Scope<'_>,
@@ -265,29 +282,22 @@ impl Columns {
             return Err("coupled writers require unmarked columns".into());
         }
         for law in laws.values() {
-            self.disjoint(law, &BTreeSet::new())?;
+            self.disjoint(law, &BTreeMap::new())?;
         }
         for action in actions.values() {
-            let private = self.inputs(action)?;
-            let public = action
-                .writes
-                .iter()
-                .filter_map(|(name, rule)| (!self.names.contains(name)).then_some(rule));
-            for rule in action.refusals.iter().chain(public) {
-                self.disjoint(rule, &private)?;
-            }
+            self.public_rules(action)?;
         }
         Ok(())
     }
 
-    fn disjoint(&self, rule: &Program, private: &BTreeSet<&str>) -> Result<()> {
+    fn disjoint(&self, rule: &Program, private: &BTreeMap<&str, &str>) -> Result<()> {
         if rule.read_fields().any(|name| self.names.contains(name)) {
             return Err("the writer model cannot read a marked column".into());
         }
         if !private.is_empty() {
             let mut used = Shape::new();
             rule.include_inputs(&mut used)?;
-            if used.keys().any(|name| private.contains(name.as_str())) {
+            if used.keys().any(|name| private.contains_key(name.as_str())) {
                 return Err("public operations cannot use a marked assignment input".into());
             }
         }

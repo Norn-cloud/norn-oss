@@ -244,7 +244,7 @@ fn invalid_parent_metadata_prevents_classification_full_proof() -> Result<()> {
     for (report, reason) in [
         (
             required_link,
-            "row proofs require untouched optional self-links",
+            "row proofs require untouched optional inherited links, found core.TaxonomyTerm.parent",
         ),
         (
             computed_field,

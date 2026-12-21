@@ -22,11 +22,15 @@ fn req_card() -> Value {
 }
 
 fn stored_link(id: &str, target: &str, card: Value) -> Value {
-    json!({"id": id, "target": target, "cardinality": card})
+    let mut link = typed_link(target, card);
+    link["id"] = Value::from(id);
+    link
 }
 
 fn typed_link(target: &str, card: Value) -> Value {
-    json!({"target": target, "cardinality": card})
+    let mut link = json!({"target": target});
+    link["cardinality"] = card;
+    link
 }
 
 fn link_map(entries: &[(&str, &str, Value)]) -> Value {
@@ -38,14 +42,15 @@ fn link_map(entries: &[(&str, &str, Value)]) -> Value {
 }
 
 fn base_entity(links: Value) -> Value {
-    json!({
+    let mut base = json!({
         "entityVersion": "2.0",
         "objectType": {
             "name": BASE,
             "properties": [{"id": "flag", "type": {"kind": "boolean"}}],
-            "links": links,
         }
-    })
+    });
+    base["objectType"]["links"] = links;
+    base
 }
 
 fn default_base() -> Value {
@@ -56,13 +61,12 @@ fn default_base() -> Value {
 }
 
 fn child_entity(stored_links: Value, typed_links: Value) -> Value {
-    json!({
+    let mut child = json!({
         "entityVersion": "2.0",
         "objectType": {
             "name": CHILD,
             "extends": BASE,
             "properties": [{"id": "code", "type": {"kind": "text"}}],
-            "links": stored_links,
         },
         "extensions": {
             "norn.v2/1.0.0": {
@@ -73,11 +77,13 @@ fn child_entity(stored_links: Value, typed_links: Value) -> Value {
                         "flag": {"type": {"kind": "boolean"}},
                         "code": {"type": {"kind": "text", "maxBytes": 64}},
                     },
-                    "links": typed_links,
                 }
             }
         }
-    })
+    });
+    child["objectType"]["links"] = stored_links;
+    child["extensions"]["norn.v2/1.0.0"]["object"]["links"] = typed_links;
+    child
 }
 
 fn default_child() -> Value {
@@ -131,9 +137,7 @@ fn action_ext(
         "contract": {
             "actionId": action_id,
             "actionVersion": "2",
-            "bindings": bindings,
         },
-        "slice": slice,
         "writes": [{
             "binding": "rec",
             "objectType": CHILD,
@@ -141,10 +145,12 @@ fn action_ext(
             "rule": {},
         }],
     });
+    action["contract"]["bindings"] = Value::Array(bindings);
+    action["slice"] = Value::Array(slice);
     if let Some(edges) = link_writes {
         action["linkWrites"] = Value::Array(edges);
     }
-    json!({"action": action})
+    Value::Object(Map::from_iter([("action".to_owned(), action)]))
 }
 
 fn writer<'a>(artifact: &'a str, extension: &'a Value, creates: bool) -> Writer<'a> {

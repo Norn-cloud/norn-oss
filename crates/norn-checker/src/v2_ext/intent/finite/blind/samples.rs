@@ -17,6 +17,7 @@ fn day(y: u16, m: u8, d: u8) -> Result<Date> {
 fn cols<const N: usize>(names: [&str; N]) -> Columns {
     Columns {
         names: names.into_iter().map(str::to_owned).collect(),
+        ..Columns::default()
     }
 }
 
@@ -70,7 +71,13 @@ fn private_inputs_preserve_public_slots_bounds_and_today() -> Analysis<()> {
         names.insert(col);
         keys.push(input);
     }
-    let (empty, marked) = (cols([]), Columns { names });
+    let (empty, marked) = (
+        cols([]),
+        Columns {
+            names,
+            ..Columns::default()
+        },
+    );
     let base_act = action(public, BTreeMap::new(), Some(today));
     let full = action(full_inputs, writes, Some(today));
     let baseline = sample_inputs(&base_act, &empty, &hints)?;
