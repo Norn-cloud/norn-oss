@@ -1,0 +1,229 @@
+use glyph, Writing, glyphDir from "./controls.contract"
+use RailView, tagInk, Options from "./registry.contract"
+use ObjectGovernanceData from "./object-governance.contract"
+
+shape LinkRole
+  id: string
+  label: string
+
+shape RelatedType
+  icon: string
+  id: string
+  label: string
+  tone: string
+  y: number
+  d: string
+  arrow: string
+  title: string
+  fieldCount: number
+  labelY: number
+  roles: LinkRole[]
+  extra: number
+
+shape Neighborhood
+  height: number
+  diagram: bool
+  more: bool
+  incoming: RelatedType[]
+  outgoing: RelatedType[]
+
+shape TypeLink
+  icon: string
+  fieldCount: number
+  statement: string
+  property: string
+  description: string
+  id: string
+  name: string
+  label: string
+  tone: string
+  targetType: string
+
+shape TypeField
+  mapped: number
+  kind: string
+  id: string
+  label: string
+  type: string
+  marking: string
+  markingTone: string
+
+shape MappingSource
+  id: string
+  system: string
+  source: string
+  count: number
+
+shape TypeTransform
+  system: string
+  origin: string
+  gap: bool
+  position: number
+  rank: number
+  target: string
+  kind: string
+  tone: string
+  id: string
+  source: string
+  from: string
+  to: string
+  rule: string
+
+shape ObjectType
+  icon: string
+  summary: string
+  fieldCount: number
+  interfaces: string[]
+  id: string
+  label: string
+  description: string
+  namespace: string
+  tone: string
+  sourceDomain: string
+  owner: string
+  manager: string
+  search: string
+  incoming: TypeLink[]
+  outgoing: TypeLink[]
+  neighbors: string[]
+  neighborhood: Neighborhood
+  governance: ObjectGovernanceData
+  previewFields: TypeField[]
+  fields: TypeField[]
+  datasets: MappingSource[]
+  sourceCount: number
+  mappingLimit: number
+  mappings: TypeTransform[]
+
+shape MapIsland
+  id: string
+  label: string
+  tone: string
+  ids: string[]
+  x: number
+  y: number
+  w: number
+  h: number
+
+shape MapNode
+  id: string
+  label: string
+  icon: string
+  tone: string
+  x: number
+  y: number
+  fieldCount: number
+  linkCount: number
+  isolated: bool
+  summary: string
+  outLabels: string[]
+
+shape MapEdge
+  endX: number
+  endY: number
+  arrow: string
+  label: string
+  x: number
+  y: number
+  id: string
+  start: string
+  end: string
+  d: string
+  sx: number
+  sy: number
+  ex: number
+  ey: number
+
+shape GraphLayout
+  id: string
+  windows: GraphWindow[]
+  connections: GraphWindow[]
+
+shape GraphWindow
+  id: string
+  start: number
+  islands: MapIsland[]
+  nodes: MapNode[]
+  paths: MapEdge[]
+  width: number
+  height: number
+
+shape OntologyIndex
+  initial: string
+  items: ObjectType[]
+  layouts: GraphLayout[]
+  modes: Options
+  tabs: Options
+  groupings: Options
+
+component SystemMark
+  props
+    system: string
+    size: number
+  view
+    if system == "ERPNext"
+      image "assets/erpnext.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Shopify"
+      image "assets/shopify.svg" width=size height=size object-fit="contain" aria-hidden=true
+    else if system == "Odoo"
+      image "assets/odoo.svg" width=(size + 12) height=size object-fit="contain" aria-hidden=true
+    else
+      image glyph("document") font-size=size color="ink.muted" aria-hidden=true
+
+style SourceTile
+  display="flex" flex-direction="row" flex="1 1 240px" align-items="center" min-width=0 max-width="100%" box-sizing="border-box" gap=12 cursor="pointer" padding="11px 14px"
+  color="ink.primary" border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control"
+  :hover
+    background-color="surface.subtle"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+fn mappingSummary(total: number, gaps: number): string = gaps == 0 ? `${total} ${total == 1 ? "mapping" : "mappings"}` : `${total - gaps} ${total - gaps == 1 ? "mapping" : "mappings"} · ${gaps} ${gaps == 1 ? "gap" : "gaps"}`
+
+component LinkProperty
+  props
+    edge: TypeLink
+    inspect: action
+    incoming: bool
+  resource writing = exactPage() as shape Writing
+  view
+    button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px" testId=`link-property-${incoming ? "in" : "out"}-${edge.id}`
+      view height=8 width=8 border-radius=4 background-color=tagInk(edge.tone)
+      column gap=3 flex=1 min-width=0
+        text edge.statement font="type.row" text-align="start" overflow-wrap="anywhere"
+        if edge.description != ""
+          text edge.description font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+      text edge.property font="type.meta" color=tagInk(edge.tone) max-width=140 overflow-wrap="anywhere"
+      text (incoming ? "Incoming" : "Outgoing") font="type.meta" color="ink.muted"
+      image glyphDir("forward", writing.dir) color="ink.muted" font-size=14 aria-hidden=true
+
+shape GraphQuery
+  focus: string
+  offset: number
+  across: bool
+  ids: string[]
+  allVisible: bool
+
+shape GraphSlice
+  page: GraphWindow[]
+  index: number
+  total: number
+  across: bool
+  hasLinks: bool
+
+fn clipIslands(zones: MapIsland[], ids: string[]): MapIsland[] = zones.map(z => MapIsland(z, ids=z.ids.filter(id => ids.includes(id)))).filter(z => z.ids.length > 0)
+
+fn clipWindow(w: GraphWindow, ids: string[]): GraphWindow = GraphWindow(w, nodes=w.nodes.filter(n => ids.includes(n.id)), paths=w.paths.filter(p => ids.includes(p.start) and ids.includes(p.end)), islands=clipIslands(w.islands, ids))
+
+fn graphOffset(pages: GraphWindow[], focus: string): number = match first(pages.filter(w => w.nodes.filter(n => n.id == focus).length > 0)) {
+  case some(page) => pages.filter(p => p.start < page.start).length,
+  case none => 0
+}
+
+fn chooseWindow(pages: GraphWindow[], i: number, hasLinks: bool, q: GraphQuery): GraphSlice = GraphSlice(page=pages.slice(i, i + 1).map(w => q.allVisible ? w : clipWindow(w, q.ids)), index=i, total=pages.length, across=q.across and hasLinks, hasLinks=hasLinks)
+
+fn focusPage(pages: GraphWindow[], hasLinks: bool, q: GraphQuery): GraphSlice = chooseWindow(pages, q.offset >= 0 and q.offset < pages.length ? q.offset : graphOffset(pages, q.focus), hasLinks, q)
+
+fn graphPages(plan: GraphLayout, links: GraphWindow[], q: GraphQuery): GraphSlice = focusPage(q.across and links.length > 0 ? links : q.allVisible ? plan.windows : plan.windows.filter(w => w.nodes.filter(n => q.ids.includes(n.id)).length > 0), links.length > 0, q)
+
+fn graphSlice(plan: GraphLayout, q: GraphQuery): GraphSlice = graphPages(plan, q.allVisible ? plan.connections : plan.connections.filter(w => w.paths.filter(edge => q.ids.includes(edge.start) and q.ids.includes(edge.end)).length > 0), q)

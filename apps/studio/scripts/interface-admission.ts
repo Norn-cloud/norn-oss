@@ -1,5 +1,5 @@
 import { admitAgents, projectAgents } from "./agent-admission.ts"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Limits } from "../exact/cardinality.ts"
 import { admitSegments } from "./control-admission.ts"
@@ -18,6 +18,24 @@ function admitCoverage(projection:Parameters<typeof coverageSurfaces>[0]) {
   return admittedCoverage.summary
 }
 
+const seam = "\n\0\n"
+
+export function appContracts(dir:string) {
+  const parts = readdirSync(dir).filter(file => /^app-[a-z-]+\.contract$/.test(file)).sort()
+  return ["app.contract",...parts]
+}
+
+export function readAppTemplate(dir:string) {
+  return appContracts(dir).map(file => readFileSync(join(dir,file),"utf8")).join(seam)
+}
+
+export function splitAppTemplate(dir:string, template:string) {
+  const files = appContracts(dir)
+  const parts = template.split(seam)
+  if (parts.length !== files.length) throw Error("App contract set changed")
+  return Object.fromEntries(files.map((file,i) => [file,parts[i]!]))
+}
+
 export function admitInterface(dir:string, limits?:Limits, preview = false) {
   const shell = admitShell(dir,shellDefinition(limits))
   const explorer = admitExplorer(dir)
@@ -31,7 +49,7 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
         throw Error("Missing route source "+page.source)
     }
   }
-  const template = readFileSync(join(dir,"app.contract"),"utf8")
+  const template = readAppTemplate(dir)
   const agents = admitAgents(dir,bindings.projection)
   const rendered = renderRoutes(renderPanels(template,panels.projection),shell.projection)
   const {contract,faces,remote} = projectAgents(rendered,agents.projection,preview)
@@ -42,5 +60,6 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
   const pages = shell.projection.spaces.flatMap(space => space.apps.flatMap(app => app.pages
     .filter(page => page.audience !== "preview")
     .map(({id,source}) => ({id,owner:app.id,source}))))
-  return {contract,faces,remote:{pages,tools:remote},evidence,shell:shell.projection,explorer:explorer.projection,bindings:bindings.projection,coverage}
+  const contracts = splitAppTemplate(dir,contract)
+  return {contract:Object.values(contracts).join("\n"),contracts,faces,remote:{pages,tools:remote},evidence,shell:shell.projection,explorer:explorer.projection,bindings:bindings.projection,coverage}
 }

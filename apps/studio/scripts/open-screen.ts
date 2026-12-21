@@ -4,7 +4,7 @@ import { nativeCli } from "./native-cli.ts"
 import { recordReads } from "../exact/objects.ts"
 import { shellReads } from "../exact/dashboard.ts"
 import { fileURLToPath } from "node:url"
-import { renameSync } from "node:fs"
+import { readdirSync, renameSync, unlinkSync } from "node:fs"
 import { createParser } from "@openuidev/lang-core"
 import { chart, columns, heading, note, orders, review, row, screen } from "../exact/screens.ts"
 
@@ -166,7 +166,8 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     const { emitMcp } = await import("./emit-mcp.ts")
     await emitMcp(join(output,"../studio-mcp.js"),ui.remote)
   }
-  await Bun.write(output + "/.app.contract.tmp",ui.contract)
+  const contracts = Object.keys(ui.contracts)
+  for (const file of contracts) await Bun.write(output + "/." + file + ".tmp",ui.contracts[file]!)
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
     "\nexport const recordSupport = " + JSON.stringify(reads) + " as const" +
@@ -177,5 +178,6 @@ if (import.meta.main && process.argv[2] === "--emit-overview") {
     "\nexport const sampleMaps = " + JSON.stringify(maps) +
     "\nexport const sampleOntology = " + JSON.stringify(ontology) +
     "\nexport const samplePages = " + JSON.stringify(pages) + "\n")
-  for (const file of ["overview.ts","app.contract","ui-build.json"]) renameSync(join(output,"."+file+".tmp"),join(output,file))
+  for (const file of ["overview.ts",...contracts,"ui-build.json"]) renameSync(join(output,"."+file+".tmp"),join(output,file))
+  for (const file of readdirSync(output)) if (/^app-[a-z-]+\.contract$/.test(file) && !contracts.includes(file)) unlinkSync(join(output,file))
 }
