@@ -100,6 +100,19 @@ theme
   radius.search: length = 8px
   radius.card: length = 10px
   radius.pill: length = 999px
+  view.space4: length = 4px
+  view.space6: length = 6px
+  view.space8: length = 8px
+  view.space9: length = 9px
+  view.space10: length = 10px
+  view.space12: length = 12px
+  view.space14: length = 14px
+  view.space16: length = 16px
+  view.hairline: length = 1px
+  view.bar: length = 8px
+  view.tile: length = 120px
+  view.label: length = 96px
+  view.row: length = 40px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

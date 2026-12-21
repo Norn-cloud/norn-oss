@@ -106,7 +106,7 @@ function objectSource(domain:DraftDomain,object:DraftObject,reference:(id:string
 }
 
 export function domainProgram(domains:DraftDomain[]) {
-  const result=['import { E, Norn, P, T } from "@norn/authoring/v2"']
+  const result=['import { Agg, E, Norn, P, T } from "@norn/authoring/v2"']
   const scoped=domains.map((d,i)=>({...d,binding:"domain"+i,objectBindings:new Map<string,string>()}))
   const types=new Map<string,{domain:string;object:DraftObject;binding:string}>()
   for (const [index,d] of scoped.entries()) {

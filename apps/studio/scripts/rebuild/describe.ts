@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { controls, type Construct, type Kind, type ValueType } from "./controls.ts"
+import { controls, type Construct, type Kind, type ValueType, type ViewBrief } from "./controls.ts"
 
 type ObjectType = {
   name:string
@@ -16,7 +16,8 @@ type ObjectType = {
 type Extension = {
   laws?:{ruleId:string}[]
   object?:ObjectType
-  views?:{viewId:string; from:string; select:{name:string;value:{kind:string}}[]}[]
+  views?:{viewId:string; from:string; access?:string; filter?:unknown; groupBy?:string[]; orderBy?:{column:string;direction?:string}[]; defaultLimit?:number; maxLimit?:number;
+    select:{name:string;value:{kind:string;fun?:string;path?:{hops?:string[];property:string}}}[]}[]
   action?:{
     contract:{actionId:string;bindings:{mode:string;name:string;objectType:string}[]}
     commands?:{connector:string}[]
@@ -89,7 +90,12 @@ export function describe(artifacts:Artifact[], scenarios:Scenario[]) {
     }
     for (const m of a.payload.markings ?? []) add("marking",m.id,m.id)
     for (const v of views ?? []) {
-      add("view",v.from,v.viewId)
+      const view:ViewBrief={from:v.from,access:v.access ?? "",filtered:v.filter!==undefined,groupBy:v.groupBy ?? [],
+        columns:v.select.map(({name,value})=>({name,measure:value.kind==="aggregate" ? value.fun ?? "" : value.kind==="field" ? "value" : value.kind,
+          field:[...value.path?.hops ?? [],...value.path ? [value.path.property] : []].join(".")})),
+        orderBy:(v.orderBy ?? []).map(o=>o.column+(o.direction==="desc" ? " desc" : "")).join(", "),
+        limit:v.defaultLimit===undefined ? "" : String(v.defaultLimit),max:v.maxLimit===undefined ? "" : String(v.maxLimit)}
+      rows.push({kind:"view",owner:v.from,key:v.viewId,view})
       for (const column of v.select) if (column.value.kind==="aggregate") add("aggregate",v.from,v.viewId+"/"+column.name)
     }
   }

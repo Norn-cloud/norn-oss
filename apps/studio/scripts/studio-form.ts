@@ -13,7 +13,7 @@ export function fieldValue(values:Values,key:string):string {
   return value
 }
 export type Submit = (values: Values, digest:string) => Result | Promise<Result>
-export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader }
+export type Context = { dir: string; project: Blueprint; people: Person[]; editor: Editor; financePolicy?:FinancePolicyReader; published?:Blueprint }
 export type Active = Context & { app: AppDesign; objectOnly?: boolean }
 
 export const quantity = (n:number,label:string,plural=label+"s") => n+" "+(n===1 ? label : plural)

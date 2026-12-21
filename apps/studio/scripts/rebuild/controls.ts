@@ -9,7 +9,7 @@ export type Controls = {
 export const controls = {
   object:"domain",field:"type",key:"member",numbering:"member",link:"member",
   action:"domain",binding:"domain",write:"domain",guard:"domain",refusal:"domain",expression:"domain",
-  invariant:"domain",law:"domain",lifecycle:"domain",view:"domain",aggregate:"domain",
+  invariant:"domain",law:"domain",lifecycle:"domain",view:"view",aggregate:"view",
   policy:"domain",grant:"domain",marking:"domain",observation:"domain",connector:"domain",seed:"domain",scenario:"domain",
 } as const
 
@@ -19,10 +19,15 @@ export type ValueType = {
   values?:string[]; inner?:ValueType; name?:string; maxLen?:number
   currencySource?:{property:string;links?:string[]}; additivity?:{kind:string}
 }
+export type ViewBrief = {
+  from:string; access:string; filtered:boolean; groupBy:string[]; columns:{name:string;measure:string;field:string}[]
+  orderBy:string; limit:string; max:string
+}
 export type Construct = {
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
   domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
+  view?:ViewBrief
 }
 export type Attempt = {construct:Construct; saved:boolean; gap:string; file:string}
 const file = (kind:Kind) => "apps/studio/scripts/studio-"+controls[kind]+"-editor.ts"
@@ -54,6 +59,20 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
   const answer=await ui.submit(panel,command,values)
   if (!answer.ok) throw Error(answer.message)
   return answer.item
+}
+
+async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
+  if (view.filtered) return "view filter"
+  const local=id.slice(ns.length+1)
+  const domain=await ui.view("","model",ns)
+  if (view.access && domain.fields.find(f=>f.key==="access")?.value!==view.access) await edit(ui,ns,"save",{access:view.access})
+  const item=await edit(ui,ns+"/view/+","save",{id:local,from:route(view.from).name,groupBy:view.groupBy.join(", ")})
+  for (const column of view.columns) {
+    if (!["value","count","sum","avg","min","max"].includes(column.measure)) return "computed view column"
+    await edit(ui,item+"/column/+","save",{name:column.name,measure:column.measure,field:column.field})
+  }
+  await edit(ui,item,"save",{orderBy:view.orderBy,limit:view.limit,max:view.max})
+  return ""
 }
 
 async function valueType(ui:Controls,item:string,type:ValueType):Promise<string> {
@@ -90,6 +109,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   const marked=new Set<string>()
   const attempts:Attempt[]=[]
   const forms=new Map<string,StudioPanel>()
+  const views=new Set<string>()
   for (const construct of brief) {
     const {owner,kind,key,type,marking}=construct
     const {ns,name,base}=route(owner)
@@ -123,6 +143,10 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
         await edit(ui,base+"/series/0","create",construct.series)
       } else if (kind==="marking" && marked.has(key)) {
         result.file=file("field")
+      } else if (kind==="view" && construct.view) {
+        result.gap=await authorView(ui,ns,key,construct.view)
+        if (!result.gap) views.add(key)
+      } else if (kind==="aggregate" && views.has(key.slice(0,key.lastIndexOf("/")))) {
       } else {
         const item=domains.has(ns) ? ns : domains.values().next().value ?? "+"
         const panel=forms.get(item) ?? await ui.view("","model",item)

@@ -123,10 +123,10 @@ shape ReportResult
   checks: ViewMetric[]
 
 style ViewDivider
-  height=1 flex-shrink=0 background-color="line.hairline"
+  height="view.hairline" flex-shrink=0 background-color="line.hairline"
 
 style ViewLink
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap="view.space6"
   min-width=0 min-height=32 border-radius="radius.row" border-width=0 background-color="transparent"
   padding="0 8px" font="type.strong" color="ink.muted" cursor="pointer"
   :hover
@@ -139,7 +139,7 @@ style ViewLink
     min-height=44 min-width=44
 
 style ViewTab
-  display="flex" align-items="center" gap=6 min-height=38 padding="0 1px" cursor="pointer"
+  display="flex" align-items="center" gap="view.space6" min-height=38 padding="0 1px" cursor="pointer"
   border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
   :hover
     color="ink.primary"
@@ -151,7 +151,7 @@ style ViewTab
     min-height=44
 
 style ViewField
-  display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap=14
+  display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap="view.space14"
   min-height=40 padding="8px 0" border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
   color="ink.primary" background-color="transparent" cursor="pointer"
   :hover
@@ -170,7 +170,7 @@ component ViewEmpty
     icon: string
     tid: string
   view
-    column gap=8 padding="40px 18px" align-items="center" role="status" testId=tid
+    column gap="view.space8" padding="40px 18px" align-items="center" role="status" testId=tid
       column width=40 height=40 align-items="center" justify-content="center" background-color="surface.well" border-radius=14
         image glyph(icon) class=IconLarge color="ink.muted" aria-hidden=true
       text title role="heading" aria-level=2 font="type.section" text-align="center"
@@ -283,10 +283,10 @@ component InstalledViews
       picked = result.focus
       saved(result, pin)
   view
-    column gap=16 min-width=0 testId="installed-views"
+    column gap="view.space16" min-width=0 testId="installed-views"
       if unavailable
         ReviewAlert(title=t("This view is unavailable. Check your workspace or reopen it from All views."), message="", code="", actionLabel=t("Refresh"), act=reloadPage, tid="views-error", actionTid="views-refresh")
-        button class=PillAction press=enter("", "") align-self="flex-start" gap=6 testId="views-back"
+        button class=PillAction press=enter("", "") align-self="flex-start" gap="view.space6" testId="views-back"
           image glyph("layers") class=IconControl aria-hidden=true
           text t("All views")
       else if loading
@@ -297,11 +297,11 @@ component InstalledViews
             ViewEmpty(title=t("No views available"), message="", icon="layers", tid="views-empty")
           case some(p)
             if selected == ""
-              row align-items="center" gap=12 flex-wrap="wrap"
-                column flex=1 min-width=160 gap=4
+              row align-items="center" gap="view.space12" flex-wrap="wrap"
+                column flex=1 min-width=160 gap="view.space4"
                   text t("Installed views") role="heading" aria-level=1 font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em")
                   text t("Open a view to read the records your workspace permits.") color="ink.muted" font="type.row"
-                button class=PillAction press=reloadPage gap=6 testId="views-refresh"
+                button class=PillAction press=reloadPage gap="view.space6" testId="views-refresh"
                   image glyph("refresh") class=IconControl aria-hidden=true
                   text t("Refresh")
               if p.choices.length == 0
@@ -309,7 +309,7 @@ component InstalledViews
               else
                 ViewDirectory(items=p.choices, pin=p.pin, search=search, update=searchViews, enter=enter)
             else
-              row gap=10 align-items="center"
+              row gap="view.space10" align-items="center"
                 if narrow and detailOpen and !p.denied
                   button class=ViewLink press=list testId="rows-back"
                     image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
@@ -327,7 +327,7 @@ component InstalledViews
                   text "/" font="type.row" color="ink.faint"
                   text p.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=100 overflow-wrap="anywhere"
                 if p.canSubmit and operation == "" and (!narrow or !detailOpen)
-                  button class=PillAction press=startReview("open", "") gap=6 testId="report-open"
+                  button class=PillAction press=startReview("open", "") gap="view.space6" testId="report-open"
                     image glyph("document") class=IconControl aria-hidden=true
                     text t("Add report")
                 button class=ViewLink press=reloadPage aria-label=t("Refresh") title=t("Refresh") testId="views-refresh"
@@ -341,7 +341,7 @@ component InstalledViews
                 ReviewAlert(title=t("This selection has changed. Reopen the view."), message="", code="", actionLabel=t("Refresh"), act=reloadPage, tid="view-changed", actionTid="view-changed-refresh")
               else
                 if p.incomplete
-                  row gap=10 padding="10px 14px" align-items="center" min-width=0 border-radius="radius.well" background-color="viz.amber.soft" role="status" testId="reports-incomplete"
+                  row gap="view.space10" padding="10px 14px" align-items="center" min-width=0 border-radius="radius.well" background-color="viz.amber.soft" role="status" testId="reports-incomplete"
                     image glyph("help") class=IconControl color="ink.amber" aria-hidden=true
                     text t("Some reports have an unreadable revision. Those reports are hidden until their evidence can be checked.") font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
                 if draftMode != "" and operation == ""
@@ -422,17 +422,17 @@ component ViewRows
   view
     row gap=(narrow ? 0 : 24) min-width=0 align-items="stretch"
       if showList
-        column width=(narrow ? "100%" : "27%") min-width=0 gap=12
+        column width=(narrow ? "100%" : "27%") min-width=0 gap="view.space12"
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
-            row gap=12 align-items="center" flex-wrap="wrap"
+            row gap="view.space12" align-items="center" flex-wrap="wrap"
               button class=ViewTab press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
                 text t("All")
               button class=ViewTab press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
                 text t("Pending")
               button class=ViewTab press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
                 text t("Discrepancies")
-          row gap=8 align-items="center"
+          row gap="view.space8" align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
             if page.atLimit
               text t("On this page") font="type.meta" color="ink.muted"
@@ -444,18 +444,18 @@ component ViewRows
             ViewEmpty(title=t("No matches"), message=t("Try a different name or clear the search."), icon="search", tid="rows-empty")
           else
             scroll max-height=(narrow ? 680 : 510)
-              column gap=4
+              column gap="view.space4"
                 for item in rows key=item.key
                   ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? glyph("document") : glyph("layers")), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
           if page.atLimit
             text t("Showing the first page. Search covers only these rows.") font="type.meta" color="ink.muted" testId="view-limit"
       if showList and (showItem or adding)
-        view width=1 background-color="line.hairline"
+        view width="view.hairline" background-color="line.hairline"
       if adding
-        column flex=1 min-width=0 gap=14
+        column flex=1 min-width=0 gap="view.space14"
           ReviewEditor(pin=page.pin, identity=identity, rowKey="", value=draftText, editDraft=editDraft, mode=mode, heading=t("Add report"), cancel=stopReview, saved=complete)
       if showItem
-        column flex=1 min-width=0 gap=16
+        column flex=1 min-width=0 gap="view.space16"
           if !narrow and picked != "" and focused.length == 0
             button class=ViewLink press=back align-self="flex-start" testId="rows-back"
               image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
@@ -469,10 +469,10 @@ component ViewRows
             case some(item)
               if !narrow and (filter != "" or segment != "all") and !rows.map(r => r.key).includes(item.key) and (!page.review or !rows.map(r => r.heading).includes(currentRef))
                 text t("The selected record is outside this filter.") role="status" font="type.meta" color="ink.muted" testId="outside-filter"
-              row align-items="center" gap=12 flex-wrap="wrap"
-                column flex=1 min-width=124 gap=4
+              row align-items="center" gap="view.space12" flex-wrap="wrap"
+                column flex=1 min-width=124 gap="view.space4"
                   text item.heading font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em") role="heading" aria-level=2 overflow-wrap="anywhere" testId="view-heading"
-                  row gap=8 align-items="center"
+                  row gap="view.space8" align-items="center"
                     text item.subtitle color="ink.muted" font="type.row" overflow-wrap="anywhere"
                     if revisions.length > 1
                       button class=ViewLink press=toggleHistory(item.key) aria-expanded=(history == item.key) testId="revision-history"
@@ -482,17 +482,17 @@ component ViewRows
               if page.review and !item.latest and mode == ""
                 match first(revisions.filter(r => r.latest))
                   case some(newest)
-                    button class=ViewLink press=selectRow(newest.key) align-self="flex-start" gap=6 testId="open-current-revision"
+                    button class=ViewLink press=selectRow(newest.key) align-self="flex-start" gap="view.space6" testId="open-current-revision"
                       text t("Open current revision")
                       text newest.subtitle color="ink.muted" font="type.meta"
                   case none
                     text t("Reopen the view to see the current revision.") font="type.meta" role="status"
               if history == item.key and page.review
-                column gap=6
+                column gap="view.space6"
                   text t("Report history") role="heading" aria-level=3 font="type.section"
                   for version in revisions key=version.key
                     button class=ViewField disabled=(mode != "") press=selectRow(version.key) testId=`revision-${version.key}` aria-current=(version.key == activeId ? "true" : "false")
-                      column flex=1 gap=4 min-width=0
+                      column flex=1 gap="view.space4" min-width=0
                         text version.subtitle font="type.strong"
                         text version.detail color="ink.muted" font="type.row"
                         for entry in version.reports key=entry.id
@@ -507,14 +507,14 @@ component ViewRows
                       if mode == ""
                         image glyphDir("forward", writing.dir) class=IconControl color="ink.faint" aria-hidden=true
               if item.metrics.length > 0
-                row gap=10 flex-wrap="wrap" min-width=0
+                row gap="view.space10" flex-wrap="wrap" min-width=0
                   for metric in item.metrics key=metric.id
-                    column class=Well padding=14 gap=9 flex=1 min-width=130 testId=`metric-${metric.id}`
+                    column class=Well padding="view.space14" gap="view.space9" flex=1 min-width=130 testId=`metric-${metric.id}`
                       text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                       text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
-              column gap=16 min-width=0
+              column gap="view.space16" min-width=0
                 row role="tablist" aria-label=item.heading gap=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                   button role="tab" class=ViewTab id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
                     text t("Overview")
@@ -522,7 +522,7 @@ component ViewRows
                     text (page.review ? t("Evidence") : t("Sources"))
                   button role="tab" class=ViewTab id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
                     text t("Details")
-                column role="tabpanel" id=`report-panel-${item.key}` aria-labelledby=`row-${panel}-${item.key}` gap=16 min-width=0
+                column role="tabpanel" id=`report-panel-${item.key}` aria-labelledby=`row-${panel}-${item.key}` gap="view.space16" min-width=0
                   if panel == "overview" and page.review
                     match first(item.reports)
                       case none
@@ -531,14 +531,14 @@ component ViewRows
                         ReportReview(report=report, rowKey=item.key, canSubmit=page.canSubmit, canDecide=page.canDecide, correctedHere=(revisions.filter(r => r.reports.filter(entry => entry.own and entry.revision == report.revision + 1).length > 0).length > 0), latest=item.latest, editing=(mode != ""), start=startReview, seePanel=seePanel)
                   if panel == "source" and page.review
                     for source in item.evidence key=source.title
-                      column gap=6
+                      column gap="view.space6"
                         text source.title font="type.section"
                         ReviewReadings(readings=source.readings)
                         text source.notice color="ink.muted" font="type.meta" overflow-wrap="anywhere"
                     ReportEvidence(pin=page.pin, identity=identity, rowKey=item.key)
                   if !page.review or panel == "details"
                     if panel == "details"
-                      row gap=12 align-items="center" flex-wrap="wrap"
+                      row gap="view.space12" align-items="center" flex-wrap="wrap"
                         text page.type font="type.section" flex=1 min-width=100 overflow-wrap="anywhere"
                         text `Snapshot ${page.snapshot}` font="type.meta" color="ink.muted"
                     if panel == "source" or panel == "details"
@@ -558,7 +558,7 @@ component ReportEvidence
   action retry
     refresh stored
   view
-    column gap=10 min-width=0
+    column gap="view.space10" min-width=0
       if failed(stored)
         ReviewAlert(title=t("Page references aren’t available for this revision."), message="", code="", actionLabel=t("Refresh"), act=retry, tid="evidence-unavailable", actionTid="evidence-retry")
       else if !current(stored) or stored.key != rowKey
@@ -568,7 +568,7 @@ component ReportEvidence
           text t("All repeated lines") font="type.section"
           for pair in stored.pairs key=pair.id
             text `Page ${pair.page}, line ${pair.line} · Page ${pair.otherPage}, line ${pair.otherLine}` font="type.row"
-        row align-items="center" gap=12
+        row align-items="center" gap="view.space12"
           text (stored.hasPageTotals ? t("Page totals and fingerprints") : t("Page fingerprints")) flex=1 font="type.section"
           text `${stored.pages.length}` color="ink.muted" font="type.meta"
         column gap=0
@@ -583,7 +583,7 @@ component ReportEvidence
                 text t("SHA-256") color="ink.muted" font="type.mono" direction="ltr"
               image (expanded == item.id ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
             if expanded == item.id
-              column class=Well padding=12
+              column class=Well padding="view.space12"
                 text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}` direction="ltr"
 
 component FieldValues
@@ -615,17 +615,17 @@ component FieldValues
         button class=ViewLink press=toggleDetails align-self="flex-start" aria-expanded=more testId="technical-fields"
           text (more ? t("Hide technical fields") : t("Show technical fields"))
         if more
-          column gap=6 padding="10px 0"
+          column gap="view.space6" padding="10px 0"
             text viewId font="type.mono" overflow-wrap="anywhere" direction="ltr"
             text owner font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
             text `Definitions ${version}` font="type.meta" color="ink.muted"
       for field in matching key=field.id
         button class=ViewField press=inspect(field.id) aria-expanded=(field.id == inspected) testId=`field-${field.id}`
-          column width="35%" gap=4 min-width=0
+          column width="35%" gap="view.space4" min-width=0
             text field.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if technical and more
               text field.type font="type.mono" color="ink.faint" direction="ltr"
-          column flex=1 min-width=0 gap=4
+          column flex=1 min-width=0 gap="view.space4"
             if field.missing or field.value == ""
               text (field.missing ? t("No value") : t("Empty text")) font="type.row" color="ink.muted"
             else
@@ -641,7 +641,7 @@ component FieldValues
             image glyph("lock") class=IconControl color="ink.muted" aria-label=t("Access labels")
           image (field.id == inspected ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
         if field.id == inspected
-          column class=Well gap=8 padding=14 min-width=0 testId=`field-definition-${field.id}`
+          column class=Well gap="view.space8" padding="view.space14" min-width=0 testId=`field-definition-${field.id}`
             text t("View definition") font="type.strong"
             if field.source.kind == "unknown"
               text t("This definition has no direct field reference.") font="type.row"
@@ -668,25 +668,25 @@ component ReportReview
     start: action
     seePanel: action
   view
-    column gap=16 min-width=0
-      column gap=9
+    column gap="view.space16" min-width=0
+      column gap="view.space9"
         if report.blocked
           text t("What needs attention") role="heading" aria-level=3 font="type.section"
           if report.mismatch
-            row gap=9 align-items="center"
+            row gap="view.space9" align-items="center"
               image glyph("chart") color="ink.rose" class=IconControl aria-hidden=true
               text t("The sum of the lines differs from the printed total.") flex=1 min-width=0 font="type.row" testId="report-mismatch"
           if report.duplicate
-            row gap=9 align-items="flex-start"
+            row gap="view.space9" align-items="flex-start"
               image glyph("layers") color="ink.amber" class=IconControl aria-hidden=true
-              column gap=4 flex=1 min-width=0
+              column gap="view.space4" flex=1 min-width=0
                 text `Page ${report.page}, line ${report.line} · Page ${report.otherPage}, line ${report.otherLine}` font="type.strong" testId="report-duplicate"
                 text `Repeated lines · ${report.copies}` font="type.meta" color="ink.muted"
                 text t("A line appears more than once. All occurrences are included in the sum.") font="type.row" color="ink.muted"
           if report.disagreement
-            row gap=9 align-items="flex-start"
+            row gap="view.space9" align-items="flex-start"
               image glyph("document") color="ink.rose" class=IconControl aria-hidden=true
-              column gap=4 flex=1 min-width=0
+              column gap="view.space4" flex=1 min-width=0
                 text t("The printed totals differ between pages.") font="type.row"
                 text report.conflictingTotal font="type.strong" testId="conflicting-total"
           if report.incomplete
@@ -697,11 +697,11 @@ component ReportReview
           text t("The lines match the printed total.") font="type.section"
           text t("No repeated lines or open checks were reported.") font="type.row" color="ink.muted"
           text t("This review covers the submitted summary. It doesn’t certify the original documents.") font="type.meta" color="ink.muted"
-      row gap=12 align-items="center" flex-wrap="wrap"
-        column gap=4 flex=1 min-width=132
+      row gap="view.space12" align-items="center" flex-wrap="wrap"
+        column gap="view.space4" flex=1 min-width=132
           text t("Source reference") font="type.meta" color="ink.muted"
           text `${report.source} · ${report.observations} lines` font="type.row" overflow-wrap="anywhere"
-        button class=PillAction press=seePanel("source") gap=6 testId="review-evidence"
+        button class=PillAction press=seePanel("source") gap="view.space6" testId="review-evidence"
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
       if !editing
@@ -718,7 +718,7 @@ component ReportReview
         else if !canDecide
           text t("Review is read only in this session.") font="type.row" color="ink.muted" testId="review-readonly"
         else
-          row gap=12 align-items="center" flex-wrap="wrap"
+          row gap="view.space12" align-items="center" flex-wrap="wrap"
             column flex=1 min-width=144 gap=5
               text t("Independent review") font="type.section"
               text (report.blocked ? t("Request corrected evidence before confirming.") : t("Check the source before confirming this revision.")) font="type.row" color="ink.muted"
@@ -731,7 +731,7 @@ component ReportReview
               button class=PrimaryAction press=start("confirmed", rowKey) testId="confirm-totals"
                 text t("Confirm totals")
       else
-        column gap=9 min-width=0
+        column gap="view.space9" min-width=0
           text (report.status == "confirmed" ? t("Review complete") : t("Waiting for corrected evidence")) font="type.section"
           if report.reason != ""
             text report.reason font="type.row" overflow-wrap="anywhere" testId="review-reason"
@@ -817,14 +817,14 @@ component ReviewEditor
         case none
           prepared = none
   view
-    column gap=14 min-width=0 testId="review-editor"
-      row gap=8 align-items="center" flex-wrap="wrap"
+    column gap="view.space14" min-width=0 testId="review-editor"
+      row gap="view.space8" align-items="center" flex-wrap="wrap"
         text (recovering ? t("Check receipt") : adding ? (mode == "open" ? heading : t("Add corrected report")) : ask ? t("Request correction") : t("Confirm totals")) role="heading" aria-level=3 flex=1 font="type.section"
         button class=ViewLink press=cancel disabled=busy testId="review-cancel"
           text t("Cancel")
       if adding
-        column class=Well gap=12 padding=18 min-width=0
-          row align-items="center" gap=8 min-width=0 flex-wrap="wrap"
+        column class=Well gap="view.space12" padding=18 min-width=0
+          row align-items="center" gap="view.space8" min-width=0 flex-wrap="wrap"
             image glyph("document") class=IconControl color="ink.muted" aria-hidden=true
             text (value == "" ? t("Upload a JSON summary") : fileRef == value and fileName != "" ? fileName : t("Summary selected")) font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere" testId="summary-file-name"
             if value != ""
@@ -850,7 +850,7 @@ component ReviewEditor
         text t("Check the decision you recorded on this revision to retrieve its original receipt.") font="type.row"
       else
         text (ask ? t("What needs to be corrected?") : t("Review note (optional)")) font="type.strong"
-        textarea class=TextField rows=3 height=80 padding=10 value=value input=edit aria-label=t("Review note") disabled=busy testId="review-note"
+        textarea class=TextField rows=3 height=80 padding="view.space10" value=value input=edit aria-label=t("Review note") disabled=busy testId="review-note"
           @media (max-width: 819px)
             height=96 font-size=16
       if failed(prepared)
@@ -866,13 +866,13 @@ component ReviewEditor
       else
         match prepared
           case some(plan)
-            column class=Well padding=14 gap=6 testId="review-check-result"
+            column class=Well padding="view.space14" gap="view.space6" testId="review-check-result"
               if plan.title != ""
                 text plan.title font="type.strong" overflow-wrap="anywhere"
               if plan.checks.length > 0
-                column gap=10 padding="8px 0" min-width=0
+                column gap="view.space10" padding="8px 0" min-width=0
                   for check in plan.checks key=check.id
-                    row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
+                    row gap="view.space8" align-items="baseline" flex-wrap="wrap" min-width=0
                       text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
                       text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}` direction="ltr"
                 view class=ViewDivider
@@ -899,3 +899,98 @@ component ReviewEditor
         else if !changedRequest and !checkUnavailable and (!adding or (value != "" and !badFile)) and match result { case some(r) => r.status != "unavailable", case none => true }
           button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
             text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))
+
+shape ViewResultColumn
+  id: string
+  label: string
+  detail: string
+
+shape ViewResultRow
+  id: string
+  cells: string[]
+  link: string
+  share: number
+
+shape ViewResult
+  kind: string
+  title: string
+  labelColumn: number
+  valueColumn: number
+  state: string
+  message: string
+  sample: string
+  columns: ViewResultColumn[]
+  rows: ViewResultRow[]
+
+fn resultCell(cells: string[], at: number): string = cells.slice(at, at + 1).join("")
+fn resultShare(share: number): string = `${max(0, min(1, share)) * 100}%`
+
+component ViewResults
+  props
+    results: ViewResult[]
+    busy: bool
+  view
+    column gap="view.space16" min-width=0 testId="view-results"
+      if busy
+        row gap="view.space8" align-items="center" min-width=0 role="status" aria-busy=true testId="view-results-loading"
+          image glyph("refresh") class=IconControl color="ink.muted" aria-hidden=true
+          text t("Loading…") font="type.row" color="ink.muted"
+      else
+        for result, at in results key=`${result.kind}/${result.title}`
+          column gap="view.space10" min-width=0 testId=`view-result-${at}`
+            view class=ViewDivider
+            column gap="view.space4" min-width=0
+              row gap="view.space8" align-items="center" flex-wrap="wrap" min-width=0
+                text (result.title != "" ? result.title : t("Results")) role="heading" aria-level=3 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
+              if result.sample != ""
+                text result.sample font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if result.message != "" and result.state == "ready"
+                text result.message font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if result.state == "idle"
+              ViewEmpty(title=t("Preview"), message=result.message, icon="chart", tid=`view-result-idle-${at}`)
+            else if result.state == "empty"
+              ViewEmpty(title=t("No visible rows"), message=result.message, icon="inbox", tid=`view-result-empty-${at}`)
+            else if result.state == "refused"
+              row gap="view.space8" align-items="flex-start" min-width=0 role="alert" testId=`view-result-refused-${at}`
+                image glyph("alert") class=IconControl color="ink.rose" aria-hidden=true
+                text (result.message != "" ? result.message : t("Preview unavailable")) font="type.row" color="ink.rose" flex=1 min-width=0 overflow-wrap="anywhere"
+            else
+              if result.state == "stale"
+                row gap="view.space8" align-items="flex-start" min-width=0 role="status" testId=`view-result-stale-notice-${at}`
+                  image glyph("history") class=IconControl color="ink.amber" aria-hidden=true
+                  column gap="view.space4" flex=1 min-width=0
+                    StatusPill(label=t("Refresh"), tone="amber", tid=`view-result-stale-${at}`)
+                    if result.message != ""
+                      text result.message font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if result.kind == "stat"
+                row flex-wrap="wrap" min-width=0 border-top-width="view.hairline" border-top-style="solid" border-top-color="line.hairline"
+                  for line in result.rows key=line.id
+                    for column, index in result.columns key=column.id
+                      column flex-grow=1 flex-basis="view.tile" min-width=0 gap="view.space4" padding-top="view.space12" padding-bottom="view.space12" padding-inline-end="view.space12" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" aria-label=`${column.label} · ${resultCell(line.cells, index)} · ${t("Open")} ${line.link}` testId=`view-stat-${line.id}-${column.id}`
+                        text resultCell(line.cells, index) font="type.figure" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                        text column.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                        if line.link != ""
+                          text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+              else if result.kind == "chart"
+                column gap="view.space12" min-width=0
+                  for line in result.rows key=line.id
+                    column gap="view.space4" min-width=0 aria-label=`${resultCell(line.cells, result.labelColumn)} · ${resultCell(line.cells, result.valueColumn)} · ${t("Open")} ${line.link}` testId=`view-bar-${line.id}`
+                      row gap="view.space8" align-items="baseline" flex-wrap="wrap" min-width=0
+                        text resultCell(line.cells, result.labelColumn) font="type.row" flex=1 min-width="view.label" overflow-wrap="anywhere"
+                        text resultCell(line.cells, result.valueColumn) font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                      row height="view.bar" min-width=0 border-radius="radius.pill" background-color="surface.well" overflow="hidden" aria-hidden=true
+                        view width=resultShare(line.share) background-color="viz.indigo" border-radius="radius.pill"
+                      if line.link != ""
+                        text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+              else
+                column min-width=0 role="table" aria-label=(result.title != "" ? result.title : t("Results"))
+                  row gap="view.space12" min-width=0 padding-top="view.space8" padding-bottom="view.space8" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" role="row"
+                    for column in result.columns key=column.id
+                      text column.label role="columnheader" font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+                  for line in result.rows key=line.id
+                    column gap="view.space4" min-width=0 min-height="view.row" padding-top="view.space8" padding-bottom="view.space8" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" role="row" aria-label=`${t("Open")} ${line.link}` testId=`view-row-${line.id}`
+                      row gap="view.space12" min-width=0
+                        for column, index in result.columns key=column.id
+                          text resultCell(line.cells, index) role="cell" font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+                      if line.link != ""
+                        text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"

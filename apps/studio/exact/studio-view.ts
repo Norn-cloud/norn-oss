@@ -33,7 +33,11 @@ export type Input = {
 }
 export type Control = Pick & { tone: "primary" | "quiet" | "danger" }
 export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"grant"|"remove"|"receipt"; rows:Pick[] }
+export type ViewResultColumn = Pick & { detail: string }
+export type ViewResultRow = { id: string; cells: string[]; link: string; share: number }
+export type ViewResult = { kind: "view" | "stat" | "chart" | "table"; title: string; labelColumn: number; valueColumn: number; state: "idle" | "empty" | "ready" | "refused" | "stale"; message: string; sample: string; columns: ViewResultColumn[]; rows: ViewResultRow[] }
 export type StudioPanel = Selection & {
+  results?: ViewResult[]
   releaseGroups?: ReleaseGroup[]
   starters?: Entry[]
   stamp: string

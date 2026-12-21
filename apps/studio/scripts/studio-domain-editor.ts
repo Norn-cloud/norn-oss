@@ -5,6 +5,8 @@ import { memberEditor } from "./studio-member-editor.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
 import { typeSource } from "./model-source.ts"
+import { viewKinds } from "./studio-view-builder.ts"
+import { viewBuilder, viewStarters } from "./studio-view-editor.ts"
 
 const list=(text:string)=>text.split(",").map(value=>value.trim()).filter(Boolean)
 const go=(item:string)=>({item,readOnly:true,message:""})
@@ -16,6 +18,7 @@ function domainForm(f:Form,project:Blueprint,domain?:DraftDomain) {
   f.field("version","Version",domain?.version ?? "1.0.0")
   f.field("scope","Scope",domain?.scope.join(", ") ?? "org, environment",[],scopes.join(", "))
   f.field("timezone","Time zone",domain?.timezone ?? "",[],"Optional IANA time zone")
+  f.field("access","Access policy",domain?.access ?? "",[],"Qualified policy that reads this domain. Defaults to the namespace followed by .reader.")
   f.field("readerRoles","Reader roles",domain?.readerRoles?.join(", ") ?? "",[],"Comma-separated duties. Defaults to the namespace followed by _reader.")
   f.field("pack","Pack",domain?.pack?.id)
   f.field("revision","Pack revision",domain?.pack?.revision)
@@ -32,6 +35,10 @@ function domainForm(f:Form,project:Blueprint,domain?:DraftDomain) {
     next.scope=scope
     next.version=fieldValue(values,"version")
     next.readerRoles=list(values.readerRoles || namespace.replaceAll(".","_")+"_reader")
+    const access=values.access || namespace+".reader"
+    if (!access.startsWith(namespace+".") || !/^[a-z][a-z0-9_]*$/.test(access.slice(namespace.length+1)))
+      throw Error("Name the access policy inside this domain, such as "+namespace+".reader.")
+    next.access=access
     if (values.timezone) next.timezone=values.timezone
     else delete next.timezone
     if (values.pack) next.pack={id:values.pack,requires:list(values.requires ?? ""),...(values.revision?{revision:values.revision}:{})}
@@ -102,7 +109,8 @@ function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
     ...domain.objects.map(item=>entry(ns+"/object/"+item.name,item.title || item.name,quantity(item.fields.length,"field"),"Object")),
     ...domain.interfaces.map(item=>entry(ns+"/interface/"+item.name,item.name,"","Interface")),
     ...domain.settings.map((item,i)=>entry(ns+"/setting/"+i,item.key,item.effectiveFrom,"Setting")),
-    ...domain.declarations.map((item,i)=>entry(ns+"/declaration/"+i,item.id,item.owner,item.kind)),
+    ...domain.declarations.flatMap((item,i)=>viewKinds.includes(item.kind)?[]:[entry(ns+"/declaration/"+i,item.id,item.owner,item.kind)]),
+    ...viewStarters(domain),
   ]
   const base=ns+("/"+("unique" in owner?"object":"interface")+"/"+owner.name)
   const rows=[entry(base,owner.name,ns,"Properties")]
@@ -160,6 +168,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   f.panel.starters=members(domain,owner)
   const base=ns+"/"+kind+"/"+name
   if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts])
+  else if (viewKinds.includes(kind!) && name) viewBuilder(f,ctx,domain,kind!,name,parts)
   else if (kind==="declaration") {
     const declaration=domain.declarations[Number(name)]
     if (declaration) f.heading(declaration.id,declaration.kind+" · View only")
