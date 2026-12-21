@@ -8,6 +8,11 @@ const member = /^[a-z][a-z0-9_]*$/
 const namespacePattern = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
 const typeName = /^[A-Z][A-Za-z0-9]*$/
 
+export function domainPolicyName(namespace:string, access:string) {
+  const name=access.slice(namespace.length+1)
+  return access.startsWith(namespace+".") && member.test(name) ? name : ""
+}
+
 function distinct(values:string[], label:string) {
   const seen=new Set<string>()
   for (const value of values) {
@@ -62,6 +67,7 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
     for (const setting of settings) checkType(setting.type,namespace+"."+setting.key)
     if (!publishing) continue
     if (!domain.access) throw Error(namespace+" · Choose an access policy before publishing.")
+    if (!domainPolicyName(namespace,domain.access)) throw Error(namespace+" · Choose a policy from this domain.")
     for (const dependency of pack?.requires ?? []) if (!packs.has(dependency)) throw Error(namespace+" · Missing pack "+dependency+".")
     declarationSources({...domain,declarations:domain.declarations.filter(item=>!(securityKinds as readonly string[]).includes(item.kind))})
   }
@@ -116,8 +122,9 @@ export function domainProgram(domains:DraftDomain[]) {
     const domain="domain"+index
     result.push("export const "+domain+" = Norn.domain("+literal({namespace,version,scope,access,timezone})+")")
     if (readerRoles?.length) {
-      if (!access.startsWith(namespace+".")) throw Error(namespace+" · The reader policy must belong to this domain.")
-      result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id:access.slice(namespace.length+1),roles:readerRoles})+")")
+      const id=domainPolicyName(namespace,access)
+      if (!id) throw Error(namespace+" · Choose a policy from this domain.")
+      result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id,roles:readerRoles})+")")
     }
     for (const object of d.objects) {
       const binding="object"+types.size
