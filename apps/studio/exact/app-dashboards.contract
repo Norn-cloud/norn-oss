@@ -2,8 +2,8 @@ use PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.con
 use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Line, Title, Tool from "./app-frame.contract"
-use LoadingRows from "./app-state.contract"
-use PageNotice from "./shell.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
+use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
 
 shape Bar
   received: string
@@ -85,8 +85,7 @@ component SavedDashboards
   resource writing = exactPage() as shape Writing
   view
     column gap=16 testId="saved-dashboards"
-      row align-items="center" gap=12 flex-wrap="wrap"
-        Title(label=t("Saved dashboards"), level=1, grow=true, tid="saved-title")
+      PageHeader(title=t("Saved dashboards"), subtitle="", ltr=false, level=1, tid="saved-title")
         if selected != ""
           button class=PillAction press=openDashboard("", "") testId="saved-back"
             text "All dashboards"
@@ -95,7 +94,22 @@ component SavedDashboards
       if unavailable
         ReviewAlert(title=t("Dashboard unavailable"), message=t("Check your Studio session and workspace."), code="", actionLabel=t("Try again"), act=reloadPage, tid="saved-error", actionTid="saved-retry")
       else if loading
-        LoadingRows(still=still)
+        Skeleton(still=still, tid="saved-loading")
+          if selected == ""
+            column gap=4
+              for line in [1, 2, 3, 4, 5, 6] key=line
+                row class=RailView pointer-events="none"
+                  SkeletonLine(size="row", width=(line % 3 == 0 ? "34%" : line % 3 == 1 ? "48%" : "41%"))
+          else
+            column gap=16
+              SkeletonLine(size="stat", width="34%")
+              SkeletonLine(size="meta", width="24%")
+              row gap=24 flex-wrap="wrap"
+                for tile in [1, 2, 3] key=tile
+                  column flex=1 min-width=180 gap=6
+                    SkeletonLine(size="strong", width="52%")
+                    SkeletonLine(size="stat", width="64%")
+                    SkeletonLine(size="meta", width="40%")
       else
         for p in pages key=p.id
           if selected == ""
@@ -134,10 +148,7 @@ component Operations
   derive rows = book.rows.filter(o => page == "@route.orders" or (page == "@route.outstanding" and o.open) or (page == "@route.paid" and !o.open) or (page == "@route.flagged" and o.flagged))
   view
     column gap=16 testId="operations"
-      row align-items="center" gap=12 flex-wrap="wrap"
-        column flex=1 gap=6
-          Title(label=page, level=1, grow=false, tid="work-title")
-          text (book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))) font="type.meta" color="ink.muted" direction="ltr"
+      PageHeader(title=page, subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
             text `Review outstanding (${book.open})`
@@ -231,9 +242,9 @@ component OrderChart
     column gap=8 padding=4 border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width=1 border-color="line.border" border-style="solid"
       row padding="6px 12px 2px" gap=8 align-items="center" flex-wrap="wrap"
         text t("Orders by date") font="type.strong" flex=1
-        view width=7 height=7 border-radius=4 background-color="viz.indigo"
+        view width=7 height=7 border-radius="radius.pill" background-color="viz.indigo"
         text t("Received") color="ink.muted" font="type.meta"
-        view width=7 height=7 border-radius=4 background-color="viz.remainder"
+        view width=7 height=7 border-radius="radius.pill" background-color="viz.remainder"
         text t("Outstanding") color="ink.muted" font="type.meta"
         if bars.length > limit
           button class=Tool press=pageTo(start - limit) disabled=(start == 0) aria-label="Previous orders"
@@ -291,7 +302,7 @@ component OrderRows
             row flex=1 gap=8 align-items="center" min-width=0
               @media (max-width: 819px)
                 flex-basis="100%"
-              row width=32 height=32 align-items="center" justify-content="center" border-radius=16 background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
+              row width=32 height=32 align-items="center" justify-content="center" border-radius="radius.pill" background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
                 text o.initials font="type.meta" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
               column flex=1 min-width=0 gap=4
                 text o.customer font="type.strong"
@@ -329,6 +340,7 @@ component LocalComposer
   state title = ""
   state outstanding = true
   state charted = true
+  state hidden = false
   mutation created as shape LocalScreen
   action write(value: string)
     title = value
@@ -338,7 +350,10 @@ component LocalComposer
     charted = !charted
   action create
     if title != "" and !pending(created)
+      hidden = false
       send created = compose(title, outstanding, charted)
+  action hide
+    hidden = true
   view
     column flex=1 gap=16 padding="12px 0"
       text "New dashboard" font="type.stat"
@@ -355,14 +370,13 @@ component LocalComposer
       button class=PrimaryAction press=create disabled=(title == "" or pending(created))
         text "Preview page"
       if failed(created)
-        text "Couldn’t create this screen. Check the name and existing dashboards." font="type.row" color="ink.amber"
-      else if !pending(created)
+        ActionRefusal(status="invalid", reason="Couldn’t create this screen. Check the name and existing dashboards.", code="", busy=pending(created), again=create, tid="compose-refused")
+      else if !pending(created) and !hidden
         match created
           case none
             view display="none"
           case some(saved)
-            text `Added ${saved.title}` font="type.strong" color="ink.emerald"
-            text "Open Work → Dashboards to try it. Save the page there to keep it." font="type.row"
+            ActionReceipt(status="confirmed", message=`Added ${saved.title}. Open Work → Dashboards to try it. Save the page there to keep it.`, who="", at="", version=`Revision ${saved.revision}`, receipt="", receiptTid="compose-receipt", linkLabel="", open=hide, dismiss=hide, tid="compose-added")
 
 component DashboardDraft
   props
@@ -386,7 +400,7 @@ component DashboardDraft
           if sent != ""
             text sent align-self="flex-end" background-color="space.studio" border-radius=18 padding=12 font="type.row" overflow-wrap="anywhere"
             if pending(proposal)
-              text "Preparing a proposal…" font="type.row"
+              ActionStatus(status="updating", label="Preparing a proposal…", tid="proposal-pending")
             else if failed(proposal)
               text "No result available. Check proposals before trying again." font="type.row" color="ink.amber"
             else
@@ -396,7 +410,7 @@ component DashboardDraft
                 case some(p)
                   column gap=12
                     text p.title font="type.strong"
-                    text (p.admitted ? t("Ready for review") : t("Needs changes before you can use it")) font="type.meta" color=(p.admitted ? "ink.emerald" : "ink.rose")
+                    ActionStatus(status=(p.admitted ? "confirmed" : "refused"), label=(p.admitted ? t("Ready for review") : t("Needs changes before you can use it")), tid="proposal-status")
                     for tile in p.tiles key=tile.id
                       row class=Line
                         text tile.title flex=1 font="type.row"
