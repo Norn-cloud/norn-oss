@@ -666,7 +666,7 @@ component Designer
                     column flex=1 min-width=0 min-height=0 overflow="auto"
                       ModelDeclarations(items=panel.starters, selected=panel.item, busy=busy, pick=pickItem, overview=panel.actionOverview, locale=locale)
                     StudioDivider()
-                  column flex=(splitCanvas or compact or wideModel ? "none" : "1") width=(wideModel ? 340 : splitCanvas ? inspectorWidth : compact ? "100%" : "auto") box-sizing="border-box" height=(fullHeight ? "100%" : "auto") overflow=(fullHeight ? "auto" : "visible") gap=(splitCanvas ? 13 : 17) min-width=0 min-height=0 padding=(splitCanvas ? "21px 20px 30px" : withDirectory ? editorWidth > 1100 ? "27px 32px 36px" : "22px 21px 36px" : compact ? "6px 0 30px" : "3px 0 0")
+                  column flex=(splitCanvas or compact or wideModel ? "none" : "1") width=(wideModel ? 340 : splitCanvas ? inspectorWidth : compact ? "100%" : "auto") box-sizing="border-box" height=(fullHeight ? "100%" : "auto") overflow=(fullHeight ? "auto" : "visible") gap=(splitCanvas ? 13 : editingModel ? 11 : 17) min-width=0 min-height=0 padding=(splitCanvas ? "21px 20px 30px" : withDirectory ? editorWidth > 1100 ? "27px 32px 36px" : "22px 21px 36px" : compact ? "6px 0 30px" : "3px 0 0")
                     display=((mobileCanvas and !inspecting) or (ontology and compact and modelPane == "outline") ? "none" : "flex") background-color="surface.island" border-radius=(splitCanvas ? "radius.island" : 0)
                     border-width=(splitCanvas ? 1 : 0) border-style="solid" border-color="line.border" box-shadow=(splitCanvas ? "shadow.island" : "none")
                     if ontology and !wideModel and panel.starters.length > 0 and (!compact or modelPane == "members")
