@@ -48,6 +48,23 @@ export const issue = Norn.action(floor, {
   decide: ctx => ({ write: { mandate: { holder: ctx.input.holder, company: ctx.input.company, branch: ctx.input.branch } } }),
 })
 
+export const Outside = Norn.refusal(floor, { code: "outside" })
+
+export const spend = Norn.action(floor, {
+  id: "spend",
+  pins: { mandate: Mandate },
+  produces: { expense: Expense },
+  input: { company: Expense.properties.company, branch: Expense.properties.branch },
+  refusal: [Outside],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(ctx.input.company !== ctx.mandate.company, Outside),
+      Norn.refuseIf(ctx.input.branch !== ctx.mandate.branch, Outside),
+    ],
+    write: { expense: { company: ctx.input.company, branch: ctx.input.branch, approved: false } },
+  }),
+})
+
 export const open = Norn.action(floor, {
   id: "open",
   produces: { period: Period },
@@ -73,7 +90,12 @@ export const desk = Norn.access(floor, {
         reads: Expense,
         resource: { company: { principal: "company" }, branch: { principal: "branch" } },
       },
-      { roles: ["cashier"], reads: Mandate, resource: { holder: { principal: "subject_id" } } },
+      { roles: ["cashier"], actions: [spend], reads: Mandate, resource: { holder: { principal: "subject_id" } } },
+      {
+        roles: ["cashier"],
+        reads: Expense,
+        resource: { company: { principal: "company" }, branch: { principal: "branch" } },
+      },
     ],
   },
 })

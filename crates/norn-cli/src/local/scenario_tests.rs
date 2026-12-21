@@ -284,6 +284,7 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         ("e-nw", "north", "west"),
         ("e-se", "south", "east"),
         ("e-sw", "south", "west"),
+        ("e-c1", "north", "east"),
     ];
     let steps = doc["steps"].as_array_mut().ok_or("steps")?;
     for company in [Some("north"), Some("south"), None] {
