@@ -160,11 +160,11 @@ export function checkSecurity(project: Blueprint) {
     need(catalog, "Security rules for " + namespace + " have no object to govern.")
     return catalog!
   }
-  const markings = new Map(security.markings.map(item => [item.marking, item]))
+  const markings = new Set([...security.markings.map(item => item.marking),
+    ...(project.domains ?? []).flatMap(domain => nativeMarkings(project, domain.namespace).map(item => domain.namespace + "." + item.id))])
   for (const policy of security.policies) {
     const catalog = catalogOf(policy.namespace)
     const { spec } = policy
-    need(spec.readers.length || spec.grants.length || spec.reveal.length || spec.declassify.length, "Policy " + spec.label + " grants nothing. Add a reader, an action or a reveal grant, or delete it.")
     for (const role of [...spec.readers, ...spec.grants.map(grant => grant.role), ...spec.reveal.map(item => item.role), ...spec.declassify.map(item => item.role)])
       need(duties.has(role), "Policy " + spec.label + " names a role that does not exist: " + role + ".")
     const grants = new Set<string>()
@@ -181,7 +181,7 @@ export function checkSecurity(project: Blueprint) {
       }
     }
     for (const item of [...spec.reveal, ...spec.declassify])
-      need(markings.get(policy.namespace + "." + item.marking), "Policy " + spec.label + " reveals an unknown marking " + item.marking + ".")
+      need(markings.has(policy.namespace + "." + item.marking), "Policy " + spec.label + " reveals an unknown marking " + item.marking + ".")
   }
   for (const rule of security.separations) {
     const catalog = catalogOf(rule.namespace)
@@ -217,6 +217,8 @@ export function checkSecurity(project: Blueprint) {
 export type AbilityKind = "read" | "act" | "reveal" | "declassify"
 export type Ability = { namespace: string; role: string; kind: AbilityKind; target: string; label: string; source: string; when: Condition[]; checks: string[] }
 
+const series = (items: readonly string[], last: string) => items.length < 2 ? items.join("") : items.slice(0, -1).join(", ") + " " + last + " " + items.at(-1)
+
 export function separationSummary(rule: Separation, catalog: SecurityCatalog | undefined): string {
   const actionLabel = (id: string) => catalog?.actions.find(item => item.id === id)?.label ?? humanize(id.split(".").at(-1) ?? id)
   const object = catalog?.actions.find(item => item.id === rule.action)?.object
@@ -224,14 +226,20 @@ export function separationSummary(rule: Separation, catalog: SecurityCatalog | u
   const action = actionLabel(rule.action)
   const spec = rule.spec
   if (spec.rule === "makerChecker") return action + " must be done by someone other than the person in " + fieldLabel(spec.requesterField) + "."
-  if (spec.rule === "independentActor") return action + " must be done by someone independent of " + spec.actorFields.map(fieldLabel).join(" and ") + "."
-  if (spec.rule === "priorApproval") return action + " is only reachable after an independent " + spec.approvalActions.map(actionLabel).join(" or ") + " of the same record. Checked when you publish."
+  if (spec.rule === "independentActor") return action + " must be done by someone independent of " + series(spec.actorFields.map(fieldLabel), "and") + "."
+  if (spec.rule === "priorApproval") return action + " is only reachable after an independent " + series(spec.approvalActions.map(actionLabel), "or") + " of the same record. Checked when you publish."
   return action + " is an emergency stop. Publishing proves it only removes authority."
 }
 
 export function conditionSummary(when: readonly Condition[], catalog: SecurityCatalog | undefined, object: string) {
   const fields = catalog?.objects.find(item => item.name === object)?.fields ?? []
   return when.map(condition => (fields.find(field => field.name === condition.field)?.label ?? humanize(condition.field)) + " is " + condition.equals).join(" and ")
+}
+
+export function nativeMarkings(project: Blueprint, namespace: string) {
+  const domain = (project.domains ?? []).find(item => item.namespace === namespace && !isOverlay(project, item))
+  const ids = new Set(domain?.objects.flatMap(object => object.fields.flatMap(field => field.marking?.startsWith(namespace + ".") ? [field.marking.slice(namespace.length + 1)] : [])) ?? [])
+  return [...ids].sort().map(id => ({ id, label: humanize(id) }))
 }
 
 export function workAccess(project: Blueprint, sources: ReadonlySet<string>): WorkAccess[] {

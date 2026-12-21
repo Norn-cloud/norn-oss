@@ -150,7 +150,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   const dutyIds=new Set<string>()
   const builtIn = new Set(adapters.flatMap(adapter=>adapter.roles))
   for (const duty of duties) {
-    if ((!builtIn.has(duty.id) && !/^(?:company_|app_|duty_)[a-z0-9_]+$/.test(duty.id)) || duty.id.length>64 || dutyIds.has(duty.id))
+    if ((!builtIn.has(duty.id) && !/^[a-z][a-z0-9_]*$/.test(duty.id)) || duty.id.length>64 || dutyIds.has(duty.id))
       throw Error("Give each company duty a unique stable key.")
     safeName(duty.label,"duty name",120)
     dutyIds.add(duty.id)

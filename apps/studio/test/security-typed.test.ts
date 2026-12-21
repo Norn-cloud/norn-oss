@@ -31,14 +31,14 @@ test("typed domains publish Studio markings and reveal policies through the doma
   const artifacts = JSON.parse(compiled.artifacts) as Artifact[]
   const text = JSON.stringify(artifacts)
   expect(compiled.receipt).toMatch(/^[a-f0-9]{64}$/)
-  expect(artifacts.map(item => item.artifactId)).toContain("inventory.reader.policy")
+  expect(artifacts.map(item => item.artifactId)).toContain("inventory.audit.policy")
   expect(text).toContain("inventory.serial_number")
-  const policy = artifacts.find(item => item.artifactId === "inventory.reader.policy")!.payload as { rules: { actions: string[]; allOf: { role?: { anyOf: string[] } }[] }[] }
+  const policy = artifacts.find(item => item.artifactId === "inventory.audit.policy")!.payload as { rules: { actions: string[]; allOf: { role?: { anyOf: string[] } }[] }[] }
   expect(policy.rules.filter(rule => rule.allOf.some(cond => cond.role?.anyOf.includes("duty_auditor"))).map(rule => rule.actions[0]).sort())
     .toEqual(expect.arrayContaining([expect.stringContaining("reveal")]))
 }, 60_000)
 
-test("typed domains merge action grants and maker-checker into the domain access policy", () => {
+test("typed domains lower each policy with its grants and maker-checker as authored", () => {
   const text120 = { type: { kind: "text", maxBytes: 120 } as const, source: "" }
   const write = parseExpression("input.note", { "input.note": { ...text120, source: "ctx.input.note" } })
   const draft = project([
@@ -50,12 +50,10 @@ test("typed domains merge action grants and maker-checker into the domain access
     guards: [], links: [], ownedRows: [], timers: [], transfers: [] } })
   const compiled = compileProject(join(import.meta.dir, "../exact"), { id: "company", environmentId: "dev" }, draft, [{ id: "alex", name: "ALEX" }])
   const artifacts = JSON.parse(compiled.artifacts) as Artifact[]
-  const policy = artifacts.find(item => item.artifactId === "inventory.reader.policy")!.payload as { rules: { ruleId: string; actions: string[]; allOf: Record<string, unknown>[] }[] }
+  const policy = artifacts.find(item => item.artifactId === "inventory.approvers.policy")!.payload as { rules: { ruleId: string; actions: string[]; allOf: Record<string, unknown>[] }[] }
   const approve = policy.rules.find(rule => rule.actions.includes("inventory.approve"))!
   expect(JSON.stringify(approve.allOf)).toContain("duty_auditor")
   expect(JSON.stringify(approve.allOf)).not.toContain("duty_clerk")
   expect(JSON.stringify(approve.allOf)).toContain("principalAttribute")
-  const readers = artifacts.find(item => item.artifactId === "inventory.readers.policy")!.payload as { rules: { actions: string[]; allOf: Record<string, unknown>[] }[] }
-  expect(readers.rules.some(rule => rule.actions.includes("inventory.approve"))).toBe(false)
-  expect(JSON.stringify(readers.rules)).toContain("duty_clerk")
+  expect(artifacts.map(item => item.artifactId).filter(id => id.endsWith(".policy")).sort()).toEqual(["inventory.approvers.policy", "inventory.audit.policy", "inventory.reader.policy"])
 }, 60_000)
