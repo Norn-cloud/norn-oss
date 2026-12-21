@@ -23,6 +23,7 @@ const machine = Schema.Struct({
       to: key,
       action: key,
       refusal: key,
+      guardOrder: Schema.optional(Schema.Literals(["before", "after"])),
       when: Schema.optional(Schema.JsonObject),
     }),
   ),
@@ -129,6 +130,12 @@ export function lawForm(f: Form, d: DraftDomain, kind: string, current?: DraftDe
         f.select("to", "To", states, old?.to)
         f.select("action", "Action", choices("action"), old?.action)
         f.select("refusal", "Refusal", choices("refusal"), old?.refusal)
+        f.select(
+          "guardOrder",
+          "Check state",
+          [choice("before", "Before action guards"), choice("after", "After action guards")],
+          old ? (old.guardOrder ?? "after") : "before",
+        )
         const when = expressionField(f, "when", "Only when", scope, old?.when as Expression, { kind: "bool" })
         f.action("save", "Save transition", (v) => {
           if (!old && index !== "+") throw Error("Select a transition.")
@@ -137,6 +144,7 @@ export function lawForm(f: Form, d: DraftDomain, kind: string, current?: DraftDe
             to: v.to!,
             action: v.action!,
             refusal: v.refusal!,
+            guardOrder: v.guardOrder === "before" ? "before" : "after",
             ...(v.when?.trim() ? { when: when(v) } : {}),
           })
           current.spec = decodeStrict(Schema.JsonObject, m)

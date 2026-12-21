@@ -83,6 +83,10 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
   for (const [i, t] of targets.entries()) {
     if (t?.domain) {
       const ns = t.domain.namespace
+      if (t.domain.access?.startsWith(ns + "."))
+        for (const row of rows)
+          if (row.domain && row.owner.slice(0, row.owner.lastIndexOf(".")) === ns)
+            row.domain.accessId = t.domain.access.slice(ns.length + 1)
       for (const r of t.refusals ?? [])
         add(find("refusal", r.code), ns + "/refusal/+", { id: short(r.code), status: r.category })
     }
@@ -168,7 +172,15 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
         const from = check && expression(check.rule)?.match(/, "([a-z0-9_]+)"\)$/)?.[1]
         if (from && check && /^"[a-z0-9_]+"$/.test(value)) {
           const item = ns + "/lifecycle/flow_" + short(object.name).toLowerCase() + "/transition/+"
-          add(row, item, { from, to: JSON.parse(value), action: short(actionId), refusal: short(check.refusal) })
+          if (pos !== 0 && pos !== guards.length - 1)
+            throw Error("The state check must precede or follow the other action guards.")
+          add(row, item, {
+            from,
+            to: JSON.parse(value),
+            action: short(actionId),
+            refusal: short(check.refusal),
+            guardOrder: pos === 0 ? "before" : "after",
+          })
           const g = find("guard", actionId + "/" + pos + "/" + check.refusal)
           if (g) g.via = { kind: "write", key }
           paired.add(pos)

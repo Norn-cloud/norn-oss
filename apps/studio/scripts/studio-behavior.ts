@@ -64,7 +64,7 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
   } else {
     const current = existing.find((x) => x.kind === kind && x.id === id)
     if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
-    if (actionKinds.includes(kind)) actionForm(f, domain, kind, current)
+    if (actionKinds.includes(kind)) actionForm(f, domain, kind, ctx.project, current)
     else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
     else scenarioForm(f, compile, domain, current)
     f.panel.starters = f.panel.rows.splice(count)

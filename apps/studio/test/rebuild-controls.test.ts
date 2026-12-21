@@ -41,13 +41,13 @@ for (const kind of Object.keys(controls) as Kind[]) {
 
 test("recovery, strict admission and replay expose missing workflow declarations",()=>{
   expect(report).toMatchObject({published:true,restarted:true,restored:true,control:[{passed:true}],admitted:true,equal:false,unattempted:0,
-    first:{kind:"lifecycle",control:"changed on readback"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
+    first:{kind:"view",control:"add view"},replay:[{executed:scenarios[0]!.steps.length}]})
   expect(report.summary).toMatchObject({
-    action:{saved:3,total:6},binding:{created:4,total:7},write:{created:12,total:15},
-    guard:{created:2,total:6},invariant:{created:1,total:1},lifecycle:{saved:1,total:1},
+    action:{created:6,saved:6,total:6},binding:{created:7,total:7},write:{created:15,total:15},
+    guard:{created:6,total:6},invariant:{created:1,total:1},lifecycle:{created:1,saved:1,total:1},
     law:{created:1,total:1},expression:{created:1,total:1},
   })
-  expect(report.gaps.some(([message])=>message.includes("requires separation-of-duties policy control"))).toBe(true)
+  expect(report.summary).toMatchObject({policy:{saved:1},grant:{saved:6},refusal:{created:5}})
   expect(report.summary.object!.created).toBe(report.summary.object!.total)
   expect(report.summary.field!.created).toBe(report.summary.field!.total)
 })

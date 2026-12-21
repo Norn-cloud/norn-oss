@@ -1,4 +1,5 @@
-import type { DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
+import { readSecurity } from "../exact/security-model.ts"
+import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import type { Expression } from "../exact/expression.ts"
 import { formatExpression } from "../exact/expression.ts"
 import type { actionSpec } from "./studio-actions.ts"
@@ -38,11 +39,32 @@ function describe(expr: Expression, arabic: boolean): string {
   return formatExpression(expr)
 }
 
-export function actionSummary(d: DraftDomain, action: Action, id: string, arabic: boolean) {
+export function actionSummary(project: Blueprint, d: DraftDomain, action: Action, id: string, arabic: boolean) {
   const text = (en: string, ar: string) => (arabic ? ar : en)
-  const list = (items: string[]) => items.join(text(", ", "، "))
-  const roles = (d.readerRoles ?? []).map((role) => names(role))
+  const list = (items: readonly string[]) => items.join(text(", ", "، "))
+  const security = readSecurity(project)
+  const grants = security.policies.filter((p) => p.namespace === d.namespace).flatMap((p) => p.spec.grants)
+  const actionId = d.namespace + "." + id
+  const label = (role: string) => project.duties.find((d) => d.id === role)?.label || names(role)
+  const roles = grants.length
+    ? grants
+        .filter((g) => g.action === actionId)
+        .map(
+          (g) =>
+            label(g.role) +
+            (g.when?.length
+              ? text(" when ", " عندما ") + g.when.map((x) => x.field + " = " + x.equals).join(text(" and ", " و "))
+              : ""),
+        )
+    : (d.readerRoles ?? []).map(label)
   const needs = action.inputs.map((i) => names(i.name))
+  for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
+    if (spec.rule === "makerChecker" || spec.rule === "independentActor") {
+      const fields = spec.rule === "makerChecker" ? [spec.requesterField] : spec.actorFields
+      needs.push(text("someone other than the person recorded in ", "شخصًا غير المسجّل في ") + list(fields))
+    } else if (spec.rule === "priorApproval")
+      needs.push(text("prior approval by ", "موافقة مسبقة من ") + list(spec.approvalActions))
+  }
   const changes: string[] = []
   const refusals: string[] = []
   for (const binding of action.bindings) {
@@ -99,7 +121,9 @@ export function actionSummary(d: DraftDomain, action: Action, id: string, arabic
     )
   const who = roles.length
     ? text("Available to ", "متاح لـ ") + list(roles)
-    : text("Access follows ", "تُحدّد الصلاحية وفق ") + d.access
+    : grants.length
+      ? text("No role has this action", "لم تُمنح صلاحية هذا الإجراء لأي دور")
+      : text("Access follows ", "تُحدّد الصلاحية وفق ") + d.access
   const effects = list(changes)
   return (
     [
