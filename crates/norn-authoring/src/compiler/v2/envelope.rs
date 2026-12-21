@@ -709,9 +709,10 @@ impl<'a> Module<'a> {
         for action in &component_actions {
             if action.access == policy_id {
                 let roles = granted.entry(&action.contract.action_id).or_default();
-                if !action.global {
-                    roles.extend(access.roles.iter().map(String::as_str));
+                if action.global {
+                    continue;
                 }
+                roles.extend(access.roles.iter().map(String::as_str));
                 if BTreeSet::contains(&timer_targets, action.contract.action_id.as_str()) {
                     roles.insert("norn.timer");
                 }

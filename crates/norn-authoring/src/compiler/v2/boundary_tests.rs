@@ -1394,6 +1394,16 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
             "as a single value and as a set",
         ),
         (
+            "id: \"open\",",
+            "id: \"open\", timers: [{ id: \"shut\", after: \"PT1H\", action: \"floor.close\" }],",
+            "timer cannot fire",
+        ),
+        (
+            "id: \"approve\",",
+            "id: \"approve\", timers: [{ id: \"later\", after: \"PT1H\", action: \"floor.quote\" }],",
+            "timer cannot fire",
+        ),
+        (
             "manager: [close, file]",
             "manager: [close, file, approve]",
             "grants of floor.desk permits it on every record",
