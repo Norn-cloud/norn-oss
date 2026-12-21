@@ -1,3 +1,4 @@
+import { panelWithZoneCatalog } from "./studio-zones.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
@@ -278,7 +279,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
     const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
-    if (!body) return view.panel
+    if (!body) return panelWithZoneCatalog(view.panel,url.searchParams.get("zones"))
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }

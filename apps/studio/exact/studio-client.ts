@@ -1,3 +1,4 @@
+import { restoreZones, zoneQuery } from "./studio-zones.ts"
 import { localizeBehavior, localizeOutcome } from "./behavior-locale.ts"
 import { studioNavigation } from "./workspace-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
@@ -16,7 +17,7 @@ async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp
   const session = JSON.parse(pin)[2]
   if (typeof session !== "string" || !session) throw Error("A Studio session is required.")
   const query = "app=" + encodeURIComponent(app) + "&section=" + encodeURIComponent(section) + "&item=" + encodeURIComponent(item)
-  const response = await send("/api/studio?" + query,{
+  const response = await send("/api/studio?" + query + (change ? "" : zoneQuery(section,item)),{
     method:change ? "POST" : "GET",cache:"no-store",credentials:"same-origin",redirect:"error",
     headers:{"x-norn-session":session,"content-type":"application/json"},
     ...(change ? {body:JSON.stringify(change)} : {}),
@@ -35,7 +36,7 @@ export async function studioView(send: Send,...args: StudioViewArgs) {
   const panel = await request(send,[pin,app,section,item])
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
-  const view = localizeBehavior(panel as StudioPanel,locale)
+  const view = localizeBehavior(restoreZones(panel as StudioPanel),locale)
   return {...view,activeTool:view.section==="ontology"?"model":view.section,actionOverview:view.actionOverview ?? null,starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 

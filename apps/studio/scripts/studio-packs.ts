@@ -7,11 +7,19 @@ import { blank, checkBlueprint, safeName } from "./studio-project.ts"
 import { choice, fieldValue, type Context, type Form } from "./studio-form.ts"
 import { StudioPackManifestSchema, checkPackProject, packIds, projectFile, workModule } from "./work-sources.ts"
 
+function packManifest(dir:string,id:string) {
+  const folder=checkPackProject(dir,id)
+  return {folder,...decodeStrict(StudioPackManifestSchema,JSON.parse(projectFile(resolve(folder,"studio.json"))))}
+}
+
+export function studioPackChoices(dir:string) {
+  return packIds(dir).map(id=>choice(id,packManifest(dir,id).apps[0]!.title))
+}
+
 export function studioPacks(dir:string) {
   const sources=new Set<string>()
   return packIds(dir).map(id=>{
-    const folder=checkPackProject(dir,id)
-    const {summary,object,apps,module}=decodeStrict(StudioPackManifestSchema,JSON.parse(projectFile(resolve(folder,"studio.json"))))
+    const {folder,summary,object,apps,module}=packManifest(dir,id)
     const key=id.slice(4)
     if (["object","records","company"].includes(key) || sources.has(object.source))
       throw Error("Give each app pack a distinct object and catalog key.")

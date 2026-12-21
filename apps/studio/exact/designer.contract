@@ -2,6 +2,8 @@ use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from
 use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, StudioField, IntentLine, StudioText from "./intent.contract"
+use Viewport from "./app-frame.contract"
+use Skeleton, SkeletonBlock, SkeletonLine, SkeletonRows from "./shell.contract"
 use ExpressionDrawer from "./expression.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
@@ -472,11 +474,14 @@ component Designer
     WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel)
-          column padding=28 align-items="flex-start" gap=16
-            if failed(panel)
-              ReviewAlert(title=t("Studio didn’t open"), message=t("Reload to try again. If it keeps failing, check your sign-in and workspace."), code="", actionLabel=t("Reload Studio"), act=retry, tid="studio-unavailable", actionTid="studio-reload")
-            else
-              text t("Opening Studio…") font="type.row" color="ink.muted" role="status"
+          if !failed(panel) and (tool == "ontology" or (tool == "model" and app == ""))
+            ModelLoading(compact=compact, pane=modelPane, split=(!compact and editorWidth >= 980 and item != "+" and !item.startsWith("+app/")))
+          else
+            column padding=28 align-items="flex-start" gap=16
+              if failed(panel)
+                ReviewAlert(title=t("Studio didn’t open"), message=t("Reload to try again. If it keeps failing, check your sign-in and workspace."), code="", actionLabel=t("Reload Studio"), act=retry, tid="studio-unavailable", actionTid="studio-reload")
+              else
+                text t("Opening Studio…") font="type.row" color="ink.muted" role="status"
         else
           row align-items="center" padding-inline="11px 18px" gap=12 min-height=54 box-sizing="border-box" flex-shrink=0
             @media (max-width: 1149px)
@@ -789,6 +794,46 @@ component Designer
                     StudioDivider()
                     column width=320 flex-shrink=0 box-sizing="border-box" min-height=0 overflow="auto" padding="28px 22px"
                       StarterPreview(steps=panel.starters, fields=values, beside=true)
+
+component ModelLoading
+  props
+    compact: bool
+    pane: string
+    split: bool
+  resource viewport = exactViewport() as shape Viewport
+  view
+    Skeleton(still=viewport.prefersReducedMotion, tid="studio-model-loading")
+      row padding="0 1rem" min-height="3.375rem" align-items="center" justify-content="space-between"
+        SkeletonLine(size="strong", width="7rem")
+        if !compact
+          SkeletonLine(size="row", width="24%")
+        SkeletonBlock(kind="button", width="5rem")
+      if compact
+        row min-height="3.25rem" align-items="center" justify-content="space-around"
+          SkeletonLine(size="meta", width="24%")
+          SkeletonLine(size="meta", width="24%")
+      row min-width=0 align-items="stretch"
+        if !compact or pane == "outline"
+          column width=(compact ? "100%" : "15.25rem") flex-shrink=0
+            SkeletonRows(count=6, lead=true)
+        if split
+          StudioDivider()
+          column flex=1 min-width=0
+            SkeletonRows(count=8, lead=false)
+        if !compact
+          StudioDivider()
+        if compact and pane == "members"
+          SkeletonRows(count=8, lead=false)
+        else if !compact or pane != "outline"
+          column flex=(split ? "none" : "1") width=(split ? "21.25rem" : "auto") min-width=0 box-sizing="border-box" padding=(compact ? "1rem" : "1.625rem 2rem") gap="1rem"
+            column gap="0.5rem"
+              SkeletonLine(size="strong", width="7rem")
+              SkeletonLine(size="row", width="16rem")
+            for line in [1, 2, 3, 4, 5] key=line
+              column gap="0.5rem" max-width="35rem"
+                SkeletonLine(size="meta", width="24%")
+                SkeletonBlock(kind="field", width=(line == 3 ? "13rem" : "100%"))
+                SkeletonLine(size="meta", width="60%")
 
 component StudioDivider
   view
@@ -1135,10 +1180,10 @@ component ModelPicker
   state opened = false
   state query = ""
   derive typed = field.key == "kind"
-  derive items = field.options.map(o => StudioChoice(o, label=(typed ? kindName(o.id) : o.label)))
-  derive currentLabel = match first(items.filter(o => o.id == field.value)) { case some(o) => o.label, case none => t("Not set") }
+  derive items = typed ? field.options.map(o => StudioChoice(o, label=kindName(o.id))) : field.options
+  derive currentLabel = field.key == "timezone" ? (field.value == "" ? t("Not set") : field.value.split("_").join(" ")) : match first(items.filter(o => o.id == field.value)) { case some(o) => o.label, case none => t("Not set") }
   derive needle = query.trim().toLowerCase()
-  derive matches = items.filter(o => needle == "" or o.label.toLowerCase().includes(needle) or o.id.toLowerCase().includes(needle))
+  derive matches = !opened ? [] : needle == "" ? items : items.filter(o => o.label.toLowerCase().includes(needle) or o.id.toLowerCase().includes(needle))
   action search(value: string)
     query = value
   action toggle
@@ -1165,7 +1210,7 @@ component ModelPicker
           for option in matches key=option.id
             button class=StudioLink role="radio" aria-label=option.label aria-checked=(option.id == field.value) press=choose(option.id) disabled=busy flex-shrink=0 testId=("studio-option-" + field.key + "-" + option.id)
               column flex=1 min-width=0 gap="0.25rem"
-                text option.label font="type.row" overflow-wrap="anywhere"
+                text (field.key == "timezone" and option.id == "" ? t("Not set") : option.label) font="type.row" overflow-wrap="anywhere"
                 if typed
                   text kindHelp(option.id) color="ink.muted" font="type.meta" overflow-wrap="anywhere"
               if option.id == field.value
@@ -1182,8 +1227,8 @@ component ModelField
   derive multiple = terms.filter(term => term.id == field.key and (term.kind == "multiple" or term.kind == "creatable"))
   derive related = field.key == "order" or field.key == "rowId" ? "child/" + inputText(fields, "of") : field.key == "currencyProperty" ? "currency/" + inputText(fields, "currencyLinks") : ""
   derive allowed = terms.filter(term => term.kind == related).map(term => term.id)
-  derive choices = field.options.filter(opt => (related == "" or opt.id == "" or allowed.includes(opt.id) or opt.id == field.value) and (field.key != "requires" or opt.id != inputText(fields, "pack")))
-  derive control = StudioInput(field, label=(field.key.startsWith("tone/") ? t("Tone") + " · " + field.label.slice(7) : field.key.startsWith("label/") ? t("Label") + " · " + field.label.slice(8) : propertyLabel(field.label)), hint=propertyHint(field.hint), options=choices.map(opt => StudioChoice(opt, label=(["scope", "consumption", "reset", "cardinality", "rounding", "additivity", "property", "kind", "value"].includes(field.key) or field.key.startsWith("tone/") or opt.id == "__new__" or opt.id == "" ? optionLabel(opt.label) : opt.label))))
+  derive choices = (related == "" and field.key != "requires") ? field.options : field.options.filter(opt => (related == "" or opt.id == "" or allowed.includes(opt.id) or opt.id == field.value) and (field.key != "requires" or opt.id != inputText(fields, "pack")))
+  derive control = StudioInput(field, label=(field.key.startsWith("tone/") ? t("Tone") + " · " + field.label.slice(7) : field.key.startsWith("label/") ? t("Label") + " · " + field.label.slice(8) : propertyLabel(field.label)), hint=propertyHint(field.hint), options=field.key == "timezone" ? field.options : choices.map(opt => StudioChoice(opt, label=(["scope", "consumption", "reset", "cardinality", "rounding", "additivity", "property", "kind", "value"].includes(field.key) or field.key.startsWith("tone/") or opt.id == "__new__" or opt.id == "" ? optionLabel(opt.label) : opt.label))))
   view
     column min-width=0 width="100%" max-width=(smallProperty(field.key) ? "13rem" : "35rem") gap="0.35rem" box-sizing="border-box"
       if multiple.length > 0
