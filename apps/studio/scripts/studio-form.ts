@@ -37,6 +37,10 @@ export function form(panel: StudioPanel) {
     if (!choices.length) throw Error("Set up " + label.toLowerCase() + " before continuing.")
     field(key,label,value ?? choices[0]!.id,choices,hint)
   }
+  function chips(key:string,label:string,choices:Pick[],selected:readonly string[],hint:string,create=false) {
+    panel.terms.push({id:key,kind:create?"creatable":"multiple",flag:false})
+    field(key,label,selected.join(","),choices,hint)
+  }
   function heading(title: string, description = "") {
     panel.heading = title
     panel.description = description
@@ -77,14 +81,21 @@ export function form(panel: StudioPanel) {
     const output: Values = Object.create(null)
     for (const {key,index,multiline,options} of panel.fields) {
       const value = values[index]
+      const chips=panel.terms.find(t=>!t.flag && t.id===key && (t.kind==="creatable" || t.kind==="multiple"))
+      if (chips && value!==undefined) {
+        const ids=value.split(",").map(item=>item.trim()).filter(Boolean)
+        if (new Set(ids).size!==ids.length || ids.some(id=>!options.some(option=>option.id===id) &&
+            (chips.kind!=="creatable" || !/^[a-z][a-z0-9_.-]*$/.test(id))))
+          throw Error("Choose distinct values for "+key+".")
+      }
       if (value === undefined || value.length > (multiline ? 262144 : 512) ||
-          (options.length && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))
+          (!chips && options.length && !(multiline && panel.terms.some(t=>t.id===key && t.flag)) && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))
         throw Error("Check the value of " + key + ".")
       output[key] = multiline ? value : value.trim()
     }
     return await handler(output,digest)
   }
-  return { panel, field, select, heading, list, note, action, reorder, submit }
+  return { panel, field, select, chips, heading, list, note, action, reorder, submit }
 }
 
 export type Form = ReturnType<typeof form>

@@ -5,6 +5,7 @@ type Owner = DraftObject | DraftInterface
 const text = (value: string) => value.trim()
 const validKey = (value: string) => /^[a-z][a-z0-9_]*$/.test(value)
 const qualified = (value: string) => /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$/.test(value)
+const foundationInterfaces = ["canon.Catalog","canon.ItemizedDocument","canon.LineItem","canon.Settlement","canon.StockValuation","core.Agent","core.AgentRole","core.BalancedConversion","core.Change","core.Claim","core.Commitment","core.Conversion","core.DualityExchange","core.EconomicEvent","core.Evidence","core.Exchange","core.Hold","core.HoldableResource","core.LedgerEffect","core.Measure","core.Observation","core.Occurrence","core.Principal","core.Process","core.Resource","core.ReversibleEvent","core.TimeInterval","core.ValuedEvent","core.ValuedLedgerEffect","core.analytics.RestatementEvidence","data.Activity","data.Dataset","data.DatasetSnapshot","data.Derivation","data.Observation","data.QualityFinding","identity.Directory","location.GeoLocated","norn.SourceDocument","norn.SourceEvidence","source.Synced"]
 
 export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[]) {
   const [kind, rawIndex] = parts
@@ -96,15 +97,20 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     f.select(
       "reset",
       "Reset period",
-      [{ id: "", label: "Not set" }, ...["none", "yearly", "monthly"].map((value) => ({ id: value, label: value }))],
+      [{ id: "", label: "Not set" }, {id:"none",label:"Never"},{id:"yearly",label:"Every year"},{id:"monthly",label:"Every month"}],
       series?.reset ?? "",
     )
-    f.field("property", "Number field", series?.property ?? "", [], "A new name creates a text field automatically.")
+    const numberFields=new Set(owner.fields.filter(f=>f.type.kind==="text").map(f=>f.name))
+    if (series?.property) numberFields.add(series.property)
+    f.select("property","Number field",[{id:"",label:"Automatic"},...[...numberFields].map(name=>({id:name,label:name})),{id:"__new__",label:"Create a text field"}],series?.property ?? "","Store each number in a text field. Automatic uses the standard number field.")
+    f.field("newProperty", "New number field name", "")
     f.action(series ? "save" : "create", series ? "Save series" : "Add numbering series", (values) => {
       const pad = values.pad ? Number(values.pad) : undefined,
         reset = fieldValue(values, "reset") as "" | "none" | "yearly" | "monthly",
         prefix = text(fieldValue(values, "prefix")),
-        property = fieldValue(values, "property")
+        selected = fieldValue(values, "property"),
+        property = selected === "__new__" ? text(fieldValue(values, "newProperty")) : selected
+      if (selected === "__new__" && !property) throw Error("Enter a name for the new number field.")
       if (
         (property && !validKey(property)) ||
         new TextEncoder().encode(prefix).length > 32 ||
@@ -132,21 +138,17 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "Links point to a qualified object type and set the permitted number of targets.",
     )
     f.field("name", "Relationship name", current?.name ?? "")
-    f.select("object", "Target object", [
-      { id: "", label: "Enter another type" },
-      ...declarations.map((id) => ({ id, label: id })),
-    ], current && declarations.includes(current.target) ? current.target : "")
-    f.field("target", "Other target", current && !declarations.includes(current.target) ? current.target : "", [],
-      "Use a qualified name for types outside this draft.")
+    const targets = [...new Set([...declarations, ...(current ? [current.target] : [])])]
+    f.select("target", "Target object", targets.map(id=>({id,label:id})), current?.target, "Choose an object declared in any domain in this draft.")
     f.select(
       "cardinality",
-      "Cardinality",
-      ["one", "optional", "many", "oneOrMore"].map((value) => ({ id: value, label: value })),
+      "How many records can be linked",
+      [{id:"one",label:"Exactly one"},{id:"optional",label:"Zero or one"},{id:"many",label:"Any number"},{id:"oneOrMore",label:"One or more"}],
       current?.cardinality ?? "one",
     )
     f.action(current ? "save" : "create", current ? "Save relationship" : "Add relationship", (values) => {
       const name = text(fieldValue(values, "name")),
-        target = fieldValue(values, "object") || text(fieldValue(values, "target")),
+        target = fieldValue(values, "target"),
         cardinality = fieldValue(values, "cardinality")
       if (!validKey(name) || !qualified(target)) throw Error("Enter a valid relationship name and qualified target.")
       if (
@@ -189,8 +191,13 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       [],
       "Leave blank when the collection has no declared limit.",
     )
-    f.field("rowId", "Row identifier field", current?.rowId ?? "")
-    f.field("order", "Ordering field", current?.order ?? "")
+    const children=new Map((project.domains ?? []).flatMap(domain=>domain.objects.map(item=>
+      [domain.namespace+"."+item.name,item.fields.map(field=>field.name)] as const)))
+    for (const [name,fields] of children) for (const id of fields)
+      f.panel.terms.push({kind:"child/"+name,id,flag:false})
+    const childFields=[...new Set([...children.values()].flat())]
+    f.select("rowId", "Row identifier field", [{id:"",label:"Not set"},...childFields.map(name=>({id:name,label:name}))], current?.rowId ?? "", "The child field used to identify each row.")
+    f.select("order", "Ordering field", [{id:"",label:"Not set"},...childFields.map(name=>({id:name,label:name}))], current?.order ?? "", "The child field used to keep rows in order.")
     f.select(
       "cascade",
       "Delete child rows with owner",
@@ -206,6 +213,8 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         of = text(fieldValue(values, "of")),
         rawMax = text(fieldValue(values, "max")),
         max = rawMax ? Number(rawMax) : undefined
+      if ([values.order,values.rowId].some(key=>key && !children.get(of)?.includes(key)))
+        throw Error("Choose fields from the selected child object.")
       if (!validKey(name) || !qualified(of) || (max !== undefined && (!Number.isInteger(max) || max < 1)))
         throw Error("Enter valid collection details and a positive row limit.")
       if (owner.ownedRows.some((item, i) => i !== index && item.name === name))
@@ -214,8 +223,8 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         name,
         of,
         ...(max === undefined ? {} : { max }),
-        ...(text(fieldValue(values, "rowId")) ? { rowId: text(fieldValue(values, "rowId")) } : {}),
-        ...(text(fieldValue(values, "order")) ? { order: text(fieldValue(values, "order")) } : {}),
+        ...(fieldValue(values, "rowId") ? { rowId: fieldValue(values, "rowId") } : {}),
+        ...(fieldValue(values, "order") ? { order: fieldValue(values, "order") } : {}),
         ...(values.cascade ? {cascade: values.cascade === "yes"} : {}),
       }
       if (current) owner.ownedRows[index] = value
@@ -238,16 +247,10 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Implemented interface" : "Implement interface",
       "Objects inherit the required properties and links declared by each interface.",
     )
-    const interfaces = (project.domains ?? []).flatMap((domain) =>
-      domain.interfaces.map((item) => domain.namespace + "." + item.name))
-    f.select("contract", "Interface", [
-      { id: "", label: "Enter another interface" },
-      ...interfaces.map((id) => ({ id, label: id })),
-    ], current && interfaces.includes(current) ? current : "")
-    f.field("interface", "Other interface", current && !interfaces.includes(current) ? current : "", [],
-      "Use a qualified name for a foundation interface such as core.Process.")
+    const interfaces = [...new Set([...foundationInterfaces,...(project.domains ?? []).flatMap(domain => domain.interfaces.map(item => domain.namespace + "." + item.name)),...(current ? [current] : [])])]
+    f.select("interface", "Interface", [{id:"",label:"Choose an interface"},...interfaces.map(id=>({id,label:id}))], current, "Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace.")
     f.action(current ? "save" : "create", current ? "Save interface" : "Implement interface", (values) => {
-      const selected = fieldValue(values, "contract") || fieldValue(values, "interface")
+      const selected = fieldValue(values, "interface")
       if (!qualified(selected)) throw Error("Enter a qualified interface name.")
       if (owner.implements.some((name, i) => name === selected && i !== index))
         throw Error("That interface is already implemented.")
