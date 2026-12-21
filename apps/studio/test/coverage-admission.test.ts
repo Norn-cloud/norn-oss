@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { coverage, modes, modelFacts, readBaseline, readEvidence, writeBaseline, type Facts, type Mode, type SurfaceBinding } from "../scripts/coverage-admission.ts"
+import { coverage, modelDigest, modes, modelFacts, readBaseline, readEvidence, writeBaseline, type Facts, type Mode, type SurfaceBinding } from "../scripts/coverage-admission.ts"
 import { coverageSurfaces, hostBindings, hostOperations } from "../scripts/binding-admission.ts"
 import { renderedKinds } from "../exact/installed-views.ts"
 
@@ -24,6 +24,7 @@ function facts(change: Partial<Facts> = {}): Facts {
     covers: [["shop", "route:GET /v1/views/{viewId}", "render"]], renderer: [["views", "model.view"]], renders: [["views", "quantity"]],
     receipt: [], waived: waive([["render", "ir:CoreType.kind=list"], ["render", "view:shop.tags"], ["render", "action:shop.pay"],
       ["act", "action:shop.pay"], ["author", "ir:CoreType.kind=list"]]),
+    producer: { cli: { version: { abi: "norn-checker-abi/2" }, api: receipt }, model: receipt },
     ...change,
   }
 }
@@ -79,7 +80,10 @@ test("act evidence and baselines are strict, sorted and round trip", () => {
     expect(() => readEvidence(JSON.stringify({ format: "norn-ui-act-evidence/1", receipts: [bad] }), "e")).toThrow("Invalid act receipt")
   const f = facts()
   const text = writeBaseline(f, f.waived)
-  expect(readBaseline(text, "b")).toEqual(f.waived)
+  expect(readBaseline(text, "b")).toEqual({ waived: f.waived, producer: f.producer })
+  expect(readBaseline(JSON.stringify({ ...JSON.parse(text), producer: undefined }), "b").producer).toBeUndefined()
+  expect(modelDigest(f)).toBe(modelDigest({ ...f, cap: new Map([...f.cap].filter(([, family]) => family.startsWith("model."))) }))
+  expect(modelDigest(f)).not.toBe(modelDigest({ ...f, part: f.part.slice(1) }))
   expect(JSON.parse(text).render).toEqual({ "ir.CoreType.kind": ["ir:CoreType.kind=list"], "model.action": ["action:shop.pay"],
     "model.view": ["view:shop.tags"] })
   expect(() => readBaseline(JSON.stringify({ format: "norn-ui-coverage-baseline/1", render: { a: ["x", "x"] }, act: {}, author: {} }), "b"))
