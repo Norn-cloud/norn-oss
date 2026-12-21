@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::model::{AccessDecl, ActionDecl, InheritedSingleton, NoOverlapDecl, ObjectDecl};
 
 pub(super) const SUBJECT_ATTRIBUTE: &str = "subject_id";
+const VERIFIED_SUBJECT_ATTRIBUTE: &str = "verified_subject";
 
 pub(super) fn identity(object: &ObjectDecl) -> Vec<Value> {
     object
@@ -213,10 +214,14 @@ pub(super) fn abac_rules(
             |(name, value)| json!({ "resource": { "name": name, "op": "eq", "value": value } }),
         ));
         all_of.extend(rule.principal.iter().map(|(name, matched)| {
+            let attribute = match matched.attribute.as_str() {
+                "id" | SUBJECT_ATTRIBUTE => VERIFIED_SUBJECT_ATTRIBUTE,
+                attribute => attribute,
+            };
             json!({ "resource": {
                 "name": name,
                 "op": matched.op,
-                "value": { "principalAttribute": matched.attribute },
+                "value": { "principalAttribute": attribute },
             } })
         }));
         let read = rule.reads.then(|| {

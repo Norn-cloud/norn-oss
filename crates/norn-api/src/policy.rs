@@ -42,6 +42,7 @@ pub struct LocalActor {
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
     pub attributes: BTreeMap<String, AttrValue>,
     pub auth_method: Option<String>,
+    pub verified: bool,
 }
 
 impl LocalActor {
@@ -54,6 +55,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            verified: false,
         }
     }
 
@@ -66,6 +68,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            verified: false,
         }
     }
 
@@ -78,6 +81,12 @@ impl LocalActor {
     #[must_use]
     pub fn with_attributes(mut self, attributes: BTreeMap<String, AttrValue>) -> Self {
         self.attributes = attributes;
+        self
+    }
+
+    #[must_use]
+    pub fn attested(mut self) -> Self {
+        self.verified = true;
         self
     }
 
@@ -101,6 +110,7 @@ impl LocalActor {
             represents: None,
             attributes: principal.attributes.clone(),
             auth_method: Some(principal.auth_method.clone()),
+            verified: true,
         }
     }
 
@@ -223,6 +233,7 @@ fn action_read_caller(caller: &ActiveCaller) -> ReadCaller<'_> {
             "user"
         },
         attributes: &caller.actor.attributes,
+        verified: caller.actor.verified,
     }
 }
 
@@ -505,6 +516,7 @@ impl PolicyEngine {
                     "user"
                 },
                 attributes: &actor.attributes,
+                verified: actor.verified,
             };
             return if unconditional {
                 snapshot

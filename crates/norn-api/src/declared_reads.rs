@@ -28,6 +28,7 @@ pub const COLLECTION_MARKER: &str = "norn.collection";
 
 const PRINCIPAL_ID: &str = "id";
 const SUBJECT_ID: &str = "subject_id";
+const VERIFIED_SUBJECT: &str = "verified_subject";
 
 const ENTITLEMENT_KINDS: &str = "entitlement_kinds";
 
@@ -72,6 +73,7 @@ pub struct ReadCaller<'a> {
     pub roles: &'a [String],
     pub actor_kind: &'static str,
     pub attributes: &'a BTreeMap<String, AttrValue>,
+    pub verified: bool,
 }
 
 impl ReadCaller<'_> {
@@ -82,8 +84,13 @@ impl ReadCaller<'_> {
     ) -> BTreeMap<String, AttrValue> {
         let mut out = BTreeMap::new();
         for (name, kind) in expected {
-            if matches!(name.as_str(), PRINCIPAL_ID | SUBJECT_ID) {
-                if matches!(kind, CedarPrincipalAttribute::String) {
+            let subject = match name.as_str() {
+                PRINCIPAL_ID | SUBJECT_ID => Some(true),
+                VERIFIED_SUBJECT => Some(self.verified),
+                _ => None,
+            };
+            if let Some(established) = subject {
+                if established && matches!(kind, CedarPrincipalAttribute::String) {
                     out.insert(name.clone(), AttrValue::String(self.subject_id.to_owned()));
                 }
                 continue;
@@ -186,8 +193,10 @@ impl Stage {
                 );
             !(matches!(
                 (name.as_str(), kind),
-                (PRINCIPAL_ID | SUBJECT_ID, CedarPrincipalAttribute::String)
-                    | (ENTITLEMENT_KINDS, CedarPrincipalAttribute::StringSet)
+                (
+                    PRINCIPAL_ID | SUBJECT_ID | VERIFIED_SUBJECT,
+                    CedarPrincipalAttribute::String
+                ) | (ENTITLEMENT_KINDS, CedarPrincipalAttribute::StringSet)
             ) || supported_custom)
         }) {
             return Err(format!(
@@ -817,9 +826,14 @@ mod caller_projection_tests {
             roles: &[],
             actor_kind: "user",
             attributes: &attributes,
+            verified: true,
         };
         let expected = BTreeMap::from([
             ("subject_id".to_owned(), CedarPrincipalAttribute::String),
+            (
+                "verified_subject".to_owned(),
+                CedarPrincipalAttribute::String,
+            ),
             ("is_admin".to_owned(), CedarPrincipalAttribute::Bool),
         ]);
         let projected = caller.projected_attributes(&expected);
@@ -828,6 +842,17 @@ mod caller_projection_tests {
             Some(&AttrValue::String("user:verified".to_owned()))
         );
         assert_eq!(projected.get("is_admin"), Some(&AttrValue::Bool(true)));
+        assert_eq!(
+            projected.get("verified_subject"),
+            projected.get("subject_id")
+        );
+        let asserted = ReadCaller {
+            verified: false,
+            ..caller.clone()
+        };
+        let projected = asserted.projected_attributes(&expected);
+        assert!(projected.contains_key("subject_id"));
+        assert!(!projected.contains_key("verified_subject"));
 
         let wrong_type = BTreeMap::from([("subject_id".to_owned(), CedarPrincipalAttribute::Bool)]);
         assert!(

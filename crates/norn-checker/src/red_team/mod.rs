@@ -681,6 +681,7 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
     matches!(
         lower.as_str(),
         "id" | "subject_id"
+            | "verified_subject"
             | "subjectid"
             | "actor_id"
             | "actorid"

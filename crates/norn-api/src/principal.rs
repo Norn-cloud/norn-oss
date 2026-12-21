@@ -48,6 +48,7 @@ const RESERVED_PRINCIPAL_ATTRIBUTES: &[&str] = &[
     "entitlement_roles",
     "entitlement_groups",
     "entitlement_kinds",
+    "verified_subject",
 ];
 const RESERVED_HOST_ROLES: &[&str] = &[
     "owner",

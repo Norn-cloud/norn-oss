@@ -1067,6 +1067,16 @@ mod tests {
             body: String::new(),
         };
         assert!(matches!(resolver.resolve(&ok_req, &scope, 0), Ok(None)));
+        let mut asserted = ok_req;
+        for (name, value) in [("x-norn-actor", "c1"), ("x-norn-roles", "cashier")] {
+            asserted
+                .headers
+                .insert(name.to_owned(), vec![value.to_owned()]);
+        }
+        assert!(matches!(
+            resolver.resolve(&asserted, &scope, 0),
+            Ok(Some(actor)) if !actor.verified
+        ));
 
         let mut bad_headers = BTreeMap::new();
         bad_headers.insert(

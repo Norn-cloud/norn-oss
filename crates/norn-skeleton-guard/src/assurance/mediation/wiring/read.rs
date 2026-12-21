@@ -192,6 +192,7 @@ const POLICY: &[Adapter] = &[(
                     "user"
                 },
                 attributes: &actor.attributes,
+                verified: actor.verified,
             };
             return if unconditional {
                 snapshot

@@ -80,6 +80,7 @@ impl DeclaredReads {
             roles: query.roles,
             actor_kind: "user",
             attributes: &empty_attrs,
+            verified: false,
         };
         let scope_key = ScopeKey {
             org: query
