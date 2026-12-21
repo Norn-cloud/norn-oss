@@ -154,47 +154,27 @@ pub(super) fn components<'a>(
     Ok(parts)
 }
 
-fn type_scale(ty: &CoreType) -> Result<Option<u8>> {
+fn type_scale(ty: &CoreType) -> Result<u8> {
     let ty = ty.non_optional();
-    if matches!(
-        ty,
-        CoreType::Bool
-            | CoreType::Text { .. }
-            | CoreType::Enum { .. }
-            | CoreType::Currency
-            | CoreType::Date
-    ) {
-        Ok(None)
-    } else if matches!(ty, CoreType::Int(_)) {
-        Ok(Some(0))
-    } else if let Some((dec, _)) = ty.decimal_parts()
-        && dec.rounding.is_none()
-        && dec.scale <= 18
-    {
-        Ok(Some(dec.scale))
-    } else {
-        Err("unsupported field in a linear row condition".into())
+    if super::condition::exact_type(ty) {
+        let scale = ty.decimal_parts().map_or(0, |(dec, _)| dec.scale);
+        if scale <= 18 {
+            return Ok(scale);
+        }
     }
+    Err("unsupported field in a linear row condition".into())
 }
 
-fn merge_scale(scale: Option<u8>, next: Option<u8>) -> Result<Option<u8>> {
-    match (scale, next) {
-        (Some(a), Some(b)) if a != b => Err("mixed scales in one row condition".into()),
-        (Some(a), _) | (None, Some(a)) => Ok(Some(a)),
-        (None, None) => Ok(None),
-    }
-}
-
-pub(super) fn extend_scale(mut scale: Option<u8>, fields: &Shape) -> Result<Option<u8>> {
+fn extend_scale(mut scale: u8, fields: &Shape) -> Result<u8> {
     for ty in fields.values() {
-        scale = merge_scale(scale, type_scale(ty)?)?;
+        scale = scale.max(type_scale(ty)?);
     }
     Ok(scale)
 }
 
-fn extend_block_scale(mut scale: Option<u8>, block: &Block) -> Result<Option<u8>> {
+fn extend_block_scale(mut scale: u8, block: &Block) -> Result<u8> {
     for term in &block.lets {
-        scale = merge_scale(scale, type_scale(&term.ty)?)?;
+        scale = scale.max(type_scale(&term.ty)?);
         if let Op::If {
             then, otherwise, ..
         } = &term.op
@@ -206,7 +186,7 @@ fn extend_block_scale(mut scale: Option<u8>, block: &Block) -> Result<Option<u8>
     Ok(scale)
 }
 
-pub(super) fn extend_program_scale(scale: Option<u8>, rule: &Program) -> Result<Option<u8>> {
+fn extend_program_scale(scale: u8, rule: &Program) -> Result<u8> {
     extend_block_scale(scale, &rule.total_program()?.body)
 }
 
@@ -215,20 +195,16 @@ struct Candidate<'a> {
     guard: &'a Program,
     reads_row: bool,
     used: Shape,
-    scale: Option<u8>,
+    scale: u8,
 }
 
-fn relevant_mask(
-    candidates: &[Candidate<'_>],
-    seed_inputs: &Shape,
-    scale: Option<u8>,
-) -> Vec<bool> {
+fn relevant_mask(candidates: &[Candidate<'_>], seed_inputs: &Shape) -> Vec<bool> {
     let mut relevant = vec![false; candidates.len()];
     let mut active_inputs: BTreeSet<&str> = seed_inputs.keys().map(String::as_str).collect();
     loop {
         let mut changed = false;
         for (slot, candidate) in relevant.iter_mut().zip(candidates) {
-            if *slot || merge_scale(scale, candidate.scale).is_err() {
+            if *slot {
                 continue;
             }
             let connected = candidate.reads_row
@@ -276,7 +252,7 @@ impl<'a> Projection<'a> {
             }
         }
         check_size(&inputs)?;
-        let mut scale = extend_scale(extend_scale(None, row)?, &inputs)?;
+        let mut scale = extend_scale(extend_scale(0, row)?, &inputs)?;
         for rule in writes.values() {
             scale = extend_program_scale(scale, rule)?;
         }
@@ -289,12 +265,14 @@ impl<'a> Projection<'a> {
                 inputs,
                 refusals: Vec::new(),
                 writes,
-                scale: u32::from(scale.unwrap_or(0)),
+                scale: u32::from(scale),
             });
         }
         let mut candidates = Vec::new();
         for (index, guard) in guards {
-            if !guard.read_fields().all(|key| row.contains_key(key)) {
+            if !guard.read_fields().all(|key| row.contains_key(key))
+                || !super::preservation::linear_guard(guard)
+            {
                 continue;
             }
             let mut used = Shape::new();
@@ -304,13 +282,10 @@ impl<'a> Projection<'a> {
                 continue;
             }
             let Ok(guard_scale) =
-                extend_scale(None, &used).and_then(|s| extend_program_scale(s, guard))
+                extend_scale(0, &used).and_then(|s| extend_program_scale(s, guard))
             else {
                 continue;
             };
-            if merge_scale(scale, guard_scale).is_err() {
-                continue;
-            }
             candidates.push(Candidate {
                 index,
                 guard,
@@ -319,20 +294,7 @@ impl<'a> Projection<'a> {
                 scale: guard_scale,
             });
         }
-        let initial = relevant_mask(&candidates, &inputs, scale);
-        let target_scale = scale.or_else(|| {
-            candidates
-                .iter()
-                .zip(&initial)
-                .filter_map(|(candidate, &keep)| keep.then_some(candidate.scale).flatten())
-                .min()
-        });
-        let relevant = if target_scale == scale {
-            initial
-        } else {
-            scale = target_scale;
-            relevant_mask(&candidates, &inputs, scale)
-        };
+        let relevant = relevant_mask(&candidates, &inputs);
         let mut refusals = Vec::new();
         for (candidate, keep) in candidates.into_iter().zip(relevant) {
             if !keep {
@@ -343,10 +305,8 @@ impl<'a> Projection<'a> {
                 .keys()
                 .filter(|k| !inputs.contains_key(*k))
                 .count();
-            if inputs.len().saturating_add(additional) <= MAX_FIELDS
-                && let Ok(compatible) = merge_scale(scale, candidate.scale)
-            {
-                scale = compatible;
+            if inputs.len().saturating_add(additional) <= MAX_FIELDS {
+                scale = scale.max(candidate.scale);
                 inputs.extend(candidate.used);
                 refusals.push((candidate.index, candidate.guard));
             }
@@ -356,7 +316,7 @@ impl<'a> Projection<'a> {
             inputs,
             refusals,
             writes,
-            scale: u32::from(scale.unwrap_or(0)),
+            scale: u32::from(scale),
         })
     }
 }

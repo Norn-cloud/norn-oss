@@ -74,6 +74,33 @@ impl ParamDomain {
     }
 }
 
+fn linear_product(lhs: &Affine, rhs: &Affine, unit: i128) -> Result<Affine, String> {
+    let (value, constant) = if lhs.terms.is_empty() {
+        (rhs, lhs.constant)
+    } else if rhs.terms.is_empty() {
+        (lhs, rhs.constant)
+    } else {
+        return Err("product of two varying operands in linear expression".into());
+    };
+    let common = super::gcd_u128(unit, constant.unsigned_abs());
+    let divisor = unit.checked_div(common).ok_or_else(overflow)?;
+    let numerator = constant.checked_div(common).ok_or_else(overflow)?;
+    if divisor == 1 {
+        return value.scale(numerator);
+    }
+    let mut result = value.clone();
+    for term in std::iter::once(&mut result.constant).chain(result.terms.values_mut()) {
+        if term.checked_rem(divisor) != Some(0) {
+            return Err("product cannot be represented at certificate scale".into());
+        }
+        *term = term
+            .checked_div(divisor)
+            .and_then(|n| n.checked_mul(numerator))
+            .ok_or_else(overflow)?;
+    }
+    Ok(result)
+}
+
 fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
     let dec = Dec::parse(text)?;
     let target = i32::from(scale);
@@ -84,6 +111,20 @@ fn decimal_mantissa(text: &str, scale: u8) -> Option<i128> {
     let shift = u32::try_from(target.checked_sub(current)?).ok()?;
     let factor = 10_i128.checked_pow(shift)?;
     dec.mantissa().checked_mul(factor)
+}
+
+pub(crate) fn numeric_domain_fits_certificate(ty: &CoreType) -> bool {
+    let ty = ty.non_optional();
+    if let CoreType::Int(range) = ty {
+        return range.lo.checked_neg().is_some();
+    }
+    let Some((dec, _)) = ty.decimal_parts() else {
+        return true;
+    };
+    decimal_mantissa(&dec.lo.0, dec.scale)
+        .and_then(i128::checked_neg)
+        .is_some_and(|v| i64::try_from(v).is_ok())
+        && decimal_mantissa(&dec.hi.0, dec.scale).is_some_and(|v| i64::try_from(v).is_ok())
 }
 
 fn param_domain(ty: &CoreType, symbols: &Symbols<'_>) -> Option<ParamDomain> {
@@ -202,15 +243,22 @@ fn lower_core_op_dag(
             let domain = domains
                 .get(slot)
                 .ok_or_else(|| "unbound CoreProgram parameter".to_owned())?;
-            let variable = || Affine {
+            let variable = |coefficient| Affine {
                 constant: 0,
-                terms: BTreeMap::from([(slot, 1_i128)]),
+                terms: BTreeMap::from([(slot, coefficient)]),
             };
             Ok(match domain.kind {
                 ParamKind::Bool => LinearVal::Bool(dag.push(BoolExpr::BoolParam(slot))),
-                ParamKind::Int | ParamKind::Decimal(_) => LinearVal::Num(variable()),
-                ParamKind::Date => LinearVal::Date(variable()),
-                ParamKind::Symbol => LinearVal::Symbol(variable()),
+                ParamKind::Int => LinearVal::Num(variable(scale_factor)),
+                ParamKind::Decimal(native) => {
+                    let shift = scale
+                        .checked_sub(native)
+                        .ok_or("parameter exceeds certificate scale")?;
+                    let coefficient = 10_i128.checked_pow(u32::from(shift)).ok_or_else(overflow)?;
+                    LinearVal::Num(variable(coefficient))
+                }
+                ParamKind::Date => LinearVal::Date(variable(1)),
+                ParamKind::Symbol => LinearVal::Symbol(variable(1)),
             })
         }
         Op::Const { value } => match value {
@@ -298,7 +346,13 @@ fn lower_core_op_dag(
                     }
                     _ => Err("logical operator on a non-Boolean value".to_owned()),
                 },
-                BinOp::Mul | BinOp::Min | BinOp::Max | BinOp::TryMul | BinOp::NearestQuotients => {
+                BinOp::Mul => match (left, right) {
+                    (LinearVal::Num(l), LinearVal::Num(r)) => {
+                        linear_product(l, r, scale_factor).map(LinearVal::Num)
+                    }
+                    _ => Err("multiplication on a non-numeric value".into()),
+                },
+                BinOp::Min | BinOp::Max | BinOp::TryMul | BinOp::NearestQuotients => {
                     Err("unsupported binary op in linear CoreProgram fragment".to_owned())
                 }
             }
@@ -364,8 +418,8 @@ fn lower_core_to_dag<'a>(
         }
         let domain = param_domain(&param.ty, &dag.symbols)
             .ok_or_else(|| format!("parameter `{}` is outside the linear fragment", param.name))?;
-        if domain.kind.numeric_scale().is_some_and(|s| s != scale) {
-            return Err("parameter differs from certificate scale".to_owned());
+        if domain.kind.numeric_scale().is_some_and(|s| s > scale) {
+            return Err("parameter exceeds certificate scale".to_owned());
         }
         debit(fuel, domain.ranges.len())?;
         domains.push(domain);

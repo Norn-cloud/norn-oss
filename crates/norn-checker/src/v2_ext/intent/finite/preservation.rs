@@ -1,6 +1,9 @@
 mod aliases;
 mod refusals;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
@@ -249,16 +252,8 @@ impl<'a> Context<'a> {
         let refusals = if writes.is_empty() {
             Vec::new()
         } else {
-            let mut used = Shape::new();
-            for rule in writes.values() {
-                rule.include_inputs(&mut used)?;
-            }
-            let scale = projection::extend_scale(projection::extend_scale(None, &row)?, &used)?;
-            let scale = projection::extend_program_scale(scale, target)?;
             sources.collect(guards, fuel, |rule| {
-                group
-                    .guard(rule, &row)
-                    .filter(|guard| linear_guard(guard, scale))
+                group.guard(rule, &row).filter(linear_guard)
             })?
         };
         let proposal = Action {
@@ -303,27 +298,26 @@ impl<'a> Context<'a> {
     }
 }
 
-fn linear_guard(guard: &Program, scale: Option<u8>) -> bool {
-    let mut inputs = Shape::new();
-    if guard.include_inputs(&mut inputs).is_err() {
-        return false;
-    }
-    let Ok(scale) = projection::extend_scale(scale, &inputs) else {
-        return false;
-    };
+pub(super) fn linear_guard(guard: &Program) -> bool {
     guard
         .total_program()
-        .is_ok_and(|program| linear_block(&program.body, scale))
+        .is_ok_and(|program| linear_block(&program.body, &BTreeSet::new()))
 }
 
-fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
+fn linear_block(
+    block: &norn_ir::v2::core::Block,
+    outer: &BTreeSet<norn_ir::v2::idx::ValueId>,
+) -> bool {
+    let mut constants = outer.clone();
     block.lets.iter().all(|term| {
         let ty = term.ty.non_optional();
         if !super::condition::exact_type(ty)
-            || (matches!(ty, CoreType::Int(_)) && scale.is_some_and(|s| s != 0))
-            || ty
-                .decimal_parts()
-                .is_some_and(|(dec, _)| dec.scale > 18 || scale.is_some_and(|s| dec.scale != s))
+            || ty.decimal_parts().is_some_and(|(dec, _)| dec.scale > 18)
+        {
+            return false;
+        }
+        if matches!(&term.op, Op::Param { .. } | Op::Read { .. })
+            && !crate::obligations::solver::numeric_domain_fits_certificate(ty)
         {
             return false;
         }
@@ -341,13 +335,38 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
             then, otherwise, ..
         } = &term.op
         {
-            return linear_block(then, scale) && linear_block(otherwise, scale);
+            return linear_block(then, &constants) && linear_block(otherwise, &constants);
+        }
+        match &term.op {
+            Op::Const { .. } => {
+                constants.insert(term.id);
+                return true;
+            }
+            Op::Un {
+                fun: UnOp::Neg,
+                arg,
+            } if constants.contains(arg) => {
+                constants.insert(term.id);
+                return true;
+            }
+            Op::Bin {
+                fun: fun @ (BinOp::Add | BinOp::Sub | BinOp::Mul),
+                lhs,
+                rhs,
+            } => {
+                let left = constants.contains(lhs);
+                let right = constants.contains(rhs);
+                if left && right {
+                    constants.insert(term.id);
+                }
+                return *fun != BinOp::Mul || left || right;
+            }
+            _ => {}
         }
         matches!(
             &term.op,
             Op::Read { .. }
                 | Op::Param { .. }
-                | Op::Const { .. }
                 | Op::Bin {
                     fun: BinOp::Eq
                         | BinOp::Ne
@@ -356,9 +375,7 @@ fn linear_block(block: &norn_ir::v2::core::Block, scale: Option<u8>) -> bool {
                         | BinOp::Le
                         | BinOp::Lt
                         | BinOp::And
-                        | BinOp::Or
-                        | BinOp::Add
-                        | BinOp::Sub,
+                        | BinOp::Or,
                     ..
                 }
                 | Op::Unwrap { .. }

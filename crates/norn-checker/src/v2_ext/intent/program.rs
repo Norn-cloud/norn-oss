@@ -231,7 +231,7 @@ fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
         if matches!(
             result.op,
             Op::Bin {
-                fun: BinOp::Add | BinOp::Sub,
+                fun: BinOp::Add | BinOp::Sub | BinOp::Mul,
                 ..
             }
         ) && same_numeric_type(&result.ty, target.non_optional())

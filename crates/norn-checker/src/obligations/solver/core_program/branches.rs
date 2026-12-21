@@ -49,7 +49,8 @@ impl Lowering<'_, '_> {
         for binding in &block.lets {
             if !exact(&binding.ty, self.scale) {
                 return Err(
-                    "unsupported, rounded or rescaled binding in linear expression".to_owned(),
+                    "unsupported, rounded or over-precision binding in linear expression"
+                        .to_owned(),
                 );
             }
             self.charge(paths.len())?;
@@ -124,7 +125,7 @@ fn exact(ty: &CoreType, scale: u8) -> bool {
             | CoreType::Currency
     ) || ty
         .decimal_parts()
-        .is_some_and(|(dec, _)| dec.scale == scale && dec.rounding.is_none())
+        .is_some_and(|(dec, _)| dec.scale <= scale && dec.rounding.is_none())
 }
 
 pub(super) fn lower(

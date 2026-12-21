@@ -1,4 +1,5 @@
 mod conditional;
+mod lattices;
 mod symbols;
 
 use norn_core::{CoreEnv, Totality, Value, admit_core};

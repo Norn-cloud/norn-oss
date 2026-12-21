@@ -11,8 +11,8 @@ use crate::residual_slicer::{
     Obligation, VerifiedCertificate,
 };
 
-pub(crate) use core_program::prove_core_program_metered;
 pub use core_program::{CoreProofOutcome, prove_core_program};
+pub(crate) use core_program::{numeric_domain_fits_certificate, prove_core_program_metered};
 
 pub(crate) const BUDGET: &str = "linear work budget exhausted";
 

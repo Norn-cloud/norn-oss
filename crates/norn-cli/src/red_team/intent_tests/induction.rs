@@ -14,6 +14,7 @@ mod many;
 mod mixed_guards;
 mod optional;
 mod paired_reads;
+mod precision;
 mod private_note;
 mod shared_target;
 mod transfer;
