@@ -270,8 +270,8 @@ component FlowDiagram
             text "Close" font="type.meta"
         if connectMode
           text (connectFrom == "" ? "Choose a starting stage." : connectFromLabel + " selected. " + (connectNotice == "" ? "Choose the destination stage." : connectNotice)) position="relative" z-index=6 font="type.row" color="ink.muted" padding="2px 6px" overflow-wrap="anywhere" role="status"
-      scroll position="relative" flex=1 width="100%" min-width=0 min-height=0 height="100%" box-sizing="border-box" -exact-min-zoom=0.16 -exact-max-zoom=1.6 scrollZoom=zoom scroll=readZoom padding=(compact ? "8px 8px 72px" : "12px 12px 72px") border-radius=13 background-color="transparent" border-width=(expanded or compact ? 1 : 0) border-style="solid" border-color="line.hairline" testId="flow-canvas"
-        view position="relative" width=graph.width height=graph.height min-width=graph.width flex-shrink=0
+      scroll direction="ltr" position="relative" flex=1 width="100%" min-width=0 min-height=0 height="100%" box-sizing="border-box" -exact-min-zoom=0.16 -exact-max-zoom=1.6 scrollZoom=zoom scroll=readZoom padding=(compact ? "8px 8px 72px" : "12px 12px 72px") border-radius=13 background-color="transparent" border-width=(expanded or compact ? 1 : 0) border-style="solid" border-color="line.hairline" testId="flow-canvas"
+        view direction=writing.dir position="relative" width=graph.width height=graph.height min-width=graph.width flex-shrink=0
           svg position="absolute" inset=0 width=graph.width height=graph.height aria-hidden=true pointer-events="none"
             for edge in graph.edges key=edge.id
               path d=edge.d fill="none" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 2 : 1.25) stroke-dasharray=(edge.id.startsWith("connect/") ? "5 4" : "none")
@@ -296,8 +296,8 @@ component FlowDiagram
                   text node.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere" max-width="100%"
               if node.context != ""
                 text node.context font="type.meta" color="ink.muted" padding-inline-start=32 overflow-wrap="anywhere" max-width="100%"
-      row position="absolute" z-index=5 left=0 right=0 bottom=14 justify-content="center" pointer-events="none"
-        row gap=3 align-items="center" padding=3 border-radius=9 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label="Canvas controls" pointer-events="auto"
+      row position="absolute" z-index=5 left=0 right=0 bottom=14 min-width=0 justify-content="center" pointer-events="none"
+        row max-width="100%" box-sizing="border-box" flex-wrap="wrap" justify-content="center" gap=3 align-items="center" padding=3 border-radius=9 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label="Canvas controls" pointer-events="auto"
           button class=CanvasToolButton aria-label="Fit graph to view" press=fitGraph()
             text "Fit" font="type.meta"
           button class=CanvasToolButton padding=0 aria-label="Zoom out" press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
