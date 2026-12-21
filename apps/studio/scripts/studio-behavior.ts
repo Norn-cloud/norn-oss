@@ -2,7 +2,7 @@ import type { DraftDomain } from "../exact/studio-schema.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { entry, type Context, type Form } from "./studio-form.ts"
 import { declarationName } from "./studio-action-overview.ts"
-import { actionForm, actionKinds, actionSource } from "./studio-actions.ts"
+import { actionForm, actionKinds, actionSource, outcomeMarkings } from "./studio-actions.ts"
 import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
 import { declarationItem, engineMessage } from "./studio-declarations.ts"
 import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
@@ -16,15 +16,16 @@ export function declarationSources(domain: DraftDomain) {
     const id = x.kind + "/" + x.id
     if (ids.has(id)) throw Error("Duplicate declaration " + id)
     ids.add(id)
-    if (!kinds.includes(x.kind))
+    if (x.kind !== "marking" && !kinds.includes(x.kind))
       throw Error(domain.namespace + " · No authoring support for " + x.kind + " " + x.id + ".")
   }
+  const markings = outcomeMarkings(domain)
   for (const kind of kinds)
     for (const x of domain.declarations.filter((item) => item.kind === kind)) {
       try {
         if (kind === "scenario") scenarioSteps(x)
         else {
-          const statement = actionKinds.includes(kind) ? actionSource(domain, x) : lawSource(domain, x)
+          const statement = actionKinds.includes(kind) ? actionSource(domain, x, markings) : lawSource(domain, x)
           if (statement) sources.push(statement)
         }
       } catch (error) {

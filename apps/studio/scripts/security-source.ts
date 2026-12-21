@@ -106,7 +106,8 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
     const { namespace } = domain
     const own = <T extends { namespace: string }>(items: readonly T[]) => items.filter(item => item.namespace === namespace)
     const policies = own(security.policies), separations = own(security.separations), markings = own(security.markings)
-    const declarations = domain.declarations.filter(item => !(securityKinds as readonly string[]).includes(item.kind))
+    const declarations = domain.declarations.filter(item => !(securityKinds as readonly string[]).includes(item.kind) ||
+      (item.kind === "marking" && markings.some(m => m.id === item.id && m.spec.confidentialOutcomes.length)))
     const objects = domain.objects.map(object => ({ ...object, fields: object.fields.map(field => {
       const marking = markings.find(item => item.spec.fields.some(target => target.object === object.name && target.field === field.name))
       if (!marking) return field

@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { MarkingSpecSchema } from "../exact/security-model.ts"
 import {
   decodeStrict,
   DraftTypeSchema,
@@ -124,7 +125,30 @@ function bound(d: DraftDomain, s: Action, name: string) {
 function emit(tree: object, scope: ExpressionScope) {
   return expressionSource(tree as Expression, scope)
 }
-export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
+export function outcomeMarkings(d: DraftDomain) {
+  const targets = new Map<string, string[]>()
+  for (const marking of d.declarations) {
+    if (marking.kind !== "marking") continue
+    const id = d.namespace + "." + decodeStrict(key, marking.id)
+    const spec = decodeStrict(MarkingSpecSchema, marking.spec)
+    if (
+      !spec.fields.some(({ object, field }) =>
+        d.objects.some((o) => o.name === object && o.fields.some((f) => f.name === field && f.marking === id)),
+      )
+    )
+      throw Error("Confidential outcomes require a declared field marking: " + id)
+    for (const actionId of spec.confidentialOutcomes) {
+      if (!actionId.startsWith(d.namespace + ".")) throw Error("Unknown action " + actionId)
+      const action = lookup(d, "action", actionId.slice(d.namespace.length + 1))
+      const list = targets.get(action.id) ?? []
+      if (!list.includes(id)) list.push(id)
+      targets.set(action.id, list)
+    }
+  }
+  return targets
+}
+
+export function actionSource(d: DraftDomain, decl: DraftDeclaration, markings = outcomeMarkings(d)) {
   const prefix = "export const " + symbol(d, decl.kind, decl.id) + " = Norn."
   const domain = domainSource(d)
   if (decl.kind === "refusal") {
@@ -140,6 +164,13 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
   const s = actionSpec(decl),
     scope = scopeFor(d, s)
   const fields = ["id: " + q(decl.id), "input: " + typeMap(s.inputs)]
+  const outcomes = markings.get(decl.id)
+  if (outcomes?.length) {
+    for (const id of outcomes)
+      if (!d.declarations.some((x) => x.kind === "marking" && d.namespace + "." + x.id === id))
+        throw Error("Unknown confidential outcome marking " + id)
+    fields.push("confidentialOutcome: " + q(outcomes))
+  }
   for (const mode of ["pin", "produce", "consume"]) {
     const pairs = s.bindings.filter((b) => b.mode === mode).map((b) => q(b.name) + ": " + objectSource(d, b.object))
     if (pairs.length) fields.push(mode + "s: { " + pairs.join(", ") + " }")
