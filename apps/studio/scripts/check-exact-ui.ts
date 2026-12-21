@@ -16,6 +16,8 @@ Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contra
 routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
 Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
+The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
+Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
 Set budget and findingsBudget to paths relative to the project root.
 Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
   process.exit(0)
@@ -42,6 +44,7 @@ function run(args: string[], reject?: RegExp) {
     return
   }
   assert.equal(p.exitCode, 0, p.stderr.toString())
+  if (args[0] === "seed-orders") console.error(p.stderr.toString().trim())
   return JSON.parse(p.stdout.toString())
 }
 function digest() {
@@ -152,37 +155,65 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
 const before = digest()
 const themePath = join(temp, "app.forma")
 const original = readFileSync(join(import.meta.dir, "../exact/app.forma"), "utf8")
-writeFileSync(themePath, original)
-const launch = pack ? ["live", pack, db, temp] : ["serve", dist, db]
-const scope = join(temp, "cell", "purchasing-v2")
-mkdirSync(scope, { recursive: true })
-copyFileSync(join(import.meta.dir, "../exact/purchasing.norn.ts"), join(scope, "purchasing.ts"))
-assert.equal(run(["seed-orders", scope]), 6)
-writeFileSync(join(scope, "ready"), "")
-const proc = Bun.spawn([...cli, ...launch], {
-  env: { ...process.env, EXACT_PROOF_CELL_HOME: temp }, stdout: "pipe", stderr: "inherit",
-})
+const url = "http://127.0.0.1:8765/"
+
+async function startPreview(home:string) {
+  const database = join(home,"preview.db")
+  const launch = pack ? ["live",pack,database,home] : ["serve",dist,database]
+  const scope = join(home,"cell","purchasing-v2")
+  mkdirSync(scope,{recursive:true})
+  writeFileSync(join(home,"app.forma"),original)
+  copyFileSync(join(import.meta.dir,"../exact/purchasing.norn.ts"),join(scope,"purchasing.ts"))
+  assert.equal(run(["seed-orders",scope]),6)
+  writeFileSync(join(scope,"ready"),"")
+  const proc = Bun.spawn([...cli,...launch],{
+    env:{...process.env,EXACT_PROOF_CELL_HOME:home},stdout:"pipe",stderr:"inherit",
+  })
+  const stop = async () => {
+    proc.kill()
+    await proc.exited
+  }
+  try {
+    const ready = await proc.stdout.getReader().read()
+    assert.equal(new TextDecoder().decode(ready.value).trim(),url)
+    return stop
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
 try {
-  const ready = await proc.stdout.getReader().read()
-  const url = new TextDecoder().decode(ready.value).trim()
-  assert.equal(url, "http://127.0.0.1:8765/")
   if (sweep) {
     const { runSweep } = await import("./sweep.ts")
     const { studio } = await import("./sweep-studio.ts")
     const { startDemo } = await import("./sweep-work.ts")
-    const work = await startDemo(join(temp,"sample"))
+    await runSweep({...studio(url),async setup(pass) {
+      const home = join(temp,String(pass))
+      const stop = await startPreview(home)
+      try {
+        const work = await startDemo(join(home,"sample"))
+        return async () => {
+          try { await work.close() }
+          finally { await stop() }
+        }
+      } catch (error) {
+        await stop()
+        throw error
+      }
+    }})
+  } else {
+    const stop = await startPreview(temp)
     try {
-      await runSweep(studio(url))
-    } finally { await work.close() }
-  } else if (process.argv[3] === "--contract") {
-    const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
-      stdout: "inherit", stderr: "inherit",
-    })
-    assert.equal(await test.exited, 0)
-  } else await checkPreview(url)
+      if (process.argv[3] === "--contract") {
+        const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
+          stdout: "inherit", stderr: "inherit",
+        })
+        assert.equal(await test.exited, 0)
+      } else await checkPreview(url)
+    } finally { await stop() }
+  }
 } finally {
-  proc.kill()
-  await proc.exited
   rmSync(temp, { recursive: true, force: true })
 }
 
