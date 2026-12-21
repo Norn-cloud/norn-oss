@@ -211,6 +211,7 @@ component Designer
   derive editorWidth = screenWidth - (compact ? 0 : (narrow or floating) ? 64 : 256)
   derive inspectorWidth = editorWidth < 960 ? 332 : 392
   derive ontology = panel.section == "ontology" or (panel.section == "model" and panel.app == "")
+  derive activeTool = ontology ? "model" : panel.section
   derive wideModel = ontology and editorWidth >= 980 and panel.starters.length > 0
   derive beside = !ontology and panel.starters.length > 0 and editorWidth >= 1110
   state modelPane = "outline"
@@ -263,7 +264,7 @@ component Designer
   action toggleApps
     showApps = !showApps
   action pickTool(id: string)
-    goTo(panel.app, id, "")
+    goTo(panel.app, id == "model" ? "ontology" : id, "")
   action openSpace(id: string)
     if id == "inbox"
       work("@inbox")
@@ -395,7 +396,7 @@ component Designer
         error = true
         notice = t("Couldn’t confirm the change. Reload before retrying.")
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=panel.section, items=panel.rail.pages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
+    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=panel.rail.pages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme)
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel)
           column padding=28 align-items="flex-start" gap=16
@@ -423,7 +424,7 @@ component Designer
               else if !compact
                 text t("Studio") font="type.strong" padding="0 6px"
             if panel.apps.length > 0 and !tabsBelow and !compact
-              StudioSections(rail=panel.rail, section=panel.section, busy=busy, pickTool=pickTool)
+              StudioSections(rail=panel.rail, section=activeTool, busy=busy, pickTool=pickTool)
             row align-items="center" justify-content="flex-end" flex=(compact ? "none" : "1") gap=9
               if testing != ""
                 button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
@@ -440,7 +441,7 @@ component Designer
                   text t("Review")
           if tabsBelow
             row justify-content="center" padding="0 12px 9px" flex-shrink=0
-              StudioSections(rail=panel.rail, section=panel.section, busy=busy, pickTool=pickTool)
+              StudioSections(rail=panel.rail, section=activeTool, busy=busy, pickTool=pickTool)
           if showApps
             row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
               for appItem in panel.apps key=appItem.id

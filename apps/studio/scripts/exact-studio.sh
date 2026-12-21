@@ -50,7 +50,8 @@ case "$mode" in
     ;;
 esac
 case "$mode" in
-  operations)
+  operations|sweep-work)
+    mode=operations
     output="$PWD/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
     if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
@@ -340,6 +341,12 @@ bun exact.mjs contract types app.contract -o app.contract.d.ts
 if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
+  if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
+    target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
+    [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    mv "$work/dist" "$target"
+    exit 0
+  fi
   bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
   exit 0
 fi
