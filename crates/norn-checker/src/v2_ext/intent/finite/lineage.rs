@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{ConceptRole, Link};
+use norn_ir::{ConceptRole, Link, Multiplicity};
 use serde_json::{Map, Value, json};
 
 use super::{EXT, MAX_RULES, Result, Shape, Subject, at, limited, stored_fields};
@@ -101,6 +101,9 @@ pub(super) fn check_metadata(subject: &Subject<'_>, fields: &Shape) -> Result<()
         {
             return Err(format!("inconsistent definition of {name}"));
         }
+        if local && !state.links.is_empty() {
+            state.check_implicit_links(subject)?;
+        }
         if !local {
             state.inherit(name, stored, typed, fields)?;
         } else if let Some(group) = super::linked::group(subject)? {
@@ -180,6 +183,27 @@ fn typed_object(payload: &Value, local: bool) -> Result<Option<&Value>> {
 }
 
 impl<'a> Metadata<'a> {
+    fn check_implicit_links(&self, subject: &Subject<'_>) -> Result<()> {
+        let targets = self
+            .links
+            .values()
+            .filter_map(|link| link.get("target")?.as_str())
+            .collect::<BTreeSet<_>>();
+        for (id, writer) in &subject.writers {
+            if !writer.creates {
+                continue;
+            }
+            for binding in items(at(writer.extension, "/action/contract"), "bindings")? {
+                if text(binding.get("mode"))? != "produce"
+                    && targets.contains(text(binding.get("objectType"))?)
+                {
+                    return Err(format!("{id} could bind an inherited link implicitly"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn inherit(
         &mut self,
         name: &str,
@@ -227,7 +251,13 @@ impl<'a> Metadata<'a> {
             let link =
                 serde_json::from_value::<Link>(raw.clone()).map_err(|why| why.to_string())?;
             let id = link.id.as_str();
-            if link.target.as_str() != name
+            let other = link.target.as_str() != name;
+            if link.target.as_str().is_empty()
+                || (other
+                    && (typed.is_some()
+                        || link.acyclic
+                        || link.cardinality.to != Multiplicity::One
+                        || link.cardinality.from != Multiplicity::Many))
                 || link.cardinality.required
                 || link.inverse.is_some()
                 || !link.properties.is_empty()
@@ -236,7 +266,7 @@ impl<'a> Metadata<'a> {
                 || self.links.contains_key(id)
             {
                 return Err(format!(
-                    "row proofs require untouched optional self-links, found {name}.{id}"
+                    "row proofs require untouched optional inherited links, found {name}.{id}"
                 ));
             }
             self.links.insert(

@@ -39,6 +39,7 @@ pub(super) struct Step {
     pub before: Option<usize>,
     pub input: Row,
     pub after: usize,
+    pub consumes: bool,
 }
 
 pub(super) struct Model {
@@ -227,6 +228,7 @@ fn properties(subject: &Subject<'_>, effective: Option<&EffectiveObjectType>) ->
             "links",
             "unique",
             "lifecycle",
+            "consumption",
             "presentation",
         ],
     )?;
@@ -245,8 +247,18 @@ fn properties(subject: &Subject<'_>, effective: Option<&EffectiveObjectType>) ->
             "identity",
             "links",
             "lifecycles",
+            "consumption",
         ],
     )?;
+    match (object.get("consumption"), object_type.get("consumption")) {
+        (None, None) => {}
+        (Some(mode), Some(stored))
+            if mode.as_str() == Some(norn_ir::ConsumptionMode::Affine.as_str())
+                && mode == stored
+                && subject.ancestors.is_empty()
+                && object.get("lifecycle").is_none() => {}
+        _ => return Err("need a matching standalone affine claim".to_owned()),
+    }
     let shape = declared_fields(subject, object, object_type, false, effective)?;
     lineage::check_metadata(subject, &shape)?;
     Ok(shape)
@@ -303,6 +315,14 @@ fn restates_numeric_bounds(ty: &CoreType) -> bool {
     )
 }
 
+fn supported_default(ty: &CoreType, value: &Value, legacy: bool) -> bool {
+    match ty {
+        CoreType::Bool => value.is_boolean(),
+        CoreType::Enum { values } if legacy => value.as_str().is_some_and(|s| values.contains(s)),
+        _ => false,
+    }
+}
+
 fn retain_supported_fields(
     subject: &Subject<'_>,
     shape: &mut Shape,
@@ -347,7 +367,7 @@ fn retain_supported_fields(
                 || limited(field, &["id", "type", "constraints", "default"]).is_err()
                 || field
                     .get("default")
-                    .is_some_and(|v| !matches!(ty, CoreType::Bool) || !v.is_boolean())
+                    .is_some_and(|v| !supported_default(ty, v, object.is_null()))
                 || !(refinement || matches_stored(field, ty, project))
             {
                 shape.remove(key);
@@ -576,6 +596,12 @@ impl Prepared {
             let program = law_program(subject, law, raw, &shape, scope.law_target(subject.name))?;
             laws.insert(law.clone(), program);
         }
+        let affine = at(subject.payload, "/objectType")
+            .get("consumption")
+            .is_some();
+        if affine && !matches!(scope, dependency::Scope::Direct) {
+            return Err("affine rows cannot be linked dependencies".into());
+        }
         let mut actions = BTreeMap::new();
         for (id, writer) in &subject.writers {
             let action = Action::load(
@@ -586,6 +612,9 @@ impl Prepared {
                 scope,
             )
             .map_err(|why| format!("{id}: {why}"))?;
+            if action.binding.mode == BindingMode::Consume && !affine {
+                return Err(format!("{id}: consume requires an affine record").into());
+            }
             if action.binding.mode == BindingMode::Produce && action.writes.keys().ne(shape.keys())
             {
                 return Err(format!(
@@ -622,6 +651,16 @@ fn analyze(
         dependency::Scope::Pinned(p.pinned)
     });
     let prepared = Prepared::load(subject, shape, scope)?;
+    let retain = retain
+        && at(subject.payload, "/objectType")
+            .get("consumption")
+            .is_none();
+    let terminal_writers: Vec<_> = prepared
+        .actions
+        .iter()
+        .filter(|(_, action)| action.binding.mode == BindingMode::Consume)
+        .map(|(id, _)| id.clone())
+        .collect();
     if prepared.columns.active()
         || effective.is_some()
         || peer.is_some()
@@ -644,7 +683,7 @@ fn analyze(
                 &prepared.actions,
             )
         });
-        return Ok(pool::Outcome::new(proven.assessment, target));
+        return pool::Outcome::for_row(proven.assessment, target, &terminal_writers);
     }
     let Prepared {
         shape,
@@ -698,7 +737,7 @@ fn analyze(
             binding: induction::binding(subject)?,
         })
     };
-    Ok(pool::Outcome::new(assessment, target))
+    pool::Outcome::for_row(assessment, target, &terminal_writers)
 }
 
 struct Action {
@@ -852,6 +891,7 @@ impl Model {
                         before: origin,
                         input: input.clone(),
                         after,
+                        consumes: action.binding.mode == BindingMode::Consume,
                     });
                 }
             }

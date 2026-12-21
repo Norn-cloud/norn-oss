@@ -1,4 +1,5 @@
 mod complete;
+mod optional;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,8 +51,8 @@ fn child_row(override_flag: bool) -> Value {
     )
 }
 
-fn infer<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, String> {
-    let subject = Subject {
+fn child_subject<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Subject<'a> {
+    Subject {
         name: "Child",
         artifact: "art.child",
         payload: child,
@@ -62,9 +63,16 @@ fn infer<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, Strin
         writers: BTreeMap::new(),
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),
-    };
+    }
+}
+
+fn resolve<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, String> {
+    super::properties(&child_subject(child, ancestors), None)
+}
+
+fn infer<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, String> {
     declared_fields(
-        &subject,
+        &child_subject(child, ancestors),
         at(at(child, EXT), "/object"),
         at(child, "/objectType"),
         true,

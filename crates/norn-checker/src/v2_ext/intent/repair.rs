@@ -31,6 +31,9 @@ impl<'a> Reachable<'a> {
                     continue;
                 }
                 writers.insert(step.action.as_str());
+                if step.consumes {
+                    continue;
+                }
                 if let std::collections::btree_map::Entry::Vacant(free) = path.entry(step.after) {
                     free.insert(step);
                     queue.push_back(Some(step.after));

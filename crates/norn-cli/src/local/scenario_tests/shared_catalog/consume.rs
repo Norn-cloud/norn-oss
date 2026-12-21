@@ -19,7 +19,7 @@ const REDEEM_WRITERS: [&str; 2] = [ISSUE, REDEEM];
 const TRANSFER_WRITERS: [&str; 2] = [ISSUE, TRANSFER];
 const FIELDS: [&str; 2] = ["ceiling", "used"];
 
-const COMMON: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
+pub(super) const COMMON: &str = r#"import { E, Norn, T } from "@norn/authoring/v2"
 export const vouchers = Norn.domain({ namespace: "vouchers", version: "1.0.0", timezone: "UTC", scope: ["org", "environment"], access: "vouchers.editor" })
 export const Voucher = Norn.object(vouchers, {
   name: "Voucher",
@@ -45,7 +45,7 @@ export const issue = Norn.action(vouchers, {
   }),
 })
 "#;
-const REDEEM_ACTION: &str = r#"export const redeem = Norn.action(vouchers, {
+pub(super) const REDEEM_ACTION: &str = r#"export const redeem = Norn.action(vouchers, {
   id: "redeem",
   consumes: { voucher: Voucher },
   refusal: [OverCeiling],
@@ -156,7 +156,13 @@ fn assert_refuted_reason(entry: &Value, writer: &str) -> Result<()> {
 
 #[test]
 fn consumed_record_self_update_proves_conditional_preservation_without_full_grade() -> Result<()> {
-    let report = check_report(&[COMMON, REDEEM_ACTION].concat())?;
+    let input = "input: { used: Voucher.properties.used, ceiling: Voucher.properties.ceiling }";
+    let recorded = replace_once(
+        COMMON,
+        input,
+        "input: { used: Voucher.properties.used, ceiling: Voucher.properties.ceiling, recorded: T.instant() }",
+    );
+    let report = check_report(&[recorded.as_str(), REDEEM_ACTION].concat())?;
     let entry = check_voucher_entry(&report, &REDEEM_WRITERS, true)?;
     assert_single_writer_cert(entry, ISSUE, "voucher", 0)?;
     assert_single_writer_cert(entry, REDEEM, "voucher", 0)

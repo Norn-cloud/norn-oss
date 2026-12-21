@@ -215,7 +215,8 @@ impl<'a> Site<'a> {
             };
             if action.get("linkWrites").is_some()
                 || primary.object_type.0 != name
-                || primary.mode == BindingMode::Consume
+                || (primary.mode == BindingMode::Consume
+                    && (!matches!(scope, Scope::Direct) || array(at(action, "/slice")).len() != 1))
                 || (needs_link && primary.mode != BindingMode::Pin)
                 || array(at(action, "/slice")).iter().any(|item| {
                     at(item, "/key").as_str() != Some("triggerObject")

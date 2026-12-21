@@ -1,26 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use norn_ir::v2::ty::{CoreType, IntRange};
 use serde_json::{Value, json};
 
-use super::super::{Shape, Subject};
-use super::{entity, stored_bool};
-
-fn resolve<'a>(child: &'a Value, ancestors: Vec<&'a Value>) -> Result<Shape, String> {
-    let subject = Subject {
-        name: "Child",
-        artifact: "art.child",
-        payload: child,
-        ancestors,
-        candidate: true,
-        laws: BTreeMap::new(),
-        inherited: BTreeMap::new(),
-        writers: BTreeMap::new(),
-        reads: BTreeSet::new(),
-        boundaries: BTreeSet::new(),
-    };
-    super::super::properties(&subject, None)
-}
+use super::{Shape, entity, resolve, stored_bool};
 
 fn default_bool(id: &str) -> Value {
     json!({ "id": id, "type": { "kind": "boolean" }, "default": true })

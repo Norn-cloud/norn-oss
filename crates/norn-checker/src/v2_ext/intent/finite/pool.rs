@@ -19,6 +19,27 @@ impl Outcome {
     pub(super) fn new(assessment: Assessment, target: Option<Target>) -> Self {
         Self { assessment, target }
     }
+
+    pub(super) fn for_row(
+        mut assessment: Assessment,
+        target: Option<Target>,
+        terminal_writers: &[String],
+    ) -> Analysis<Self> {
+        if !terminal_writers.is_empty() && assessment.local_proof().is_some() {
+            if target.is_some() {
+                return Err("a consumed record cannot back a linked proof".into());
+            }
+            assessment
+                .evidence
+                .as_object_mut()
+                .ok_or("missing proof analysis")?
+                .insert(
+                    "terminalWriters".to_owned(),
+                    serde_json::json!(terminal_writers),
+                );
+        }
+        Ok(Self::new(assessment, target))
+    }
 }
 
 type Results<'a> = BTreeMap<&'a str, Analysis<Outcome>>;

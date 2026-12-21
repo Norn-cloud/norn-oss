@@ -160,8 +160,9 @@ impl<'a> Search<'a> {
                     }
                 }
                 let fresh = self.witnessed.insert(*id);
+                let live = action.binding.mode != BindingMode::Consume;
                 if fresh {
-                    if let Some(samples) = &mut self.published {
+                    if live && let Some(samples) = &mut self.published {
                         samples.insert(after.clone())?;
                     }
                     if self.witnessed.len() == self.target {
@@ -174,7 +175,7 @@ impl<'a> Search<'a> {
                     }
                 }
                 let store = self.reached.len() < cap || (fresh && self.reached.len() < MAX_ROWS);
-                if store && !self.reached.contains(&after) {
+                if live && store && !self.reached.contains(&after) {
                     self.reached.push(after);
                 }
                 if self.witnessed.len() == self.target && self.reached.len() >= MAX_ROWS {
@@ -490,12 +491,7 @@ pub(super) fn establish(
         let inputs = Samples::new(action, columns, &hints, fuel).map_err(|why| why.writer(id))?;
         match action.binding.mode {
             BindingMode::Produce => producers.push((id.as_str(), action, inputs)),
-            BindingMode::Pin => pins.push((id.as_str(), action, inputs)),
-            BindingMode::Consume => {
-                return Err(
-                    format!("{id} is a consume action and cannot be witnessed here").into(),
-                );
-            }
+            BindingMode::Pin | BindingMode::Consume => pins.push((id.as_str(), action, inputs)),
         }
     }
     if producers.is_empty() {
