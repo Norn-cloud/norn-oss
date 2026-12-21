@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
+import { securityControls } from "./security-controls.ts"
 import type { Artifact } from "./describe.ts"
 import type { Construct, ValueType } from "./controls.ts"
 
@@ -23,11 +24,6 @@ type Body = { lets: { id: number; op: Op }[]; result: number }
 type Rule = { program: { params: { name: string }[]; body: Body } }
 type Target = {
   domain?: { namespace: string; access: string }
-  access?: {
-    policyId: string
-    separationOfDuties?: { action: string }[]
-    abac?: { makerChecker?: { action: string }[] }
-  }
   object?: {
     name: string
     lifecycle?: { initial: string; states: string[] }
@@ -77,23 +73,7 @@ function expression(rule: Rule, object = false, body = rule.program.body, outer:
 }
 export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
   const targets = artifacts.map((a) => a.payload.extensions?.["norn.v2/1.0.0"] as Target | undefined)
-  const separated = new Map(
-    targets.flatMap((t) =>
-      [...(t?.access?.abac?.makerChecker ?? []), ...(t?.access?.separationOfDuties ?? [])].map(
-        (rule) => [rule.action, t!.access!.policyId] as const,
-      ),
-    ),
-  )
-  const transitionPolicies = new Map<string, string>()
-  for (const t of targets) {
-    const a = t?.action
-    if (!a) continue
-    const policy = separated.get(a.contract.actionId)
-    if (!policy) continue
-    for (const b of a.contract.bindings)
-      if (b.mode === "pin" && a.writes?.some((w) => w.binding === b.name && w.property === "status"))
-        transitionPolicies.set(b.objectType, policy)
-  }
+  securityControls(rows, artifacts)
   const objects = targets.flatMap((t) => (t?.object ? [t.object] : []))
   const find = (kind: string, key: string, owner?: string) =>
     rows.find((r) => r.kind === kind && r.key === key && (!owner || r.owner === owner))
@@ -138,13 +118,6 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
     if (!a) continue
     const { actionId, bindings } = a.contract
     const ns = actionId.slice(0, actionId.lastIndexOf("."))
-    const transitions = bindings.filter(
-      (b) => b.mode === "pin" && a.writes?.some((w) => w.binding === b.name && w.property === "status"),
-    )
-    const policy = separated.get(actionId) ?? transitions.map((b) => transitionPolicies.get(b.objectType)).find(Boolean)
-    if (policy)
-      for (const row of rows)
-        if (row.key === actionId || row.key.startsWith(actionId + "/")) row.requiresPolicy = policy
     const base = ns + "/action/" + short(actionId)
     const action = find("action", actionId)
     add(action, ns + "/action/+", { id: short(actionId) })

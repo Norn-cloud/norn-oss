@@ -1,3 +1,4 @@
+import { authorAccess, type PolicyControls } from "./security-controls.ts"
 import type { ControlEdit } from "./action-controls.ts"
 import assert from "node:assert/strict"
 import type { Outcome, StudioPanel } from "../../exact/studio-view.ts"
@@ -21,7 +22,7 @@ export type ValueType = {
   currencySource?:{property:string;links?:string[]}; additivity?:{kind:string}
 }
 export type Construct = {
-  requiresPolicy?:string; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
+  security?:PolicyControls; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
   domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
@@ -93,6 +94,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   assert.equal(opening.apps.length,0)
   assert.equal(opening.release,"Unpublished")
   const domains=new Set<string>()
+  const roles=new Map<string,string>()
   const marked=new Set<string>()
   const attempts:Attempt[]=[]
   const forms=new Map<string,StudioPanel>()
@@ -105,9 +107,10 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
     const result:Attempt={construct,saved:false,gap:"",file:file(kind)}
     attempts.push(result)
     try {
-      if (construct.requiresPolicy && !attempts.some(a=>a.saved && a.construct.kind==="policy" && a.construct.key===construct.requiresPolicy))
-        throw new Missing("requires separation-of-duties policy control")
-      if (construct.via) {
+      if (construct.security) {
+        result.file="apps/studio/scripts/studio-security.ts"
+        await authorAccess(ui,construct.security,roles)
+      } else if (construct.via) {
         const {kind,key}=construct.via
         const source=attempts.find(a=>a.construct.kind===kind && a.construct.key===key)
         if (!source?.saved) throw new Missing("missing "+kind+" control")
