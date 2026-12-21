@@ -1,9 +1,34 @@
 {
   "format": "norn-ui-coverage-baseline/1",
+  "producer": {
+    "cli": {
+      "version": {
+        "abi": "norn-checker-abi/2",
+        "checkerVersion": "0.2.0",
+        "crateVersion": "0.1.0",
+        "diagnosticsFormat": "norn-checker/diagnostics@1",
+        "exprProfile": "norn-core/v2",
+        "receiptFormat": "norn-checker/receipt@2"
+      },
+      "api": "sha256:9b208c7bf8fe5b94072ff6b2375fb4ef645e889406e9f7d670518ab8ef541f4b"
+    },
+    "model": "sha256:1f74160ff2642f6dbd481a90e3b8f699aee468a690e281c645023c0286aa4107"
+  },
   "render": {
     "api.ApplyOutcome": [
       "api:ApplyOutcome=installed",
       "api:ApplyOutcome=unchanged"
+    ],
+    "api.GuestChange.operation": [
+      "api:GuestChange.operation=approve",
+      "api:GuestChange.operation=reissue",
+      "api:GuestChange.operation=renew",
+      "api:GuestChange.operation=revoke",
+      "api:GuestChange.operation=revokeEngagement"
+    ],
+    "api.GuestScope.kind": [
+      "api:GuestScope.kind=evidence",
+      "api:GuestScope.kind=proposal"
     ],
     "api.NornIrArtifactKind": [
       "api:NornIrArtifactKind=action",
@@ -87,10 +112,18 @@
       "refusal-category:visibility"
     ],
     "engine.route": [
+      "route:GET /v1/guest/access",
+      "route:GET /v1/guest/audit",
       "route:GET /v1/labels",
       "route:POST /v1/cell/definitions:apply",
       "route:POST /v1/cell/definitions:plan",
       "route:POST /v1/cell:provision",
+      "route:POST /v1/guest/evidence",
+      "route:POST /v1/guest/grants",
+      "route:POST /v1/guest/proposals",
+      "route:POST /v1/guest/proposals:preflight",
+      "route:POST /v1/guest/proposals:publish",
+      "route:POST /v1/guest/proposals:review",
       "route:POST /v1/mcp",
       "route:POST /v1/views/{viewId}/decision",
       "route:POST /v1/views/{viewId}/lookup"
