@@ -175,17 +175,22 @@ fn consumed_peer_reads_prove_produced_target_and_decline_weak_guards() -> Result
 }
 
 #[test]
-fn consumed_target_remains_unknown_even_when_guarded() -> Result<()> {
-    assert!(
-        check_row(
-            CONSUMED_TARGET_SOURCE,
+fn consumed_target_keeps_unknown_grade_and_checks_each_final_write() -> Result<()> {
+    let source = CONSUMED_TARGET_SOURCE;
+    let guard = "Norn.refuseIf(ctx.input.remaining < 0, overLimit),";
+    assert_eq!(source.matches(guard).count(), 1);
+    let weak = source.replace(guard, "Norn.refuseIf(ctx.input.remaining < -1, overLimit),");
+    for (definition, guarded) in [(source, true), (weak.as_str(), false)] {
+        let proof = check_row(
+            definition,
             "rec.Item",
             &[LAW],
             &CONSUMED_TARGET_WRITERS,
             LAW,
-            false,
-        )?
-        .is_none()
-    );
-    check_grades(CONSUMED_TARGET_SOURCE, 1)
+            guarded,
+        )?;
+        assert_eq!(proof.is_some(), guarded);
+        check_grades(definition, 1)?;
+    }
+    Ok(())
 }

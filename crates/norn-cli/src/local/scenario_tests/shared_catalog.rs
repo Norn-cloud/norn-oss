@@ -1,9 +1,11 @@
 mod cash_variance;
 mod catalog_proof;
 mod classification;
+mod consume;
 mod coverage;
 mod customization;
 mod foundation;
+mod measured_metadata;
 mod named_values;
 mod optional_label;
 mod private_note;

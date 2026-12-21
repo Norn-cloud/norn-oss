@@ -512,7 +512,7 @@ fn drops_marked_decimal_with_conflicting_parent_declarations() -> TestResult {
     let child = doc(
         "demo.Child",
         Some("demo.Base"),
-        json!([marked_amount.clone()]),
+        json!([marked_amount]),
         json!({
             "flag": { "type": CoreType::Bool },
             "amount": { "type": &amount, "markings": PII },
@@ -522,16 +522,12 @@ fn drops_marked_decimal_with_conflicting_parent_declarations() -> TestResult {
     let typed_dup_base = doc(
         "demo.Base",
         None,
-        json!([flag.clone(), plain_amount.clone()]),
+        json!([flag, plain_amount]),
         both_plain.clone(),
     );
-    let legacy_dup_base = plain_doc(
-        "demo.Base",
-        None,
-        json!([flag.clone(), plain_amount.clone()]),
-    );
-    let typed_only_dup_base = doc("demo.Base", None, json!([flag.clone()]), both_plain);
-    let mut row_marked_base = doc("demo.Base", None, json!([flag.clone()]), flag_typed.clone());
+    let legacy_dup_base = plain_doc("demo.Base", None, json!([flag, plain_amount]));
+    let typed_only_dup_base = doc("demo.Base", None, json!([flag]), both_plain);
+    let mut row_marked_base = doc("demo.Base", None, json!([flag]), flag_typed.clone());
     row_marked_base["objectType"]["markings"] = json!(["demo.row"]);
     row_marked_base["extensions"]["norn.v2/1.0.0"]["object"]["markings"] = json!(["demo.row"]);
     for base in [&typed_dup_base, &legacy_dup_base, &typed_only_dup_base] {
@@ -548,12 +544,7 @@ fn drops_marked_decimal_with_conflicting_parent_declarations() -> TestResult {
     assert!(project(&child, &[&row_marked_base], Some(&protected))?.is_empty());
 
     let root = plain_doc("demo.Root", None, json!([plain_amount]));
-    let mid = doc(
-        "demo.Base",
-        Some("demo.Root"),
-        json!([flag.clone()]),
-        flag_typed,
-    );
+    let mid = doc("demo.Base", Some("demo.Root"), json!([flag]), flag_typed);
     assert_child_drops(&child, &[&mid, &root])?;
 
     let marked_parent = doc(
@@ -569,7 +560,7 @@ fn drops_marked_decimal_with_conflicting_parent_declarations() -> TestResult {
         let inheriting = doc(
             "demo.Child",
             Some("demo.Base"),
-            json!([flag.clone()]),
+            json!([flag]),
             json!({ "flag": { "type": CoreType::Bool }, "amount": typed_amount }),
         );
         assert_child_drops(&inheriting, &[&marked_parent])?;

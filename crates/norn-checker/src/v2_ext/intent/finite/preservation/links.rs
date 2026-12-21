@@ -163,6 +163,9 @@ impl<'a> Target<'a> {
             }
             let targets = Targets::load(parent.name, site, action)?;
             let binding = written_row(parent.name, &targets)?;
+            if binding.mode == BindingMode::Consume {
+                return Err("consumable reference targets are outside linked preservation".into());
+            }
             let inputs = proposal_inputs(action)?;
             let peers = peer_shapes(&targets, shapes, false);
             let group = Group {

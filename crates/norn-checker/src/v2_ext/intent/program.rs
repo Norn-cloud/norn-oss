@@ -482,10 +482,9 @@ impl Program {
             {
                 return Err("unbound or optional read in proposal".into());
             }
-            if members
-                .iter()
-                .any(|b| b.name == alias && b.mode == BindingMode::Pin)
-            {
+            if members.iter().any(|b| {
+                b.name == alias && matches!(b.mode, BindingMode::Pin | BindingMode::Consume)
+            }) {
                 site.reads.insert(path);
             } else {
                 let field = peers

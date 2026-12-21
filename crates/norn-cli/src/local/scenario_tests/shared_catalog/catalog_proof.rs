@@ -54,6 +54,36 @@ pub(super) fn assert_linked_proof(
     (link, target): (&str, &str),
     trimmed: Option<&str>,
 ) -> Result<LinkedProof> {
+    let model_digests = assert_record_proof(report, subject, writers, laws, trimmed)?;
+    let row = object_row(report, subject)?;
+    let pinned = row
+        .pointer("/analysis/pinnedRecord")
+        .ok_or("missing pinnedRecord")?;
+    let binding_digest =
+        str_at(pinned, "/bindingDigest").ok_or("missing pinnedRecord.bindingDigest")?;
+    assert_sha256(binding_digest);
+    assert_eq!(
+        pinned,
+        &json!({
+            "objectType": target,
+            "link": link,
+            "bindingDigest": binding_digest,
+        }),
+        "{row}"
+    );
+    Ok(LinkedProof {
+        model_digests,
+        binding_digest: binding_digest.to_owned(),
+    })
+}
+
+pub(super) fn assert_record_proof(
+    report: &Value,
+    subject: &str,
+    writers: &[&str],
+    laws: &[&str],
+    trimmed: Option<&str>,
+) -> Result<BTreeMap<String, String>> {
     let row = object_row(report, subject)?;
     assert_eq!(row.get("boundaries"), Some(&json!([])), "{row}");
     assert_eq!(str_at(row, "/status"), Some("checked-proof"), "{row}");
@@ -90,21 +120,17 @@ pub(super) fn assert_linked_proof(
         Some(u64::try_from(writers.len())?),
         "{row}"
     );
-    let pinned = row
-        .pointer("/analysis/pinnedRecord")
-        .ok_or("missing pinnedRecord")?;
-    let binding_digest =
-        str_at(pinned, "/bindingDigest").ok_or("missing pinnedRecord.bindingDigest")?;
-    assert_sha256(binding_digest);
-    assert_eq!(
-        pinned,
-        &json!({
-            "objectType": target,
-            "link": link,
-            "bindingDigest": binding_digest,
-        }),
-        "{row}"
-    );
+    assert_proposals(row, writers, laws, trimmed)?;
+    assert_grades(report, writers, laws, &model_digests)?;
+    Ok(model_digests)
+}
+
+fn assert_proposals(
+    row: &Value,
+    writers: &[&str],
+    laws: &[&str],
+    trimmed: Option<&str>,
+) -> Result<()> {
     let certs = row
         .pointer("/analysis/writerCertificates")
         .and_then(Value::as_object)
@@ -141,6 +167,15 @@ pub(super) fn assert_linked_proof(
             }
         }
     }
+    Ok(())
+}
+
+fn assert_grades(
+    report: &Value,
+    writers: &[&str],
+    laws: &[&str],
+    model_digests: &BTreeMap<String, String>,
+) -> Result<()> {
     let goals = arr_at(report, "/obligations/goals")?;
     let grades = arr_at(report, "/grades/grades")?;
     for &law in laws {
@@ -197,10 +232,7 @@ pub(super) fn assert_linked_proof(
             "{grade}"
         );
     }
-    Ok(LinkedProof {
-        model_digests,
-        binding_digest: binding_digest.to_owned(),
-    })
+    Ok(())
 }
 
 pub(super) fn assert_catalog_entry_partial(

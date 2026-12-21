@@ -62,10 +62,10 @@ impl Targets {
                 continue;
             }
             if groups.len().saturating_add(updates.len()) >= SLOT_LIMIT
-                || binding.mode == BindingMode::Consume
                 || at(action, "/acceptReceipt/binding").as_str() == Some(binding.name.as_str())
+                || (binding.mode == BindingMode::Consume && !peers.contains_key(&binding.name))
             {
-                return Err("need bounded explicit row constructors or pins".into());
+                return Err("need bounded explicit constructors or existing row bindings".into());
             }
             check_source(&bindings, index, binding, &slice)?;
             if binding.mode == BindingMode::Produce {
@@ -91,7 +91,7 @@ impl Targets {
 }
 
 fn possible_updates(
-    pins: &[&ResourceBinding],
+    updates: &[&ResourceBinding],
     action: &Value,
 ) -> Result<Vec<Vec<ResourceBinding>>> {
     let mut fields = BTreeMap::<&str, BTreeSet<&str>>::new();
@@ -107,10 +107,14 @@ fn possible_updates(
         }
     }
     let mut groups: Vec<Vec<ResourceBinding>> = Vec::new();
-    for &pin in pins {
-        let mut next = vec![vec![pin.clone()]];
+    for &update in updates {
+        let mut next = vec![vec![update.clone()]];
         for members in &groups {
-            if let Some(keys) = fields.get(pin.name.as_str())
+            if update.mode != BindingMode::Pin || members.iter().any(|b| b.mode != BindingMode::Pin)
+            {
+                continue;
+            }
+            if let Some(keys) = fields.get(update.name.as_str())
                 && members.iter().any(|other| {
                     fields
                         .get(other.name.as_str())
@@ -120,7 +124,7 @@ fn possible_updates(
                 continue;
             }
             let mut merged = members.clone();
-            merged.push(pin.clone());
+            merged.push(update.clone());
             next.push(merged);
         }
         groups.extend(next);
