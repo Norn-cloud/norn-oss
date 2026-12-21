@@ -381,7 +381,7 @@ impl Statements {
         assessment: Option<&Assessment>,
         linked: &BTreeSet<(&str, &str)>,
         pins: &ArtifactSetRef,
-        shapes: &BTreeMap<&str, super::program::Shape>,
+        shapes: &super::finite::preservation::Shapes<'_>,
         fuel: &mut norn_core::TurnFuel,
     ) -> Result<(), ChallengeError> {
         self.add_obligations(subject, assessment)?;

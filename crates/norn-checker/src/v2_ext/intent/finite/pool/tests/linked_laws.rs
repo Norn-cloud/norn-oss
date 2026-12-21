@@ -1,3 +1,5 @@
+mod conditional;
+
 use std::collections::BTreeMap;
 
 use norn_ir::v2::core::Literal;

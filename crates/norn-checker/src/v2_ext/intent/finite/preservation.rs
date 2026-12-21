@@ -1,9 +1,11 @@
 mod aliases;
+mod links;
 mod refusals;
 
 #[cfg(test)]
 mod tests;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
@@ -23,15 +25,61 @@ use crate::v2_ext::decode;
 
 const STEPS: u64 = 1024;
 
+fn proposal_inputs(action: &Value) -> Result<Shape> {
+    let mut inputs = input_shape(action)?;
+    if let Some(raw) = action.get("systemParams") {
+        let system: Shape = serde_json::from_value(raw.clone()).map_err(|why| why.to_string())?;
+        if !system
+            .keys()
+            .all(|key| key.starts_with(norn_ir::v2::ingress::SYSTEM_PREFIX))
+        {
+            return Err("expected reserved system parameters".into());
+        }
+        inputs.extend(system);
+    }
+    Ok(inputs)
+}
+
+fn peer_shapes<'a>(
+    targets: &'a aliases::Targets,
+    shapes: &'a Shapes<'_>,
+) -> BTreeMap<&'a str, &'a Shape> {
+    targets
+        .peers
+        .iter()
+        .filter_map(|(alias, ty)| {
+            shapes
+                .get(ty.as_str())
+                .map(|decl| (alias.as_str(), &decl.fields))
+        })
+        .collect()
+}
+
 struct Group<'a> {
     members: &'a [ResourceBinding],
     slice: &'a [SliceDeclaration],
     peers: &'a BTreeMap<&'a str, &'a Shape>,
     inputs: &'a Shape,
     action: &'a Value,
+    linked_alias: Option<&'a str>,
 }
 
 impl Group<'_> {
+    fn assignment(&self, entry: &Value, key: &str, fields: &Shape) -> Result<Program> {
+        limited(entry, &["binding", "objectType", "property", "rule"])?;
+        let ty = fields.get(key).ok_or("unknown assignment type")?;
+        Ok(Program::for_proposal(
+            decode(at(entry, "/rule"))?,
+            self.slice,
+            self.members,
+            self.peers,
+            self.inputs,
+            fields,
+            ty,
+        )?
+        .identify_peer(self.linked_alias))
+    }
+
     fn assignments(
         &self,
         fields: &Shape,
@@ -52,17 +100,7 @@ impl Group<'_> {
             if !keys.contains(key) {
                 continue;
             }
-            limited(entry, &["binding", "objectType", "property", "rule"])?;
-            let ty = fields.get(key).ok_or("unknown assignment type")?;
-            let rhs = Program::for_proposal(
-                decode(at(entry, "/rule"))?,
-                self.slice,
-                self.members,
-                self.peers,
-                self.inputs,
-                fields,
-                ty,
-            )?;
+            let rhs = self.assignment(entry, key, fields)?;
             if writes.insert(key.to_owned(), rhs).is_some() {
                 return Err(format!("repeated assignment to {key}"));
             }
@@ -81,34 +119,53 @@ impl Group<'_> {
             &CoreType::Bool,
         )
         .ok()
+        .map(|program| program.identify_peer(self.linked_alias))
     }
 }
 
+pub(in super::super) struct Declaration<'a> {
+    subject: &'a Subject<'a>,
+    fields: Shape,
+    effective: Option<&'a super::EffectiveObjectType>,
+}
+
+pub(in super::super) type Shapes<'a> = BTreeMap<&'a str, Declaration<'a>>;
+
 pub(in super::super) fn shapes<'a>(
     subjects: impl Iterator<Item = &'a Subject<'a>>,
-    named: &super::super::ResolvedTypes<'_, '_>,
-) -> BTreeMap<&'a str, Shape> {
+    named: &super::super::ResolvedTypes<'_, 'a>,
+) -> Shapes<'a> {
     subjects
         .filter(|s| s.boundaries.is_empty())
         .filter_map(|subject| {
             let object = at(at(subject.payload, EXT), "/object");
             let stored = at(subject.payload, "/objectType");
-            let fields = declared_fields(
-                subject,
-                object,
-                stored,
-                true,
-                named.get(subject.name).copied(),
-            )
-            .ok()?;
-            Some((subject.name, fields))
+            let effective = named.get(subject.name).copied();
+            let fields = declared_fields(subject, object, stored, true, effective).ok()?;
+            Some((
+                subject.name,
+                Declaration {
+                    subject,
+                    fields,
+                    effective,
+                },
+            ))
         })
         .collect()
 }
 
+struct Predicate<'a> {
+    law: &'a str,
+    target: &'a Program,
+    keys: BTreeSet<&'a str>,
+    linked: Option<&'a links::Target<'a>>,
+    binding: [u8; 32],
+}
+
 struct Context<'a> {
     fields: &'a Shape,
-    shapes: &'a BTreeMap<&'a str, Shape>,
+    shapes: &'a Shapes<'a>,
+    dependent: OnceCell<Result<links::Target<'a>>>,
     subject: &'a Subject<'a>,
     bindings: [u8; 32],
     pins: &'a ArtifactSetRef,
@@ -118,7 +175,7 @@ impl<'a> Context<'a> {
     fn new(
         subject: &'a Subject<'a>,
         pins: &'a ArtifactSetRef,
-        shapes: &'a BTreeMap<&'a str, Shape>,
+        shapes: &'a Shapes<'a>,
     ) -> Result<Self> {
         check_writers(subject)?;
         if !subject.writers.values().any(|w| w.creates) {
@@ -126,12 +183,14 @@ impl<'a> Context<'a> {
         }
         let fields = shapes
             .get(subject.name)
+            .map(|decl| &decl.fields)
             .ok_or("inconsistent row declaration")?;
         Ok(Self {
             fields,
             shapes,
             subject,
             bindings: induction::binding(subject)?,
+            dependent: OnceCell::new(),
             pins,
         })
     }
@@ -139,31 +198,75 @@ impl<'a> Context<'a> {
     fn prove(&self, law: &str, raw: &Value, fuel: &mut TurnFuel) -> Result<Value> {
         fuel.charge(u64::from(super::condition::MAX_BINDINGS))
             .map_err(|_err| FUEL_ERROR)?;
-        let target = law_program(
-            self.subject,
-            law,
-            raw,
-            self.fields,
-            super::dependency::Scope::Direct,
-        )?;
+        let (target, linked) = match law_program(self.subject, law, raw, self.fields, None) {
+            Ok(direct) => (direct, None),
+            Err(why) => {
+                if self.subject.inherited.contains_key(law)
+                    || !array(at(at(self.subject.payload, EXT), "/laws")).contains(raw)
+                    || at(self.subject.payload, "/objectType/links").is_null()
+                {
+                    return Err(why);
+                }
+                let parent = self
+                    .dependent
+                    .get_or_init(|| links::Target::resolve(self.subject, self.shapes, fuel))
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                let target = law_program(
+                    self.subject,
+                    law,
+                    raw,
+                    self.fields,
+                    Some(parent.law_target()),
+                )?;
+                if target.peer_reads().next().is_none() {
+                    return Err(why);
+                }
+                (target, Some(parent))
+            }
+        };
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
         if keys.is_empty() {
             return Err("the predicate reads no direct fields".into());
         }
+        let predicate = Predicate {
+            law,
+            target: &target,
+            keys,
+            linked,
+            binding: linked.map_or(self.bindings, |p| p.bind(self.bindings)),
+        };
         let mut proofs = BTreeMap::new();
         for (id, writer) in &self.subject.writers {
             fuel.charge(u64::from(super::condition::MAX_BINDINGS))
                 .map_err(|_err| FUEL_ERROR)?;
             let evidence = self
-                .writer(law, &target, &keys, writer, fuel)
+                .writer(&predicate, writer, fuel)
                 .map_err(|why| format!("{id}: {why}"))?;
             proofs.insert(id, evidence);
         }
-        let bytes =
-            norn_canonical::canonical_json_exact_of(&proofs).map_err(|why| why.to_string())?;
+        let mut evidence = json!({"writerCertificates":proofs});
+        let data = evidence
+            .as_object_mut()
+            .ok_or("missing conditional certificate map")?;
+        let (domain, body): (&[u8], &Value) = if let Some(parent) = linked {
+            let names = target
+                .peer_reads()
+                .map(|(_, key)| key)
+                .collect::<BTreeSet<_>>();
+            data.insert("linkedFields".to_owned(), json!(names));
+            data.insert("pinnedRecord".to_owned(), parent.evidence()?);
+            (b"norn.typed-linked-preservation/1", &evidence)
+        } else {
+            (
+                b"norn.typed-row-preservation/1",
+                at(&evidence, "/writerCertificates"),
+            )
+        };
+        let bytes = norn_canonical::canonical_json_exact_of(body).map_err(|why| why.to_string())?;
         let digest = exact_commitment(
-            b"norn.typed-row-preservation/1",
+            domain,
             &[
                 GENERATOR_PROFILE.as_bytes(),
                 self.pins.sha256.as_bytes(),
@@ -173,40 +276,28 @@ impl<'a> Context<'a> {
             ],
         )
         .map_err(|why| why.to_string())?;
-        Ok(json!({"status":"checked-implication","digest":digest,"writerCertificates":proofs}))
+        let data = evidence
+            .as_object_mut()
+            .ok_or("missing conditional evidence")?;
+        data.insert("status".to_owned(), json!("checked-implication"));
+        data.insert("digest".to_owned(), json!(digest));
+        Ok(evidence)
     }
 
     fn writer(
         &self,
-        law: &str,
-        target: &Program,
-        keys: &BTreeSet<&str>,
+        predicate: &Predicate<'_>,
         site: &Writer<'_>,
         fuel: &mut TurnFuel,
     ) -> Result<Value> {
         let action = at(site.extension, "/action");
         let targets = aliases::Targets::load(self.subject.name, site, action)?;
-        let mut inputs = input_shape(action)?;
-        if let Some(raw) = action.get("systemParams") {
-            let system: Shape =
-                serde_json::from_value(raw.clone()).map_err(|why| why.to_string())?;
-            if !system
-                .keys()
-                .all(|key| key.starts_with(norn_ir::v2::ingress::SYSTEM_PREFIX))
-            {
-                return Err("expected reserved system parameters".into());
-            }
-            inputs.extend(system);
-        }
-        let peers = targets
-            .peers
-            .iter()
-            .filter_map(|(alias, ty)| {
-                self.shapes
-                    .get(ty.as_str())
-                    .map(|fields| (alias.as_str(), fields))
-            })
-            .collect();
+        let linked_alias = match predicate.linked {
+            Some(target) => target.alias(self.subject.name, &targets, action)?,
+            None => None,
+        };
+        let inputs = proposal_inputs(action)?;
+        let peers = peer_shapes(&targets, self.shapes);
         let mut proofs = Vec::new();
         for members in &targets.groups {
             if !proofs.is_empty() {
@@ -219,17 +310,16 @@ impl<'a> Context<'a> {
                 peers: &peers,
                 inputs: &inputs,
                 action,
+                linked_alias,
             };
-            proofs.push(self.case(law, target, keys, &group, fuel)?);
+            proofs.push(self.case(predicate, &group, fuel)?);
         }
         aliases::bundle(proofs)
     }
 
     fn case(
         &self,
-        law: &str,
-        target: &Program,
-        keys: &BTreeSet<&str>,
+        predicate: &Predicate<'_>,
         group: &Group<'_>,
         fuel: &mut TurnFuel,
     ) -> Result<Value> {
@@ -238,7 +328,8 @@ impl<'a> Context<'a> {
             .first()
             .ok_or("missing proposal binding")?
             .clone();
-        let writes = group.assignments(self.fields, keys)?;
+        let target = predicate.target;
+        let writes = group.assignments(self.fields, &predicate.keys)?;
         let mut row = Shape::new();
         for key in target
             .read_fields()
@@ -278,7 +369,14 @@ impl<'a> Context<'a> {
             proposal.refusals.iter().enumerate(),
         )?;
         let core = proposal_condition(&row, target, &projected)?;
-        let mut proof = induction::certify(law, core, self.bindings, projected.scale, STEPS, fuel)?;
+        let mut proof = induction::certify(
+            predicate.law,
+            core,
+            predicate.binding,
+            projected.scale,
+            STEPS,
+            fuel,
+        )?;
         if let Some(data) = proof.as_object_mut() {
             data.insert(
                 "checkedFields".to_owned(),
@@ -389,7 +487,7 @@ fn linear_block(
 pub(in super::super) fn assess(
     subject: &Subject<'_>,
     pins: &ArtifactSetRef,
-    shapes: &BTreeMap<&str, Shape>,
+    shapes: &Shapes<'_>,
     fuel: &mut TurnFuel,
 ) -> serde_json::Map<String, Value> {
     let context = Context::new(subject, pins, shapes);

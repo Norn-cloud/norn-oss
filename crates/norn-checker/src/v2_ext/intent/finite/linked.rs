@@ -275,6 +275,28 @@ fn expected_slice(
     }
 }
 
+pub(super) fn check_edge(
+    edge: &Value,
+    name: &str,
+    link: Link<'_>,
+    primary: &ResourceBinding,
+    peer: &ResourceBinding,
+) -> Result<()> {
+    limited(
+        edge,
+        &["alias", "objectType", "link", "targetType", "targetBinding"],
+    )?;
+    if edge.get("alias").and_then(Value::as_str) != Some(primary.name.as_str())
+        || edge.get("objectType").and_then(Value::as_str) != Some(name)
+        || edge.get("link").and_then(Value::as_str) != Some(link.name)
+        || edge.get("targetType").and_then(Value::as_str) != Some(link.target)
+        || edge.get("targetBinding").and_then(Value::as_str) != Some(peer.name.as_str())
+    {
+        return Err("constructor link write must bind primary to pinned peer".to_owned());
+    }
+    Ok(())
+}
+
 fn check_link_writes(
     action: &Map<String, Value>,
     name: &str,
@@ -294,19 +316,7 @@ fn check_link_writes(
             let [edge] = link_writes else {
                 return Err("linked constructor requires exactly one link write".to_owned());
             };
-            limited(
-                edge,
-                &["alias", "objectType", "link", "targetType", "targetBinding"],
-            )?;
-            if edge.get("alias").and_then(Value::as_str) != Some(primary.name.as_str())
-                || edge.get("objectType").and_then(Value::as_str) != Some(name)
-                || edge.get("link").and_then(Value::as_str) != Some(link.name)
-                || edge.get("targetType").and_then(Value::as_str) != Some(link.target)
-                || edge.get("targetBinding").and_then(Value::as_str) != Some(peer.name.as_str())
-            {
-                return Err("constructor link write must bind primary to pinned peer".to_owned());
-            }
-            Ok(())
+            check_edge(edge, name, link, primary, peer)
         }
         BindingMode::Pin => {
             if !link_writes.is_empty() {

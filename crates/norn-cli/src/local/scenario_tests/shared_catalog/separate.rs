@@ -1,3 +1,5 @@
+mod conditional;
+
 use std::error::Error;
 
 use serde_json::{Value, json};
@@ -17,6 +19,8 @@ use crate::{CheckArgs, run_check_args_with_boundary};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+const CATALOG_BINDINGS: &str =
+    include_str!("../../../../../../packs/business-catalog/catalog.d.ts");
 const REQUEST: &str = "dispatch.Request";
 const LAW: &str = "dispatch.category_code_matches";
 const WRITER: &str = "dispatch.open_request";
@@ -36,6 +40,7 @@ fn check_project(roots: &[&str], dispatch_source: &str) -> Result<CommandOutput>
     ws.write("norn.json", &manifest.to_string())?;
     if roots.contains(&"catalog") {
         ws.write("catalog/catalog.ts", CATALOG_TS)?;
+        ws.write("catalog/catalog.d.ts", CATALOG_BINDINGS)?;
     }
     ws.write("dispatch/request.ts", dispatch_source)?;
     let mut args = CheckArgs::default();
@@ -90,8 +95,10 @@ fn assert_request_proved(report: &Value) -> Result<(String, Value)> {
         .iter()
         .filter(is_law)
         .collect();
-    let pair = |g: &&Value| (str_at(g, "/kind"), str_at(g, "/assessment"));
-    let pairs: Vec<_> = goals.iter().map(pair).collect();
+    let pairs: Vec<_> = goals
+        .iter()
+        .map(|g| (str_at(g, "/kind"), str_at(g, "/assessment")))
+        .collect();
     assert_eq!(pairs.len(), 2, "{pairs:?}");
     assert!(pairs.contains(&(Some("non_vacuity"), Some("witnessed"))));
     assert!(pairs.contains(&(Some("initialization"), Some("checked-proof"))));

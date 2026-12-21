@@ -439,9 +439,10 @@ impl Program {
         for path in std::mem::take(&mut site.reads) {
             let alias = path.alias.as_str();
             let key = path.property.as_str();
-            if !slice
-                .iter()
-                .any(|entry| entry.name == alias && !entry.optional)
+            if alias.is_empty()
+                || !slice
+                    .iter()
+                    .any(|entry| entry.name == alias && !entry.optional)
             {
                 return Err("unbound or optional read in proposal".into());
             }
@@ -481,6 +482,17 @@ impl Program {
             *key = peer_key("", path.property.as_str());
         }
         Ok(self)
+    }
+
+    pub(super) fn identify_peer(mut self, alias: Option<&str>) -> Self {
+        if let Some(alias) = alias {
+            for (path, key) in &mut self.peers {
+                if path.alias.as_str() == alias {
+                    *key = peer_key("", path.property.as_str());
+                }
+            }
+        }
+        self
     }
 
     pub(super) fn bind_peer(

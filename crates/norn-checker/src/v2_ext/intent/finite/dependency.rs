@@ -66,24 +66,32 @@ pub(super) fn independent_target<'a, 'g>(
     Ok(target)
 }
 
+pub(super) fn pinned_binding(local: [u8; 32], target: [u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"norn.typed-pinned-writer/1")
+        .chain_update(local)
+        .chain_update(target)
+        .finalize()
+        .into()
+}
+
+pub(super) fn pinned_evidence(link: linked::Link<'_>, binding: &[u8; 32]) -> Result<Value> {
+    let digest = exact_commitment(b"norn.typed-pinned-record/1", &[binding])
+        .map_err(|why| why.to_string())?;
+    Ok(json!({"objectType":link.target,"link":link.name,"bindingDigest":digest}))
+}
+
 impl Dependency<'_> {
     pub(super) fn rows(&self) -> &[Row] {
         &self.target.samples
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {
-        Sha256::new()
-            .chain_update(b"norn.typed-pinned-writer/1")
-            .chain_update(local)
-            .chain_update(self.target.binding)
-            .finalize()
-            .into()
+        pinned_binding(local, self.target.binding)
     }
 
     pub(super) fn evidence(&self) -> Result<Value> {
-        let digest = exact_commitment(b"norn.typed-pinned-record/1", &[&self.target.binding])
-            .map_err(|why| why.to_string())?;
-        Ok(json!({"objectType":self.link.target,"link":self.link.name,"bindingDigest":digest}))
+        pinned_evidence(self.link, &self.target.binding)
     }
 }
 

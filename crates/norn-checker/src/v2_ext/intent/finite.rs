@@ -499,7 +499,7 @@ fn law_program(
     law: &str,
     raw: &Value,
     shape: &Shape,
-    scope: dependency::Scope<'_>,
+    target: Option<(&str, &Shape)>,
 ) -> Result<Program> {
     let alias = trigger(raw);
     if alias.is_empty() || raw.get("onUnknown").is_some() {
@@ -507,7 +507,7 @@ fn law_program(
     }
     if subject.inherited.contains_key(law) {
         Program::for_inherited(raw, &alias, subject.name, shape)
-    } else if let Some((link, immutable)) = scope.law_target(subject.name)
+    } else if let Some((link, immutable)) = target
         && array(at(at(subject.payload, EXT), "/laws")).contains(raw)
     {
         Program::for_link_law(raw, &alias, subject.name, shape, link, immutable)
@@ -563,7 +563,7 @@ impl Prepared {
         .map(Rc::new);
         let mut laws = BTreeMap::new();
         for (law, raw) in subject.effective_laws() {
-            let program = law_program(subject, law, raw, &shape, scope)?;
+            let program = law_program(subject, law, raw, &shape, scope.law_target(subject.name))?;
             laws.insert(law.clone(), program);
         }
         let mut actions = BTreeMap::new();

@@ -9,6 +9,7 @@ use crate::v2_ext::law_flow;
 const SLOT_LIMIT: usize = 4;
 
 pub(super) struct Targets {
+    pub(super) bindings: Vec<ResourceBinding>,
     pub(super) slice: Vec<SliceDeclaration>,
     pub(super) groups: Vec<Vec<ResourceBinding>>,
     pub(super) peers: BTreeMap<String, String>,
@@ -28,11 +29,21 @@ impl Targets {
             .unwrap_or_default();
         let mut names = BTreeSet::new();
         let mut aliases = BTreeSet::new();
-        if !bindings.iter().all(|b| names.insert(&b.name))
-            || !slice.iter().all(|s| aliases.insert(&s.name))
-            || array(at(action, "/ownedRows"))
+        if !bindings
+            .iter()
+            .all(|b| !b.name.is_empty() && names.insert(&b.name))
+            || !slice
                 .iter()
-                .any(|entry| at(entry, "/childType").as_str() == Some(name))
+                .all(|s| !s.name.is_empty() && aliases.insert(&s.name))
+            || !law_flow::consistent_write_bindings(action)
+            || ["writes", "ownedRows", "linkWrites"]
+                .iter()
+                .any(|key| action.get(*key).is_some_and(|value| !value.is_array()))
+            || array(at(action, "/ownedRows")).iter().any(|entry| {
+                at(entry, "/childType")
+                    .as_str()
+                    .is_none_or(|child| child.is_empty() || child == name)
+            })
         {
             return Err("need distinct bindings without implicit child writes".into());
         }
@@ -71,6 +82,7 @@ impl Targets {
             return Err("no direct row binding".into());
         }
         Ok(Self {
+            bindings,
             slice,
             groups,
             peers,
