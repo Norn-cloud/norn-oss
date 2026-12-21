@@ -30,7 +30,7 @@ export type PolicySpec = typeof PolicySpecSchema.Type
 
 export const SeparationSpecSchema = Schema.Union([
   Schema.Struct({ rule: Schema.Literal("makerChecker"), requesterField: property }),
-  Schema.Struct({ rule: Schema.Literal("independentActor"), actorFields: many(property, 8).check(Schema.isMinLength(1)) }),
+  Schema.Struct({ rule: Schema.Literal("independentActor"), binding: Schema.optional(property), actorFields: many(property, 8).check(Schema.isMinLength(1)) }),
   Schema.Struct({ rule: Schema.Literal("priorApproval"), approvalActions: many(qualified, 8).check(Schema.isMinLength(1)) }),
   Schema.Struct({ rule: Schema.Literal("emergencyStop") }),
 ])
@@ -64,7 +64,8 @@ export type Security = { policies: Policy[]; separations: Separation[]; markings
 
 export type CatalogField = { name: string; label: string; kind: string; actor: boolean }
 export type CatalogObject = { name: string; label: string; fields: CatalogField[] }
-export type CatalogAction = { id: string; label: string; object: string; roles: string[] }
+export type CatalogBinding = { name: string; mode: "pin" | "consume" | "produce"; object: string }
+export type CatalogAction = { id: string; label: string; object: string; roles: string[]; bindings: CatalogBinding[] }
 export type SecurityCatalog = { namespace: string; label: string; generated: boolean; readers: string[]; objects: CatalogObject[]; actions: CatalogAction[]; lifecycle: string }
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ")
@@ -83,7 +84,7 @@ export function recordCatalog(object: CompanyObject): SecurityCatalog {
   return {
     namespace, label: object.name, generated: true, readers: access.read.roles, lifecycle: "stage",
     objects: [{ name: "Record", label: object.name, fields }],
-    actions: access.actions.map(action => ({ id: action.id, label: steps.get(action.key) ?? humanize(action.key), object: "Record", roles: action.roles })),
+    actions: access.actions.map(action => ({ id: action.id, label: steps.get(action.key) ?? humanize(action.key), object: "Record", roles: action.roles, bindings: [] })),
   }
 }
 
@@ -93,13 +94,34 @@ export function domainCatalog(domain: DraftDomain): SecurityCatalog {
     fields: object.fields.map(field => ({ name: field.name, label: object.presentation?.[field.name]?.label ?? humanize(field.name), kind: field.type.kind, actor: false })),
   }))
   const actions = domain.declarations.filter(item => item.kind === "action").map(item => {
-    const spec = item.spec as { label?: unknown; bindings?: { mode?: unknown; object?: unknown }[] }
-    const bindings = Array.isArray(spec.bindings) ? spec.bindings : []
-    const primary = ["pin", "consume", "produce"].map(mode => bindings.find(binding => binding.mode === mode)).find(binding => typeof binding?.object === "string")
+    const spec = item.spec as { label?: unknown; bindings?: unknown }
+    const bindings = (Array.isArray(spec.bindings) ? spec.bindings as Partial<CatalogBinding>[] : []).filter((binding): binding is CatalogBinding =>
+      typeof binding.name === "string" && typeof binding.object === "string" && ["pin", "consume", "produce"].includes(binding.mode as string))
+    const primary = primaryBinding(bindings)
     return { id: domain.namespace + "." + item.id, label: typeof spec.label === "string" ? spec.label : humanize(item.id),
-      object: typeof primary?.object === "string" ? primary.object : objects[0]?.name ?? "", roles: [] }
+      object: primary?.object ?? objects[0]?.name ?? "", roles: [], bindings }
   })
   return { namespace: domain.namespace, label: humanize(domain.namespace), generated: false, readers: domain.readerRoles ?? [], objects, actions, lifecycle: "status" }
+}
+
+const primaryBinding = (bindings: readonly CatalogBinding[]) =>
+  (["consume", "pin"] as const).map(mode => bindings.find(binding => binding.mode === mode)).find(Boolean)
+
+export function separationObject(action: CatalogAction, spec: SeparationSpec) {
+  if (!action.bindings.length) return action.object
+  const chosen = spec.rule === "independentActor" && spec.binding !== undefined
+    ? action.bindings.find(binding => binding.name === spec.binding && binding.mode !== "produce") : primaryBinding(action.bindings)
+  return chosen?.object
+}
+
+export function separationProblem(catalog: SecurityCatalog, action: CatalogAction, spec: SeparationSpec) {
+  const object = separationObject(action, spec)
+  if (object === undefined) return spec.rule === "independentActor" && spec.binding !== undefined
+    ? action.label + " has no existing binding named " + spec.binding + "." : "Bind an existing object to " + action.label + " before you separate it."
+  const fields = catalog.objects.find(item => item.name === object)?.fields ?? []
+  const text = (name: string) => fields.some(field => field.name === name && (catalog.generated || field.kind === "text"))
+  if (spec.rule === "makerChecker" && !text(spec.requesterField)) return "Choose a text field of " + object + " that records who asked."
+  if (spec.rule === "independentActor" && !spec.actorFields.every(text)) return "Choose text fields of " + object + " that record earlier actors."
 }
 
 export function securityCatalogs(project: Blueprint): SecurityCatalog[] {
@@ -187,10 +209,9 @@ export function checkSecurity(project: Blueprint) {
     const catalog = catalogOf(rule.namespace)
     const action = catalog.actions.find(item => item.id === rule.action)
     need(action, "Separation rule " + rule.id + " is attached to an unknown action.")
-    const fields = catalog.objects.find(item => item.name === action!.object)?.fields ?? []
     const spec = rule.spec
-    if (spec.rule === "makerChecker") need(fields.some(field => field.name === spec.requesterField), "Choose the field that records who asked.")
-    if (spec.rule === "independentActor") need(spec.actorFields.every(name => fields.some(field => field.name === name)), "Choose fields that record earlier actors.")
+    const problem = separationProblem(catalog, action!, spec)
+    need(!problem, problem!)
     if (spec.rule === "priorApproval") need(spec.approvalActions.every(id => id !== rule.action && catalog.actions.some(item => item.id === id)), "Choose earlier approval actions on the same object.")
   }
   for (const marking of security.markings) {
@@ -221,14 +242,15 @@ const series = (items: readonly string[], last: string) => items.length < 2 ? it
 
 export function separationSummary(rule: Separation, catalog: SecurityCatalog | undefined): string {
   const actionLabel = (id: string) => catalog?.actions.find(item => item.id === id)?.label ?? humanize(id.split(".").at(-1) ?? id)
-  const object = catalog?.actions.find(item => item.id === rule.action)?.object
+  const action = catalog?.actions.find(item => item.id === rule.action)
+  const object = catalog && action ? separationObject(action, rule.spec) ?? action.object : undefined
   const fieldLabel = (name: string) => catalog?.objects.find(item => item.name === object)?.fields.find(item => item.name === name)?.label ?? humanize(name)
-  const action = actionLabel(rule.action)
+  const label = actionLabel(rule.action)
   const spec = rule.spec
-  if (spec.rule === "makerChecker") return action + " must be done by someone other than the person in " + fieldLabel(spec.requesterField) + "."
-  if (spec.rule === "independentActor") return action + " must be done by someone independent of " + series(spec.actorFields.map(fieldLabel), "and") + "."
-  if (spec.rule === "priorApproval") return action + " is only reachable after an independent " + series(spec.approvalActions.map(actionLabel), "or") + " of the same record. Checked when you publish."
-  return action + " is an emergency stop. Publishing proves it only removes authority."
+  if (spec.rule === "makerChecker") return label + " must be done by someone other than the person in " + fieldLabel(spec.requesterField) + "."
+  if (spec.rule === "independentActor") return label + " must be done by someone independent of " + series(spec.actorFields.map(fieldLabel), "and") + "."
+  if (spec.rule === "priorApproval") return label + " is only reachable after an independent " + series(spec.approvalActions.map(actionLabel), "or") + " of the same record. Checked when you publish."
+  return label + " is an emergency stop. Publishing proves it only removes authority."
 }
 
 export function conditionSummary(when: readonly Condition[], catalog: SecurityCatalog | undefined, object: string) {

@@ -268,6 +268,10 @@ export function securitySeparation(f: Form, ctx: Scope) {
     f.heading("New separation rule", "Attach a rule to an action. It applies to everyone who may run that action.")
     f.select("action", "Action", catalog.actions.map(action => choice(action.id, action.label)))
     f.select("rule", "Rule", Object.entries(ruleLabels).map(([id, label]) => choice(id, label)))
+    const bound = [...new Map(catalog.actions.flatMap(action => action.bindings).filter(binding => binding.mode !== "produce")
+      .map(binding => [binding.name, choice(binding.name, binding.name + " · " + (catalog.objects.find(object => object.name === binding.object)?.label ?? binding.object))])).values()]
+    if (bound.length) f.select("binding", "Object the people are recorded on", [choice("", "Main object of the action"), ...bound], "",
+      "Independent actor only. Pick the binding whose record holds the person fields when the action works on more than one object.")
     f.select("field", "Person field", fields, fields.some(field => field.id === "created_by") ? "created_by" : fields[0]?.id, "Maker-checker and independent actor compare the acting person with this field.")
     f.select("second", "Second person field", [choice("", "None"), ...fields], "", "Independent actor only.")
     for (let position = 3; position <= 8; position++)
@@ -280,7 +284,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
       const actors = [fieldValue(values, "field"), fieldValue(values, "second"), ...[3, 4, 5, 6, 7, 8].map(position => fieldValue(values, "actor" + position))].filter(Boolean)
       if (new Set(actors).size !== actors.length) throw Error("Choose each person field once.")
       const value: SeparationSpec = rule === "makerChecker" ? { rule, requesterField: fieldValue(values, "field") }
-        : rule === "independentActor" ? { rule, actorFields: actors }
+        : rule === "independentActor" ? { rule, ...(bound.length && fieldValue(values, "binding") ? { binding: fieldValue(values, "binding") } : {}), actorFields: actors }
         : rule === "priorApproval" ? { rule, approvalActions: [fieldValue(values, "approval")] } : { rule }
       if (!(rule in ruleLabels)) throw Error("Choose a separation rule.")
       const id = keyFor(rule.replace(/[A-Z]/g, letter => "_" + letter.toLowerCase()) + "_" + action.split(".").at(-1)).slice(0, 40)

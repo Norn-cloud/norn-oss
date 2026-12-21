@@ -148,7 +148,7 @@ function separationLines(live: Blueprint, draft: Blueprint, widen: string[], nar
   const stricter = (before: Separation, after: Separation) => {
     const a = before.spec, b = after.spec
     if (before.action !== after.action || a.rule !== b.rule) return false
-    if (a.rule === "independentActor" && b.rule === "independentActor") return a.actorFields.every(name => b.actorFields.includes(name))
+    if (a.rule === "independentActor" && b.rule === "independentActor") return a.binding === b.binding && a.actorFields.every(name => b.actorFields.includes(name))
     if (a.rule === "priorApproval" && b.rule === "priorApproval") return b.approvalActions.every(id => a.approvalActions.includes(id))
     return false
   }

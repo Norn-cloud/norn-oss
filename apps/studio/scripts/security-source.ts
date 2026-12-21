@@ -28,7 +28,7 @@ function separationMembers(rules: readonly Separation[], catalog: SecurityCatalo
   const lifecycle = catalog ? `, lifecycle: ${quote(catalog.lifecycle)}` : ""
   const duties = rules.flatMap(rule => {
     const spec = rule.spec
-    if (spec.rule === "independentActor") return [`{ kind: "independentActor", action: ${quote(rule.action)}, actorFields: ${list(spec.actorFields)} }`]
+    if (spec.rule === "independentActor") return [`{ kind: "independentActor", action: ${quote(rule.action)}${spec.binding === undefined ? "" : `, binding: ${quote(spec.binding)}`}, actorFields: ${list(spec.actorFields)} }`]
     if (spec.rule === "priorApproval") return [`{ kind: "priorApproval", action: ${quote(rule.action)}, approvalActions: ${list(spec.approvalActions)}${lifecycle} }`]
     if (spec.rule === "emergencyStop") return [`{ kind: "emergencyStop", action: ${quote(rule.action)}${lifecycle} }`]
     return []
