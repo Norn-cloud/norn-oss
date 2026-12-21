@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { accessRelation } from "../exact/access-relation.ts"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -71,6 +72,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const directory = hash(people)
   const financePolicy=createFinancePolicyReader(dir)
   let publishedFinance=installedFinance(blank(),[])
+  let publishedRelation=accessRelation([])
   let publishedReports:ReportIndex|undefined
   const decode = (row: Row): LiveVersion => {
     const raw = JSON.parse(row.content)
@@ -230,6 +232,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
       const reportsAtRelease=reports?.(target,installed.artifacts,value.receipt,value.pages)
       publishedFinance=installedFinance(value.blueprint,scoped(target,installed.artifacts))
+      publishedRelation=accessRelation(scoped(target,installed.artifacts))
       publishedReports=reportsAtRelease
     }
     if (row) {
@@ -377,6 +380,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
           throw Error("The installed definitions differ from the review.")
         commit(value,plan.unchanged)
         publishedFinance=policies
+        publishedRelation=accessRelation(JSON.parse(compiled.artifacts))
         publishedReports=nextReports
       } catch {
         previews.delete(editor.id)
@@ -393,7 +397,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return () => { writes--; previews.clear() }
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
-  return { active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+  return { active, financePolicy, publishedFinance:()=>publishedFinance, publishedRelation:()=>publishedRelation, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:activeReview,revalidate,
