@@ -8,6 +8,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
     builder.run("ontology", item, command, values, "")
   const edit = (item: string, values: Record<string, string>, command = "save") =>
     builder.run("declarations", "quality/" + item, command, values, "")
+  await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
   await model("+", "save", { namespace: "quality", access: "__new__", accessId: "reader", readerRoles: "company_register_editor" })
   for (const [name, field] of [
     ["Inspection", "score"],
@@ -56,7 +57,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   assert.equal(checked.actionOverview?.label, "Review inspection")
   assert.match(
     checked.actionOverview?.english ?? "",
-    /Company register editor.*Inspection in open.*creates Finding.*inspection score is below 60/,
+    /Available to Editor\..*Inspection in open.*creates Finding.*inspection score is below 60/,
   )
   assert.equal(checked.fields.find((f) => f.key === "refusal")?.options[0]?.label, "Score below minimum")
   assert.deepEqual(
@@ -120,7 +121,6 @@ export async function checkStudioActions() {
     await builder.run("declarations", guard.item, "save", { "low_score.actual": "inspection.score" }, "")
     const updated = await builder.get("declarations", guard.item, "")
     assert.equal(updated.fields.find((field) => field.key === "low_score.actual")?.value, "inspection.score")
-    await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
     await builder.run("people", "+", "save", { user: "sam", duty: "company_register_editor" }, "register")
     const sample = "quality/scenario/review_case"
     await builder.run("declarations", sample + "/3", "save", { expect_observed: "27" }, "")

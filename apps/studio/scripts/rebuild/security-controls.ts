@@ -3,7 +3,7 @@ import type { Artifact } from "./describe.ts"
 import { names } from "../studio-form.ts"
 
 type Separation =
-  | { kind: "independentActor"; action: string; actorFields: string[] }
+  | { kind: "independentActor"; action: string; actorFields: string[]; binding?: string }
   | { kind: "priorApproval"; action: string; approvalActions: string[]; lifecycle: string }
   | { kind: "emergencyStop"; action: string; lifecycle: string }
 
@@ -115,10 +115,17 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
         })
   }
   await edit("security", item, "save", choices)
+  const separate = async (action: string, data: Record<string, string>, binding?: string) => {
+    const item = await edit("separation", "+", "choose", { action })
+    if (item !== "new:" + action) throw Error("Separation opened the wrong action")
+    const panel = await ui.view(app, "separation", item)
+    const choosable = panel.fields.find((f) => f.key === "binding")
+    await edit("separation", item, "save", { ...data, ...(binding && choosable ? { binding } : {}) })
+  }
   for (const maker of access.abac?.makerChecker ?? [])
-    await edit("separation", "+", "save", { action: maker.action, rule: "makerChecker", field: maker.requesterField })
+    await separate(maker.action, { rule: "makerChecker", field: maker.requesterField })
   for (const rule of access.separationOfDuties ?? []) {
-    const data: Record<string, string> = { action: rule.action, rule: rule.kind }
+    const data: Record<string, string> = { rule: rule.kind }
     if (rule.kind === "independentActor") {
       if (
         !rule.actorFields.length ||
@@ -132,6 +139,6 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
       if (rule.approvalActions.length !== 1) throw Error("Prior approval requires a single approval action")
       data.approval = rule.approvalActions[0]!
     }
-    await edit("separation", "+", "save", data)
+    await separate(rule.action, data, rule.kind === "independentActor" ? rule.binding : undefined)
   }
 }

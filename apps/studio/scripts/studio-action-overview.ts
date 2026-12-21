@@ -1,4 +1,4 @@
-import { readSecurity } from "../exact/security-model.ts"
+import { domainMembers, readSecurity, securityCatalogs } from "../exact/security-model.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import type { Expression } from "../exact/expression.ts"
 import { formatExpression } from "../exact/expression.ts"
@@ -46,17 +46,22 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
   const grants = security.policies.filter((p) => p.namespace === d.namespace).flatMap((p) => p.spec.grants)
   const actionId = d.namespace + "." + id
   const label = (role: string) => project.duties.find((d) => d.id === role)?.label || names(role)
-  const roles = grants.length
-    ? grants
-        .filter((g) => g.action === actionId)
+  const catalog = securityCatalogs(project).find((c) => c.namespace === d.namespace)
+  const members = catalog ? domainMembers(project, catalog) : (d.readerRoles ?? [])
+  const roles = [
+    ...new Set([
+      ...members.map(label),
+      ...grants
+        .filter((g) => g.action === actionId && !members.includes(g.role))
         .map(
           (g) =>
             label(g.role) +
             (g.when?.length
               ? text(" when ", " عندما ") + g.when.map((x) => x.field + " = " + x.equals).join(text(" and ", " و "))
               : ""),
-        )
-    : (d.readerRoles ?? []).map(label)
+        ),
+    ]),
+  ]
   const needs = action.inputs.map((i) => names(i.name))
   for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
     if (spec.rule === "makerChecker" || spec.rule === "independentActor") {

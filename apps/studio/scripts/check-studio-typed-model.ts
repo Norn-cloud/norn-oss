@@ -38,7 +38,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",timezone:"invalid-zone"}),/timezone/)
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",scope:"org,org"}),/distinct/)
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",pack:"unknown-pack"}),/pack/)
-    await author.submit(initial,"save",{name:"Inventory",readerRoles:"company_leave_editor",pack:"app-leave",requires:"app-receivables"})
+    await author.submit(initial,"save",{name:"Inventory",pack:"app-leave",requires:"app-receivables"})
     await assert.rejects(author.submit(initial,"save",{namespace:"stale"}),/access changed/)
     const localized=await run("+","save",{name:"متابعة الشحنات"})
     assert.equal(localized.item,"domain_1")
@@ -123,6 +123,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     const leave=packs.starters?.find(pack=>pack.id==="+packs/app-leave")
     assert(leave)
     await run(leave.id,"create",{"person/editor":"alex"})
+    await run("inventory","save",{readerRoles:"company_leave_editor"})
     await author.run("security","+policy","create-policy",{label:"Stock access",key:"stock_access",reader:"company_leave_editor"},"domain/inventory")
     const policies=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="access")!.options
     assert(policies.some(option=>option.id==="inventory.stock_access" && option.label==="Stock access"))

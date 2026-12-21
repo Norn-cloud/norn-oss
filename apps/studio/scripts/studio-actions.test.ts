@@ -107,8 +107,7 @@ describe("action declarations", () => {
         assignments: [],
       }
       const summary = actionSummary(project, draft, actionSpec(approve), approve.id, false)
-      expect(summary).toContain("Available to Quality reviewer")
-      expect(summary).not.toContain("Observer")
+      expect(summary).toContain("Available to Observer, Quality reviewer.")
       expect(summary).toContain("someone other than the person recorded in opened_by")
     }
   })

@@ -1,5 +1,5 @@
 import type { Blueprint } from "../exact/studio-schema.ts"
-import { abilities, abilitySummary, conditionSummary, readSecurity, rolesFor, securityCatalogs, separationSummary,
+import { abilities, abilitySummary, conditionSummary, isOverlay, readSecurity, rolesFor, securityCatalogs, separationSummary,
   type Ability, type Condition, type Separation } from "../exact/security-model.ts"
 
 export type SecurityImpact = { lines: string[]; widening: string[]; narrowing: string[] }
@@ -45,10 +45,11 @@ function conditions(project: Blueprint, ability: Ability, sets: Condition[][]) {
 function phrase(project: Blueprint, held: Held, withChecks = true) {
   const { ability } = held
   const role = project.duties.find(duty => duty.id === ability.role)?.label ?? ability.role
-  const plain = abilitySummary({ ...ability, when: [], checks: [] }, project)
+  const plain = abilitySummary({ ...ability, when: [], checks: [], member: false }, project)
   let verb = plain.slice(role.length + 1, -1)
   const catalog = securityCatalogs(project).find(item => item.namespace === ability.namespace)
   if (ability.kind === "act" && catalog) verb += " " + catalog.label
+  if (ability.kind === "act" && ability.member) verb += " as a member of " + ability.source
   const when = conditions(project, ability, held.sets)
   return text(verb + (when ? " " + when : ""), 240) + " (" + roleLabel(project, ability.role) + ")" +
     (withChecks && ability.checks.length ? ". " + text(ability.checks.join(" "), 240) : "")
@@ -64,31 +65,42 @@ function people(live: Blueprint, draft: Blueprint, known: Person[]) {
   return [...ids].sort(byText).map(id => ({ id, name: text(names.get(id) || id) }))
 }
 
+function compare(live: Blueprint, draft: Blueprint, subject: string, old: Map<string, Held>, next: Map<string, Held>, widen: string[], narrow: string[]) {
+  const wide: string[] = [], tight: string[] = []
+  for (const [key, entry] of next) {
+    const prior = old.get(key)
+    if (!prior) { wide.push("Gain · " + subject + " · " + phrase(draft, entry)); continue }
+    if (signature(prior.sets) === signature(entry.sets)) continue
+    const was = conditions(live, prior.ability, prior.sets) || "always"
+    const now = conditions(draft, entry.ability, entry.sets) || "always"
+    const change = " · " + phrase(draft, { ability: entry.ability, sets: [[]] }, false) + " · was " + text(was, 160) + ", now " + text(now, 160)
+    if (entry.sets.every(set => covers(prior.sets, set))) tight.push("Tighten · " + subject + change)
+    else wide.push("Loosen · " + subject + change)
+  }
+  for (const [key, entry] of old) if (!next.has(key)) tight.push("Lose · " + subject + " · " + phrase(live, entry))
+  widen.push(...wide.sort(byText))
+  narrow.push(...tight.sort(byText))
+}
+
+const gather = (held: Map<string, Map<string, Held>>, roles: readonly string[]) => {
+  const out = new Map<string, Held>()
+  for (const role of roles) for (const [key, entry] of held.get(role) ?? []) out.set(role + "|" + key, entry)
+  return out
+}
+
+function roleLines(live: Blueprint, draft: Blueprint, widen: string[], narrow: string[]) {
+  const before = heldBy(live), after = heldBy(draft)
+  const roles = [...new Set([...live.duties, ...draft.duties].map(duty => duty.id).concat([...before.keys(), ...after.keys()]))].sort(byText)
+  for (const role of roles) {
+    const label = draft.duties.some(duty => duty.id === role) ? roleLabel(draft, role) : roleLabel(live, role)
+    compare(live, draft, "Role " + label, gather(before, [role]), gather(after, [role]), widen, narrow)
+  }
+}
+
 function personLines(live: Blueprint, draft: Blueprint, known: Person[], widen: string[], narrow: string[]) {
   const before = heldBy(live), after = heldBy(draft)
-  for (const person of people(live, draft, known)) {
-    const wide: string[] = [], tight: string[] = []
-    const gather = (held: Map<string, Map<string, Held>>, roles: string[]) => {
-      const out = new Map<string, Held>()
-      for (const role of roles) for (const [key, entry] of held.get(role) ?? []) out.set(role + "|" + key, entry)
-      return out
-    }
-    const old = gather(before, rolesFor(live, person.id))
-    const next = gather(after, rolesFor(draft, person.id))
-    for (const [key, entry] of next) {
-      const prior = old.get(key)
-      if (!prior) { wide.push("Gain · " + person.name + " · " + phrase(draft, entry)); continue }
-      if (signature(prior.sets) === signature(entry.sets)) continue
-      const was = conditions(live, prior.ability, prior.sets) || "always"
-      const now = conditions(draft, entry.ability, entry.sets) || "always"
-      const change = " · " + phrase(draft, { ability: entry.ability, sets: [[]] }, false) + " · was " + text(was, 160) + ", now " + text(now, 160)
-      if (entry.sets.every(set => covers(prior.sets, set))) tight.push("Tighten · " + person.name + change)
-      else wide.push("Loosen · " + person.name + change)
-    }
-    for (const [key, entry] of old) if (!next.has(key)) tight.push("Lose · " + person.name + " · " + phrase(live, entry))
-    widen.push(...wide.sort(byText))
-    narrow.push(...tight.sort(byText))
-  }
+  for (const person of people(live, draft, known))
+    compare(live, draft, person.name, gather(before, rolesFor(live, person.id)), gather(after, rolesFor(draft, person.id)), widen, narrow)
 }
 
 type FieldState = { marking: string; label: string; field: string; namespace: string; object: string }
@@ -96,6 +108,13 @@ type FieldState = { marking: string; label: string; field: string; namespace: st
 function marked(project: Blueprint) {
   const out = new Map<string, FieldState>()
   const catalogs = securityCatalogs(project)
+  for (const domain of project.domains ?? []) if (!isOverlay(project, domain)) for (const object of domain.objects) {
+    const owner = text(catalogs.find(item => item.namespace === domain.namespace)?.label ?? domain.namespace)
+    for (const field of object.fields) if (field.marking) out.set(domain.namespace + "/" + object.name + "/" + field.name,
+      { marking: field.marking, label: text(object.presentation?.[field.name]?.label ?? field.name), field: field.name, namespace: domain.namespace, object: owner })
+    for (const marking of object.markings ?? []) out.set(domain.namespace + "/" + object.name + "/*" + marking,
+      { marking, label: "Every " + text(object.title ?? object.name) + " record", field: "*", namespace: domain.namespace, object: owner })
+  }
   for (const marking of readSecurity(project).markings) for (const field of marking.spec.fields) {
     const catalog = catalogs.find(item => item.namespace === marking.namespace)
     const object = catalog?.objects.find(item => item.name === field.object)
@@ -122,14 +141,15 @@ function visibilityLines(live: Blueprint, draft: Blueprint, widen: string[], nar
     const field = (after ?? before)!
     for (const role of roles) {
       const reads = (grants: Set<string>) => grants.has(role + "|read|" + field.namespace)
-      if (!reads(oldGrants) && !reads(nextGrants)) continue
       const label = draft.duties.some(duty => duty.id === role) ? roleLabel(draft, role) : roleLabel(live, role)
       const masked = (state: FieldState | undefined, grants: Set<string>) => !!state && !grants.has(role + "|reveal|" + state.marking)
       const shares = (state: FieldState | undefined, grants: Set<string>) => !!state && grants.has(role + "|declassify|" + state.marking)
       const name = field.label + " on " + field.object
       const wasMasked = masked(before, oldGrants), isMasked = masked(after, nextGrants)
-      if (!wasMasked && isMasked) tight.push(name + " becomes masked for " + label)
-      if (wasMasked && !isMasked) wide.push(name + " becomes visible to " + label)
+      if (reads(oldGrants) || reads(nextGrants)) {
+        if (!wasMasked && isMasked) tight.push(name + " becomes masked for " + label)
+        if (wasMasked && !isMasked) wide.push(name + " becomes visible to " + label)
+      }
       const wasShared = shares(before, oldGrants), isShared = shares(after, nextGrants)
       if (!wasShared && isShared) wide.push(name + " becomes shareable by " + label)
       if (wasShared && !isShared && after) tight.push(name + " is no longer shareable by " + label)
@@ -168,11 +188,47 @@ function separationLines(live: Blueprint, draft: Blueprint, widen: string[], nar
   narrow.push(...tight)
 }
 
+function outcomeLines(live: Blueprint, draft: Blueprint, widen: string[], narrow: string[]) {
+  const outcomes = (project: Blueprint) => {
+    const catalogs = securityCatalogs(project)
+    return new Map(readSecurity(project).markings.flatMap(marking => marking.spec.confidentialOutcomes.map(action => [marking.marking + "|" + action,
+      text(catalogs.find(item => item.namespace === marking.namespace)?.actions.find(item => item.id === action)?.label ?? action) + " outcomes stay confidential under " + text(marking.spec.label)] as const)))
+  }
+  const old = outcomes(live), next = outcomes(draft)
+  for (const [key, line] of old) if (!next.has(key)) widen.push("No longer · " + line)
+  for (const [key, line] of next) if (!old.has(key)) narrow.push("Now · " + line)
+}
+
+function recordSeparationLines(live: Blueprint, draft: Blueprint, widen: string[], narrow: string[]) {
+  const duties = (project: Blueprint) => new Map(project.objects.filter(object => object.kind === "records").flatMap(object => [
+    ...object.model.steps.filter(step => step.independent).map(step => [object.source + "/step/" + step.key,
+      text(object.name) + " · " + text(step.label) + " needs someone other than the person who last acted"] as const),
+    ...object.model.rules.filter(rule => rule.kind && rule.kind !== "condition").map(rule => [object.source + "/rule/" + rule.key,
+      text(object.name) + " · " + text(rule.label) + " separates " + rule.kind!.replace("different_", "") + " from the person acting"] as const),
+  ]))
+  const old = duties(live), next = duties(draft)
+  for (const [key, line] of old) if (!next.has(key)) widen.push("Remove separation · " + line)
+  for (const [key, line] of next) if (!old.has(key)) narrow.push("Add separation · " + line)
+}
+
+function bindingLines(live: Blueprint, draft: Blueprint, widen: string[], narrow: string[]) {
+  const held = (project: Blueprint) => new Map(project.objects.filter(object => object.kind !== "records").flatMap(object =>
+    Object.entries(object.bindings).map(([permission, duty]) => [object.source + "|" + permission + "|" + duty,
+      roleLabel(project, duty) + " holds " + text(object.name) + " " + text(permission)] as const)))
+  const old = held(live), next = held(draft)
+  for (const [key, line] of next) if (!old.has(key)) widen.push("Gain · Role " + line)
+  for (const [key, line] of old) if (!next.has(key)) narrow.push("Lose · Role " + line)
+}
+
 export function securityImpact(live: Blueprint, draft: Blueprint, known: Person[]): SecurityImpact {
   const widening: string[] = [], narrowing: string[] = []
+  roleLines(live, draft, widening, narrowing)
+  bindingLines(live, draft, widening, narrowing)
   personLines(live, draft, known, widening, narrowing)
   visibilityLines(live, draft, widening, narrowing)
   separationLines(live, draft, widening, narrowing)
+  recordSeparationLines(live, draft, widening, narrowing)
+  outcomeLines(live, draft, widening, narrowing)
   const all = [...widening, ...narrowing]
   const lines = all.length > 100 ? [...all.slice(0, 99), all.length - 99 + " more changes"] : all
   return { lines, widening, narrowing }

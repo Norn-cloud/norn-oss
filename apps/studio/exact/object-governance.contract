@@ -21,6 +21,7 @@ shape GovernanceColumn
 shape GovernanceCell
   id: string
   allowed: bool
+  condition: string
 
 shape GovernanceRole
   id: string
@@ -120,9 +121,11 @@ component ObjectGovernance
                   row gap=10 align-items="center" role="row"
                     text r.label font="type.strong" color="ink.primary" flex="1 0 180px" min-width=0 role="rowheader"
                     for cell in r.cells key=cell.id
-                      row class=GovernanceCell role="cell" aria-label=(cell.allowed ? "Allowed" : "Not allowed") testId=`governance-cell-${r.id}-${cell.id}`
+                      column class=GovernanceCell gap=2 role="cell" aria-label=(cell.allowed ? (cell.condition == "" ? "Allowed" : `Allowed ${cell.condition}`) : "Not allowed") testId=`governance-cell-${r.id}-${cell.id}`
                         if cell.allowed
                           image glyph("checkmark") class=IconSmall color="ink.emerald" aria-hidden=true
+                          if cell.condition != ""
+                            text cell.condition font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere" aria-hidden=true testId=`governance-condition-${r.id}-${cell.id}`
                         else
                           text "—" font="type.meta" color="ink.faint" aria-hidden=true
                   text r.sentence font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`governance-role-sentence-${r.id}`

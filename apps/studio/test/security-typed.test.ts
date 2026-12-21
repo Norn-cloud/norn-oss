@@ -38,22 +38,32 @@ test("typed domains publish Studio markings and reveal policies through the doma
     .toEqual(expect.arrayContaining([expect.stringContaining("reveal")]))
 }, 60_000)
 
-test("typed domains lower each policy with its grants and maker-checker as authored", () => {
+function approving(policy: string) {
   const text120 = { type: { kind: "text", maxBytes: 120 } as const, source: "" }
   const write = parseExpression("input.note", { "input.note": { ...text120, source: "ctx.input.note" } })
   const draft = project([
-    { kind: "policy", id: "approvers", spec: { label: "Approvers", readers: [], grants: [{ role: "duty_auditor", action: "inventory.approve" }], reveal: [], declassify: [] } },
+    { kind: "policy", id: policy, spec: { label: "Approvers", readers: [], grants: [{ role: "duty_auditor", action: "inventory.approve" }], reveal: [], declassify: [] } },
     { kind: "separation", id: "maker_checker_approve", owner: "inventory.approve", spec: { rule: "makerChecker", requesterField: "code" } },
   ])
   draft.domains![0]!.declarations.unshift({ kind: "action", id: "approve", spec: { commands: [], bindings: [{ name: "parcel", mode: "pin", object: "Parcel" }],
     inputs: [{ name: "note", type: { kind: "text", maxBytes: 120 } }], writes: [{ binding: "parcel", property: "label", expression: write }],
     guards: [], links: [], ownedRows: [], timers: [], transfers: [] } })
-  const compiled = compileProject(join(import.meta.dir, "../exact"), { id: "company", environmentId: "dev" }, draft, [{ id: "alex", name: "ALEX" }])
+  return draft
+}
+
+test("the action's own policy carries its grants, its members and its maker-checker", () => {
+  const compiled = compileProject(join(import.meta.dir, "../exact"), { id: "company", environmentId: "dev" }, approving("reader"), [{ id: "alex", name: "ALEX" }])
   const artifacts = JSON.parse(compiled.artifacts) as Artifact[]
-  const policy = artifacts.find(item => item.artifactId === "inventory.approvers.policy")!.payload as { rules: { ruleId: string; actions: string[]; allOf: Record<string, unknown>[] }[] }
+  const action = artifacts.find(item => item.artifactId === "inventory.approve.action")!.payload as { access?: { artifactId?: string } }
+  expect(action.access?.artifactId).toBe("inventory.reader.policy")
+  const policy = artifacts.find(item => item.artifactId === "inventory.reader.policy")!.payload as { rules: { ruleId: string; actions: string[]; allOf: Record<string, unknown>[] }[] }
   const approve = policy.rules.find(rule => rule.actions.includes("inventory.approve"))!
   expect(JSON.stringify(approve.allOf)).toContain("duty_auditor")
-  expect(JSON.stringify(approve.allOf)).not.toContain("duty_clerk")
+  expect(JSON.stringify(approve.allOf)).toContain("duty_clerk")
   expect(JSON.stringify(approve.allOf)).toContain("principalAttribute")
-  expect(artifacts.map(item => item.artifactId).filter(id => id.endsWith(".policy")).sort()).toEqual(["inventory.approvers.policy", "inventory.audit.policy", "inventory.reader.policy"])
+}, 60_000)
+
+test("a grant or separation in a policy the action does not use is refused", () => {
+  expect(() => compileProject(join(import.meta.dir, "../exact"), { id: "company", environmentId: "dev" }, approving("approvers"), [{ id: "alex", name: "ALEX" }]))
+    .toThrow("Approve is admitted through inventory.reader; a grant in Approvers has no effect. Grant it in that policy.")
 }, 60_000)

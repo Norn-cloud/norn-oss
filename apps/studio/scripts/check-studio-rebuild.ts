@@ -164,6 +164,8 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
       const {ns}=route(brief[0]!.owner)
       const readers=async ()=>(await session.view("","model",ns)).fields.find(f=>f.key==="readerRoles")!.value
       const previous=await readers()
+      const role=await session.view("domain/"+ns,"security","+role")
+      assert((await session.submit(role,"create-role",{label:"Trial reader",key:"trial_reader"})).ok)
       await edit(session,ns,"save",{readerRoles:"trial_reader"})
       await publish(session,app)
       assert.equal(await readers(),"trial_reader")
