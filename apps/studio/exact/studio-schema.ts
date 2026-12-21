@@ -193,11 +193,13 @@ export const DraftObjectSchema = Schema.Struct({
 export type DraftObject = Mutable<typeof DraftObjectSchema.Type>
 export const DraftSettingSchema = Schema.Struct({key:text,type:DraftTypeSchema,value:atom,effectiveFrom:text,effectiveTo:optional(text)})
 export type DraftSetting = Mutable<typeof DraftSettingSchema.Type>
+export const declarationKinds = ["action","effect","expression","guard","refusal","rule","law","invariant","lifecycle","policy","marking","view","aggregate","observation","connector","ledger","noOverlap"] as const
 export const DraftDeclarationSchema = Schema.Struct({
-  kind:Schema.Literals(["action","effect","expression","guard","refusal","rule","law","invariant","lifecycle","policy","marking","view","aggregate","observation","connector","ledger","noOverlap"]),
-  id:text,owner:optional(text),spec:Schema.JsonObject,
+  kind:text.check(Schema.isMinLength(1)),id:text,owner:optional(text),spec:Schema.JsonObject,
 })
-export type DraftDeclaration = Mutable<typeof DraftDeclarationSchema.Type>
+export type DraftDeclaration<Kind extends string = string, Spec extends Schema.JsonObject = Schema.JsonObject> =
+  Mutable<typeof DraftDeclarationSchema.Type> & {kind:Kind;spec:Spec}
+export type KnownDeclaration = DraftDeclaration<typeof declarationKinds[number]>
 export const DraftDomainSchema = Schema.Struct({
   namespace:text,version:text,scope:Schema.Array(Schema.Literals(["org","tenant","workspace","environment","business_unit"])),
   access:text,timezone:optional(text),readerRoles:optional(strings),
