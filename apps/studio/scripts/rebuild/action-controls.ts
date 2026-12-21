@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
+import { securityControls } from "./security-controls.ts"
 import type { Artifact } from "./describe.ts"
 import type { Construct, ValueType } from "./controls.ts"
 
@@ -23,12 +24,7 @@ type Body = { lets: { id: number; op: Op }[]; result: number }
 type Rule = { program: { params: { name: string }[]; body: Body } }
 type Target = {
   domain?: { namespace: string; access: string }
-  access?: {
-    policyId: string
-    roles?: string[]
-    separationOfDuties?: { action: string }[]
-    abac?: { makerChecker?: { action: string }[] }
-  }
+  access?: { policyId: string; roles?: string[] }
   object?: {
     name: string
     lifecycle?: { initial: string; states: string[] }
@@ -78,23 +74,7 @@ function expression(rule: Rule, object = false, body = rule.program.body, outer:
 }
 export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
   const targets = artifacts.map((a) => a.payload.extensions?.["norn.v2/1.0.0"] as Target | undefined)
-  const separated = new Map(
-    targets.flatMap((t) =>
-      [...(t?.access?.abac?.makerChecker ?? []), ...(t?.access?.separationOfDuties ?? [])].map(
-        (rule) => [rule.action, t!.access!.policyId] as const,
-      ),
-    ),
-  )
-  const transitionPolicies = new Map<string, string>()
-  for (const t of targets) {
-    const a = t?.action
-    if (!a) continue
-    const policy = separated.get(a.contract.actionId)
-    if (!policy) continue
-    for (const b of a.contract.bindings)
-      if (b.mode === "pin" && a.writes?.some((w) => w.binding === b.name && w.property === "status"))
-        transitionPolicies.set(b.objectType, policy)
-  }
+  securityControls(rows, artifacts)
   const objects = targets.flatMap((t) => (t?.object ? [t.object] : []))
   const find = (kind: string, key: string, owner?: string) =>
     rows.find((r) => r.kind === kind && r.key === key && (!owner || r.owner === owner))
@@ -105,8 +85,8 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
     if (t?.domain) {
       const ns = t.domain.namespace
       const access = t.domain.access
-      const readers = targets.find(entry => entry?.access?.policyId === access)?.access?.roles
-      if (access.startsWith(ns + "."))
+      const readers = targets.find((entry) => entry?.access?.policyId === access)?.access?.roles
+      if (access?.startsWith(ns + "."))
         for (const row of rows)
           if (row.kind === "object" && row.domain && row.owner.slice(0, row.owner.lastIndexOf(".")) === ns) {
             row.domain.accessId = access.slice(ns.length + 1)
@@ -147,13 +127,6 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
     if (!a) continue
     const { actionId, bindings } = a.contract
     const ns = actionId.slice(0, actionId.lastIndexOf("."))
-    const transitions = bindings.filter(
-      (b) => b.mode === "pin" && a.writes?.some((w) => w.binding === b.name && w.property === "status"),
-    )
-    const policy = separated.get(actionId) ?? transitions.map((b) => transitionPolicies.get(b.objectType)).find(Boolean)
-    if (policy)
-      for (const row of rows)
-        if (row.key === actionId || row.key.startsWith(actionId + "/")) row.requiresPolicy = policy
     const base = ns + "/action/" + short(actionId)
     const action = find("action", actionId)
     add(action, ns + "/action/+", { id: short(actionId) })
@@ -204,7 +177,15 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
         const from = check && expression(check.rule)?.match(/, "([a-z0-9_]+)"\)$/)?.[1]
         if (from && check && /^"[a-z0-9_]+"$/.test(value)) {
           const item = ns + "/lifecycle/flow_" + short(object.name).toLowerCase() + "/transition/+"
-          add(row, item, { from, to: JSON.parse(value), action: short(actionId), refusal: short(check.refusal) })
+          if (pos !== 0 && pos !== guards.length - 1)
+            throw Error("The state check must precede or follow the other action guards.")
+          add(row, item, {
+            from,
+            to: JSON.parse(value),
+            action: short(actionId),
+            refusal: short(check.refusal),
+            guardOrder: pos === 0 ? "before" : "after",
+          })
           const g = find("guard", actionId + "/" + pos + "/" + check.refusal)
           if (g) g.via = { kind: "write", key }
           paired.add(pos)

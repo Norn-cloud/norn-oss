@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema"
 import {
   decodeStrict,
   DraftTypeSchema,
+  type Blueprint,
   type DraftDeclaration,
   type DraftDomain,
   type DraftType,
@@ -140,11 +141,14 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     if (pairs.length) fields.push(mode + "s: { " + pairs.join(", ") + " }")
   }
   const writes = new Map<string, Map<string, string>>()
-  function set(binding: string, property: string, value: string) {
+  function set(binding: string, property: string, value: string, first = false) {
     const row = writes.get(binding) ?? new Map<string, string>()
     if (row.has(property)) throw Error("Duplicate write to " + binding + "." + property)
-    row.set(property, value)
-    writes.set(binding, row)
+    if (first) writes.set(binding, new Map([[property, value], ...row]))
+    else {
+      row.set(property, value)
+      writes.set(binding, row)
+    }
   }
   for (const w of s.writes) {
     if (!bound(d, s, w.binding).fields.some((f) => f.name === w.property))
@@ -172,18 +176,25 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     refusals.add(name)
     guards.push("Norn.refuseIf(" + condition + ", " + name + (args.length ? ", { " + args.join(", ") + " }" : "") + ")")
   }
-  for (const g of s.guards) guard(emit(g.expression, scope), g.refusal, g.payload)
+  const later: Array<() => void> = []
   for (const b of s.bindings) {
     const machine = transitionsFor(d, b.object, decl.id)
     if (!machine) continue
     if (b.mode === "produce") set(b.name, "status", q(machine.initial))
     else if (machine.transition) {
       const t = machine.transition
-      guard("ctx." + b.name + ".status !== " + q(t.from), t.refusal, {})
-      if (t.when) guard("E.not(" + emit(t.when, objectScope(d, b.object, "item", "ctx." + b.name)) + ")", t.refusal, {})
-      set(b.name, "status", q(t.to))
+      const checkState = () => {
+        guard("ctx." + b.name + ".status !== " + q(t.from), t.refusal, {})
+        if (t.when)
+          guard("E.not(" + emit(t.when, objectScope(d, b.object, "item", "ctx." + b.name)) + ")", t.refusal, {})
+      }
+      if (t.guardOrder === "before") checkState()
+      else later.push(checkState)
+      set(b.name, "status", q(t.to), true)
     }
   }
+  for (const g of s.guards) guard(emit(g.expression, scope), g.refusal, g.payload)
+  for (const checkState of later) checkState()
   const decision = [
     "write: { " +
       Array.from(
@@ -312,7 +323,7 @@ function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: Dr
   )
   return (v: Values) => ({ name: fieldValue(v, "name"), type: parameterType(types.get(fieldValue(v, "type"))!) })
 }
-export function actionForm(f: Form, d: DraftDomain, kind: string, current?: DraftDeclaration) {
+export function actionForm(f: Form, d: DraftDomain, kind: string, project: Blueprint, current?: DraftDeclaration) {
   const id = current?.id ?? ""
   f.heading(current ? declarationName(current) : "New " + kind, id || d.namespace)
   const base = declarationItem(d, { kind, id })
@@ -389,7 +400,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     return saveDeclaration(f, d, current, (v) => ({
       kind,
       id: fieldValue(v, "id"),
-      spec: decodeStrict(Schema.JsonObject, { ...s, label: v.label }),
+      spec: decodeStrict(Schema.JsonObject, { ...s, ...(v.label?.trim() ? { label: v.label.trim() } : {}) }),
     }))
   }
   if (kind === "refusal") {
@@ -421,8 +432,8 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     item: base,
     label: declarationName(current),
     key: id,
-    english: actionSummary(d, s, id, false),
-    arabic: actionSummary(d, s, id, true),
+    english: actionSummary(project, d, s, id, false),
+    arabic: actionSummary(project, d, s, id, true),
   }
   for (const [k, [label, plural]] of Object.entries(groups)) {
     const rows = s[k as keyof Action]
@@ -433,7 +444,12 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
   }
   if (!group) {
     f.field("label", "Display name", current.spec.label as string | undefined)
-    return saveDeclaration(f, d, current, (v) => ({ ...current, spec: { ...current.spec, label: v.label! } }))
+    return saveDeclaration(f, d, current, (v) => {
+      const spec = { ...current.spec }
+      if (v.label?.trim()) spec.label = v.label.trim()
+      else delete spec.label
+      return { ...current, spec }
+    })
   }
   f.heading(groups[group][0], declarationName(current))
   const bindings = s.bindings.map((b) => choice(b.name, b.name + " · " + b.object))

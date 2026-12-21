@@ -7,8 +7,9 @@ import { lawForm, lawKinds, lawSource } from "./studio-laws.ts"
 import { declarationItem, engineMessage } from "./studio-declarations.ts"
 import { scenarioForm, scenarioSteps } from "./studio-draft-scenario.ts"
 
-const kinds = ["refusal", "ledger", "action", ...lawKinds, "scenario"]
+const declarationKinds = () => ["refusal", "ledger", "action", ...lawKinds, "scenario"]
 export function declarationSources(domain: DraftDomain) {
+  const kinds = declarationKinds()
   const sources: string[] = []
   const ids = new Set<string>()
   for (const x of domain.declarations) {
@@ -36,6 +37,7 @@ export function declarationSources(domain: DraftDomain) {
 }
 
 export function declarations(f: Form, ctx: Context, compile: () => Compilation) {
+  const kinds = declarationKinds()
   const domains = ctx.project.domains ?? []
   const selected = f.panel.item || domains[0]!.namespace
   const [ns, kind, id] = selected.split("/")
@@ -64,7 +66,7 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
   } else {
     const current = existing.find((x) => x.kind === kind && x.id === id)
     if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
-    if (actionKinds.includes(kind)) actionForm(f, domain, kind, current)
+    if (actionKinds.includes(kind)) actionForm(f, domain, kind, ctx.project, current)
     else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
     else scenarioForm(f, compile, domain, current)
     f.panel.starters = f.panel.rows.splice(count)
