@@ -1,4 +1,4 @@
-use glyph, IconAction, IconControl, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, iconSource from "./controls.contract"
+use glyph, IconAction, IconControl, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir from "./controls.contract"
 use Designer from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
@@ -1115,6 +1115,7 @@ component Preferences
     orgName: string
     canSwitch: bool
     switchOrganization: action
+  resource writing = exactPage() as shape Writing
   resource language = exactPage() as shape Language
   action useLanguage(tag: string)
     setLocale(tag)
@@ -1136,7 +1137,7 @@ component Preferences
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
             text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
-            image glyph("chevron") font-size=13 color="ink.muted" aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
         if showHome
           button class=SettingChoice press=accountHome testId="workspace-home"
             text t("Back to workspace") font="type.strong"
@@ -1229,6 +1230,7 @@ component SavedDashboards
     loading: bool
     openDashboard: action
     reloadPage: action
+  resource writing = exactPage() as shape Writing
   view
     column gap=16 testId="saved-dashboards"
       row align-items="center" gap=12 flex-wrap="wrap"
@@ -1252,7 +1254,7 @@ component SavedDashboards
                 for c in p.choices key=c.id
                   button class=RailView press=openDashboard(c.id, p.pin) testId=`saved-open-${c.id}`
                     text c.label font="type.row" text-align="start" flex=1
-                    image glyph("chevron") font-size=14 aria-hidden=true
+                    image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
             if p.more
               text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
           else
@@ -1307,6 +1309,7 @@ component DashboardContent
     changeLayout: action
     pick: action
     inspect: action
+  resource writing = exactPage() as shape Writing
   derive openOrders = book.rows.filter(o => o.open)
   state traceKey = ""
   action explain(id: string)
@@ -1347,7 +1350,7 @@ component DashboardContent
                             text o.customer font="type.row" flex=1
                             text (trace.id == "due" ? o.amount + " − " + o.received : o.id) color="ink.muted" font="type.meta" direction="ltr"
                             text (trace.id == "total" ? o.amount : trace.id == "received" ? o.received : o.due) font="type.strong" direction="ltr"
-                            image glyph("chevron") font-size=14 color="ink.muted" aria-hidden=true
+                            image glyphDir("forward", writing.dir) font-size=14 color="ink.muted" aria-hidden=true
               else if block.kind == "note"
                 text block.text color="ink.muted" font="type.row"
               else if block.kind == "review"
@@ -1367,6 +1370,7 @@ component OrderChart
     bars: Bar[]
     limit: number
     inspect: action
+  resource writing = exactPage() as shape Writing
   state offset = 0
   derive start = offset < bars.length ? offset : 0
   action pageTo(i: number)
@@ -1381,9 +1385,9 @@ component OrderChart
         text t("Outstanding") color="ink.muted" font="type.meta"
         if bars.length > limit
           button class=Tool press=pageTo(start - limit) disabled=(start == 0) aria-label="Previous orders"
-            image glyph("back") font-size=14 aria-hidden=true
+            image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
           button class=Tool press=pageTo(start + limit) disabled=(start + limit >= bars.length) aria-label="Next orders"
-            image glyph("chevron") font-size=14 aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
       row background-color="surface.island" border-radius="radius.well" padding="14px 8px" align-items="flex-end" overflow-x="auto" border-width=1 border-style="solid" border-color="line.well"
         for bar in bars.slice(start, start + limit) key=bar.id
           button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
@@ -1402,6 +1406,7 @@ component OrderRows
     inspect: action
     pick: action
     destination: string
+  resource writing = exactPage() as shape Writing
   state term = ""
   action search(value: string)
     term = value
@@ -1447,7 +1452,7 @@ component OrderRows
               row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
                 text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
                 text (o.open ? `${o.due} due` : "Paid in full") font="type.meta" color="ink.muted" direction="ltr"
-              image glyph("chevron") width=34 font-size=13 color="ink.muted" aria-hidden=true
+              image glyphDir("forward", writing.dir) width=34 font-size=13 color="ink.muted" aria-hidden=true
       if destination != "" and visibleOrders.length > limit
         button class=PillAction press=pick(destination)
           text (destination == "@route.orders" ? "View all orders" : destination == "@route.flagged" ? "View flagged orders" : "View outstanding orders")
@@ -1658,11 +1663,12 @@ component TraceAmount
     value: string
     tid: string
     select: action
+  resource writing = exactPage() as shape Writing
   view
     button class=RailView press=select(label) padding="0 0 12px" height=38 border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid" border-radius=0 aria-label=`Trace ${label} · ${value}`
       text label font="type.row" color="ink.muted" flex=1
       text value font="type.strong" font-variant-numeric="tabular-nums" testId=tid direction="ltr"
-      image glyph("chevron") font-size=14 color="ink.muted" aria-hidden=true
+      image glyphDir("forward", writing.dir) font-size=14 color="ink.muted" aria-hidden=true
 
 component AmountLine
   props
@@ -1881,6 +1887,7 @@ component Studio
     dataset: string
     selected: string
     remember: action
+  resource writing = exactPage() as shape Writing
   resource locale = exactPage() as shape Language
   derive arabic = locale.lang.startsWith("ar")
   state query = ""
@@ -1981,7 +1988,7 @@ component Studio
                       text (draft ? "Close draft" : "Try changes")
                   button class=PillAction press=openField("") testId="browse-mappings" gap=6
                     text "Mappings"
-                    image glyph("next") class=IconAction aria-hidden=true
+                    image glyphDir("next", writing.dir) class=IconAction aria-hidden=true
                 if draft
                   text "Testing changes below in an isolated draft" font="type.meta" color="ink.muted"
                 else
@@ -1993,7 +2000,7 @@ component Studio
                         :focus-visible
                           outline="2px solid rail.focus" outline-offset=-2
                         text m.from flex=1 font="type.mono" color="ink.muted" direction="ltr"
-                        image glyph("next") class=IconAction color="ink.faint" aria-hidden=true
+                        image glyphDir("next", writing.dir) class=IconAction color="ink.faint" aria-hidden=true
                         text m.to flex=1 font="type.row"
                         text m.zen font="type.meta" color="ink.faint"
                       view height=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
@@ -2034,6 +2041,7 @@ component FieldExplorer
     query: string
     search: action
     pick: action
+  resource writing = exactPage() as shape Writing
   derive needle = query.trim().toLowerCase()
   derive results = ds.fields.filter(f => f.label.toLowerCase().includes(needle) or f.from.toLowerCase().includes(needle) or f.to.toLowerCase().includes(needle))
   derive active = match first(results.filter(f => f.id == selected)) { case some(f) => f.id, case none => match first(results) { case some(f) => f.id, case none => "" } }
@@ -2061,7 +2069,7 @@ component FieldExplorer
                 button class=PillAction press=inspectField(f.id) testId="record-lineage" gap=6
                   text (trace ? "View mapping" : "Lineage")
                   if !trace
-                    image glyph("next") class=IconAction aria-hidden=true
+                    image glyphDir("next", writing.dir) class=IconAction aria-hidden=true
               column class=Well gap=0 padding=16 border-radius="radius.panel"
                 ReviewReadings(readings=f.sources)
                 row gap=10 align-items="center" padding="6px 0"
@@ -2502,6 +2510,7 @@ component ObjectSpace
     retainedSection: string
     retainedField: string
     keepRecord: action
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape Viewport
   state mode = ""
   state directory = false
@@ -2601,7 +2610,7 @@ component ObjectSpace
             else if tab == "Records" and !directory
               row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
                 button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
-                  image glyph("back") font-size=15 aria-hidden=true
+                  image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
                   text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
@@ -2618,7 +2627,7 @@ component ObjectSpace
                       row align-items="center" gap=8
                         if single
                           button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width=44 height=44
-                            image glyph("back") font-size=15 aria-hidden=true
+                            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                         OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
                       row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
                         image glyph("search") color="ink.muted" font-size=14 aria-hidden=true
@@ -2643,7 +2652,7 @@ component ObjectSpace
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
                         if single
                           button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width=44 height=44
-                            image glyph("back") font-size=15 aria-hidden=true
+                            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                         row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
                           image iconSource(item.icon) font-size=26 color="surface.island" aria-hidden=true
                         column flex=1 gap=4 min-width=120
@@ -2661,7 +2670,7 @@ component ObjectSpace
                           button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
                             image glyph("link") font-size=14 color=tagInk(item.tone) aria-hidden=true
                             text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
-                            image glyph("chevron") font-size=12 aria-hidden=true
+                            image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
@@ -2676,7 +2685,7 @@ component ObjectSpace
                                   text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
                                   text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
                                 text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
-                                image (sourceId == src.id ? glyph("checkmark") : glyph("chevron")) font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
+                                image (sourceId == src.id ? glyph("checkmark") : glyphDir("forward", writing.dir)) font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
                         if tab == "Relationships"
                           TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                           if item.previewFields.length > 0
@@ -2687,7 +2696,7 @@ component ObjectSpace
                                 if item.fields.length > item.previewFields.length
                                   button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
                                     text "View all" font="type.meta" color="ink.muted"
-                                    image glyph("chevron") font-size=11 color="ink.faint" aria-hidden=true
+                                    image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
                           ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
                         else if tab == "Fields"
@@ -2740,6 +2749,7 @@ component TypeFields
     technical: bool
     typeId: string
     trace: action
+  resource writing = exactPage() as shape Writing
   view
     column
       for f in fields key=f.id
@@ -2757,7 +2767,7 @@ component TypeFields
               @media (max-width: 819px)
                 min-height=44
               text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
-              image glyph("chevron") font-size=11 color="ink.faint" aria-hidden=true
+              image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
 
 component TypeRelationships
   props
@@ -2765,6 +2775,7 @@ component TypeRelationships
     inspect: action
     wide: bool
     openTab: action
+  resource writing = exactPage() as shape Writing
   state expandedType = ""
   derive details = expandedType == item.id
   derive canDraw = wide and item.neighborhood.diagram
@@ -2803,7 +2814,7 @@ component TypeRelationships
                       text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
                 row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
                   text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
-                  image glyph("chevron") font-size=12 color=tagInk(item.tone) aria-hidden=true
+                  image glyphDir("forward", writing.dir) font-size=12 color=tagInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
             column
@@ -2819,6 +2830,7 @@ component LinkProperty
     edge: TypeLink
     inspect: action
     incoming: bool
+  resource writing = exactPage() as shape Writing
   view
     button class=RailView press=inspect(edge.targetType) aria-label=edge.statement gap=10 height="auto" min-height=44 padding="8px 6px" testId=`link-property-${incoming ? "in" : "out"}-${edge.id}`
       view height=8 width=8 border-radius=4 background-color=tagInk(edge.tone)
@@ -2828,7 +2840,7 @@ component LinkProperty
           text edge.description font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
       text edge.property font="type.meta" color=tagInk(edge.tone) max-width=140 overflow-wrap="anywhere"
       text (incoming ? "Incoming" : "Outgoing") font="type.meta" color="ink.muted"
-      image glyph("chevron") color="ink.muted" font-size=14 aria-hidden=true
+      image glyphDir("forward", writing.dir) color="ink.muted" font-size=14 aria-hidden=true
 
 component TypeNeighbors
   props
@@ -2862,6 +2874,7 @@ component TypeMappings
     item: ObjectType
     target: string
     dismiss: action
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape Viewport
   state selected = ""
   state keyword = ""
@@ -2922,9 +2935,9 @@ component TypeMappings
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
-            image glyph("back") font-size=14 aria-hidden=true
+            image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
           button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
-            image glyph("chevron") font-size=14 aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
       if item.mappings.length == 0
         text "No field mappings are available for this type." font="type.row" color="ink.muted"
       else if results.length == 0
@@ -3039,6 +3052,7 @@ component OntologyMap
     search: action
     clearFilters: action
     sample: bool
+  resource writing = exactPage() as shape Writing
   state offset = 0
   state pagingFor = ""
   state showConnections = false
@@ -3071,10 +3085,10 @@ component OntologyMap
             text (across ? "Back to map" : "Cross-page links")
         if slice.total > 1
           button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
-            image glyph("back") font-size=15 aria-hidden=true
+            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
           text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted" direction="ltr"
           button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label="Next map page"
-            image glyph("chevron") font-size=15 aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size=15 aria-hidden=true
         OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
           image glyph("adjust") font-size=14 aria-hidden=true
@@ -3178,12 +3192,12 @@ component OntologyMap
                 for edge in item.incoming key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
-                    image glyph("previous") class=IconSmall aria-hidden=true
+                    image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
                 for edge in item.outgoing key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
                     view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
-                    image glyph("next") class=IconSmall aria-hidden=true
+                    image glyphDir("next", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
             if lines.filter(e => e.x < 0).length > 0
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-overflow-labels"
@@ -3370,6 +3384,7 @@ component RecordExplorer
     retainedSection: string
     retainedField: string
     keepRecord: action
+  resource writing = exactPage() as shape Writing
   state linkedClosed = false
   state query = ""
   state chat = ""
@@ -3458,7 +3473,7 @@ component RecordExplorer
             column flex=1 min-width=0 gap=3
               if backType != ""
                 button class=PillAction press=openType(backType) testId="back-to-linked-type" gap=6
-                  image glyph("previous") class=IconSmall aria-hidden=true
+                  image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
                   text backType font="type.meta"
               if page.types.length > 1
                 button press=changeType min-height=32 title=page.id aria-expanded=menu border-width=0 padding=0 background-color="surface.island" color="ink.primary" cursor="pointer" max-width="100%" align-self="flex-start" display="flex" flex-direction="row" align-items="center" gap=6
@@ -3548,14 +3563,14 @@ component RecordExplorer
                 text `${page.rows.length} ${page.rows.length == 1 ? "record" : "records"}` font="type.meta" color="ink.muted" flex=1
               if page.after != ""
                 button class=PageStep press=navigate(page.id, page.pin, "") aria-label=t("First page") title=t("First page") testId="first-records"
-                  image glyph("last") rotate="180deg" font-size=14 color="ink.primary" aria-hidden=true
+                  image glyphDir("first", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
               button class=PageStep press=previous(page.previous) disabled=(page.after == "") aria-label=t("Previous page") title=t("Previous page") testId="previous-records"
-                image glyph("back") font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyphDir("back", writing.dir) font-size=15 color=(page.after == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               button class=PageStep press=navigate(page.id, page.pin, page.next) disabled=(page.next == "") aria-label=t("Next page") title=t("Next page") testId="next-records"
-                image glyph("chevron") font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
+                image glyphDir("forward", writing.dir) font-size=14 color=(page.next == "" ? "ink.faint" : "ink.primary") aria-hidden=true
               if page.last != "" and page.last != page.after
                 button class=PageStep press=navigate(page.id, page.pin, page.last) aria-label=t("Last page") title=t("Last page") testId="last-records"
-                  image glyph("last") font-size=14 color="ink.primary" aria-hidden=true
+                  image glyphDir("last", writing.dir) font-size=14 color="ink.primary" aria-hidden=true
       if !small and activeId == ""
         column class=Island flex=1 padding=30 gap=12
           text (page.sample and page.id == "Order" ? "Orders" : page.id) role="heading" aria-level=1 font="type.stat"
@@ -3629,7 +3644,7 @@ component RecordExplorer
                                   image glyph("link") font-size=15 color=tagInk(page.tone) aria-hidden=true
                                   text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
                                   text v.value class=RecordLabel max-width="48%" font="type.strong"
-                                  image glyph("chevron") font-size=13 color="ink.muted" aria-hidden=true
+                                  image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
                       for tab in detail.tabs.filter(t => t.id == section and (page.sample or (section != "History" and section != "Lineage")) and (!page.sample or section != "Lineage" or (page.id == "Order" and t.values.length > 0 and (focusField == "" or focusField == "Received" or focusField == "Outstanding")))) key=tab.id
                         column gap=5
                           text (section == "Overview" ? "Details" : section) font="type.strong" padding-bottom=7
@@ -3774,10 +3789,10 @@ component LiveObjectGraph
                       text `${link.direction} · ${link.relation}` font="type.meta" color=tagInk(link.tone) text-align="center" overflow-wrap="anywhere"
                       row width="100%" align-items="center" gap=0 direction="ltr"
                         if link.direction != "Incoming"
-                          image glyph("back") class=IconAction color=tagInk(link.tone) aria-hidden=true
+                          image glyphDir("back", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
                         view flex=1 height=2 background-color=tagInk(link.tone)
                         if link.direction != "Outgoing"
-                          image glyph("chevron") class=IconAction color=tagInk(link.tone) aria-hidden=true
+                          image glyphDir("forward", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
                     column class=GraphNode gap=4
                       text item.name font="type.strong"
                       text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
@@ -3789,6 +3804,7 @@ component RecordLinks
     page: Collection
     item: Entity
     openLinked: action
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape Viewport
   state collapsed: string[] = []
   resource related = objectLinks(item.objectType, item.id, page.pin) as shape LinkResult[] else empty()
@@ -3818,7 +3834,7 @@ component RecordLinks
                     @media (max-width: 819px)
                       min-height=44
                     row gap=8 align-items="center"
-                      image glyph("chevron") rotate=(collapsed.includes(group) ? "0deg" : "90deg") font-size=13 color="ink.muted" aria-hidden=true
+                      image (collapsed.includes(group) ? glyphDir("forward", writing.dir) : glyph("dropdown")) font-size=13 color="ink.muted" aria-hidden=true
                       text (group == "Incoming" ? t("Incoming") : group == "Outgoing" ? t("Outgoing") : t("Related")) font="type.strong"
                       text `${result.items.filter(link => link.direction == group).length}` direction="ltr" font="type.meta" color="ink.muted"
                   if !collapsed.includes(group)
@@ -3906,6 +3922,7 @@ component FieldTrace
     detail: RecordDetail
     field: string
     history: action
+  resource writing = exactPage() as shape Writing
   derive label = match first(definitions) { case some(d) => match first(d.fields.filter(f => f.id == field)) { case some(f) => f.label, case none => field }, case none => field }
   view
     column gap=16
@@ -3941,7 +3958,7 @@ component FieldTrace
       for definition in definitions.filter(d => d.mappings.filter(m => !m.gap and m.to == item.objectType + "." + field).length > 0) key=definition.id
         FieldRules(item=definition, field=field)
       button class=PillAction press=history("Overview") testId="mapping-clear" align-self="flex-start" gap=6
-        image glyph("back") font-size=14 aria-hidden=true
+        image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
         text t("Back to record") font="type.meta"
       if detail.tabs.filter(t => t.id == "History" and (!page.sample or t.values.length > 0)).length > 0
         button class=PillAction press=history("History") testId="trace-record-history" align-self="flex-start" gap=6
@@ -3952,6 +3969,7 @@ component FieldRules
   props
     item: ObjectType
     field: string
+  resource writing = exactPage() as shape Writing
   state expanded = ""
   derive rules = item.mappings.filter(m => !m.gap and m.to == item.id + "." + field)
   action toggle(id: string)
@@ -3973,7 +3991,7 @@ component FieldRules
                   text (rule.system == "" ? rule.source : rule.system) class=RecordLabel font="type.strong"
                   text rule.source class=RecordLabel font="type.row" color="ink.muted"
                 text rule.from class=RecordLabel font="type.tag" max-width="30%" color=tagInk(item.tone)
-                image glyph("chevron") rotate=(expanded == rule.id ? "90deg" : "0deg") font-size=14 color="ink.muted" aria-hidden=true
+                image (expanded == rule.id ? glyph("dropdown") : glyphDir("forward", writing.dir)) font-size=14 color="ink.muted" aria-hidden=true
               if expanded == rule.id
                 text rule.rule padding="10px 16px 14px" font="type.row" overflow-wrap="anywhere" testId="trace-rule"
 
@@ -4026,6 +4044,7 @@ component HistoryTimeline
 component MappingPipeline
   props
     datasets: Dataset[]
+  resource writing = exactPage() as shape Writing
   state active = ""
   state editing = false
   derive chosen = match first(datasets.filter(d => d.id == active)) { case some(d) => d.id, case none => match first(datasets) { case some(d) => d.id, case none => "" } }
@@ -4070,7 +4089,7 @@ component MappingPipeline
             for f in ds.fields key=f.id
               row class=Line gap=16 flex-wrap="nowrap"
                 text f.from font="type.mono" color="ink.muted" width="22%" overflow-wrap="anywhere" direction="ltr"
-                image glyph("next") class=IconAction color="ink.faint" aria-hidden=true
+                image glyphDir("next", writing.dir) class=IconAction color="ink.faint" aria-hidden=true
                 text f.to font="type.strong" width="25%" overflow-wrap="anywhere"
                 text f.rule font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
       if editing and chosen != ""

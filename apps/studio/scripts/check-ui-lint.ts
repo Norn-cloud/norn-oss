@@ -10,10 +10,13 @@ export type UiPolicy = {
   content: string[]
   brandMarks: string[]
   markDirs: string[]
+  sharedStyles: string[]
+  directional: { helper: string, logical: string[], physical: string[] }
   budget: string
 }
-export type UiBudget = Record<string, { px: number, styles: number }>
-export type UiCounts = Record<string, { px: number, styles: number }>
+export type UiTally = { px: number, styles: number }
+export type UiCounts = Record<string, UiTally>
+export type UiBudget = { total: UiTally, files: UiCounts }
 
 const IMAGE_ASSET = /\.(?:svg|png|jpe?g|gif|webp|avif|ico)\b/i
 const HEX = /(?<![\w&])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w-])/i
@@ -126,34 +129,33 @@ function iconTokens(forma: string, prefix: string, errors: string[]): Set<string
   return tokens
 }
 
-export function countContracts(dir: string): UiCounts {
-  const files = readdirSync(dir).filter(f => f.endsWith(".contract")).sort()
-  const sources = new Map(files.map(f => [f, readFileSync(join(dir, f), "utf8")]))
+export function countContracts(dir: string, sharedStyles: string[]): UiCounts {
   const counts: UiCounts = {}
-  for (const [file, src] of sources) {
+  for (const file of readdirSync(dir).filter(f => f.endsWith(".contract")).sort()) {
+    const src = readFileSync(join(dir, file), "utf8")
     let px = 0
     for (const line of src.split("\n")) {
       for (const m of line.matchAll(LENGTH_PROP)) if (Number(m[1]) !== 0) px++
       for (const s of literals(line)) for (const m of s.matchAll(PX)) if (Number(m[1]) !== 0) px++
     }
-    let styles = 0
-    for (const m of src.matchAll(/^style (\w+)/gm)) {
-      const name = m[1]!
-      const shared = [...sources].some(([other, text]) => other !== file &&
-        new RegExp(`^use [^\\n]*\\b${name}\\b[^\\n]* from "\\./${file.replace(/\./g, "\\.")}"`, "m").test(text))
-      if (!shared) styles++
-    }
-    counts[file] = { px, styles }
+    counts[file] = { px, styles: sharedStyles.includes(file) ? 0 : src.match(/^style \w+/gm)?.length ?? 0 }
   }
   return counts
+}
+
+export function total(counts: UiCounts): UiTally {
+  return Object.values(counts).reduce((t, c) => ({ px: t.px + c.px, styles: t.styles + c.styles }), { px: 0, styles: 0 })
 }
 
 export function lintContracts(policy: UiPolicy, root: string): string[] {
   const errors: string[] = []
   const dir = resolve(root, policy.contracts)
   const tokens = iconTokens(resolve(root, policy.forma), policy.iconPrefix, errors)
-  const helper = new RegExp(`^(?:${policy.helpers.join("|")})\\(`)
-  const definition = new RegExp(`^fn (?:${policy.helpers.join("|")})\\(`)
+  const helpers = [...policy.helpers, policy.directional.helper]
+  const helper = new RegExp(`^(?:${helpers.join("|")})\\(`)
+  const definition = new RegExp(`^fn (?:${helpers.join("|")})\\(`)
+  const physical = new Set(policy.directional.physical)
+  const logical = new Set(policy.directional.logical)
   const brands = new Set(policy.brandMarks)
   for (const markDir of policy.markDirs) {
     const path = resolve(root, markDir)
@@ -166,7 +168,7 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
     if (f.endsWith(".ts")) {
       for (const [n, text] of readFileSync(path, "utf8").split("\n").entries())
         for (const m of text.matchAll(/["'`]symbol:([a-z][\w.-]*)["'`]/g))
-          if (!tokens.has(m[1]!)) errors.push(`${f}:${n + 1}: symbol:${m[1]} is not a declared icon token`)
+          if (!tokens.has(m[1]!) || physical.has(m[1]!)) errors.push(`${f}:${n + 1}: symbol:${m[1]} is not a declared non-directional icon token`)
       continue
     }
     if (!f.endsWith(".contract")) continue
@@ -181,12 +183,17 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
         if (HEX.test(s)) errors.push(`${at}: raw hex colour "${s}"`)
         if (RAW_COLOR.test(s)) errors.push(`${at}: raw colour function "${s}"`)
         if (/\burl\(/.test(s)) errors.push(`${at}: url() asset reference`)
+        if (physical.has(s)) errors.push(`${at}: physical "${s}" icon outside ${policy.directional.helper}; use a logical name`)
       }
+      for (const m of text.matchAll(/\bglyph\(\s*"([^"]*)"/g))
+        if (logical.has(m[1]!)) errors.push(`${at}: directional "${m[1]}" must use ${policy.directional.helper}(name, dir)`)
+      for (const m of text.matchAll(new RegExp(`\\b${policy.directional.helper}\\(\\s*"([^"]*)"`, "g")))
+        if (!logical.has(m[1]!)) errors.push(`${at}: "${m[1]}" is not a directional name (${policy.directional.logical.join(", ")})`)
       const image = element(text, "image")
       if (image !== undefined && !policy.content.includes(component))
         for (const leaf of leaves(image))
           if (!helper.test(leaf) && !(leaf.startsWith("\"") && brands.has(leaf.slice(1, -1))))
-            errors.push(`${at}: image source ${leaf} must go through ${policy.helpers.join("/")} or be a brand mark`)
+            errors.push(`${at}: image source ${leaf} must go through ${helpers.join("/")} or be a brand mark`)
       const label = element(text, "text")
       if (label !== undefined)
         for (const s of leaves(label).map(rendered)) {
@@ -217,17 +224,19 @@ export function resolveBase(cwd: string, explicit?: string): string {
   throw Error("No base commit: pass --base")
 }
 
-export function checkBudget(counts: UiCounts, budget: UiBudget, base: UiBudget | undefined): string[] {
+export function readBudget(text: string): UiTally {
+  const json = JSON.parse(text) as Partial<UiBudget> & UiCounts
+  return json.total && typeof json.total.px === "number" ? json.total : total(json as UiCounts)
+}
+
+export function checkBudget(counts: UiCounts, allowed: UiTally, base: UiTally | undefined): string[] {
   const errors: string[] = []
-  for (const [file, actual] of Object.entries(counts)) {
-    const allowed = budget[file] ?? { px: 0, styles: 0 }
-    const prior = base ? base[file] ?? { px: 0, styles: 0 } : undefined
-    for (const key of ["px", "styles"] as const) {
-      if (prior && allowed[key] > prior[key]) errors.push(`${file}: ${key} budget ${allowed[key]} grew from ${prior[key]} at base`)
-      if (actual[key] > allowed[key]) errors.push(`${file}: ${actual[key]} ${key === "px" ? "literal px sizes" : "private style blocks"} exceed the budget of ${allowed[key]}`)
-    }
+  const actual = total(counts)
+  for (const key of ["px", "styles"] as const) {
+    const label = key === "px" ? "literal px sizes" : "private style blocks"
+    if (base && allowed[key] > base[key]) errors.push(`${label}: budget ${allowed[key]} grew from ${base[key]} at base`)
+    if (actual[key] > allowed[key]) errors.push(`${label}: ${actual[key]} across the app exceed the budget of ${allowed[key]}`)
   }
-  for (const file of Object.keys(budget)) if (!(file in counts)) errors.push(`${file}: budget names a missing contract`)
   return errors
 }
 
@@ -238,18 +247,19 @@ if (import.meta.main) {
   const root = dirname(policyPath)
   const policy = JSON.parse(readFileSync(policyPath, "utf8")) as UiPolicy
   const budgetPath = resolve(root, policy.budget)
-  const counts = countContracts(resolve(root, policy.contracts))
+  const counts = countContracts(resolve(root, policy.contracts), policy.sharedStyles)
   const write = args.includes("--write")
-  const budget = write ? counts : JSON.parse(readFileSync(budgetPath, "utf8")) as UiBudget
+  const allowed = write ? total(counts) : readBudget(readFileSync(budgetPath, "utf8"))
   const top = git(["rev-parse", "--show-toplevel"], root)!.trim()
   const base = resolveBase(root, flag("--base"))
   const prior = git(["show", `${base}:${relative(top, budgetPath)}`], root)
-  const errors = [...lintContracts(policy, root), ...checkBudget(counts, budget, prior ? JSON.parse(prior) as UiBudget : undefined)]
-  if (write && !errors.length) writeFileSync(budgetPath, "{\n" + Object.entries(counts).map(([f, c]) => `  ${JSON.stringify(f)}: ${JSON.stringify(c)}`).join(",\n") + "\n}\n")
+  const errors = [...lintContracts(policy, root), ...checkBudget(counts, allowed, prior ? readBudget(prior) : undefined)]
+  if (write && !errors.length) writeFileSync(budgetPath, `{\n  "total": ${JSON.stringify(allowed)},\n  "files": {\n` +
+    Object.entries(counts).map(([f, c]) => `    ${JSON.stringify(f)}: ${JSON.stringify(c)}`).join(",\n") + "\n  }\n}\n")
   if (errors.length) {
     for (const e of errors) console.error(e)
     process.exit(1)
   }
-  const total = Object.values(counts).reduce((t, c) => ({ px: t.px + c.px, styles: t.styles + c.styles }), { px: 0, styles: 0 })
-  console.log(`ui lint: ${Object.keys(counts).length} contracts, ${total.px} literal px sizes, ${total.styles} private style blocks`)
+  const sum = total(counts)
+  console.log(`ui lint: ${Object.keys(counts).length} contracts, ${sum.px}/${allowed.px} literal px sizes, ${sum.styles}/${allowed.styles} private style blocks`)
 }

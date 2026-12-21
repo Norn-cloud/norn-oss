@@ -1,4 +1,4 @@
-use glyph from "./controls.contract"
+use glyph, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
@@ -145,6 +145,7 @@ component Designer
     pillLimit: number
     settings: action
     work: action
+  resource writing = exactPage() as shape Writing
   state app = ""
   state section = ""
   state item = ""
@@ -405,7 +406,7 @@ component Designer
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 7px" gap=8 min-width=0
                   image glyph("layers") font-size=16 color="ink.primary" aria-hidden=true
                   text title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                  image glyph("chevron") font-size=11 rotate=(showApps ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+                  image glyph("dropdown") font-size=11 rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
                 if !compact and editorWidth >= 1024
                   text "/" font="type.row" color="ink.faint"
                   text t("Studio") font="type.row" color="ink.muted" padding="0 5px"
@@ -572,7 +573,7 @@ component Designer
                         row role="heading" aria-level=(fullHeight ? 1 : 2) align-self="flex-start" min-width=0
                           button class=StudioLink press=toggleDestinations disabled=busy aria-expanded=destinations aria-label=(t("Page settings") + " · " + panel.heading) testId="page-settings" min-height=35 padding=0
                             text panel.heading font="type.stat" overflow-wrap="anywhere" color="ink.primary"
-                            image glyph("chevron") font-size=15 rotate=(destinations ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+                            image glyph("dropdown") font-size=15 rotate=(destinations ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
                         if destinations
                           column gap=3 padding=5 border-radius=12 background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.panel" max-height=276 overflow="auto" flex-shrink=0
                             for route in panel.rows key=route.id
@@ -609,7 +610,7 @@ component Designer
                             column flex=1 min-width=0 gap=5
                               text check.label font="type.strong" overflow-wrap="anywhere"
                               text check.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
-                            image glyph("chevron") font-size=14 aria-hidden=true
+                            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
                               @media (max-width: 999px)
                                 display="none"
                     if output.length > 0 and panel.section != "decisions" and !trial and checks.length == 0
@@ -671,6 +672,7 @@ component StarterPreview
     steps: StudioEntry[]
     fields: StudioInput[]
     beside: bool
+  resource writing = exactPage() as shape Writing
   derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
   derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
   derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
@@ -698,7 +700,7 @@ component StarterPreview
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
             row width=25 height=25 border-radius=8 flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
-              image (step.id == "approval/approve" ? glyph("checkmark") : step.id == "approval/submit" ? glyph("chevron") : glyph("plus")) font-size=13 color="ink.muted" aria-hidden=true
+              image (step.id == "approval/approve" ? glyph("checkmark") : step.id == "approval/submit" ? glyphDir("forward", writing.dir) : glyph("plus")) font-size=13 color="ink.muted" aria-hidden=true
             column gap=3 flex=1 min-width=0
               text step.label font="type.row" overflow-wrap="anywhere"
               text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -712,6 +714,7 @@ component ReleaseSummary
     canInspect: bool
     inspect: action
     busy: bool
+  resource writing = exactPage() as shape Writing
   view
     column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
       for group in groups key=group.label
@@ -730,7 +733,7 @@ component ReleaseSummary
       if canInspect
         button class=StudioLink press=inspect("details") disabled=busy align-self="flex-start" padding="10px 0" gap=5 testId="studio-check-findings"
           text t("Inspect access and object lineage") font="type.row"
-          image glyph("chevron") font-size=12 aria-hidden=true
+          image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
 
 shape AppFile
   text: string

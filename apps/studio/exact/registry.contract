@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, TextField, glyph, iconSource from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -274,7 +274,7 @@ component OptionControl
       column gap=6 max-width="100%" min-width=164 testId=tid key=dismiss
         button id=`${tid}-trigger` class=RailView press=toggle aria-label=label aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-options` background-color="surface.well" height=36
           text title flex=1 font="type.row"
-          image glyph("chevron") rotate=90 class=IconMicro aria-hidden=true
+          image glyph("dropdown") class=IconMicro aria-hidden=true
         if expanded
           input value=term input=search autofocus aria-label=`${t("Find an option")} · ${label}` placeholder=t("Find an option") class=TextField
           scroll max-height=222
@@ -291,16 +291,17 @@ component MapperRow
   props
     m: FieldMap
     tid: string
+  resource writing = exactPage() as shape Writing
   view
     row class=TableRow testId=tid
       row class=MapFlow flex=1 min-width=0
         text m.from font="type.mono" flex="1 1 0" min-width=0 testId=`${tid}-from`
-        image glyph("chevron") class=IconMicro color="ink.faint" aria-hidden=true
+        image glyphDir("forward", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
           @media (max-width: 819px)
             display="none"
         row class=ZenChip
           text m.zen font="type.mono" color="ink.muted" testId=`${tid}-zen`
-        image glyph("chevron") class=IconMicro color="ink.faint" aria-hidden=true
+        image glyphDir("forward", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
           @media (max-width: 819px)
             display="none"
         text m.to font="type.mono" flex="1 1 0" min-width=0 testId=`${tid}-to`
@@ -613,6 +614,7 @@ component SpaceRail
     accountName: string
     toggleTheme: action
     dark: bool
+  resource writing = exactPage() as shape Writing
   state query = ""
   state choosing = false
   state recent: string[] = []
@@ -669,7 +671,7 @@ component SpaceRail
       row flex-direction=(narrow ? "column" : "row") align-items="center" gap=4
         OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=narrow, raised=false, choose=openOrganizations, tid=`org-${space}`)
         button class=RailAction press=resizeRail aria-keyshortcuts="Mod+B" aria-label=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) aria-expanded=(!narrow) width=32 flex-shrink=0 padding=0 justify-content="center"
-          image glyph("sidebar") class=IconControl color="space.caption" aria-hidden=true
+          image glyphDir("sidebar", writing.dir) class=IconControl color="space.caption" aria-hidden=true
       if narrow
         button class=RailAction press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") title=t("Search workspace") width=32 align-self="center" padding=0 justify-content="center"
           image glyph("search") class=IconControl color="space.caption" aria-hidden=true
@@ -821,8 +823,8 @@ component OrgIdentity
         text formatOrgContext(context) font="type.meta" color="space.caption" text-align="start" min-width=0 line-clamp=2 overflow-wrap="anywhere"
     if chevron
       column flex-shrink=0 align-items="center" aria-hidden=true
-        image glyph("chevron") rotate=-90 class=IconMicro color="space.caption"
-        image glyph("chevron") rotate=90 class=IconMicro color="space.caption"
+        image glyph("dropdown") rotate=180 class=IconMicro color="space.caption"
+        image glyph("dropdown") class=IconMicro color="space.caption"
 
 component OrgTrigger
   props
