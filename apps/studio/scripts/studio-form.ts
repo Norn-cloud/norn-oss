@@ -84,9 +84,11 @@ export function form(panel: StudioPanel) {
       const chips=panel.terms.find(t=>!t.flag && t.id===key && (t.kind==="creatable" || t.kind==="multiple"))
       if (chips && value!==undefined) {
         const ids=value.split(",").map(item=>item.trim()).filter(Boolean)
-        if (new Set(ids).size!==ids.length || ids.some(id=>!options.some(option=>option.id===id) &&
-            (chips.kind!=="creatable" || !/^[a-z][a-z0-9_.-]*$/.test(id))))
-          throw Error("Choose distinct values for "+key+".")
+        const invalid=ids.find(id=>!options.some(option=>option.id===id) &&
+          (chips.kind!=="creatable" || !/^[a-z][a-z0-9_.-]*$/.test(id)))
+        if (invalid && key==="readerRoles")
+          throw Error("Members include "+invalid+", which is not a declared role. Add the role in Roles and policies or remove it.")
+        if (invalid || new Set(ids).size!==ids.length) throw Error("Choose distinct values for "+key+".")
       }
       if (value === undefined || value.length > (multiline ? 262144 : 512) ||
           (!chips && options.length && !(multiline && panel.terms.some(t=>t.id===key && t.flag)) && !options.some(o => o.id === value)) || (!multiline && /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)))

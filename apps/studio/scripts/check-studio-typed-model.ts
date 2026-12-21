@@ -38,7 +38,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     assert.equal(control("readerRoles").hint,"These roles can read every record and run every action in this domain.")
     assert.deepEqual(initial.terms.filter(term=>term.id==="readerRoles").map(term=>term.kind),["multiple"])
     assert(!control("readerRoles").options.some(option=>option.id==="company_leave_editor"))
-    await assert.rejects(author.submit(initial,"save",{name:"Invalid",readerRoles:"company_leave_editor"}),/readerRoles/)
+    await assert.rejects(author.submit(initial,"save",{name:"Invalid",readerRoles:"company_leave_editor"}),/company_leave_editor, which is not a declared role/)
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",timezone:"invalid-zone"}),/timezone/)
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",scope:"org,org"}),/distinct/)
     await assert.rejects(author.submit(initial,"save",{name:"Invalid",pack:"unknown-pack"}),/pack/)
@@ -129,7 +129,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await run(leave.id,"create",{"person/editor":"alex"})
     const members=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="readerRoles")!
     assert(members.options.some(option=>option.id==="company_leave_editor"))
-    await assert.rejects(run("inventory","save",{readerRoles:"company_leave_editor,undeclared"}),/readerRoles/)
+    await assert.rejects(run("inventory","save",{readerRoles:"company_leave_editor,undeclared"}),/undeclared, which is not a declared role/)
     await run("inventory","save",{readerRoles:"company_leave_editor"})
     await author.run("security","+policy","create-policy",{label:"Stock access",key:"stock_access",reader:"company_leave_editor"},"domain/inventory")
     const policies=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="access")!.options
