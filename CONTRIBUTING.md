@@ -13,6 +13,44 @@ credentials, or extracted vendor code. Regenerate generated files from admitted 
 Norn-owned code is Apache-2.0. The `cla` check confirms agreement to the terms below
 before merge; sign only for yourself or an authorised organisation.
 
+## Replaying simulation failures
+
+Use the failing commit and the JSON files in its `simulation-*` artifact.
+The numbered files contain the exact operations. Replaying a seed alone also
+depends on the generator at that revision.
+
+```sh
+cargo test --locked -p norn-cell --test suites -- --ignored --exact vopr::replay_history --nocapture < history.json
+cargo test --locked -p norn-cell --test suites -- --ignored --exact cell_host::replay_host_history --nocapture < host.json
+cargo test --locked -p norn-cell --test suites -- --ignored --exact vopr::replay_contention --nocapture < contention.json
+python3 -B scripts/ci/crash_recovery.py
+```
+
+Use a `VOPR_ORIGINAL` or `VOPR_REDUCED` file for the first command and a
+`HEGEL_TRACE` file for the second. A `HEGEL_PREFIX` file contains the
+executed steps when replay could not reproduce the original failure.
+Use a `MEMORY_ORIGINAL` or `MEMORY_REDUCED` file for the third command.
+Consult the corresponding log for the seed and generator diagnostic.
+The last command requires a Unix host. It kills a worker at each commit
+point and checks recovery in another process. Use `--smoke` for the four
+cases run by the native PR shard when it includes the cell. In both WAL
+and DELETE mode, kill one worker after the receipt write and another after
+commit. Each case checks two retries and a follow-up write.
+The crash tests cover process death while the OS remains live. The seeded
+campaign samples histories. The exhaustive schedule comparisons apply only
+to the finite programs defined by each test.
+
+For the offline Rivet campaign, save the JSON following `RIVET_CAMPAIGN`
+in the native job log as `campaign.json` in the repository root. Run
+
+```sh
+(cd crates/norn-cell-rivet && cargo test --locked --test disaggregated_actors -- --ignored --exact history::actor_histories --nocapture --test-threads=1) < campaign.json
+```
+
+This replays the embedded SQLite page transport, search actor publication
+and state vector inputs from the same revision. The simulated stores run
+in process and do not require a cluster.
+
 ## Changing workflows and CI gates
 
 Changes to `.github/`, `scripts/ci/`, Moon config, and `crates/norn-skeleton-guard/`

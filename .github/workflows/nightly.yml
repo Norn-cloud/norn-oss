@@ -104,9 +104,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [deep-property-dst, vopr, ts-heavy]
+        suite: [deep-property-dst, vopr, memory, hegel-regression, ts-heavy]
     if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging') }}
-    runs-on: ${{ vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.suite != 'memory' && vars.NORN_NIGHTLY_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_NIGHTLY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     permissions:
       contents: read # Check out main or staging to run high-budget property, simulation, and TS suites.
@@ -120,6 +120,7 @@ jobs:
       NORN_TEST_TIER: heavy
       NORN_TEST_PROFILE: ${{ inputs.profile || 'nightly' }}
       HEGEL_TEST_CASES: "2000"
+      HEGEL_SEED: "${{ github.run_id }}"
       PROPTEST_CASES: "2000"
       PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
     steps:
@@ -191,18 +192,60 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Run full-workspace high-budget property, Hegel, simulation, DST, and DPOR suites (lib, bin, and integration targets)
+        id: heavy
         if: matrix.suite == 'deep-property-dst'
         run: |
           set -euo pipefail
           bun scripts/ci/test-tiers.ts verify-parity
-          bun scripts/ci/rust-nextest.ts all
+          bun scripts/ci/rust-nextest.ts all 2>&1 | python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" heavy "$HEGEL_SEED"
       - name: Run 2,000-seed norn-vopr nightly sweep (PRAGMA synchronous = FULL)
+        id: vopr
         if: matrix.suite == 'vopr'
         run: |
           set -euo pipefail
-          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only \
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only --success-output immediate \
             -p norn-cell --test suites \
-            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)'
+            -E 'test(/^vopr::vopr_nightly_2000_seed_sweep$/)' 2>&1 | \
+            python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" vopr "$HEGEL_SEED"
+      - name: Kill and reopen SQLite at every commit point
+        id: recovery
+        if: ${{ !cancelled() && matrix.suite == 'vopr' && steps.vopr.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/simulation"
+          python3 -B scripts/ci/crash_recovery.py 2>&1 | tee "$RUNNER_TEMP/simulation/crash.log"
+      - name: Check 100,000 distinct in-memory contention histories against the account model
+        id: memory
+        if: matrix.suite == 'memory'
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --no-tests fail --run-ignored only --success-output immediate \
+            -p norn-cell --test suites \
+            -E 'test(/^vopr::memory_nightly_100000_histories$/)' 2>&1 | \
+            python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" memory "$HEGEL_SEED"
+      - name: Replay both historical host regressions at 2,000 cases each
+        id: historical
+        if: matrix.suite == 'hegel-regression'
+        env:
+          HEGEL_SEED: "7957704884121269101"
+        run: |
+          set -euo pipefail
+          {
+            status=0
+            for test in sqlite_and_durable_object_hosts_refine_the_cell_model faulted_hosts_refine_the_cell_model; do
+              cargo nextest --profile ci run --locked --no-tests fail --success-output immediate \
+                -p norn-cell --test suites -E "test(=cell_host::$test)" || status=1
+            done
+            exit "$status"
+          } 2>&1 | python3 -B scripts/ci/simulation_log.py "$RUNNER_TEMP/simulation" historical "$HEGEL_SEED"
+      - name: Retain simulation coverage and replay traces
+        if: always() && matrix.suite != 'ts-heavy'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: simulation-${{ matrix.suite }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/simulation
+          if-no-files-found: error
+          retention-days: 14
       - name: Build native binaries and checker WASM for heavy TS authoring suites
         if: matrix.suite == 'ts-heavy'
         run: |

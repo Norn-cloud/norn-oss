@@ -1,8 +1,10 @@
+mod history;
 mod scenarios;
 
-use crate::hegel_support::{Gen, TestCase, cases, draw, gs};
 use std::fmt::Debug;
+use std::io::Write as _;
 
+use crate::hegel_support::{TestCase, cases, gs};
 use norn_cell::JournalMode;
 
 pub(super) type VoprResult<T = ()> = Result<T, String>;
@@ -27,6 +29,7 @@ pub(super) struct CoverageCounters {
     pub(super) commits: u64,
     pub(super) reopens: u64,
     pub(super) disk_full_refusals: u64,
+    pub(super) callback_refusals: u64,
     pub(super) conflicts: u64,
     pub(super) clock_jumps: u64,
     pub(super) disclosure_refusals: u64,
@@ -36,10 +39,10 @@ pub(super) struct CoverageCounters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sabotage {
     None,
-    AllowBackwardsClock,
-    SkipDiskFullRollbackCheck,
-    AcceptStaleGenerationAck,
-    SkipSiblingCellIsolation,
+    LoseClock,
+    LeakRefusedWrite,
+    RetagStaleAck,
+    WriteSibling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,14 +164,15 @@ fn ddmin_steps<T: Copy>(trace: &[T], fails: impl Fn(&[T]) -> bool) -> Vec<T> {
 }
 
 fn check_floors(c: &CoverageCounters, min: u64) -> VoprResult {
-    for (name, got) in [
-        ("commits", c.commits),
-        ("reopens", c.reopens),
-        ("disk_full", c.disk_full_refusals),
-        ("conflicts", c.conflicts),
-        ("clock_jumps", c.clock_jumps),
-        ("disclosure", c.disclosure_refusals),
-        ("stale_acks", c.outbox_stale_acks),
+    for (name, got, min) in [
+        ("commits", c.commits, min),
+        ("reopens", c.reopens, min),
+        ("disk_full", c.disk_full_refusals, min),
+        ("callback", c.callback_refusals, min),
+        ("conflicts", c.conflicts, min),
+        ("clock_jumps", c.clock_jumps, min),
+        ("disclosure", c.disclosure_refusals, min),
+        ("stale_acks", c.outbox_stale_acks, min.saturating_mul(2)),
     ] {
         req(&format!("{name} {got} < {min}"), got >= min)?;
     }
@@ -178,12 +182,16 @@ fn check_floors(c: &CoverageCounters, min: u64) -> VoprResult {
 #[test]
 fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
     let mut c = CoverageCounters::default();
-    norn_testkit::finite::check_oracle(0_u64..8, |idx| {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let seeds = (0_u64..8).chain((1_u64..8).map(scenario_seed));
+    norn_testkit::finite::check_oracle(seeds, |seed| {
         run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, false)
             .map_err(|e| format!("seed={seed:#x}: {e}"))
     })?;
-    check_floors(&c, 8)
+    check_floors(&c, 15)
+}
+
+const fn scenario_seed(index: u64) -> u64 {
+    index.wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 #[test]
@@ -191,54 +199,134 @@ fn vopr_seeded_simulation_meets_all_floors() -> VoprResult {
 fn vopr_nightly_2000_seed_sweep() -> VoprResult {
     let mut c = CoverageCounters::default();
     for idx in 0_u64..2_000 {
-        let seed = idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let seed = scenario_seed(idx);
         if let Err(err) = run_oracle_steps(seed, &ALL_STEPS, &mut c, Sabotage::None, true) {
-            let minimal = ddmin_steps(&ALL_STEPS, |cand| {
+            let repeats = |cand: &[VoprStep]| {
                 let mut probe = CoverageCounters::default();
-                run_oracle_steps(seed, cand, &mut probe, Sabotage::None, true).is_err()
-            });
+                run_oracle_steps(seed, cand, &mut probe, Sabotage::None, true)
+                    .is_err_and(|failure| failure == err)
+            };
+            let minimal = ddmin_steps(&ALL_STEPS, repeats);
+            let replayed = repeats(&minimal);
             let mode = if seed & 1 == 0 { "WAL" } else { "DELETE" };
             return Err(format!(
                 "nightly VOPR failure seed={seed:#x} idx={idx} journal={mode} sync_full=true \
-                 steps={ALL_STEPS:?} minimal_1_ddmin={minimal:?} error={err}"
+                 steps={ALL_STEPS:?} minimal_1_ddmin={minimal:?} replayed={replayed} error={err}"
             ));
         }
     }
-    check_floors(&c, 2_000)
+    check_floors(&c, 2_000)?;
+    history::sweep()
 }
+
+const FAULTS: [(Sabotage, VoprStep, &str); 4] = [
+    (Sabotage::LoseClock, VoprStep::StormyClocks, "clock floor"),
+    (
+        Sabotage::LeakRefusedWrite,
+        VoprStep::StorageAndDiskFull,
+        "disk rollback",
+    ),
+    (
+        Sabotage::RetagStaleAck,
+        VoprStep::HostileOutbox,
+        "stale ACK",
+    ),
+    (Sabotage::WriteSibling, VoprStep::PoisonAndIsolation, "idle"),
+];
 
 #[hegel::test(cases(3))]
 fn vopr_sabotage_and_ddmin_shrinker(tc: TestCase) {
-    let seed = draw(&tc, Gen(gs::integers::<u64>()));
-    let run = || -> VoprResult {
-        for (mutant, want) in [
-            (Sabotage::AllowBackwardsClock, "clock floor"),
-            (Sabotage::SkipDiskFullRollbackCheck, "disk rb"),
-            (Sabotage::AcceptStaleGenerationAck, "stale ACK"),
-            (Sabotage::SkipSiblingCellIsolation, "idle"),
-        ] {
-            let mut c = CoverageCounters::default();
-            let err = run_oracle_steps(seed, &ALL_STEPS, &mut c, mutant, false).err();
-            req(want, err.is_some_and(|m| m.contains(want)))?;
-        }
-        let fails = |steps: &[VoprStep]| {
-            let mut c = CoverageCounters::default();
-            run_oracle_steps(
-                seed,
-                steps,
-                &mut c,
-                Sabotage::AcceptStaleGenerationAck,
-                false,
-            )
-            .is_err()
-        };
-        let min = ddmin_steps(&ALL_STEPS, fails);
-        eq(
-            "ddmin",
-            min.as_slice(),
-            [VoprStep::HostileOutbox].as_slice(),
-        )?;
-        req("1-minimal", !fails(&[]))
+    let seed = tc.draw(gs::integers::<u64>());
+    let run = |steps: &[VoprStep], sab| {
+        run_oracle_steps(seed, steps, &mut CoverageCounters::default(), sab, false)
     };
-    run().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(run(&ALL_STEPS, Sabotage::None), Ok(()), "seed={seed:#x}");
+    for (mutant, step, law) in FAULTS {
+        let prefix = format!("step={step:?}: {law}:");
+        let fails = |steps: &[VoprStep]| run(steps, mutant).is_err_and(|e| e.starts_with(&prefix));
+        assert!(fails(&ALL_STEPS), "seed={seed:#x} expected {prefix}");
+        if mutant == Sabotage::RetagStaleAck {
+            assert_eq!(ddmin_steps(&ALL_STEPS, fails), [VoprStep::HostileOutbox]);
+            assert!(!fails(&[]));
+        }
+    }
+}
+
+#[test]
+fn planted_faults_are_detected_by_their_own_oracle() -> VoprResult {
+    for (mutant, step, law) in FAULTS {
+        let mut seeds = Vec::new();
+        for seed in [0, 1] {
+            let run =
+                |sab| run_oracle_steps(seed, &[step], &mut CoverageCounters::default(), sab, false);
+            run(Sabotage::None)?;
+            let err = run(mutant)
+                .err()
+                .ok_or_else(|| format!("{mutant:?} survived"))?;
+            req(&err, err.starts_with(&format!("step={step:?}: {law}:")))?;
+            seeds.push(seed);
+        }
+        let report = serde_json::json!({"mutant":format!("{mutant:?}"), "law":law, "seeds":seeds});
+        ok(writeln!(
+            std::io::stderr().lock(),
+            "VOPR_MUTANT_COVERAGE {report}"
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn regressions() -> VoprResult {
+    run_oracle_steps(
+        1,
+        &ALL_STEPS,
+        &mut CoverageCounters::default(),
+        Sabotage::None,
+        true,
+    )?;
+    let isolation = [VoprStep::GovernedDisclosure, VoprStep::PoisonAndIsolation];
+    let fails = |steps: &[VoprStep]| {
+        run_oracle_steps(
+            0,
+            steps,
+            &mut CoverageCounters::default(),
+            Sabotage::WriteSibling,
+            false,
+        )
+        .is_err_and(|e| e.starts_with("step=PoisonAndIsolation: idle:"))
+    };
+    run_oracle_steps(
+        0,
+        &isolation,
+        &mut CoverageCounters::default(),
+        Sabotage::None,
+        false,
+    )?;
+    eq(
+        "shrink sibling write",
+        &ddmin_steps(&isolation, fails),
+        &vec![VoprStep::PoisonAndIsolation],
+    )?;
+    history::regressions()
+}
+
+pub(super) fn memory_sample() -> VoprResult {
+    history::contention::sweep(0, 256, 0)
+}
+
+#[test]
+#[ignore = "nightly and release in-memory contention histories"]
+fn memory_nightly_100000_histories() -> VoprResult {
+    history::contention::sweep(norn_testkit::Settings::campaign_seed(), 100_000, 64)
+}
+
+#[test]
+#[ignore = "read a saved contention history from stdin"]
+fn replay_contention() -> VoprResult {
+    history::contention::replay()
+}
+
+#[test]
+#[ignore = "read a saved JSON history from stdin"]
+fn replay_history() -> VoprResult {
+    history::replay()
 }
