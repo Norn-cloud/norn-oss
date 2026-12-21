@@ -1,0 +1,122 @@
+import { domainPath } from "./work-sources.ts"
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { runOperationsHost } from "./operations-host.ts"
+import { adapters, studioIdentity } from "../exact/operations.ts"
+import { entryPoints, type MemberModel } from "../exact/generated-model.ts"
+import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
+import type { Send } from "../exact/work-session.ts"
+
+const namespace = "generated-lab"
+const environment = "dev"
+const users = [
+  { id: "collector-one", name: "Collector", workspaceRoles: { [namespace]: ["collector"] } },
+  { id: "reviewer-two", name: "Reviewer", workspaceRoles: { [namespace]: ["reviewer"] } },
+  { id: "observer-three", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
+]
+const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
+  sourcePaths: { receivables: domainPath(join(import.meta.dir, "../exact"), "receivables") } }]
+
+function assert(condition: unknown, detail: string): asserts condition {
+  if (!condition) throw Error(detail)
+}
+
+async function member(host: string, id: string): Promise<Send> {
+  const headers = (extra: Record<string, string> = {}) => ({ origin: host, "sec-fetch-site": "same-origin", ...extra })
+  const started = await fetch(host + "/api/demo/actors/" + id, { method: "POST", headers: headers({ "content-type": "application/json" }), body: "{}" })
+  const cookie = started.headers.get("set-cookie")?.split(";")[0]
+  assert(started.ok && cookie, "Could not start the sample session for " + id)
+  const first = await (await fetch(host + "/api/me", { headers: { cookie } })).json() as { sessionPin: string }
+  const activated = await fetch(host + `/api/workspaces/${namespace}/activate`, {
+    method: "POST", headers: headers({ cookie, "content-type": "application/json", "x-norn-session": first.sessionPin }), body: "{}" })
+  assert(activated.ok, "Could not activate the workspace for " + id)
+  return (path, init) => fetch(host + path, { ...init, headers: { ...init.headers as Record<string, string>, cookie, origin: host } })
+}
+
+const form = (answers: Record<string, string>) => ({ value: "", answers: Object.entries(answers).map(([key, value]) => ({ key, value })) })
+
+async function model(send: Send) {
+  const me = await (await send("/api/me", {})).json() as { sessionPin: string; revision: string }
+  const response = await send("/api/work/model", { headers: { "x-norn-session": me.sessionPin, "x-norn-revision": me.revision } })
+  assert(response.ok, "The member model is unavailable: " + response.status)
+  return await response.json() as MemberModel
+}
+
+async function step(send: Send, pin: string, page: string, record: string, offer: string, answers: Record<string, string>) {
+  const board = await loadQueue(send, adapters, page, pin, record, "", 0, "all")
+  assert(board.available, "The generated page " + page + " did not load")
+  assert(board.offers.some(item => item.id === offer), "The generated page " + page + " does not offer " + offer +
+    " (has " + board.offers.map(item => item.id).join(", ") + ")")
+  const check = await prepareStep(send, adapters, page, pin, record, offer, form(answers), board.stamp)
+  if (!["ready", "replay"].includes(check.status)) return { check, outcome: null }
+  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(answers), check.proof) }
+}
+
+async function verify() {
+  const run = await mkdtemp(join(tmpdir(), "generated-"))
+  const assets = join(run, "assets")
+  await mkdir(assets, { mode: 0o700 })
+  await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })
+  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => [], revision: () => "generated-1",
+    users, workspaces, identity: { kind: "sample" as const } })
+  const journey: string[] = []
+  try {
+    const collector = await member(host.url, "collector-one")
+    const reviewer = await member(host.url, "reviewer-two")
+    const observer = await member(host.url, "observer-three")
+
+    const owned = await model(collector)
+    const points = entryPoints(owned)
+    const identity = await studioIdentity(collector)
+    const pages = new Set(identity.workApps.map(app => app.id))
+    assert(owned.actions.length === 5 && new Set(points.map(point => point.action)).size === owned.actions.length &&
+      points.every(point => pages.has(point.page)), "Some granted actions have no generated entry point")
+    assert(identity.workApps.every(app => !/[._]/.test(app.title)) &&
+      identity.workspaces.some(group => group.title === "Receivables"), "Generated navigation shows technical names or no domain group")
+    journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
+
+    const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
+    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "250000" }
+    const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
+    assert(refused.check.status === "refused" && refused.check.message, "A malformed request was not refused with the engine's reason")
+    journey.push("refusal: " + refused.check.message)
+    const first = await step(collector, pin, page, "", "receivables-open_receivable", opened)
+    assert(first.check.status === "ready" && first.outcome?.status === "confirmed" && first.outcome.receipt, "Opening a receivable did not return a receipt: " + JSON.stringify(first))
+    journey.push("queue -> confirm -> receipt: " + first.outcome.receipt.slice(0, 19))
+    const again = await step(collector, pin, page, "", "receivables-open_receivable", opened)
+    assert(again.check.status === "replay" && again.outcome?.status === "replayed" && again.outcome.receipt === first.outcome.receipt,
+      "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
+    journey.push("replay: original receipt returned, nothing recorded twice")
+
+    const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
+    const detail = record.detail[0]
+    assert(detail && detail.title === "Harbor Supplies" && detail.amount.includes("2,500.00") &&
+      detail.facts.some(fact => fact.label === "Order reference" && fact.value === order), "The record page does not show the recorded values")
+    const evidence = await step(collector, pin, page, order, "receivables-record_report",
+      { report_code: "report-2001", report_reference: "Deposit 2001", reported_minor: "100000" })
+    assert(evidence.outcome?.status === "confirmed", "Recording evidence on the record failed: " + JSON.stringify(evidence))
+    journey.push("record -> evidence: buyer report recorded with receipt " + evidence.outcome.receipt.slice(0, 19))
+
+    const reviewing = await studioIdentity(reviewer)
+    assert(!reviewing.workApps.length || !(await loadQueue(reviewer, adapters, page, reviewing.workPin, "", "", 0, "all"))
+      .offers.some(item => item.id === "receivables-open_receivable"), "A reviewer was offered an action they are not granted")
+    const forced = await reviewer("/api/host/v2/actions/receivables.open_receivable?orgId=" + namespace + "&environmentId=" + environment, {
+      method: "POST", headers: { "content-type": "application/json", "x-norn-revision": "generated-1",
+        "x-norn-session": (await (await reviewer("/api/me", {})).json() as { sessionPin: string }).sessionPin },
+      body: JSON.stringify({ ids: { receivable: "ORD-2002" }, input: { ...opened, order_ref: "ORD-2002", amount_minor: 1 }, idempotencyKey: "forced-2002" }) })
+    const denial = await forced.json() as { refusal?: { code?: string } }
+    assert(!forced.ok && denial.refusal?.code, "A second actor without the grant could commit the action")
+    journey.push("second actor without grant: not offered; forced request refused with " + denial.refusal.code)
+
+    const outsider = await model(observer)
+    assert(!outsider.actions.length && !outsider.objects.length, "A member without duties saw generated areas")
+    journey.push("outsider: no generated areas")
+    process.stdout.write("Generated journey passed\n" + journey.map(line => "- " + line).join("\n") + "\n")
+  } finally {
+    await host.close()
+    await rm(run, { recursive: true, force: true })
+  }
+}
+
+await verify()

@@ -150,7 +150,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  const apps = snapshot.pages.flatMap(page => {
+  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id)).flatMap(page => {
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
@@ -301,7 +301,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
   const command = offer.commandFields ? offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
-  const binding = bindCommand(work.page, scope, command)
+  const binding = work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
@@ -318,6 +318,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     await work.check()
     if (result.kind === "unknown") return unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -337,6 +338,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.replayed && !offer.recovery) return response("replayed", "Original receipt · " + offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)

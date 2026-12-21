@@ -191,4 +191,5 @@ export type WorkAdapter = {
   refusalMessage?: (code: string) => string | undefined
   refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
+  bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

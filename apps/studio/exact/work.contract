@@ -1,5 +1,7 @@
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
+use glyph, IconSmall, IconMicro, IconControl, RowChevron from "./controls.contract"
+
 use ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource, shortHash from "./review.contract"
 
 shape WorkApp
@@ -267,7 +269,7 @@ component EntryOption
         text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
         if note != ""
           text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      image "symbol:forward-chevron" font-size=13 color="ink.muted" aria-hidden=true
+      RowChevron()
 
 style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box"
@@ -706,7 +708,7 @@ component AppInbox
           text `${inbox.waiting}` color="ink.muted" font="type.meta"
         view flex=1
         text inbox.space font="type.meta" overflow-wrap="anywhere"
-        image "symbol:forward-chevron" font-size=12 aria-hidden=true
+        RowChevron()
       if inbox.sourceUnavailable
         row gap=8 align-items="center" flex-wrap="wrap" padding="4px 9px"
           text "Source records unavailable." font="type.row" color="ink.amber" role="status" flex=1 min-width=128
@@ -741,7 +743,7 @@ component AppInbox
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
             text `Open queue · ${inbox.waiting} waiting for you` font="type.meta"
-            image "symbol:forward-chevron" font-size=11 aria-hidden=true
+            image glyph("chevron") class=IconSmall aria-hidden=true
 
 component SourceReview
   props
@@ -969,7 +971,7 @@ component WorkBoard
                 column flex=1 min-width=0 gap=4 title=(block.label + " · " + block.value + " · " + block.detail)
                   text block.label class=WorkMuted
                   text block.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-              image "symbol:forward-chevron" font-size=12 aria-hidden=true
+              RowChevron()
             view class=WorkRule
           if !current(board)
             WorkLoadingRows(label="Loading records")
@@ -1030,9 +1032,9 @@ component WorkBoard
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
               text `${board.start + 1}–${board.end} of ${board.count}` font="type.meta" flex=1 color="ink.muted" font-variant-numeric="tabular-nums"
               button class=WorkIcon press=pageAt(board.start - board.size) disabled=(board.start == 0) aria-label="Previous page" title="Previous page"
-                image "symbol:forward-chevron" rotate="180deg" font-size=13 aria-hidden=true
+                image glyph("back") class=IconControl aria-hidden=true
               button class=WorkIcon press=pageAt(board.end) disabled=(board.end >= board.count) aria-label="Next page" title="Next page"
-                image "symbol:forward-chevron" font-size=13 aria-hidden=true
+                image glyph("chevron") class=IconControl aria-hidden=true
         if !compact
           view class=WorkDivider aria-hidden=true
         if activeId != ""
@@ -1084,14 +1086,14 @@ component WorkBoard
                       button class=WorkLink padding="13px 10px" color="ink.primary" press=chooseFilter(metric.id) aria-pressed=(filter == metric.id)
                         text metric.label font="type.row" flex=1 overflow-wrap="anywhere"
                         text metric.value font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
-                        image "symbol:forward-chevron" font-size=12 color="ink.muted" aria-hidden=true
+                        RowChevron()
                       view class=WorkRule
                 else if board.blocks.length == 0
                   text (board.all > 0 ? "Choose a record to see details." : board.empty) font="type.row" color="ink.muted"
                 if board.rows.length > 0
                   button class=WorkButton press=openRecord(firstId) align-self="flex-start"
                     text "Open first record"
-                    image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                    image glyph("chevron") class=IconSmall aria-hidden=true
 
 component WorkBlocks
   props
@@ -1180,7 +1182,7 @@ component WorkStageSummary
         else
           text progressLabel color="ink.primary" font="type.meta" overflow-wrap="anywhere"
           text `Step ${finished + 1 > progress.length ? progress.length : finished + 1} of ${progress.length}` color="ink.muted" font="type.meta"
-        image "symbol:forward-chevron" font-size=10 rotate=(expanded ? "-90deg" : "90deg") aria-hidden=true
+        image glyph("chevron") class=IconMicro rotate=(expanded ? "-90deg" : "90deg") aria-hidden=true
       if expanded
         for phase in progress key=phase.id
           row gap=8 align-items="center"
@@ -1313,7 +1315,7 @@ component WorkSummary
           if record.history.length > 3
             button class=WorkLink press=showAll
               text "View all" font="type.meta"
-              image "symbol:forward-chevron" font-size=12 aria-hidden=true
+              image glyph("chevron") class=IconSmall aria-hidden=true
         WorkTimeline(entries=record.history.slice(0, 3))
 
 component WorkRecord
@@ -1399,7 +1401,7 @@ component WorkRecord
             if current(info) and info.next != ""
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
-                image "symbol:forward-chevron" font-size=13 aria-hidden=true
+                image glyph("chevron") class=IconSmall aria-hidden=true
         if failed(info) or (current(info) and !info.available)
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
@@ -1424,11 +1426,11 @@ component WorkRecord
                     if inbox
                       button class=WorkLink press=back aria-label=("Open in " + title) title=("Open in " + title)
                         text title font="type.meta" overflow-wrap="anywhere"
-                        image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                        image glyph("chevron") class=IconSmall aria-hidden=true
                     else
                       if info.next != ""
                         button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label="Next case" title="Next case" background-color="surface.well"
-                          image "symbol:forward-chevron" font-size=13 aria-hidden=true
+                          image glyph("chevron") class=IconSmall aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=("Back to " + title) title="Back to queue overview" testId="back-to-list" background-color="surface.well"
                         image "symbol:close" font-size=13 aria-hidden=true
               if info.incomplete
@@ -1772,7 +1774,7 @@ component ImportRecords
                   if result.created > 0
                     button class=WorkPrimary press=finish testId="work-finish-import"
                       text finishLabel
-                      image "symbol:forward-chevron" font-size=12 aria-hidden=true
+                      image glyph("chevron") class=IconSmall aria-hidden=true
                   if !result.failed and (result.held > 0 or result.unconfirmed > 0)
                     button class=WorkButton press=retryPlan testId="work-import-review-again"
                       image "symbol:refresh" font-size=14 aria-hidden=true

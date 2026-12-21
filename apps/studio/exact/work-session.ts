@@ -10,6 +10,8 @@ import { scopedPath } from "./installed.ts"
 import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
+import { generatedPages } from "./work-generated.ts"
+import type { MemberModel } from "./generated-model.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -121,7 +123,37 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     viewPages.push(page)
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
-    viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed }
+    viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
+    generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][] }
+}
+
+type Active = ReturnType<typeof workSession>
+const models = new Map<string, Promise<MemberModel | null>>()
+
+function memberModel(value: unknown, revision: string): MemberModel {
+  if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+    throw Error("Invalid member model")
+  return value as MemberModel
+}
+
+export async function withGenerated(send: Send, active: Active): Promise<Active> {
+  if (!active.pages.length && !active.roles.length) return active
+  let pending = models.get(active.pin)
+  if (!pending) {
+    pending = send("/api/work/model", { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+      .then(async response => response.status === 404 ? null : response.ok ? memberModel(await response.json(), active.revision) : Promise.reject(Error("Model unavailable")))
+    if (models.size > 8) models.clear()
+    models.set(active.pin, pending)
+    pending.catch(() => models.delete(active.pin))
+  }
+  const model = await pending
+  if (!model) return active
+  const taken = new Set(active.pages.map(page => page.id))
+  const built = generatedPages(model).filter(entry => !taken.has(entry.page.id) && !entry.app.desk)
+  return { ...active, installed: [...active.installed, ...built.map(entry => entry.adapter)],
+    pages: [...active.pages, ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
+    generatedApps: built.map(entry => entry.app) }
 
 }
 
@@ -237,7 +269,7 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
     if (!response.ok) throw Error("Session expired")
     const active = workSession(await response.json(),adapters)
     if (expected !== active.pin) throw Error("Workspace changed")
-    return active
+    return await withGenerated(send,active)
   } catch (error) {
     hideProtected()
     throw error
