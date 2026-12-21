@@ -128,7 +128,12 @@ const lower = (label: string) => label.toLowerCase()
 export function studioIntent(section: string, locale: string, title: string, terms: Term[], fields: Input[], vocabulary: AppTerm[] = []): Intent {
   if (!Array.isArray(terms) || !Array.isArray(fields)) throw Error("Choose a sentence language and valid inputs.")
   if (section==="declarations") {
-    const checked=fields.map(field=>{
+    const selected=(key:string)=>fields.find(f=>f.key===key)?.value
+    const checked=fields.filter(field=>{
+      if (field.key==="linkValue") return selected("binding")==="@id"
+      if (field.key.includes(".") && selected("refusal")) return field.key.startsWith(selected("refusal")+".")
+      return true
+    }).map(field=>{
       const term=terms.find(t=>t.id===field.key)
       if (!field.multiline || !term || !field.value.trim()) return field
       const meta=JSON.parse(term.kind) as {types:Record<string,DraftType>,expected?:DraftType,targets?:Record<string,DraftType>}
