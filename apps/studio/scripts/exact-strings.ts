@@ -1000,7 +1000,7 @@ export const messages = {
   "Name a new policy": "تسمية سياسة جديدة",
   "These roles can read every record and run every action in this domain.": "يمكن لهذه الأدوار قراءة جميع سجلات هذا النطاق وتنفيذ جميع إجراءاته.",
   "Actions use this policy. Choose one before publishing.": "تستخدم الإجراءات هذه السياسة. اختر سياسة قبل النشر.",
-  "This name identifies the policy within this domain.": "يحدّد هذا الاسم السياسة داخل النطاق.",
+  "Use a local name without dots, such as stock_access.": "استخدم اسمًا محليًا بلا نقاط، يبدأ بحرف لاتيني صغير.",
   "Outline": "المخطط",
   "Declarations": "التعريفات",
   "Properties": "الخصائص",
