@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import type { DraftDomain } from "../exact/studio-schema.ts"
 import { compileProject } from "../scripts/studio-compile.ts"
-import { typedSecurity } from "../scripts/security-source.ts"
+import { parseExpression } from "../exact/expression.ts"
 import { projectOf } from "../scripts/studio-ontology.ts"
 
 const pinned = join(homedir(), ".cache/norn-tools/cli-b60067dbcc")
@@ -31,15 +31,31 @@ test("typed domains publish Studio markings and reveal policies through the doma
   const artifacts = JSON.parse(compiled.artifacts) as Artifact[]
   const text = JSON.stringify(artifacts)
   expect(compiled.receipt).toMatch(/^[a-f0-9]{64}$/)
-  expect(artifacts.map(item => item.artifactId)).toContain("inventory.policy_audit.policy")
+  expect(artifacts.map(item => item.artifactId)).toContain("inventory.reader.policy")
   expect(text).toContain("inventory.serial_number")
-  const policy = artifacts.find(item => item.artifactId === "inventory.policy_audit.policy")!.payload as { rules: { actions: string[]; allOf: { role?: { anyOf: string[] } }[] }[] }
+  const policy = artifacts.find(item => item.artifactId === "inventory.reader.policy")!.payload as { rules: { actions: string[]; allOf: { role?: { anyOf: string[] } }[] }[] }
   expect(policy.rules.filter(rule => rule.allOf.some(cond => cond.role?.anyOf.includes("duty_auditor"))).map(rule => rule.actions[0]).sort())
     .toEqual(expect.arrayContaining([expect.stringContaining("reveal")]))
 }, 60_000)
 
-test("typed domains refuse action grants until their actions are lowered", () => {
-  const draft = project([{ kind: "policy", id: "act", spec: { label: "Act", readers: [], grants: [{ role: "duty_clerk", action: "inventory.receive" }], reveal: [], declassify: [] } }])
-  draft.domains![0]!.declarations.unshift({ kind: "action", id: "receive", spec: { label: "Receive", object: "Parcel" } })
-  expect(() => typedSecurity(draft, draft.domains!)).toThrow("Action grants on Inventory publish once its actions are lowered.")
+test("typed domains merge action grants and maker-checker into the domain access policy", () => {
+  const text120 = { type: { kind: "text", maxBytes: 120 } as const, source: "" }
+  const write = parseExpression("input.note", { "input.note": { ...text120, source: "ctx.input.note" } })
+  const draft = project([
+    { kind: "policy", id: "approvers", spec: { label: "Approvers", readers: [], grants: [{ role: "duty_auditor", action: "inventory.approve" }], reveal: [], declassify: [] } },
+    { kind: "separation", id: "maker_checker_approve", owner: "inventory.approve", spec: { rule: "makerChecker", requesterField: "code" } },
+  ])
+  draft.domains![0]!.declarations.unshift({ kind: "action", id: "approve", spec: { commands: [], bindings: [{ name: "parcel", mode: "pin", object: "Parcel" }],
+    inputs: [{ name: "note", type: { kind: "text", maxBytes: 120 } }], writes: [{ binding: "parcel", property: "label", expression: write }],
+    guards: [], links: [], ownedRows: [], timers: [], transfers: [] } })
+  const compiled = compileProject(join(import.meta.dir, "../exact"), { id: "company", environmentId: "dev" }, draft, [{ id: "alex", name: "ALEX" }])
+  const artifacts = JSON.parse(compiled.artifacts) as Artifact[]
+  const policy = artifacts.find(item => item.artifactId === "inventory.reader.policy")!.payload as { rules: { ruleId: string; actions: string[]; allOf: Record<string, unknown>[] }[] }
+  const approve = policy.rules.find(rule => rule.actions.includes("inventory.approve"))!
+  expect(JSON.stringify(approve.allOf)).toContain("duty_auditor")
+  expect(JSON.stringify(approve.allOf)).not.toContain("duty_clerk")
+  expect(JSON.stringify(approve.allOf)).toContain("principalAttribute")
+  const readers = artifacts.find(item => item.artifactId === "inventory.readers.policy")!.payload as { rules: { actions: string[]; allOf: Record<string, unknown>[] }[] }
+  expect(readers.rules.some(rule => rule.actions.includes("inventory.approve"))).toBe(false)
+  expect(JSON.stringify(readers.rules)).toContain("duty_clerk")
 }, 60_000)

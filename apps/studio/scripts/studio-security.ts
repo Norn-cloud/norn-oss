@@ -255,7 +255,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
     f.heading("New separation rule", "Attach a rule to an action. It applies to everyone who may run that action.")
     f.select("action", "Action", catalog.actions.map(action => choice(action.id, action.label)))
     f.select("rule", "Rule", Object.entries(ruleLabels).map(([id, label]) => choice(id, label)))
-    f.select("field", "Person field", fields, "created_by", "Maker-checker and independent actor compare the acting person with this field.")
+    f.select("field", "Person field", fields, fields.some(field => field.id === "created_by") ? "created_by" : fields[0]?.id, "Maker-checker and independent actor compare the acting person with this field.")
     f.select("second", "Second person field", [choice("", "None"), ...fields], "", "Independent actor only.")
     f.select("approval", "Earlier approval", catalog.actions.map(action => choice(action.id, action.label)), undefined, "Prior approval only.")
     if (!editor.assign) return f.note("Access management permission required.")

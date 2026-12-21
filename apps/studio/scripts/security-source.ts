@@ -1,6 +1,6 @@
 import type { Blueprint } from "../exact/blueprint.ts"
 import type { DraftDomain } from "../exact/studio-schema.ts"
-import { checkSecurity, securityCatalogs, type Security, type SecurityCatalog, type Separation } from "../exact/security-model.ts"
+import { checkSecurity, securityCatalogs, securityKinds, type Security, type SecurityCatalog, type Separation } from "../exact/security-model.ts"
 
 const quote = (value: string) => JSON.stringify(value)
 const binding = (action: string) => action.replace(".", "__")
@@ -97,18 +97,14 @@ export function securityLowering(project: Blueprint): SecurityLowering {
 
 export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[]) {
   const security = checkSecurity(project)
+  const catalogs = new Map(securityCatalogs(project).map(catalog => [catalog.namespace, catalog]))
   const statements: string[] = []
   const prepared = domains.map((domain, index) => {
     const { namespace } = domain
-    const label = securityCatalogs(project).find(catalog => catalog.namespace === namespace)?.label ?? namespace
-    if (security.separations.some(rule => rule.namespace === namespace))
-      throw Error("Separation rules on " + label + " publish once its actions are lowered. Studio refuses to publish them before then.")
-    const policies = security.policies.filter(policy => policy.namespace === namespace)
-    if (policies.some(policy => policy.spec.grants.length))
-      throw Error("Action grants on " + label + " publish once its actions are lowered. Studio refuses to publish them before then.")
-    const markings = security.markings.filter(marking => marking.namespace === namespace)
-    if (markings.some(marking => marking.spec.confidentialOutcomes.length))
-      throw Error("Confidential outcomes on " + label + " publish once its actions are lowered.")
+    const own = <T extends { namespace: string }>(items: readonly T[]) => items.filter(item => item.namespace === namespace)
+    const policies = own(security.policies), separations = own(security.separations), markings = own(security.markings)
+    const declarations = domain.declarations.filter(item => !(securityKinds as readonly string[]).includes(item.kind))
+    if (!policies.length && !separations.length && !markings.length) return { ...domain, declarations }
     const objects = domain.objects.map(object => ({ ...object, fields: object.fields.map(field => {
       const marking = markings.find(item => item.spec.fields.some(target => target.object === object.name && target.field === field.name))
       if (!marking) return field
@@ -116,22 +112,42 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
         throw Error(namespace + "." + object.name + "." + field.name + " already carries the marking " + field.marking + ".")
       return { ...field, marking: marking.marking }
     }) }))
-    for (const policy of policies) {
-      const { spec } = policy
-      const markingsOf = (entries: readonly { role: string; marking: string }[]) => {
-        const byRole = new Map<string, string[]>()
-        for (const entry of entries) byRole.set(entry.role, [...byRole.get(entry.role) ?? [], namespace + "." + entry.marking])
-        return "{ " + [...byRole].map(([role, ids]) => `${quote(role)}: ${list(ids)}`).join(", ") + " }"
-      }
-      const members = [
-        `  id: ${quote("policy_" + policy.id)},`,
-        ...(spec.readers.length ? [`  roles: ${list(spec.readers)},`] : []),
-        ...(spec.reveal.length ? [`  reveal: ${markingsOf(spec.reveal)},`] : []),
-        ...(spec.declassify.length ? [`  declassify: ${markingsOf(spec.declassify)},`] : []),
-      ]
-      statements.push(`export const security${index}_${policy.id} = Norn.access(domain${index}, {\n${members.join("\n")}\n})\n`)
+    if (!domain.access.startsWith(namespace + ".")) throw Error(namespace + " · The access policy must belong to this domain.")
+    const specs = policies.map(policy => policy.spec)
+    const roles = [...new Set([...domain.readerRoles ?? [], ...specs.flatMap(spec => spec.readers)])]
+    const plain = new Map<string, string[]>()
+    const rules: string[] = []
+    for (const grant of specs.flatMap(spec => spec.grants)) {
+      if (grant.when?.length) rules.push(`{ roles: [${quote(grant.role)}], actions: [${quote(grant.action)}], resource: { ${grant.when.map(condition => `${quote(condition.field)}: ${quote(condition.equals)}`).join(", ")} } }`)
+      else plain.set(grant.role, [...new Set([...plain.get(grant.role) ?? [], grant.action])])
     }
-    return { ...domain, objects }
+    const markingsOf = (entries: readonly { role: string; marking: string }[]) => {
+      const byRole = new Map<string, string[]>()
+      for (const entry of entries) byRole.set(entry.role, [...new Set([...byRole.get(entry.role) ?? [], namespace + "." + entry.marking])])
+      return "{ " + [...byRole].map(([role, ids]) => `${quote(role)}: ${list(ids)}`).join(", ") + " }"
+    }
+    const reveal = specs.flatMap(spec => spec.reveal), declassify = specs.flatMap(spec => spec.declassify)
+    const { makers, duties } = separationMembers(separations, catalogs.get(namespace))
+    const abac = [...(makers.length ? [`makerChecker: [${makers.join(", ")}]`] : []), ...(rules.length ? [`rules: [${rules.join(", ")}]`] : [])]
+    const access = domain.access.slice(namespace.length + 1)
+    const acting = [
+      `  id: ${quote(access)},`,
+      ...(plain.size ? [`  grants: { ${[...plain].map(([role, actions]) => `${quote(role)}: ${list(actions)}`).join(", ")} },`] : []),
+      ...(abac.length ? [`  abac: { ${abac.join(", ")} },`] : []),
+      ...(duties.length ? [`  separationOfDuties: [${duties.join(", ")}],`] : []),
+    ]
+    const reading = [
+      `  id: ${quote(access === "readers" ? "read_access" : "readers")},`,
+      ...(roles.length ? [`  roles: ${list(roles)},`] : []),
+      ...(reveal.length ? [`  reveal: ${markingsOf(reveal)},`] : []),
+      ...(declassify.length ? [`  declassify: ${markingsOf(declassify)},`] : []),
+    ]
+    if (acting.length === 1) statements.push(`export const security${index} = Norn.access(domain${index}, {\n${[acting[0], ...reading.slice(1)].join("\n")}\n})\n`)
+    else {
+      statements.push(`export const security${index} = Norn.access(domain${index}, {\n${acting.join("\n")}\n})\n`)
+      if (reading.length > 1) statements.push(`export const security${index}_readers = Norn.access(domain${index}, {\n${reading.join("\n")}\n})\n`)
+    }
+    return { ...domain, declarations, objects, readerRoles: undefined }
   })
   return { domains: prepared, statements: statements.join("\n") }
 }

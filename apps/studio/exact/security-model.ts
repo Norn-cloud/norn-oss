@@ -93,9 +93,11 @@ export function domainCatalog(domain: DraftDomain): SecurityCatalog {
     fields: object.fields.map(field => ({ name: field.name, label: object.presentation?.[field.name]?.label ?? humanize(field.name), kind: field.type.kind, actor: false })),
   }))
   const actions = domain.declarations.filter(item => item.kind === "action").map(item => {
-    const spec = item.spec as { label?: unknown; object?: unknown }
+    const spec = item.spec as { label?: unknown; bindings?: { mode?: unknown; object?: unknown }[] }
+    const bindings = Array.isArray(spec.bindings) ? spec.bindings : []
+    const primary = ["pin", "consume", "produce"].map(mode => bindings.find(binding => binding.mode === mode)).find(binding => typeof binding?.object === "string")
     return { id: domain.namespace + "." + item.id, label: typeof spec.label === "string" ? spec.label : humanize(item.id),
-      object: typeof spec.object === "string" ? spec.object : objects[0]?.name ?? "", roles: [] }
+      object: typeof primary?.object === "string" ? primary.object : objects[0]?.name ?? "", roles: [] }
   })
   return { namespace: domain.namespace, label: humanize(domain.namespace), generated: false, readers: domain.readerRoles ?? [], objects, actions, lifecycle: "status" }
 }
