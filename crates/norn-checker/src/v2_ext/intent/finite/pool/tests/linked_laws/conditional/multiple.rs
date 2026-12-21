@@ -1,3 +1,5 @@
+mod replacement;
+
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Value, json};
 

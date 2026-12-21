@@ -60,7 +60,7 @@ struct Group<'a> {
     peers: &'a BTreeMap<&'a str, &'a Shape>,
     inputs: &'a Shape,
     action: &'a Value,
-    linked_alias: Option<&'a str>,
+    reference: links::Selection<'a>,
 }
 
 impl Group<'_> {
@@ -76,7 +76,7 @@ impl Group<'_> {
             fields,
             ty,
         )?
-        .identify_peer(self.linked_alias))
+        .identify_peer(self.reference.alias()))
     }
 
     fn assignments(
@@ -118,7 +118,7 @@ impl Group<'_> {
             &CoreType::Bool,
         )
         .ok()
-        .map(|program| program.identify_peer(self.linked_alias))
+        .map(|program| program.identify_peer(self.reference.alias()))
     }
 }
 
@@ -292,14 +292,14 @@ impl<'a> Context<'a> {
     ) -> Result<Value> {
         let action = at(site.extension, "/action");
         let targets = aliases::Targets::load(self.subject.name, site, action)?;
-        let linked_alias = match predicate.linked {
-            Some(target) => target.alias(
+        let reference = match predicate.linked {
+            Some(target) => target.selection(
                 self.subject.name,
                 &targets,
                 action,
                 self.references.as_ref().map_err(Clone::clone)?,
             )?,
-            None => None,
+            None => links::Selection::Retained(None),
         };
         let inputs = proposal_inputs(action)?;
         let peers = peer_shapes(&targets, self.shapes);
@@ -315,7 +315,7 @@ impl<'a> Context<'a> {
                 peers: &peers,
                 inputs: &inputs,
                 action,
-                linked_alias,
+                reference,
             };
             proofs.push(self.case(predicate, &group, fuel)?);
         }
@@ -373,7 +373,12 @@ impl<'a> Context<'a> {
             [target],
             proposal.refusals.iter().enumerate(),
         )?;
-        let core = proposal_condition(&row, target, &projected)?;
+        let core = match group.reference {
+            links::Selection::Retained(_) => proposal_condition(&row, target, &projected)?,
+            links::Selection::Assigned(_) => {
+                super::condition::condition(&row, std::iter::empty(), target, &projected)?
+            }
+        };
         let mut proof = induction::certify(
             predicate.law,
             core,

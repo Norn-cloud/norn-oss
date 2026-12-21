@@ -70,15 +70,32 @@ pub(super) struct Target<'a> {
     binding: [u8; 32],
 }
 
-fn single<'a>(name: &str, targets: &'a Targets) -> Result<&'a ResourceBinding> {
-    let mut matching = targets
-        .bindings
-        .iter()
-        .filter(|b| b.object_type.as_str() == name);
-    let primary = matching.next().ok_or("missing writer binding")?;
-    if matching.next().is_some() || primary.name.is_empty() || primary.mode == BindingMode::Consume
-    {
-        return Err("linked preservation needs a single constructor or update binding".into());
+#[derive(Clone, Copy)]
+pub(super) enum Selection<'a> {
+    Retained(Option<&'a str>),
+    Assigned(&'a str),
+}
+
+impl<'a> Selection<'a> {
+    pub(super) fn alias(self) -> Option<&'a str> {
+        match self {
+            Self::Retained(alias) => alias,
+            Self::Assigned(alias) => Some(alias),
+        }
+    }
+}
+
+fn written_row<'a>(name: &str, targets: &'a Targets) -> Result<&'a ResourceBinding> {
+    let [group] = targets.groups.as_slice() else {
+        return Err("linked preservation requires a single written row binding".into());
+    };
+    let [primary] = group.as_slice() else {
+        return Err("cannot identify an aliased link update".into());
+    };
+    if targets.bindings.iter().any(|b| {
+        b.object_type.as_str() == name && b.name != primary.name && b.mode != BindingMode::Pin
+    }) {
+        return Err("other bindings of the same type must be read-only pins".into());
     }
     Ok(primary)
 }
@@ -148,7 +165,7 @@ impl<'a> Target<'a> {
                 return Err("target receipt writes are outside linked preservation".into());
             }
             let targets = Targets::load(parent.name, site, action)?;
-            let binding = single(parent.name, &targets)?;
+            let binding = written_row(parent.name, &targets)?;
             let inputs = proposal_inputs(action)?;
             let peers = peer_shapes(&targets, shapes);
             let group = Group {
@@ -157,7 +174,7 @@ impl<'a> Target<'a> {
                 peers: &peers,
                 inputs: &inputs,
                 action,
-                linked_alias: None,
+                reference: Selection::Retained(None),
             };
             let mut fields = BTreeSet::new();
             for entry in super::array(at(action, "/writes")) {
@@ -207,27 +224,17 @@ impl<'a> Target<'a> {
         dependency::pinned_evidence(self.link, &self.binding)
     }
 
-    pub(super) fn alias<'t>(
+    pub(super) fn selection<'t>(
         &self,
         name: &str,
         targets: &'t Targets,
         action: &Value,
         references: &References<'_>,
-    ) -> Result<Option<&'t str>> {
+    ) -> Result<Selection<'t>> {
         if action.get("acceptReceipt").is_some() {
             return Err("receipt writes are outside linked preservation".into());
         }
-        let [group] = targets.groups.as_slice() else {
-            return Err("linked preservation requires a single written row binding".into());
-        };
-        let [primary] = group.as_slice() else {
-            return Err("cannot identify an aliased link update".into());
-        };
-        if targets.bindings.iter().any(|b| {
-            b.object_type.as_str() == name && b.name != primary.name && b.mode != BindingMode::Pin
-        }) {
-            return Err("other bindings of the same type must be read-only pins".into());
-        }
+        let primary = written_row(name, targets)?;
         let mut writes = BTreeMap::new();
         for edge in super::array(at(action, "/linkWrites")) {
             if at(edge, "/alias").as_str() != Some(primary.name.as_str()) {
@@ -251,29 +258,32 @@ impl<'a> Target<'a> {
                 return Err("expected distinct links to declared pins".into());
             }
         }
-        let peer = if primary.mode == BindingMode::Produce {
-            if writes.len() != references.0.len() {
-                return Err("each mandatory reference needs a constructor binding".into());
+        if primary.mode == BindingMode::Produce && writes.len() != references.0.len() {
+            return Err("each mandatory reference needs a constructor binding".into());
+        }
+        if let Some(&alias) = writes.get(self.link.name) {
+            if primary.mode != BindingMode::Produce
+                && !targets
+                    .slice
+                    .iter()
+                    .any(|s| s.name == alias && s.key == SliceKey::TriggerObject && !s.optional)
+            {
+                return Err("a replacement needs a directly selected target".into());
             }
-            Some(*writes.get(self.link.name).ok_or("missing required link")?)
-        } else {
-            if writes.contains_key(self.link.name) {
-                return Err("a required link cannot be replaced".into());
-            }
-            let mut matching = targets
-                .slice
-                .iter()
-                .filter(|s| {
-                    matches!(&s.key, SliceKey::Link { from, link }
-                    if *from == primary.name && link == self.link.name)
-                })
-                .map(|s| s.name.as_str());
-            let alias = matching.next();
-            if matching.next().is_some() {
-                return Err("ambiguous linked reference on edit".into());
-            }
-            alias
-        };
+            return Ok(Selection::Assigned(alias));
+        }
+        let mut matching = targets
+            .slice
+            .iter()
+            .filter(|s| {
+                matches!(&s.key, SliceKey::Link { from, link }
+                if *from == primary.name && link == self.link.name)
+            })
+            .map(|s| s.name.as_str());
+        let peer = matching.next();
+        if matching.next().is_some() {
+            return Err("ambiguous linked reference on edit".into());
+        }
         if let Some(alias) = peer
             && (alias.is_empty()
                 || !targets
@@ -284,6 +294,6 @@ impl<'a> Target<'a> {
         {
             return Err("expected a required pin to the declared target".into());
         }
-        Ok(peer)
+        Ok(Selection::Retained(peer))
     }
 }
