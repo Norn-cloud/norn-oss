@@ -28,7 +28,7 @@ function envelope(value: unknown): value is Envelope {
   return isRecord(value) && typeof value.artifactId === "string" && typeof value.irVersion === "string" && typeof value.kind === "string"
 }
 
-function canonical(value: Envelope, pair?: ArtifactComparisonOptions["equivalentTestScope"]) {
+export function canonical(value: Record<string, unknown>, pair?: ArtifactComparisonOptions["equivalentTestScope"]) {
   const out = { ...value }
   if (isRecord(value.provenance)) {
     const provenance = { ...value.provenance }
