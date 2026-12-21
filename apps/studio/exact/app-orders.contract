@@ -2,10 +2,13 @@ use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir f
 use RailView, tagInk, OptionControl, StatusPill from "./registry.contract"
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
+use ActionReceipt, ActionRefusal from "./action.contract"
 use Order, Book from "./app-dashboards.contract"
 
 shape ActionResult
   status: string
+
+fn drawerStatus(status: string): string = status == "invalid" ? "invalid" : status == "denied" ? "denied" : "refused"
 
 component CashDesk
   state drawer = ""
@@ -27,14 +30,7 @@ component CashDesk
   view
     column gap=10 padding="0 0 4px"
       if success
-        row align-items="center" gap=12 flex-wrap="wrap" testId="drawer-opened" role="status"
-          row width=38 height=38 border-radius=20 align-items="center" justify-content="center" background-color="viz.emerald.soft"
-            image glyph("checkmark") font-size=19 color="ink.emerald" aria-hidden=true
-          column flex=1 min-width=144 gap=3
-            text t("Drawer opened") font="type.strong"
-            text `${drawer} · ${currency}` font="type.row" color="ink.muted" overflow-wrap="anywhere"
-          button class=PillAction press=edit("")
-            text t("Open another")
+        ActionReceipt(status="confirmed", message=`${t("Drawer opened")} · ${drawer} · ${currency}`, who="", at="", version="", receipt="", receiptTid="drawer-receipt", linkLabel=t("Open another"), open=edit(""), dismiss=edit(""), tid="drawer-opened")
       else
         row align-items="center" gap=12 flex-wrap="wrap"
           text t("Cash drawer") font="type.strong" flex=1
@@ -48,9 +44,9 @@ component CashDesk
             text (pending(opened) ? t("Opening…") : t("Open drawer"))
         if showResult and !pending(opened)
           if failed(opened) or status == "" or status == "unconfirmedDetails"
-            text t("We couldn’t confirm whether the drawer opened. Try again with the same number and currency.") font="type.row" color="ink.amber" role="alert"
+            ActionRefusal(status="unknown", reason=t("We couldn’t confirm whether the drawer opened. Try again with the same number and currency."), code="", busy=pending(opened), again=submit, tid="drawer-unconfirmed")
           else
-            text (status == "conflict" ? t("This drawer was opened in another currency. Check the drawer number or change the currency.") : status == "invalid" ? t("Use up to 36 letters, numbers, dashes or underscores.") : status == "denied" ? t("You don’t have permission to open this drawer.") : t("Couldn’t open this drawer. Check the drawer number and try again.")) font="type.row" color="ink.rose" role="alert" testId="drawer-refused"
+            ActionRefusal(status=drawerStatus(status), reason=(status == "conflict" ? t("This drawer was opened in another currency. Check the drawer number or change the currency.") : status == "invalid" ? t("Use up to 36 letters, numbers, dashes or underscores.") : status == "denied" ? t("You don’t have permission to open this drawer.") : t("Couldn’t open this drawer. Check the drawer number and try again.")), code="", busy=pending(opened), again=submit, tid="drawer-refused")
 
 component OrderInbox
   props
@@ -122,6 +118,8 @@ component OrderSummary
   state explain = ""
   action trace(label: string)
     explain = explain == label ? "" : label
+  action recheck
+    reload()
   view
     column gap=26 testId=`order-detail-${o.id}`
       row gap=12 flex-wrap="wrap" align-items="center"
@@ -137,9 +135,9 @@ component OrderSummary
         else
           text t("Read only") font="type.meta" color="ink.muted"
       if reviewing == o.id and status == "unknown"
-        text "Couldn’t confirm the change. Reload to check the order." role="status" font="type.row" color="ink.amber"
+        ActionRefusal(status="unknown", reason="Couldn’t confirm the change. Reload to check the order.", code="", busy=false, again=recheck, tid="flag-unknown")
       else if reviewing == o.id and status == "refused"
-        text "Change refused. Check the latest order before retrying." role="status" font="type.row" color="ink.amber"
+        ActionRefusal(status="refused", reason="Change refused. Check the latest order before retrying.", code="", busy=false, again=recheck, tid="flag-refused")
       column gap=16
         row gap=8 align-items="center"
           text `${o.receivedShare}% received` font="type.strong" flex=1 direction="ltr"
