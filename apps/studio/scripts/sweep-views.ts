@@ -3,7 +3,7 @@ import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Screen } from "./sweep.ts"
 import { enterBuilder } from "./sweep-journeys.ts"
 import { publicTarget } from "./check-studio-rebuild.ts"
-import { drive, edit, type Controls } from "./rebuild/controls.ts"
+import { edit, route, valueType, type Controls } from "./rebuild/controls.ts"
 import { describe } from "./rebuild/describe.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true}).first()
@@ -27,18 +27,37 @@ async function seed(page:Page) {
       return response.json()
     },
   }
-  if ((await ui.view("","model","purchasing")).starters?.some(s => s.id === report)) return
+  await seedReport(ui)
+  await page.reload()
+  await visible(page,"studio-editor").waitFor()
+}
+
+export async function seedReport(ui:Controls) {
+  const outline = (await ui.view("","model","")).rows
+  if (outline.some(r => r.id === "purchasing") && (await ui.view("","model","purchasing")).starters?.some(s => s.id === report)) return
   const {expected,scenarios} = await publicTarget()
-  const kinds = new Set(["object","field","key","numbering","link","view","aggregate"])
-  await drive(ui,describe(expected,scenarios).filter(c => kinds.has(c.kind)),true)
+  const brief = describe(expected,scenarios)
+  const owner = brief.find(c => c.kind === "view")!.owner
+  const object = brief.find(c => c.kind === "object" && c.owner === owner)!
+  const {ns,name,base} = route(owner)
+  if (!outline.some(r => r.id === ns))
+    await edit(ui,"+","save",{namespace:ns,...object.domain})
+  await edit(ui,ns+"/object/+","save",{name})
+  for (const anchor of object.anchors ?? []) await edit(ui,base+"/implements/+","create",{interface:anchor})
+  for (const field of brief.filter(c => c.kind === "field" && c.owner === owner && c.type)) {
+    const item = await edit(ui,base+"/field/+","add",{name:field.key,kind:field.type!.kind})
+    await valueType(ui,await edit(ui,item,"type"),field.type!)
+  }
+  const view = brief.find(c => c.kind === "view")!.view!
+  const id = await edit(ui,ns+"/view/+","save",{id:"request_totals",from:name,groupBy:view.groupBy.join(", ")})
+  for (const column of view.columns) await edit(ui,id+"/column/+","save",{name:column.name,measure:column.measure,field:column.field})
+  await edit(ui,id,"save",{orderBy:view.orderBy,limit:view.limit,max:view.max})
   await edit(ui,"purchasing/metric/+","save",{id:"spend",measure:"request_totals/total",label:"Spend",unit:"EGP",grain:"none",freshness:"15"})
   const overview = await edit(ui,"purchasing/report/+","save",{id:"overview",title:"Requests overview"})
   await edit(ui,overview+"/widget/+","save",{kind:"stat",source:"metric/spend",columns:"total"})
   await edit(ui,overview+"/widget/+","save",{kind:"chart",source:"view/request_totals",label:"currency",value:"total"})
   await edit(ui,overview+"/widget/+","save",{kind:"table",source:"view/request_totals"})
   await edit(ui,report,"preview")
-  await page.reload()
-  await visible(page,"studio-editor").waitFor()
 }
 
 export const viewScreen:Screen = {

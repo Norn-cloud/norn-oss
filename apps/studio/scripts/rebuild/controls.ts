@@ -75,7 +75,7 @@ async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
   return ""
 }
 
-async function valueType(ui:Controls,item:string,type:ValueType):Promise<string> {
+export async function valueType(ui:Controls,item:string,type:ValueType):Promise<string> {
   const current=await ui.view("","model",item)
   if (current.fields.find(f=>f.key==="kind")?.value!==type.kind) await edit(ui,item,"save",{kind:type.kind})
   const values:Record<string,string>={}
