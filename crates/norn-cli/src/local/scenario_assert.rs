@@ -366,13 +366,16 @@ pub(super) fn check_preflight_result(
     body: &str,
     expect: &StepExpect,
 ) -> Result<(), String> {
+    let wire = RuntimeValue::from_json_text(body).map_err(|err| err.to_string())?;
     if status == 200 {
+        if wire.get("receipt").is_some() {
+            return Err(format!("preflight returned a receipt: {body}"));
+        }
         return reject_unexpected_success(expect);
     }
     if expect_ok_default(expect) {
         return Err(format!("expected ok, got {status} {body}"));
     }
-    let wire = RuntimeValue::from_json_text(body).map_err(|err| err.to_string())?;
     let code = wire
         .get("refusal")
         .and_then(|refusal| refusal.get("code"))
