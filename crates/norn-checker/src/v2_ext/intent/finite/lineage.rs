@@ -4,8 +4,64 @@ use norn_ir::v2::ty::CoreType;
 use norn_ir::{ConceptRole, Link};
 use serde_json::{Map, Value, json};
 
-use super::{MAX_RULES, Result, Shape, Subject, limited, stored_fields};
+use super::{EXT, MAX_RULES, Result, Shape, Subject, at, limited, stored_fields};
 use crate::v2_ext::EXTENSION_KEY;
+
+#[derive(Default)]
+pub(super) struct ColumnLineage<'a> {
+    declared: BTreeSet<&'a str>,
+    stored: BTreeSet<&'a str>,
+    marked: BTreeSet<&'a str>,
+    defaults: BTreeSet<&'a str>,
+}
+
+impl<'a> ColumnLineage<'a> {
+    pub(super) fn ancestors(subject: &Subject<'a>) -> Result<Self> {
+        let mut columns = Self::default();
+        for parent in &subject.ancestors {
+            columns.include(parent)?;
+        }
+        Ok(columns)
+    }
+
+    pub(super) fn include(&mut self, payload: &'a Value) -> Result<()> {
+        let stored = at(payload, "/objectType");
+        let typed = at(at(payload, EXT), "/object");
+        if stored.get("markings").is_some() || typed.get("markings").is_some() {
+            return Err("writer proofs require an unmarked row".into());
+        }
+        for field in stored_fields(stored)? {
+            let name = text(field.get("id"))?;
+            self.stored.insert(name);
+            if field.get("markings").is_some() {
+                self.marked.insert(name);
+            }
+            if field.get("default").is_some() {
+                self.defaults.insert(name);
+            }
+        }
+        if let Some(fields) = typed.get("properties") {
+            for (name, field) in fields.as_object().ok_or("invalid typed properties")? {
+                self.declared.insert(name);
+                if field.get("markings").is_some() {
+                    self.marked.insert(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn permits_local_marks(&self, names: &BTreeSet<String>) -> bool {
+        self.marked.is_empty()
+            && names
+                .iter()
+                .all(|n| !self.stored.contains(n.as_str()) && !self.declared.contains(n.as_str()))
+    }
+
+    pub(super) fn public_storage(&self, key: &str) -> bool {
+        self.stored.contains(key) && !self.marked.contains(key) && !self.defaults.contains(key)
+    }
+}
 
 #[derive(Default)]
 struct Metadata<'a> {

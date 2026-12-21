@@ -407,7 +407,7 @@ fn declared_fields(
             named.insert(name.as_str());
             continue;
         }
-        let allowed: &[&str] = if project || !subject.ancestors.is_empty() {
+        let allowed: &[&str] = if project {
             &["type"]
         } else {
             &["type", "markings"]
@@ -443,7 +443,7 @@ fn declared_fields(
         if !fields.contains_key(key) {
             return Err(format!("unknown stored property {key}"));
         }
-        let allowed: &[&str] = if project || !subject.ancestors.is_empty() || named.contains(key) {
+        let allowed: &[&str] = if project || named.contains(key) {
             &["id", "type", "constraints"]
         } else {
             &["id", "type", "constraints", "markings"]

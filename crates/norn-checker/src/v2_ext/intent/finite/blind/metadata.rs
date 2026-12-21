@@ -41,6 +41,26 @@ fn doc(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value 
     })
 }
 
+fn plain_doc(name: &str, extends: Option<&str>, stored: Value) -> Value {
+    let mut ot = json!({ "name": name, "properties": stored });
+    if let Some(p) = extends {
+        ot["extends"] = json!(p);
+    }
+    json!({
+        "entityVersion": "2.0",
+        "objectType": ot,
+    })
+}
+
+fn reject_lineage(child: &Value, anc: &[&Value], shape: &Shape, cat: &[Value]) -> TestResult {
+    let mut objects = Vec::with_capacity(anc.len().saturating_add(1));
+    objects.push(child);
+    objects.extend_from_slice(anc);
+    let eff = resolve(&objects, cat)?;
+    assert!(load(child, anc, shape, Some(&eff)).is_err());
+    Ok(())
+}
+
 fn text_doc(sm: Option<&[&str]>, tm: Option<&[&str]>) -> Value {
     let mut s = json!({ "id": "secret", "type": { "kind": "text" } });
     let mut t = json!({ "type": text(16) });
@@ -201,24 +221,298 @@ fn rejects_marked_key_boolean_and_unsupported_decimal() -> TestResult {
 }
 
 #[test]
-fn rejects_inherited_record_with_marked_fields() -> TestResult {
+fn loads_local_marked_text_on_child_of_unmarked_plain_ancestor() -> TestResult {
     let t = text(16);
     let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
     let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
     let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
     let tn = json!({ "note": { "type": &t } });
-    let ts = json!({ "secret": { "type": &t, "markings": PII } });
     let ct = json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } });
     let bp = doc("demo.Base", None, sn.clone(), tn);
-    let cl = doc("demo.Child", Some("demo.Base"), ss.clone(), ct);
-    assert!(load(&cl, &[&bp], &shape, Some(&resolve(&[&cl, &bp], &[])?)).is_err());
+    let cl = doc("demo.Child", Some("demo.Base"), ss, ct);
+    let eff = resolve(&[&cl, &bp], &[])?;
+    let cols = load(&cl, &[&bp], &shape, Some(&eff))?;
+    assert!(cols.active() && cols.field_count() == 1);
+    assert!(cols.names.contains("secret") && !cols.names.contains("note"));
+
+    let legacy_base = plain_doc("demo.Base", None, sn);
+    let multi_child = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "text" }, "markings": ["demo.fin", "demo.pii"] }]),
+        json!({
+            "note": { "type": &t },
+            "secret": { "type": &t, "markings": ["demo.pii", "demo.fin"] },
+        }),
+    );
+    let legacy_eff = resolve(&[&multi_child, &legacy_base], &[])?;
+    let legacy_cols = load(&multi_child, &[&legacy_base], &shape, Some(&legacy_eff))?;
+    assert!(legacy_cols.active() && legacy_cols.field_count() == 1);
+    assert!(legacy_cols.names.contains("secret") && !legacy_cols.names.contains("note"));
+
+    let plain_child = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "text" } }]),
+        json!({ "note": { "type": &t }, "secret": { "type": &t } }),
+    );
+    let plain_eff = resolve(&[&plain_child, &bp], &[])?;
+    assert!(!load(&plain_child, &[&bp], &shape, Some(&plain_eff))?.active());
+    Ok(())
+}
+
+#[test]
+fn rejects_inherited_record_with_marked_fields() -> TestResult {
+    let t = text(16);
+    let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
+    let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
+    let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
+    let ts = json!({ "secret": { "type": &t, "markings": PII } });
     let bm = doc("demo.Base", None, ss, ts);
     let ci = doc(
         "demo.Child",
         Some("demo.Base"),
-        sn,
-        json!({ "note": { "type": t }, "secret": { "type": t } }),
+        sn.clone(),
+        json!({ "note": { "type": &t }, "secret": { "type": &t } }),
     );
-    assert!(load(&ci, &[&bm], &shape, Some(&resolve(&[&ci, &bm], &[])?)).is_err());
+    reject_lineage(&ci, &[&bm], &shape, &[])?;
+
+    let ci_marked = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        sn,
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } }),
+    );
+    reject_lineage(&ci_marked, &[&bm], &shape, &[])?;
+
+    let cat = [json!({ "name": "demo.secret", "type": { "kind": "text" }, "markings": PII })];
+    let base_ref = plain_doc(
+        "demo.Base",
+        None,
+        json!([{ "id": "secret", "type": { "kind": "ref", "name": "demo.secret" } }]),
+    );
+    reject_lineage(&ci, &[&base_ref], &shape, &cat)
+}
+
+#[test]
+fn rejects_descendant_with_marked_ancestor() -> TestResult {
+    let t = text(16);
+    let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
+    let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
+    let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
+    let tn = json!({ "note": { "type": &t } });
+    let ct = json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } });
+    let bp = doc("demo.Base", None, sn.clone(), tn.clone());
+    let cl = doc("demo.Child", Some("demo.Base"), ss, ct);
+
+    let mut row_base = bp.clone();
+    row_base["objectType"]["markings"] = json!(["demo.row"]);
+    row_base["extensions"]["norn.v2/1.0.0"]["object"]["markings"] = json!(["demo.row"]);
+    reject_lineage(&cl, &[&row_base], &shape, &[])?;
+
+    let mut legacy_row_base = plain_doc("demo.Base", None, sn.clone());
+    legacy_row_base["objectType"]["markings"] = json!(["demo.row"]);
+    reject_lineage(&cl, &[&legacy_row_base], &shape, &[])?;
+
+    let mut ext_row_base = bp.clone();
+    ext_row_base["extensions"]["norn.v2/1.0.0"]["object"]["markings"] = json!(["demo.row"]);
+    reject_lineage(&cl, &[&ext_row_base], &shape, &[])?;
+
+    let marked_note = json!([{ "id": "note", "type": { "kind": "text" }, "markings": PII }]);
+    let field_base = doc(
+        "demo.Base",
+        None,
+        marked_note.clone(),
+        json!({ "note": { "type": &t, "markings": PII } }),
+    );
+    reject_lineage(&cl, &[&field_base], &shape, &[])?;
+
+    let legacy_field_base = plain_doc("demo.Base", None, marked_note);
+    reject_lineage(&cl, &[&legacy_field_base], &shape, &[])?;
+
+    let mut ext_field_base = bp;
+    ext_field_base["extensions"]["norn.v2/1.0.0"]["object"]["properties"]["note"]["markings"] =
+        json!(PII);
+    reject_lineage(&cl, &[&ext_field_base], &shape, &[])?;
+
+    let cat = [json!({ "name": "demo.note", "type": { "kind": "text" }, "markings": PII })];
+    let ref_field_base = plain_doc(
+        "demo.Base",
+        None,
+        json!([{ "id": "note", "type": { "kind": "ref", "name": "demo.note" } }]),
+    );
+    reject_lineage(&cl, &[&ref_field_base], &shape, &cat)?;
+
+    let mid = doc("demo.Base", Some("demo.Root"), sn, tn);
+    let mut root_row = plain_doc(
+        "demo.Root",
+        None,
+        json!([{ "id": "code", "type": { "kind": "text" } }]),
+    );
+    root_row["objectType"]["markings"] = json!(["demo.row"]);
+    reject_lineage(&cl, &[&mid, &root_row], &shape, &[])?;
+
+    let root_field = plain_doc(
+        "demo.Root",
+        None,
+        json!([{ "id": "code", "type": { "kind": "text" }, "markings": PII }]),
+    );
+    reject_lineage(&cl, &[&mid, &root_field], &shape, &[])
+}
+
+#[test]
+fn rejects_descendant_with_duplicate_parent_field_name() -> TestResult {
+    let t = text(16);
+    let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
+    let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
+    let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
+    let tn = json!({ "note": { "type": &t } });
+    let cl = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        ss,
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } }),
+    );
+    let dup_stored = json!([
+        { "id": "note", "type": { "kind": "text" } },
+        { "id": "secret", "type": { "kind": "text" } },
+    ]);
+    let dup_typed = json!({ "note": { "type": &t }, "secret": { "type": &t } });
+
+    let dup_base = doc("demo.Base", None, dup_stored.clone(), dup_typed.clone());
+    reject_lineage(&cl, &[&dup_base], &shape, &[])?;
+
+    let legacy_dup_base = plain_doc("demo.Base", None, dup_stored);
+    reject_lineage(&cl, &[&legacy_dup_base], &shape, &[])?;
+
+    let typed_dup_base = doc("demo.Base", None, sn.clone(), dup_typed);
+    reject_lineage(&cl, &[&typed_dup_base], &shape, &[])?;
+
+    let mid = doc("demo.Base", Some("demo.Root"), sn, tn);
+    let root_dup = plain_doc(
+        "demo.Root",
+        None,
+        json!([{ "id": "secret", "type": { "kind": "text" } }]),
+    );
+    reject_lineage(&cl, &[&mid, &root_dup], &shape, &[])
+}
+
+#[test]
+fn rejects_descendant_with_mismatched_effective_labels() -> TestResult {
+    let t = text(16);
+    let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
+    let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
+    let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
+    let bp = doc("demo.Base", None, sn, json!({ "note": { "type": &t } }));
+    let cl = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        ss.clone(),
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } }),
+    );
+    let eff_ok = resolve(&[&cl, &bp], &[])?;
+
+    let cl_plain = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "text" } }]),
+        json!({ "note": { "type": &t }, "secret": { "type": &t } }),
+    );
+    let eff_plain = resolve(&[&cl_plain, &bp], &[])?;
+    let cl_other = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "text" }, "markings": ["demo.other"] }]),
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": ["demo.other"] } }),
+    );
+    let eff_other = resolve(&[&cl_other, &bp], &[])?;
+    let cl_extra = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "text" }, "markings": ["demo.pii", "demo.extra"] }]),
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": ["demo.pii", "demo.extra"] } }),
+    );
+    let eff_extra = resolve(&[&cl_extra, &bp], &[])?;
+    let eff_base = resolve(&[&bp], &[])?;
+    let marked_note_base = doc(
+        "demo.Base",
+        None,
+        json!([{ "id": "note", "type": { "kind": "text" }, "markings": PII }]),
+        json!({ "note": { "type": &t, "markings": PII } }),
+    );
+    let eff_marked_note = resolve(&[&cl, &marked_note_base], &[])?;
+
+    assert!(load(&cl, &[&bp], &shape, None).is_err());
+    assert!(load(&cl, &[&bp], &shape, Some(&eff_plain)).is_err());
+    assert!(load(&cl_plain, &[&bp], &shape, Some(&eff_ok)).is_err());
+    assert!(load(&cl, &[&bp], &shape, Some(&eff_other)).is_err());
+    assert!(load(&cl, &[&bp], &shape, Some(&eff_extra)).is_err());
+    assert!(load(&cl, &[&bp], &shape, Some(&eff_base)).is_err());
+    assert!(load(&cl, &[&bp], &shape, Some(&eff_marked_note)).is_err());
+
+    let cl_bad_typed = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        ss.clone(),
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": ["demo.other"] } }),
+    );
+    assert!(load(&cl_bad_typed, &[&bp], &shape, Some(&eff_ok)).is_err());
+
+    let cl_missing_typed = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        ss,
+        json!({ "note": { "type": &t }, "secret": { "type": &t } }),
+    );
+    assert!(load(&cl_missing_typed, &[&bp], &shape, Some(&eff_ok)).is_err());
     Ok(())
+}
+
+#[test]
+fn rejects_descendant_with_disallowed_local_marked_column() -> TestResult {
+    let t = text(16);
+    let shape = Shape::from([("note".into(), t.clone()), ("secret".into(), t.clone())]);
+    let sn = json!([{ "id": "note", "type": { "kind": "text" } }]);
+    let ss = json!([{ "id": "secret", "type": { "kind": "text" }, "markings": PII }]);
+    let bp = doc("demo.Base", None, sn, json!({ "note": { "type": &t } }));
+    let cl = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        ss,
+        json!({ "note": { "type": &t }, "secret": { "type": &t, "markings": PII } }),
+    );
+    let eff_ok = resolve(&[&cl, &bp], &[])?;
+
+    let mut keyed = cl.clone();
+    keyed["objectType"]["identity"] = json!([{ "name": "unique_0", "properties": ["secret"] }]);
+    keyed["extensions"]["norn.v2/1.0.0"]["object"]["unique"] = json!([["secret"]]);
+    reject_lineage(&keyed, &[&bp], &shape, &[])?;
+
+    let mut named = cl.clone();
+    named["extensions"]["norn.v2/1.0.0"]["object"]["properties"]["secret"]["named"] =
+        json!("demo.secret");
+    assert!(load(&named, &[&bp], &shape, Some(&eff_ok)).is_err());
+
+    let mut child_row = cl;
+    child_row["objectType"]["markings"] = json!(["demo.row"]);
+    child_row["extensions"]["norn.v2/1.0.0"]["object"]["markings"] = json!(["demo.row"]);
+    reject_lineage(&child_row, &[&bp], &shape, &[])?;
+
+    let bool_shape = Shape::from([("note".into(), t.clone()), ("flag".into(), CoreType::Bool)]);
+    let cl_flag = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "flag", "type": { "kind": "boolean" }, "markings": PII }]),
+        json!({ "note": { "type": &t }, "flag": { "type": CoreType::Bool, "markings": PII } }),
+    );
+    reject_lineage(&cl_flag, &[&bp], &bool_shape, &[])?;
+
+    let cat = [json!({ "name": "demo.secret", "type": { "kind": "text" }, "markings": PII })];
+    let cl_ref = doc(
+        "demo.Child",
+        Some("demo.Base"),
+        json!([{ "id": "secret", "type": { "kind": "ref", "name": "demo.secret" } }]),
+        json!({ "note": { "type": &t }, "secret": { "type": &t } }),
+    );
+    reject_lineage(&cl_ref, &[&bp], &shape, &cat)
 }

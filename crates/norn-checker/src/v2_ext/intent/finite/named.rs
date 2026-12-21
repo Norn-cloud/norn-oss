@@ -48,7 +48,7 @@ pub(super) fn enrich(subject: &Subject<'_>, effective: &EffectiveObjectType, fie
     }
     let object = at(at(subject.payload, EXT), "/object");
     let object_type = at(subject.payload, "/objectType");
-    if !lineage_matches(subject, effective, object, object_type) {
+    if !lineage_matches(subject, effective) {
         return;
     }
     let Some(ancestors) = collect_ancestors(subject) else {
@@ -189,12 +189,9 @@ fn runtime_value(property: &EffectiveProperty, cell: &Cell) -> Option<RuntimeVal
     }
 }
 
-fn lineage_matches(
-    subject: &Subject<'_>,
-    effective: &EffectiveObjectType,
-    object: &Value,
-    object_type: &Value,
-) -> bool {
+pub(super) fn lineage_matches(subject: &Subject<'_>, effective: &EffectiveObjectType) -> bool {
+    let object = at(at(subject.payload, EXT), "/object");
+    let object_type = at(subject.payload, "/objectType");
     if effective.lineage.len() != subject.ancestors.len().saturating_add(1)
         || effective.lineage.first().map(ObjectTypeName::as_str) != Some(subject.name)
         || !node_matches_lineage(
@@ -393,7 +390,7 @@ fn local_stored_properties(object_type: &Value) -> Option<BTreeMap<&str, Option<
     Some(by_id)
 }
 
-fn unique_effective_property<'a>(
+pub(super) fn unique_effective_property<'a>(
     effective: &'a EffectiveObjectType,
     id: &str,
 ) -> Option<&'a EffectiveProperty> {

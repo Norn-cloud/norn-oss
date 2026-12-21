@@ -100,8 +100,7 @@ impl Columns {
             if labels.is_empty() {
                 continue;
             }
-            if !subject.ancestors.is_empty()
-                || !shape.get(key).is_some_and(supported)
+            if !shape.get(key).is_some_and(supported)
                 || prop.get("named").is_some()
                 || array(at(object, "/unique"))
                     .iter()
@@ -111,7 +110,8 @@ impl Columns {
                 return Err("marked data must be local non-key text or decimal columns".into());
             }
             let entity = effective.ok_or("missing effective markings")?;
-            let storage = entity.property(key).ok_or("missing effective property")?;
+            let storage = super::named::unique_effective_property(entity, key)
+                .ok_or("missing or duplicate effective property")?;
             if !matches!(
                 storage.property_kind,
                 crate::entity_instance::PropertyKind::Stored { .. }
@@ -138,6 +138,16 @@ impl Columns {
             })
         }) {
             return Err("unmatched marked property".into());
+        }
+        if !names.is_empty() {
+            let entity = effective.ok_or("missing effective markings")?;
+            if !super::named::lineage_matches(subject, entity)
+                || !super::lineage::ColumnLineage::ancestors(subject)?.permits_local_marks(&names)
+            {
+                return Err(
+                    "marked columns must be introduced on a child with unmarked ancestors".into(),
+                );
+            }
         }
         Ok(Self { names })
     }

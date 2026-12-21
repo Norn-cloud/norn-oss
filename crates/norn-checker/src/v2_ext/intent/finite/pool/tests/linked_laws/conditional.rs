@@ -1,3 +1,4 @@
+mod inherited;
 mod multiple;
 
 use norn_core::TurnFuel;
@@ -24,6 +25,15 @@ fn base(fx: &mut Fixture) -> Result<Graph<'_>> {
 }
 
 fn check(g: &Graph<'_>, eff: Option<&EffectiveObjectType>, linked: bool) -> Result<()> {
+    check_fields(g, eff, linked, &["active"])
+}
+
+fn check_fields(
+    g: &Graph<'_>,
+    eff: Option<&EffectiveObjectType>,
+    linked: bool,
+    fields: &[&str],
+) -> Result<()> {
     let subject = g.subjects.get(FIRST).ok_or("missing first")?;
     let named = eff.map_or_else(ResolvedTypes::new, |e| ResolvedTypes::from([(PEER, e)]));
     let shapes = preservation::shapes(g.subjects.values(), &named);
@@ -39,12 +49,12 @@ fn check(g: &Graph<'_>, eff: Option<&EffectiveObjectType>, linked: bool) -> Resu
     let status = if linked { "checked-implication" } else { UNK };
     assert_eq!(e.get("status"), Some(&json!(status)), "{e}");
     if linked {
-        assert_eq!(e.get("linkedFields"), Some(&json!(["active"])));
+        assert_eq!(e.get("linkedFields"), Some(&json!(fields)));
         let pin = e.get("pinnedRecord").ok_or("missing pinnedRecord")?;
         assert_eq!(pin.get("objectType"), Some(&json!(PEER)));
         assert_eq!(pin.get("link"), Some(&json!(LINK)));
         let digest = pin.get("bindingDigest").and_then(Value::as_str);
-        assert!(digest.is_some_and(|s| !s.is_empty()));
+        assert!(digest.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())));
         let certs = e.get("writerCertificates").and_then(Value::as_object);
         assert!(certs.is_some_and(|m| m.contains_key("demo.create_order")));
     } else {

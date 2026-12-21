@@ -6,7 +6,7 @@ use norn_ir::SliceKey;
 use norn_ir::v2::core::{Op, RulePayloadV3};
 use serde_json::Value;
 
-use super::super::{dependency, linked, stored_fields};
+use super::super::{dependency, lineage::ColumnLineage, linked, named};
 use super::{
     BTreeSet, BindingMode, EXT, FUEL_ERROR, MAX_RULES, ResourceBinding, Result, Shape, Shapes,
     Subject, TurnFuel, aliases::Targets, at, induction,
@@ -103,27 +103,24 @@ fn written_row<'a>(name: &str, targets: &'a Targets) -> Result<&'a ResourceBindi
 fn public_fields(declaration: &super::Declaration<'_>) -> Result<Shape> {
     let subject = declaration.subject;
     let effective = declaration.effective;
-    if effective.is_some_and(|ty| ty.name.as_str() != subject.name || !ty.markings.is_empty())
-        || std::iter::once(subject.payload)
-            .chain(subject.ancestors.iter().copied())
-            .any(|payload| {
-                at(payload, "/objectType").get("markings").is_some()
-                    || at(at(payload, EXT), "/object").get("markings").is_some()
-            })
+    if !subject.boundaries.is_empty()
+        || effective.is_some_and(|ty| {
+            ty.name.as_str() != subject.name
+                || !ty.markings.is_empty()
+                || !named::lineage_matches(subject, ty)
+        })
     {
-        return Err("linked preservation requires an unmarked target".into());
+        return Err("linked preservation requires a closed unmarked target".into());
     }
+    let mut origins = ColumnLineage::ancestors(subject)?;
+    origins.include(subject.payload)?;
     let typed = at(at(subject.payload, EXT), "/object/properties");
     let mut stable = Shape::new();
-    for field in stored_fields(at(subject.payload, "/objectType"))? {
-        let key = at(field, "/id").as_str().ok_or("missing stored field id")?;
-        if let Some(ty) = declaration.fields.get(key)
-            && field.get("markings").is_none()
-            && typed
-                .get(key)
-                .is_some_and(|prop| prop.get("markings").is_none())
+    for (key, ty) in &declaration.fields {
+        if origins.public_storage(key)
+            && typed.get(key.as_str()).is_some()
             && effective.is_none_or(|entity| {
-                entity.property(key).is_some_and(|p| {
+                named::unique_effective_property(entity, key).is_some_and(|p| {
                     !p.protected()
                         && p.markings.is_empty()
                         && matches!(
@@ -133,7 +130,7 @@ fn public_fields(declaration: &super::Declaration<'_>) -> Result<Shape> {
                 })
             })
         {
-            stable.insert(key.to_owned(), ty.clone());
+            stable.insert(key.clone(), ty.clone());
         }
     }
     Ok(stable)

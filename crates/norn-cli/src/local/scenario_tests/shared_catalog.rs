@@ -4,6 +4,7 @@ mod customization;
 mod foundation;
 mod named_values;
 mod optional_label;
+mod private_note;
 mod refined_identity;
 mod separate;
 mod text_guards;
