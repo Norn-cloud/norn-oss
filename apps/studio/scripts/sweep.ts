@@ -1,4 +1,4 @@
-import { checkBudget, testBudget, type Timing } from "./sweep-budget.ts"
+import { checkBudget, checkFindings, testBudget, type Timing } from "./sweep-budget.ts"
 import { record, type Journey } from "./sweep-record.ts"
 import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -21,10 +21,16 @@ export type SweepConfig = {
   routes:(browser:Browser,errors:string[])=>Promise<Screen[]>
   journeys?:Record<string,Journey>
   budget?:string
+  findingsBudget?:string
+  leave?:(page:Page)=>Promise<void>
   breakpoints?:number[]
   configure?:(page:Page,locale:string,theme:string)=>Promise<void>
 }
 export type Result = {
+  route:string
+  viewport:{width:number,height:number}
+  locale:string
+  theme:string
   group:string
   video?:string
   key:string
@@ -119,7 +125,9 @@ document.addEventListener("input", () => {
       !card.querySelector("h2").textContent.toLowerCase().includes(query.value.toLowerCase())
 })
 </script>`)
-  writeFileSync(join(out,"results.json"),JSON.stringify(rows.map(({screenshot,...r}) => r),null,2))
+  writeFileSync(join(out,"results.json"),JSON.stringify(rows.map(({screenshot,findings,...r}) => ({
+    ...r,findings:findings.map(f => ({...f,route:r.route,viewport:r.viewport,locale:r.locale,theme:r.theme})),
+  })),null,2))
 }
 
 async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result) {
@@ -140,7 +148,8 @@ async function tabs(page:Page,parent:Result,out:string,rows:Result[]) {
   for (const id of available) {
     if (!id) { parent.error = "A navigation tab has no test ID"; continue }
     const group = parent.group+" · "+id
-    const row:Result = {key:parent.key.replace(parent.group,group),group,screenshot:"",findings:[]}
+    const row:Result = {key:parent.key.replace(parent.group,group),group,screenshot:"",findings:[],
+      route:parent.route,viewport:parent.viewport,locale:parent.locale,theme:parent.theme}
     rows.push(row)
     try {
       const tab = page.getByTestId(id).filter({visible:true})
@@ -156,6 +165,12 @@ export async function runSweep(config:SweepConfig) {
   const browser = await chromium.launch({executablePath:process.env.CHROME})
   const rows:Result[] = []
   const errors:string[] = []
+  async function close(page?:Page) {
+    if (!page) return
+    try { await config.leave?.(page) }
+    catch (error) { errors.push(String(error)) }
+    finally { await page.close() }
+  }
   testBudget()
   try {
     const fixture = await browser.newPage()
@@ -181,11 +196,11 @@ export async function runSweep(config:SweepConfig) {
       for (const screen of screens) {
         const group = [screen.role,screen.route,screen.state].join(" · ")
         const key = [group,width,locale,theme,slow ? "slow" : "local"].join(" · ")
-        const row:Result = {key,group,screenshot:"",findings:[]}
+        const row:Result = {key,group,route:screen.route,viewport,locale,theme,screenshot:"",findings:[]}
         rows.push(row)
         try {
           if (!page || role !== screen.role || screen.state !== "default") {
-            await page?.close()
+            await close(page)
             page = await browser.newPage({viewport,locale,colorScheme:theme as "light"|"dark"})
             page.setDefaultTimeout(slow ? 15000 : 6000)
             await installGeometrySources(page,config.contracts)
@@ -209,9 +224,12 @@ export async function runSweep(config:SweepConfig) {
         console.log(key,row.ms,row.error ?? row.findings.length)
         if (page && !row.error && screen.state === "default") await tabs(page,row,out,rows)
       }
-      await page?.close()
+      await close(page)
     }
-    if (config.budget) errors.push(...checkBudget(config.budget,out,rows))
+    const complete = !errors.length && rows.every(row => !row.error && row.ms)
+    const timing = config.budget ? checkBudget(config.budget,out,rows) : []
+    const write = process.argv.includes("--write") && complete && !timing.some(error => error.startsWith("Missing "))
+    errors.push(...checkFindings(config.findingsBudget,out,rows,write),...timing)
   } catch (error) {
     errors.push(String(error))
     throw error
@@ -220,7 +238,7 @@ export async function runSweep(config:SweepConfig) {
     report(out,rows,errors)
     for (const error of errors) console.error(error)
   }
-  if (errors.length || rows.some(row => row.error || row.findings.length)) process.exitCode = 1
+  if (errors.length || rows.some(row => row.error)) process.exitCode = 1
 }
 
 export async function runConfig(path:string) {
