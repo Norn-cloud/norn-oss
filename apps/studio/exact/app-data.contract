@@ -3,7 +3,7 @@ use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, Statu
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Language, Title, SectionTab, SampleChip from "./app-frame.contract"
-use PageNotice from "./app-state.contract"
+use PageNotice from "./shell.contract"
 
 shape SourceValues
   label: string

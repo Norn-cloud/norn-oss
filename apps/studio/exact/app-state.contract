@@ -1,60 +1,6 @@
-use Well from "./registry.contract"
-use NoticeCard from "./app-frame.contract"
-
 keyframes sweep
   from translate="-100% 0"
   to translate="100% 0"
-
-component ShellState
-  props
-    title: string
-    detail: string
-    urgent: bool
-    tid: string
-  slot
-  view
-    scroll flex=1 min-height=0 background-color="surface.ground"
-      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=NoticeCard width=440 max-width="100%" gap=16 padding=28 box-sizing="border-box" flex-shrink=0
-          @media (max-width: 499px)
-            padding=18
-          image "assets/norn.png" height=28 width=28 aria-hidden=true
-          column gap=6
-            if urgent
-              text title role="alert" font="type.stat" overflow-wrap="anywhere" testId=tid
-            else
-              text title role="status" font="type.stat" overflow-wrap="anywhere" testId=tid
-            if detail != ""
-              text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
-          row gap=8 flex-wrap="wrap" align-items="center"
-            children
-
-component ShellLoading
-  props
-    still: bool
-  view
-    column flex=1 min-height=0 padding=18 box-sizing="border-box" background-color="surface.ground"
-      column class=NoticeCard padding=24
-        LoadingRows(still=still)
-
-component PageNotice
-  props
-    title: string
-    detail: string
-    urgent: bool
-    tid: string
-  slot
-  view
-    column class=Well gap=12 padding=20 align-items="flex-start"
-      column gap=5
-        if urgent
-          text title role="alert" font="type.strong" overflow-wrap="anywhere" testId=tid
-        else
-          text title role="status" font="type.strong" overflow-wrap="anywhere" testId=tid
-        if detail != ""
-          text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      row gap=8 flex-wrap="wrap" align-items="center"
-        children
 
 component LoadingRows
   props

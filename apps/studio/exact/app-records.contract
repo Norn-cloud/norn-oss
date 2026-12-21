@@ -2,7 +2,8 @@ use glyph, IconAction, IconLarge, IconSmall, PillAction, PrimaryAction, TextFiel
 use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode from "./app-frame.contract"
-use PageNotice, LoadingRows from "./app-state.contract"
+use LoadingRows from "./app-state.contract"
+use PageNotice from "./shell.contract"
 use LocalComposer, DashboardDraft from "./app-dashboards.contract"
 use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
 

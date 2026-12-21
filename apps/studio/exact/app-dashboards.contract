@@ -2,7 +2,8 @@ use PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.con
 use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Line, Title, Tool from "./app-frame.contract"
-use PageNotice, LoadingRows from "./app-state.contract"
+use LoadingRows from "./app-state.contract"
+use PageNotice from "./shell.contract"
 
 shape Bar
   received: string

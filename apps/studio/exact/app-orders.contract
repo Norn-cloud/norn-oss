@@ -1,7 +1,7 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use RailView, tagInk, OptionControl, StatusPill from "./registry.contract"
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
-use PageNotice from "./app-state.contract"
+use PageNotice from "./shell.contract"
 use Order, Book from "./app-dashboards.contract"
 
 shape ActionResult

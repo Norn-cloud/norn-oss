@@ -3,7 +3,8 @@ use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use PipelineShowcase from "./pipeline-showcase.contract"
 use Viewport, Line, Title, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
-use PageNotice, LoadingRows from "./app-state.contract"
+use LoadingRows from "./app-state.contract"
+use PageNotice from "./shell.contract"
 use Dataset, SheetEditor from "./app-data.contract"
 
 shape AutomationStep
