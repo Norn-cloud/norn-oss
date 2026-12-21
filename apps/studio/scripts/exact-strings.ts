@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 function messageId(source: string) {
   if (source.includes("\0")) throw Error("Invalid source message")
@@ -904,12 +904,22 @@ const messages = {
   "Copy receipt": "نسخ الإيصال",
 }
 
-const dir = process.argv[2]
+const [dir, ...extras] = process.argv.slice(2)
 if (!dir) throw Error("Expected an Exact project directory")
+const merged = new Map<string, string>(Object.entries(messages))
+for (const file of extras) {
+  const extra: unknown = JSON.parse(readFileSync(file, "utf8"))
+  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) throw Error("Expected an English to Arabic table in " + file)
+  for (const [en, ar] of Object.entries(extra)) {
+    if (typeof ar !== "string" || !ar.trim()) throw Error("Missing Arabic for " + JSON.stringify(en) + " in " + file)
+    if (merged.has(en) && merged.get(en) !== ar) throw Error("Conflicting Arabic for " + JSON.stringify(en) + " in " + file)
+    merged.set(en, ar)
+  }
+}
 const work = mkdtempSync(join(dir, ".lexicon-"))
 try {
   const file = join(work, "studio.ts")
-  const uiStrings = Object.entries(messages).map(([en, ar]) => ({
+  const uiStrings = [...merged].map(([en, ar]) => ({
     namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
   }))
   const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
@@ -925,7 +935,7 @@ try {
   const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
   if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
   for (const { target, label } of artifact.payload.entries) {
-    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !Object.hasOwn(messages, label.en)
+    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !merged.has(label.en)
         || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
       throw Error("Unknown or duplicate Exact message")
     tables.en.set(label.en, label.en)

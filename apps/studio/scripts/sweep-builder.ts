@@ -1,5 +1,5 @@
 import type { Page } from "playwright-core"
-import { studioNavigation } from "../exact/workspace-navigation.ts"
+import { studioNavigation } from "../exact/studio-navigation.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true}).first()
 
