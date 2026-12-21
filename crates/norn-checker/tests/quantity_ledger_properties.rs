@@ -376,6 +376,72 @@ fn exact_runtime_limits_and_correlated_cancellation_still_admit() {
         }
     }
 }
+
+#[test]
+fn prefix_checks_use_completed_amounts_and_preserve_correlated_extrema() {
+    for large in [i128::MAX, -i128::MAX] {
+        let mut pack = fixed_pack(
+            &PARAMETERS,
+            &[
+                ("first", &[("alpha", large)]),
+                ("second", &[("zeta", -large)]),
+                ("third", &[("alpha", -large)]),
+                ("fourth", &[("zeta", large)]),
+            ],
+        );
+        pack.templates[0].legs[1].amount.constant_unscaled = large.to_string();
+        pack.templates[0].legs[3].amount.constant_unscaled = (-large).to_string();
+        assert!(validate_ledger_pack(&pack).ok);
+        assert!(norn_checker::quantity_ledger::seal_ledger_pack(&pack).is_ok());
+        let compiled = compile_ledger_pack(&pack).expect("completed leg amounts fit");
+        let inputs = PARAMETERS.map(|id| LedgerParameterValue {
+            parameter_id: id.into(),
+            scale: 0,
+            unscaled: "1".into(),
+        });
+        let receipt = evaluate_ledger_template(&compiled, "move", &inputs).expect("safe prefixes");
+        let amounts: Vec<_> = receipt
+            .legs
+            .iter()
+            .map(|l| decimal(&l.amount_unscaled).expect("leg"))
+            .collect();
+        assert_eq!(amounts, [large, 0, -large, 0]);
+
+        pack.templates[0].parameters[1].min_unscaled = "0".into();
+        let validation = validate_ledger_pack(&pack);
+        assert!(!validation.ok);
+        assert!(validation.certificates.is_empty());
+        assert!(
+            validation
+                .diagnostics
+                .iter()
+                .any(|d| d.code == diagnostic_codes::BOUND_OVERFLOW
+                    && d.message.contains("prefix through leg `second`"))
+        );
+        assert!(compile_ledger_pack(&pack).is_err());
+        assert!(norn_checker::quantity_ledger::seal_ledger_pack(&pack).is_err());
+    }
+    let mut pack = fixed_pack(
+        &["alpha"],
+        &[("first", &[("alpha", 1)]), ("second", &[("alpha", -1)])],
+    );
+    let alpha = &mut pack.templates[0].parameters[0];
+    alpha.min_unscaled = (-i128::MAX).to_string();
+    alpha.max_unscaled = i128::MAX.to_string();
+    let compiled =
+        compile_ledger_pack(&pack).expect("opposite amounts cancel across the entire range");
+    for value in [-i128::MAX, 0, i128::MAX] {
+        let input = LedgerParameterValue {
+            parameter_id: "alpha".into(),
+            scale: 0,
+            unscaled: value.to_string(),
+        };
+        let result = evaluate_ledger_template(&compiled, "move", &[input]).expect("bounded");
+        assert_eq!(result.legs[0].amount_unscaled, value.to_string());
+        assert_eq!(result.legs[1].amount_unscaled, (-value).to_string());
+    }
+}
+
 #[test]
 fn unsafe_parameter_bounds_that_overflow_the_oracle_are_refused() {
     crate::checker_fixture::hegel(64, |tc| {
