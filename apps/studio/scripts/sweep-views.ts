@@ -48,10 +48,11 @@ export async function seedReport(ui:Controls) {
   const {name} = route(owner)
   const ns = space, base = ns+"/object/"+name
   if (!outline.some(r => r.id === ns))
-    await edit(ui,"+","save",{namespace:ns,...object.domain})
+    await edit(ui,"+","save",{namespace:ns,...object.domain,access:"__new__",accessId:"reports",readerRoles:"report_reader"})
   await edit(ui,ns+"/object/+","save",{name})
   for (const anchor of object.anchors ?? []) await edit(ui,base+"/implements/+","create",{interface:anchor})
-  for (const field of brief.filter(c => c.kind === "field" && c.owner === owner && c.type)) {
+  const fields = brief.filter(c => c.kind === "field" && c.owner === owner && c.type)
+  for (const field of [...fields.filter(f => !f.type!.currencySource),...fields.filter(f => f.type!.currencySource)]) {
     const item = await edit(ui,base+"/field/+","add",{name:field.key,kind:field.type!.kind})
     await valueType(ui,await edit(ui,item,"type"),field.type!)
   }
@@ -61,9 +62,9 @@ export async function seedReport(ui:Controls) {
   await edit(ui,id,"save",{orderBy:view.orderBy,limit:view.limit,max:view.max})
   await edit(ui,ns+"/metric/+","save",{id:"spend",measure:"request_totals/total",label:"Spend",unit:"EGP",grain:"none",freshness:"15"})
   const overview = await edit(ui,ns+"/report/+","save",{id:"overview",title:"Requests overview"})
-  await edit(ui,overview+"/widget/+","save",{kind:"stat",source:"metric/spend",columns:"total"})
-  await edit(ui,overview+"/widget/+","save",{kind:"chart",source:"view/request_totals",label:"currency",value:"total"})
-  await edit(ui,overview+"/widget/+","save",{kind:"table",source:"view/request_totals"})
+  await edit(ui,overview+"/widget/+","save",{widget:"stat",source:"metric/spend",columns:"total"})
+  await edit(ui,overview+"/widget/+","save",{widget:"chart",source:"view/request_totals",label:"currency",value:"total"})
+  await edit(ui,overview+"/widget/+","save",{widget:"table",source:"view/request_totals"})
   await edit(ui,report,"preview")
 }
 

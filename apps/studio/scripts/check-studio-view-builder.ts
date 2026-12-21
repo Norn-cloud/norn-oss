@@ -12,7 +12,7 @@ import { declarationControls } from "./rebuild/action-controls.ts"
 const workspace = {id:"company",environmentId:"dev"}
 type Host = Awaited<ReturnType<Awaited<ReturnType<typeof studioFixture>>["start"]>>
 
-async function controls(host:Host):Promise<Controls> {
+export async function controls(host:Host):Promise<Controls> {
   const {send} = await login(host,"alex")
   const {pin} = await accountProfile(send)
   return {
