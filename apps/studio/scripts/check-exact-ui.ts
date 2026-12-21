@@ -16,12 +16,14 @@ Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contra
 routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
 Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
-A budget path is relative to the project root. Compare observed.json before accepting an initial baseline.`)
+Set budget and findingsBudget to paths relative to the project root.
+Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
   process.exit(0)
 }
-if (sweep && process.argv[3]) {
+const configPath = process.argv.slice(3).find(value => value !== "--write")
+if (sweep && configPath) {
   const { runConfig } = await import("./sweep.ts")
-  await runConfig(process.argv[3])
+  await runConfig(configPath)
   process.exit(process.exitCode ?? 0)
 }
 const pack = sweep ? process.env.EXACT_PREVIEW_HOME : process.env.EXACT_LIVE_TEST

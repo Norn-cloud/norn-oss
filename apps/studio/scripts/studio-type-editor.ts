@@ -317,7 +317,7 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
     )
     f.select(
       "additivity",
-      "Additivity",
+      "How totals are calculated",
       [unset, ...choices(["additive", "semi_additive", "non_additive"]).map(o=>({...o,label:optionLabels[o.id]!}))],
       value.additivity?.kind ?? "",
     )

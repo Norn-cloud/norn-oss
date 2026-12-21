@@ -10,7 +10,10 @@ const go=(item:string)=>({item,readOnly:true,message:""})
 const scopes=["org","tenant","environment","workspace","business_unit"] as const
 
 const zoneNames = [...new Set(["UTC",...Intl.supportedValuesOf("timeZone")])]
-const nsFor=(name:string)=>name.toLowerCase().trim().replace(/\s+/g,"_")
+const nsFor=(name:string,fallback:string)=>{
+  const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")
+  return id ? /^[a-z]/.test(id) ? id : "domain_"+id : fallback
+}
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
 function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
@@ -22,22 +25,36 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const roles=[...new Set([...project.duties.map(d=>d.id),...domains.flatMap(d=>d.readerRoles ?? [])])]
   f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose who can read them.")
   f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
-  if (!domain) f.field("namespace","Permanent ID","",[],"Other domains use this namespace to refer to your objects. You can change it until you create the domain.")
-  else f.note(domain.namespace)
+  const used=new Set([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)])
+  let index=1
+  while (used.has("domain_"+index)) index++
+  const fallback="domain_"+index
+  if (!domain) {
+    f.panel.terms.push({id:fallback,kind:"namespaceDefault",flag:false})
+    f.field("namespace","Permanent ID","",[],"Other domains use this namespace to refer to your objects. You can change it until you create the domain.")
+  } else f.note(domain.namespace)
   f.field("version","Version",domain?.version ?? "1.0.0",[],"Identifies this version when you publish.")
   f.chips("scope","Keep records separate by",scopes.map(id=>choice(id,scopeLabels[id])),domain?.scope ?? ["org","environment"],
     "Each selected boundary separates records that would otherwise be shared.")
   const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
   f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
     "Sets the local time used for dates and schedules.")
-  f.chips("readerRoles","Who can read",roles.map(id=>choice(id)),domain?.readerRoles ?? [],
-    "Leave this empty to create a dedicated reader role for this domain.",true)
+  const policies=(domain?.declarations ?? []).filter(d=>d.kind==="policy").map(d=>{
+    const id=domain!.namespace+"."+d.id
+    return choice(id,typeof d.spec.label==="string" ? d.spec.label : id)
+  })
+  if (domain?.access && !policies.some(p=>p.id===domain.access)) policies.push(choice(domain.access))
+  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],domain?.access ?? "",
+    "Actions use this policy. Choose one before publishing.")
+  f.field("accessId","New policy name","",[],"This name identifies the policy within this domain.")
+  f.chips("readerRoles","Who can read",roles.map(id=>choice(id,project.duties.find(d=>d.id===id)?.label ?? id)),domain?.readerRoles ?? [],
+    "Only the roles you choose here are added as readers.",true)
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
   f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
   f.action("save",domain?"Save domain":"Create domain",values=>{
     const name=fieldValue(values,"name") || values.namespace || ""
-    const namespace=domain?.namespace ?? (fieldValue(values,"namespace") || nsFor(name))
+    const namespace=domain?.namespace ?? (fieldValue(values,"namespace") || nsFor(name,fallback))
     if (!name) throw Error("Give this domain a name.")
     const scope=list(fieldValue(values,"scope")).map(id=>{
       const match=scopes.find(key=>key===id)
@@ -45,11 +62,17 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
       return match
     })
     if (!scope.length || new Set(scope).size!==scope.length) throw Error("Choose one or more distinct scopes.")
-    const next:DraftDomain=domain ?? {namespace,version:"",scope,access:namespace+".reader",objects:[],interfaces:[],settings:[],declarations:[]}
+    const selected=fieldValue(values,"access")
+    const accessId=fieldValue(values,"accessId")
+    if (selected==="__new__" && !accessId) throw Error("Give the policy a name.")
+    const access=selected==="__new__" ? namespace+"."+accessId : selected
+    const next:DraftDomain=domain ?? {namespace,version:"",scope,access,objects:[],interfaces:[],settings:[],declarations:[]}
+    next.access=access
     next.name=name
     next.scope=scope
     next.version=fieldValue(values,"version")
-    next.readerRoles=list(values.readerRoles || namespace.replaceAll(".","_")+"_reader")
+    if (values.readerRoles) next.readerRoles=list(values.readerRoles)
+    else delete next.readerRoles
     if (values.timezone) next.timezone=values.timezone
     else delete next.timezone
     const requires=list(values.requires ?? "")

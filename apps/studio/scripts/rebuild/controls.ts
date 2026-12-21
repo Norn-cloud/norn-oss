@@ -23,7 +23,7 @@ export type ValueType = {
 export type Construct = {
   requiresPolicy?:string; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
-  domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
+  domain?:{version:string;scope:string;timezone:string;accessId?:string;readerRoles?:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
 }
 export type Attempt = {construct:Construct; saved:boolean; gap:string; file:string}
@@ -123,7 +123,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
         }
       } else if (kind==="object") {
         if (!domains.has(ns)) {
-          await edit(ui,"+","save",{name:ns,namespace:ns,...construct.domain})
+          await edit(ui,"+","save",{name:ns,namespace:ns,...(construct.domain?.accessId ? {access:"__new__"} : {}),...construct.domain})
           domains.add(ns)
         }
         await edit(ui,ns+"/object/+","save",{name})

@@ -16,7 +16,7 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
     page.setDefaultTimeout(15000)
     await installGeometrySources(page,config.contracts)
     const group = "journey/"+name
-    const row:Result = {key:group,group,findings:[],screenshot:"",video:name+".webm"}
+    const row:Result = {key:group,group,route:group,viewport:size,locale:"en",theme:"light",findings:[],screenshot:"",video:name+".webm"}
     rows.push(row)
     try {
       await play(page,async (submit,receipt) => {
@@ -32,6 +32,8 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
     } finally {
       row.screenshot = (await page.screenshot({fullPage:true,type:"jpeg",quality:80,path:join(out,name+".jpg")})).toString("base64")
       await context.tracing.stop(row.error || row.findings.length ? {path:join(out,name+".zip")} : {})
+      try { await config.leave?.(page) }
+      catch (error) { row.error ??= String(error) }
       await context.close()
       renameSync(await page.video()!.path(),join(out,row.video!))
     }

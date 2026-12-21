@@ -41,7 +41,7 @@ export async function openDeclarations(page: Page) {
   } else {
     const section = visible(page, "studio-section-declarations")
     if (!(await section.isVisible())) await visible(page, "pin-studio-flows").click()
-    await section.or(visible(page, "studio-action-admit")).first().waitFor()
+    await section.or(visible(page, "studio-item-quality/action/review")).first().waitFor()
     if (await section.isVisible()) await section.click()
   }
 }
