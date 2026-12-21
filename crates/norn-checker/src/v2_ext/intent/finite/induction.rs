@@ -295,7 +295,8 @@ pub(super) fn analyze(
     fuel: &mut TurnFuel,
 ) -> Analysis<Proven> {
     let direct = binding(subject)?;
-    let proof = certificates(prepared, peer.map_or(direct, |p| p.bind(direct)), fuel)?;
+    let binding = peer.map_or(direct, |p| p.bind(direct));
+    let proof = certificates(prepared, binding, fuel)?;
     let samples = reach::establish(
         &prepared.laws,
         &prepared.actions,
@@ -309,7 +310,7 @@ pub(super) fn analyze(
     Ok(Proven {
         assessment: proof.witnessed(link.map(|value| ("pinnedRecord", value)))?,
         samples,
-        binding: direct,
+        binding,
     })
 }
 

@@ -6,6 +6,7 @@ mod aligned;
 mod components;
 mod context;
 mod coupled;
+mod custom_fields;
 mod funding;
 mod guard_inputs;
 mod inherited;

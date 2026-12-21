@@ -6,15 +6,21 @@ use norn_ir::v2::ty::CoreType;
 
 use super::{Action, Program, Result, Shape};
 
+#[cfg(test)]
+mod tests;
+
+const MAX_DECLARED_FIELDS: usize = 32;
 const MAX_FIELDS: usize = 16;
 
-pub(super) fn check_size(shape: &Shape) -> Result<()> {
-    if shape.len() > MAX_FIELDS {
-        return Err(format!(
-            "more than {MAX_FIELDS} fields in a writer condition"
-        ));
+fn check_width(shape: &Shape, limit: usize, scope: &str) -> Result<()> {
+    if shape.len() > limit {
+        return Err(format!("more than {limit} fields in {scope}"));
     }
     Ok(())
+}
+
+pub(super) fn check_size(shape: &Shape) -> Result<()> {
+    check_width(shape, MAX_FIELDS, "a writer condition")
 }
 
 pub(super) fn model(
@@ -22,14 +28,14 @@ pub(super) fn model(
     laws: &BTreeMap<String, Program>,
     actions: &BTreeMap<String, Action>,
 ) -> Result<Shape> {
-    check_size(fields)?;
+    check_width(fields, MAX_DECLARED_FIELDS, "a record declaration")?;
     let mut keys = BTreeSet::<&str>::new();
     for law in laws.values() {
         law.total_program()?;
         keys.extend(law.read_fields());
     }
     for action in actions.values() {
-        check_size(&action.inputs)?;
+        check_width(&action.inputs, MAX_DECLARED_FIELDS, "a writer input")?;
         for guard in &action.refusals {
             guard.total_program()?;
         }
@@ -116,6 +122,7 @@ pub(super) fn components<'a>(
             let ty = row.get(key).ok_or("missing field in writer condition")?;
             fields.insert(key.to_owned(), ty.clone());
         }
+        check_size(&fields)?;
         parts.push(Component {
             fields,
             laws: BTreeMap::new(),
@@ -268,6 +275,7 @@ impl<'a> Projection<'a> {
                 rule.include_inputs(&mut inputs)?;
             }
         }
+        check_size(&inputs)?;
         let mut scale = extend_scale(extend_scale(None, row)?, &inputs)?;
         for rule in writes.values() {
             scale = extend_program_scale(scale, rule)?;

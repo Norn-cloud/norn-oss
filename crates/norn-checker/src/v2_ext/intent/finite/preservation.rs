@@ -276,7 +276,6 @@ impl<'a> Context<'a> {
             [target],
             proposal.refusals.iter().enumerate(),
         )?;
-        projection::check_size(&projected.inputs)?;
         let core = proposal_condition(&row, target, &projected)?;
         let mut proof = induction::certify(law, core, self.bindings, projected.scale, STEPS, fuel)?;
         if let Some(data) = proof.as_object_mut() {

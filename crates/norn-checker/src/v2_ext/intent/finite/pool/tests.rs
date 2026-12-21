@@ -1,3 +1,5 @@
+mod chain;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
@@ -18,12 +20,12 @@ const UNK: &str = "unknown";
 const ALL: [&str; 3] = [PEER, FIRST, SECOND];
 const ALL_OK: [(&str, &str); 3] = [(PEER, EXHAUSTIVE), (FIRST, CHECKED), (SECOND, CHECKED)];
 
-fn entity(name: &str, field: &str, linked: bool) -> Value {
+fn entity(name: &str, field: &str, peer: Option<&str>) -> Value {
     let card = json!({"from": "many", "to": "one", "required": true});
-    let (stored, typed) = if linked {
+    let (stored, typed) = if let Some(target) = peer {
         (
-            json!({"name": name, "properties": [{"id": field, "type": {"kind": "boolean"}}], "links": [{"id": LINK, "target": PEER, "cardinality": card}]}),
-            json!({"name": name, "properties": {field: {"type": CoreType::Bool}}, "links": {LINK: {"target": PEER, "cardinality": card}}}),
+            json!({"name": name, "properties": [{"id": field, "type": {"kind": "boolean"}}], "links": [{"id": LINK, "target": target, "cardinality": card}]}),
+            json!({"name": name, "properties": {field: {"type": CoreType::Bool}}, "links": {LINK: {"target": target, "cardinality": card}}}),
         )
     } else {
         (
@@ -38,47 +40,99 @@ fn rule(id: &str, slice: &Value, lets: &Value, result: u32) -> Value {
     json!({"ruleId": id, "ruleVersion": "3", "params": {}, "output": CoreType::Bool, "slice": slice, "program": {"params": [], "body": {"lets": lets, "result": result}}})
 }
 
-fn peer_writer(active: bool) -> Value {
+fn root_writer(name: &str, active: bool, rule_id: &str) -> Value {
     let body = json!([{"id": 0, "ty": CoreType::Bool, "op": {"kind": "const", "value": {"kind": "bool", "value": active}}}]);
-    let write = rule("demo.write_active", &json!([]), &body, 0);
-    json!({"action": {"contract": {"bindings": [{"name": "tax", "objectType": PEER, "mode": "produce"}]}, "slice": [], "writes": [{"binding": "tax", "objectType": PEER, "property": "active", "rule": write}]}})
+    let write = rule(rule_id, &json!([]), &body, 0);
+    json!({"action": {"contract": {"bindings": [{"name": "tax", "objectType": name, "mode": "produce"}]}, "slice": [], "writes": [{"binding": "tax", "objectType": name, "property": "active", "rule": write}]}})
 }
 
-fn linked_writer(name: &str, prefix: &str) -> Value {
-    let slice = json!([{"name": "tax", "objectType": PEER, "key": "triggerObject"}]);
-    let read = json!({"id": 0, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": "tax", "property": "active"}}});
+fn pinned_writer(
+    name: &str,
+    target: &str,
+    target_field: &str,
+    prefix: &str,
+    refusal: &str,
+) -> Value {
+    let slice = json!([{"name": "tax", "objectType": target, "key": "triggerObject"}]);
+    let read = json!({"id": 0, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": "tax", "property": target_field}}});
     let not_read = json!([read, {"id": 1, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "not", "arg": 0}}]);
     let guard = rule(&format!("{prefix}.guard"), &slice, &not_read, 1);
     let write = rule(&format!("{prefix}.ok"), &slice, &json!([read]), 0);
     json!({"action": {
-        "contract": {"bindings": [{"name": "rec", "objectType": name, "mode": "produce"}, {"name": "tax", "objectType": PEER, "mode": "pin"}]},
+        "contract": {"bindings": [{"name": "rec", "objectType": name, "mode": "produce"}, {"name": "tax", "objectType": target, "mode": "pin"}]},
         "slice": slice,
-        "preconditions": [{"refusal": "inactive_taxonomy", "rule": guard}],
+        "preconditions": [{"refusal": refusal, "rule": guard}],
         "writes": [{"binding": "rec", "objectType": name, "property": "ok", "rule": write}],
-        "linkWrites": [{"alias": "rec", "objectType": name, "link": LINK, "targetType": PEER, "targetBinding": "tax"}]
+        "linkWrites": [{"alias": "rec", "objectType": name, "link": LINK, "targetType": target, "targetBinding": "tax"}]
     }})
 }
 
-struct Fixture([(Value, Value); 3]);
+struct NodeSpec {
+    name: String,
+    field: &'static str,
+    writer_id: String,
+    payload: Value,
+    extension: Value,
+    candidate: bool,
+}
+
+impl NodeSpec {
+    fn root(name: &str, writer_id: &str, active: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            field: "active",
+            writer_id: writer_id.to_owned(),
+            payload: entity(name, "active", None),
+            extension: root_writer(name, active, "demo.write_active"),
+            candidate: true,
+        }
+    }
+
+    fn linked(
+        name: &str,
+        target: &str,
+        field: &str,
+        writer_id: &str,
+        prefix: &str,
+        refusal: &str,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            field: "ok",
+            writer_id: writer_id.to_owned(),
+            payload: entity(name, "ok", Some(target)),
+            extension: pinned_writer(name, target, field, prefix, refusal),
+            candidate: true,
+        }
+    }
+}
+
+struct Fixture {
+    nodes: Vec<NodeSpec>,
+}
 
 impl Fixture {
     fn new(active: bool) -> Self {
-        let child = |n, p| (entity(n, "ok", true), linked_writer(n, p));
-        Self([
-            (entity(PEER, "active", false), peer_writer(active)),
-            child(FIRST, "demo.order"),
-            child(SECOND, "demo.invoice"),
-        ])
+        let child = |name, action, prefix| {
+            NodeSpec::linked(name, PEER, "active", action, prefix, "inactive_taxonomy")
+        };
+        Self {
+            nodes: vec![
+                NodeSpec::root(PEER, "demo.create_taxonomy", active),
+                child(FIRST, "demo.create_order", "demo.order"),
+                child(SECOND, "demo.create_invoice", "demo.invoice"),
+            ],
+        }
     }
 
     fn graph(&self) -> Graph<'_> {
         let mut graph = Graph::default();
-        let meta = [
-            (PEER, "tax", "active", "demo.create_taxonomy"),
-            (FIRST, "rec", "ok", "demo.create_order"),
-            (SECOND, "rec", "ok", "demo.create_invoice"),
-        ];
-        for ((name, alias, field, writer), (payload, extension)) in meta.into_iter().zip(&self.0) {
+        for node in &self.nodes {
+            let name = node.name.as_str();
+            let field = node.field;
+            let writer = node.writer_id.as_str();
+            let alias = if field == "active" { "tax" } else { "rec" };
+            let (payload, extension) = (&node.payload, &node.extension);
             let law_id = format!("{name}.{field}");
             let slice = json!([{"name": alias, "objectType": name, "key": "triggerObject"}]);
             let read = json!([{"id": 0, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": alias, "property": field}}}]);
@@ -96,7 +150,7 @@ impl Fixture {
                     artifact: name,
                     payload,
                     ancestors: Vec::new(),
-                    candidate: true,
+                    candidate: node.candidate,
                     laws: BTreeMap::from([(law_id, law)]),
                     inherited: BTreeMap::new(),
                     writers: BTreeMap::from([(writer, w)]),

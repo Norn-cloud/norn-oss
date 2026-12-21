@@ -22,6 +22,17 @@ pub(super) struct Dependency<'a> {
     pub(super) target: &'a Target,
 }
 
+pub(super) fn independent(left: &Subject<'_>, right: &Subject<'_>) -> bool {
+    left.name != right.name
+        && [(left, right), (right, left)]
+            .into_iter()
+            .all(|(row, other)| {
+                !row.ancestors
+                    .iter()
+                    .any(|a| at(a, "/objectType/name") == other.name)
+            })
+}
+
 pub(super) fn independent_target<'a, 'g>(
     subject: &Subject<'_>,
     link: linked::Link<'_>,
@@ -31,17 +42,7 @@ pub(super) fn independent_target<'a, 'g>(
         .subjects
         .get(link.target)
         .ok_or("missing link target")?;
-    if link.target == subject.name
-        || linked::inspect(target)?.is_some()
-        || subject
-            .ancestors
-            .iter()
-            .any(|a| at(a, "/objectType/name") == target.name)
-        || target
-            .ancestors
-            .iter()
-            .any(|a| at(a, "/objectType/name") == subject.name)
-    {
+    if !independent(subject, target) || linked::inspect(target)?.is_some() {
         return Err("required links need an independent single-record target".into());
     }
     Ok(target)

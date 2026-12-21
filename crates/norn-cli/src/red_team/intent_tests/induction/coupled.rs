@@ -1,3 +1,5 @@
+mod consumer;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};

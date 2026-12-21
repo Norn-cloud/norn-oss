@@ -20,16 +20,10 @@ pub(super) struct Pair<'g, 'a> {
     link: linked::Link<'a>,
 }
 
-pub(super) fn index<'g, 'a>(
-    graph: &'g Graph<'a>,
-    requested: &BTreeSet<&str>,
-) -> BTreeMap<&'a str, Pair<'g, 'a>> {
+pub(super) fn index<'g, 'a>(graph: &'g Graph<'a>) -> BTreeMap<&'a str, Pair<'g, 'a>> {
     let mut unique = BTreeMap::new();
     for source in graph.subjects.values() {
-        if !(source.candidate || requested.contains(source.name))
-            || source.writers.is_empty()
-            || source.writers.len() > MAX_RULES
-        {
+        if source.writers.is_empty() || source.writers.len() > MAX_RULES {
             continue;
         }
         let Ok(Some(link)) = linked::inspect(source) else {
@@ -38,15 +32,13 @@ pub(super) fn index<'g, 'a>(
         let Ok(target) = independent_target(source, link, graph) else {
             continue;
         };
-        if (target.candidate || requested.contains(target.name))
-            && source.writers.iter().any(|(id, writer)| {
-                array(at(writer.extension, "/action/contract/bindings")).len() == 2
-                    && target
-                        .writers
-                        .get(id)
-                        .is_some_and(|sibling| std::ptr::eq(writer.extension, sibling.extension))
-            })
-        {
+        if source.writers.iter().any(|(id, writer)| {
+            array(at(writer.extension, "/action/contract/bindings")).len() == 2
+                && target
+                    .writers
+                    .get(id)
+                    .is_some_and(|sibling| std::ptr::eq(writer.extension, sibling.extension))
+        }) {
             unique
                 .entry(target.name)
                 .and_modify(|pair| *pair = None)

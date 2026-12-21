@@ -467,7 +467,10 @@ pub(crate) fn challenge(
     let shapes = super::finite::preservation::shapes(graph.subjects.values(), &named);
     let mut fuel = norn_core::TurnFuel::new(super::PROJECT_FUEL);
     for subject in graph.subjects.values() {
-        if subject.candidate || required.contains(subject.name) {
+        if subject.candidate
+            || required.contains(subject.name)
+            || assessments.contains_key(subject.name)
+        {
             statements.add(
                 subject,
                 assessments.get(subject.name),
