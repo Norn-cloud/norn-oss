@@ -1,4 +1,4 @@
-use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction from "./controls.contract"
+use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction, Writing, glyphDir from "./controls.contract"
 use StatusPill, tagInk, softColor, vizColor from "./registry.contract"
 
 shape ReviewViewport
@@ -298,7 +298,7 @@ component IntentComposer
               row gap=6 align-items="center" margin-inline-start=(run.text == "" ? 7 : 0) padding="3px 7px" border-radius="radius.pill" background-color="viz.indigo.soft" color="ink.indigo" cursor="pointer"
                 image iconSource(tokenIcon) class=IconSmall aria-hidden=true
                 text selection font="type.strong" overflow-wrap="anywhere"
-                image glyph("chevron") rotate=90 class=IconMicro aria-hidden=true
+                image glyph("dropdown") class=IconMicro aria-hidden=true
             else if run.role == "intent"
               text run.text font="type.section" font-weight=400 white-space="pre-wrap" color="ink.violet" background-color="viz.violet.soft" border-radius=4 padding="1px 3px" overflow-wrap="anywhere" testId=`request-phrase-${run.id}`
             else
@@ -318,6 +318,7 @@ component IntentOptions
     busy: bool
     prompt: string
     context: string
+  resource writing = exactPage() as shape Writing
   view
     column gap=1 padding="5px" border-radius="radius.island" background-color="surface.island" border-color="line.hairline" border-style="solid" border-width=1 box-shadow="shadow.overlay" testId="intent-options"
       row gap=7 align-items="center" padding="5px 7px 3px" flex-wrap="wrap"
@@ -335,7 +336,7 @@ component IntentOptions
             if item.week.length > 0
               ReviewWeek(days=item.week)
             else
-              image glyph("chevron") class=IconSmall color="ink.muted" aria-hidden=true
+              image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
       else
         ReviewDecision(contextId=contextId, choices=choices, selected="", suggested="", choose=choose, busy=busy)
 
@@ -358,6 +359,7 @@ component ReviewDecision
     busy: bool
     choose: action
     contextId: string
+  resource writing = exactPage() as shape Writing
   state currentId = ""
   state query = ""
   state offset = 0
@@ -390,9 +392,9 @@ component ReviewDecision
             text `${start + 1}–${end} / ${results.length}` font="type.meta" color="ink.muted" direction="ltr"
             if results.length > limit
               button class=ReviewMinor padding=7 press=move(start - limit) disabled=(busy or start == 0) aria-label=t("Previous options") testId="review-previous"
-                image glyph("back") class=IconSmall aria-hidden=true
+                image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
               button class=ReviewMinor padding=7 press=move(end) disabled=(busy or end >= results.length) aria-label=t("Next options") testId="review-next"
-                image glyph("chevron") class=IconSmall aria-hidden=true
+                image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
       column gap=2
         for option in results.slice(start,end) key=option.id
           button class=ReviewRailItem press=choose(option.id) aria-pressed=(selected == option.id) disabled=busy testId=`choice-${option.id}`

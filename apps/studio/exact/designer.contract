@@ -1,4 +1,4 @@
-use glyph, IconSmall from "./controls.contract"
+use glyph, IconSmall, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
@@ -146,6 +146,7 @@ component Designer
     pillLimit: number
     settings: action
     work: action
+  resource writing = exactPage() as shape Writing
   state app = ""
   state section = ""
   state item = ""
@@ -420,9 +421,9 @@ component Designer
                 OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=(panel.apps.length > 0), raised=true, choose=openOrganizations, tid="org-compact")
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 7px" gap=8 min-width=0
-                  image "symbol:layers" font-size=16 color="ink.primary" aria-hidden=true
+                  image glyph("layers") font-size=16 color="ink.primary" aria-hidden=true
                   text title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                  image "symbol:forward-chevron" font-size=11 rotate=(showApps ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+                  image glyph("dropdown") font-size=11 rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
                 if !compact and editorWidth >= 1024
                   text "/" font="type.row" color="ink.faint"
                   text t("Studio") font="type.row" color="ink.muted" padding="0 5px"
@@ -535,10 +536,10 @@ component Designer
                       if hasResults
                         row align-items="center" gap=5 flex-shrink=0 padding=(compact ? "0 0 10px" : "9px 16px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                           button class=StudioLink press=seePipeline aria-pressed=showPipeline testId="studio-pipeline-view" background-color=(showPipeline ? "surface.well" : "transparent")
-                            image "symbol:layers" font-size=14 aria-hidden=true
+                            image glyph("layers") font-size=14 aria-hidden=true
                             text t("Pipeline") font="type.row"
                           button class=StudioLink press=seeResults aria-pressed=!showPipeline testId="studio-results-view" background-color=(showPipeline ? "transparent" : "surface.well")
-                            image "symbol:list" font-size=14 aria-hidden=true
+                            image glyph("list") font-size=14 aria-hidden=true
                             text (trial ? t("Test results") : t("Mapped rows")) font="type.row"
                       if hasResults and !showPipeline
                         column min-width=0 min-height=0 flex=(compact ? "none" : "1") padding=(compact ? "14px 0" : "22px 24px") overflow=(compact ? "visible" : "auto") gap=12 testId="studio-data-results"
@@ -584,7 +585,7 @@ component Designer
                             if ontology
                               image glyph(rowItem.id == "+" ? "plus" : rowItem.id == "+packs" ? "package" : rowItem.tag == "Domain" ? "layers" : "document") class=IconSmall color="ink.muted" aria-hidden=true
                             if panel.section == "apps"
-                              image (rowItem.id == "+records" ? "symbol:add" : rowItem.id == "+cash-count" ? "symbol:chart" : rowItem.id == "+receivables" ? "symbol:timer" : "symbol:list") color="ink.muted" font-size=14 aria-hidden=true
+                              image (rowItem.id == "+records" ? glyph("plus") : rowItem.id == "+cash-count" ? glyph("chart") : rowItem.id == "+receivables" ? glyph("timer") : glyph("list")) color="ink.muted" font-size=14 aria-hidden=true
                             text rowItem.label font="type.strong" flex=1 min-width=84 overflow-wrap="anywhere" color="ink.primary"
                             if rowItem.tag != ""
                               text rowItem.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -609,7 +610,7 @@ component Designer
                           row role="heading" aria-level=(fullHeight ? 1 : 2) align-self="flex-start" min-width=0
                             button class=StudioLink press=toggleDestinations disabled=busy aria-expanded=destinations aria-label=(t("Page settings") + " · " + panel.heading) testId="page-settings" min-height=35 padding=0
                               text panel.heading font="type.stat" overflow-wrap="anywhere" color="ink.primary"
-                              image "symbol:forward-chevron" font-size=15 rotate=(destinations ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+                              image glyph("dropdown") font-size=15 rotate=(destinations ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
                           if destinations
                             column gap=3 padding=5 border-radius=12 background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.panel" max-height=276 overflow="auto" flex-shrink=0
                               for route in panel.rows key=route.id
@@ -622,7 +623,7 @@ component Designer
                           text panel.description font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                       if panel.section == "page" and canvas and !destinations
                         button class=StudioLink press=toggleDestinations disabled=busy testId="page-destinations" align-self="flex-start" gap=7 padding="1px 5px"
-                          image "symbol:adjust" font-size=14 aria-hidden=true
+                          image glyph("adjust") font-size=14 aria-hidden=true
                           text (panel.item == "@" ? t("Set action destinations") : t("Page and other actions")) font="type.meta" color="ink.primary"
                       if hasIntent
                         if failed(sentence)
@@ -646,7 +647,7 @@ component Designer
                               column flex=1 min-width=0 gap=5
                                 text check.label font="type.strong" overflow-wrap="anywhere"
                                 text check.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
-                              image "symbol:forward-chevron" font-size=14 aria-hidden=true
+                              image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
                                 @media (max-width: 999px)
                                   display="none"
                       if output.length > 0 and panel.section != "decisions" and !trial and checks.length == 0
@@ -732,6 +733,7 @@ component StarterPreview
     steps: StudioEntry[]
     fields: StudioInput[]
     beside: bool
+  resource writing = exactPage() as shape Writing
   derive title = match first(fields.filter(f => f.key == "title")) { case some(f) => f.value.trim(), case none => "" }
   derive space = match first(fields.filter(f => f.key == "space")) { case some(f) => f.value.trim(), case none => "" }
   derive label = match first(fields.filter(f => f.key == "firstField")) { case some(f) => f.value.trim(), case none => "" }
@@ -741,7 +743,7 @@ component StarterPreview
     column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
       row gap=11 align-items="center" min-width=0
         row align-items="center" justify-content="center" width=38 height=38 border-radius=12 flex-shrink=0 background-color="surface.well"
-          image "symbol:list" font-size=19 color="ink.muted" aria-hidden=true
+          image glyph("list") font-size=19 color="ink.muted" aria-hidden=true
         column gap=2 flex=1 min-width=0
           text (title == "" ? t("New record app") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
           text (space == "" ? t("Work") : t("Work") + " / " + space) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -759,7 +761,7 @@ component StarterPreview
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
             row width=25 height=25 border-radius=8 flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
-              image (step.id == "approval/approve" ? "symbol:checkmark" : step.id == "approval/submit" ? "symbol:forward-chevron" : "symbol:add") font-size=13 color="ink.muted" aria-hidden=true
+              image (step.id == "approval/approve" ? glyph("checkmark") : step.id == "approval/submit" ? glyphDir("forward", writing.dir) : glyph("plus")) font-size=13 color="ink.muted" aria-hidden=true
             column gap=3 flex=1 min-width=0
               text step.label font="type.row" overflow-wrap="anywhere"
               text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -773,13 +775,14 @@ component ReleaseSummary
     canInspect: bool
     inspect: action
     busy: bool
+  resource writing = exactPage() as shape Writing
   view
     column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
       for group in groups key=group.label
         row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? 8 : 20) padding="14px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
             if group.tone != "normal"
-              image (group.tone == "warning" or group.tone == "caution" ? "symbol:adjust" : group.tone == "grant" ? "symbol:add" : group.tone == "remove" ? "symbol:close" : "symbol:document") font-size=14 color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
+              image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) font-size=14 color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
             text group.label font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
           column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
             if group.tone == "warning"
@@ -791,7 +794,7 @@ component ReleaseSummary
       if canInspect
         button class=StudioLink press=inspect("details") disabled=busy align-self="flex-start" padding="10px 0" gap=5 testId="studio-check-findings"
           text t("Inspect access and object lineage") font="type.row"
-          image "symbol:forward-chevron" font-size=12 aria-hidden=true
+          image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
 
 shape AppFile
   text: string
