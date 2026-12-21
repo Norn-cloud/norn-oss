@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
       EXACT_STUDIO_PREBUILT_ONLY: "1"
       EXACT_CHECKOUT: ${{ github.workspace }}/sdk
       EXACT_PREVIEW_HOME: ${{ github.workspace }}/preview
