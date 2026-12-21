@@ -76,7 +76,7 @@ export async function startDemo(home:string) {
     [app.namespace,workModule(definitions,app.id,app).domainPath]))
   const revision = load(definitions,"pack").receipt
   return runOperationsHost({
-    home,definitions,assets:join(import.meta.dir,"../dist/sweep-work"),
+    home,definitions,assets:join(process.env.EXACT_PREVIEW_HOME!,"sweep-work"),
     pages:() => pages,revision:() => revision,identity:{kind:"sample"},
     users:[
       {id:"sam",name:"Sam",workspaceRoles:{practice:["collector","cashier"]}},
