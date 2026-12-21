@@ -1,0 +1,133 @@
+use PillAction, IconSmall, iconSource from "./controls.contract"
+use WorkspaceFrame, FrameMain, FrameRail, FrameOverview, FrameSpaces, RailSwitcher, RailFind, RailSection, RailAction, Choice from "./registry.contract"
+use Identifier, PageNotice from "./shell.contract"
+use ActionRefusal from "./action.contract"
+use Preferences, Profile, MembershipOption from "./app-account.contract"
+use ObjectSpace from "./app-ontology.contract"
+use OntologyIndex from "./app-ontology-model.contract"
+
+routes nav
+  tab ledger "/"
+    entry "/entries/:id"
+  tab reports "/reports"
+
+component App
+  resource identity = profile("") as shape Profile else empty()
+  resource types = ontology(identity.pin) as shape OntologyIndex else empty()
+  state narrow = false
+  state dark = false
+  state open = false
+  state active = "north"
+  state object = ""
+  state objectTab = "Records"
+  state record = ""
+  state section = ""
+  state field = ""
+  state signedOut = false
+  derive spaces = [Choice(owner="", short="L", tone="indigo", id="ledger", label="Ledger", icon="list"), Choice(owner="", short="R", tone="violet", id="reports", label="Reports", icon="layers")]
+  derive reports = [Choice(owner="reports", short="C", tone="indigo", id="cash", label="Cash", icon="list"), Choice(owner="reports", short="A", tone="violet", id="aging", label="Aging", icon="list")]
+  derive memberships = [MembershipOption(id="north", name="North", active=active == "north"), MembershipOption(id="south", name="South", active=active == "south")]
+  action switchSpace(name: string)
+    nav = select(nav, name)
+  action pick(id: string)
+    nav = select(nav, "reports")
+  action openEntry(id: string)
+    nav = push(nav, path("entry", id))
+  action enter(id: string)
+    active = id
+  action toggleSwitcher
+    open = !open
+  action toggleRail
+    narrow = !narrow
+  action toggleTheme
+    dark = !dark
+  action settings
+    showModal("preferences")
+  action signOut
+    close("preferences")
+    signedOut = true
+  action ignore(value: string)
+    open = false
+  action rememberObject(id: string)
+    object = id
+  action changeTab(value: string)
+    objectTab = value
+  action keepRecord(owner: string, id: string, part: string, at: string)
+    record = id
+    section = part
+    field = at
+  action retry
+    refresh types
+  view
+    main color-scheme=(dark ? "dark" : "light") navigationKey=`${top(nav).id}` width="100%" height="100%" display="flex" flex-direction="column"
+      dialog id="preferences" closedby="any" aria-label=t("Settings")
+        Preferences(profile=identity, showHome=false, accountHome=settings, unavailable=failed(identity), scheme="system", accent="auto", setAccent=ignore, setAppearance=ignore, orgName="", canSwitch=false, switchOrganization=settings, memberships=memberships, enter=enter, canSignOut=!signedOut, signOut=signOut)
+      WorkspaceFrame(title="Ledger", tint="surface.ground", space=nav.tab, spaces=spaces, selected="", destination="", items=reports, pins=[], pick=pick, switchSpace=switchSpace, account="", sample=false, readOnly=false, workspaceLabel="", sectionTabs=false, orgName="", orgInitials="", orgLogo="", orgTone="", orgContext="", orgCanSwitch=false, orgOpen=open, openOrganizations=toggleSwitcher, floating=false, compact=false, narrow=narrow, dark=dark, ready=true, bare=false, route=`${top(nav).id}`, composed=true, pillLimit=4, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["switcher", "find", "home"], brand="assets/norn.png", panels="panel-")
+        FrameMain()
+          FrameRail()
+            RailSwitcher()
+              LedgerSwitcher(name=(active == "north" ? "North" : "South"), open=toggleSwitcher)
+            RailFind()
+              text t("Reports") font="type.meta"
+            RailSection()
+              ReportFind(reports=reports, pick=pick)
+          column position="relative" flex=1 min-width=0 min-height=0
+            for t in nav.tabs key=t.name
+              column role="tabpanel" id=`panel-${t.name}` aria-label=t.name display=(nav.tab == t.name ? "flex" : "none") position="absolute" inset=0
+                for e in t.stack key=e.id
+                  column navigationKey=`${e.id}` navigationScroll=`content-${e.id}` position="absolute" inset=0
+                    row flex=1 min-height=0
+                      if t.name == "ledger" and !signedOut
+                        ObjectSpace(catalog=types, loading=!current(types), unavailable=failed(types), retry=retry, width=1200, expected=identity.workspacePin, initialMap=false, selected=object, remember=rememberObject, tab=objectTab, setTab=changeTab, recordOwner="", retainedRecord=record, retainedSection=section, retainedField=field, keepRecord=keepRecord)
+                          LedgerRecords()
+                      scroll id=`content-${e.id}` flex=1 min-width=0 min-height=0 display=(t.name == "ledger" and !signedOut ? "none" : "flex")
+                        column gap=8
+                          if signedOut
+                            PageNotice(title=t("Account unavailable"), detail="", urgent=false, tid="second-root-signed-out")
+                          Identifier(value=`${e.id}`, tid="second-root-route")
+                          if failed(types)
+                            ActionRefusal(status="stale", reason=t("Check your connection, then try again."), code="", busy=false, again=retry, tid="second-root-refused")
+        FrameOverview()
+          FrameSpaces(panels="panel-")
+
+component ReportFind
+  props
+    reports: Choice[]
+    pick: action
+  inject
+    railQuery: string
+    railNarrow: bool
+    closeRailSearch: action
+  derive term = railQuery.trim().toLowerCase()
+  derive matches = reports.filter(report => term == "" or report.label.toLowerCase().includes(term))
+  action open(id: string)
+    closeRailSearch()
+    pick(id)
+  view
+    column gap=2 testId="second-root-reports"
+      for report in matches key=report.id
+        button class=RailAction press=open(report.id) aria-label=report.label title=report.label testId=`second-root-report-${report.id}`
+          image iconSource(report.icon) class=IconSmall aria-hidden=true
+          if !railNarrow
+            text report.label font="type.row"
+
+component LedgerSwitcher
+  props
+    name: string
+    open: action
+  view
+    button class=RailAction press=open aria-label=name title=name testId="second-root-switcher" flex=1
+      text name font="type.strong"
+
+component LedgerRecords
+  inject
+    recordType: string
+    retainedRecord: string
+    browseTypes: action
+  view
+    column gap=8 testId="second-root-records"
+      text recordType font="type.strong"
+      if retainedRecord != ""
+        Identifier(value=retainedRecord, tid="second-root-record")
+      button class=PillAction press=browseTypes
+        text t("Browse object types")

@@ -2,7 +2,7 @@ use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSour
 use RailView, softColor, tagInk, OptionControl, PanelControl, vizColor, Well from "./registry.contract"
 use ObjectGovernance from "./object-governance.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
-use Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
+use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
 use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
 
@@ -95,6 +95,19 @@ component ObjectSpace
     hidden = []
     filter = ""
     isolate = false
+  slot
+    recordType = active
+    recordTypes = catalog.items
+    recordWidth = width
+    recordExpected = expected
+    retryRecords = retry
+    recordOwner
+    retainedRecord
+    retainedSection
+    retainedField
+    keepRecord
+    inspectType = inspect
+    browseTypes = toggleDirectory
   view
     column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px")
       if unavailable
@@ -178,7 +191,7 @@ component ObjectSpace
                   SampleChip()
                 PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
               column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
-                ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected, retryAccess=retry, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspect, browse=toggleDirectory)
+                children
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 if !single or directory
@@ -223,7 +236,7 @@ component ObjectSpace
                             if item.manager != ""
                               TypeFact(label="Managed by", value=item.manager)
                             if tab == "Fields"
-                              text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere" direction="ltr"
+                              Identifier(value=item.id, tid=`type-id-${item.id}`)
                         if expected == ""
                           SampleChip()
                         if item.sourceCount > 0 and tab != "Lineage"
@@ -265,6 +278,23 @@ component ObjectSpace
                         else
                           for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
                             TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+
+component ObjectRecords
+  inject
+    recordType: string
+    recordTypes: ObjectType[]
+    recordWidth: number
+    recordExpected: string
+    retryRecords: action
+    recordOwner: string
+    retainedRecord: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+    inspectType: action
+    browseTypes: action
+  view
+    ObjectBrowser(width=recordWidth, initial=recordType, definitions=recordTypes, expected=recordExpected, retryAccess=retryRecords, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspectType, browse=browseTypes)
 
 component SegmentSkeleton
   props

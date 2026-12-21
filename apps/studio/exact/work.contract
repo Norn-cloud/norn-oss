@@ -1,17 +1,9 @@
 use glyph, iconSource, Writing, glyphDir from "./controls.contract"
-use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
+use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
-
-shape WorkApp
-  id: string
-  title: string
-  accent: string
-  space: string
-  group: string
-  initialFilter: string
 
 shape Membership
   id: string
@@ -209,19 +201,6 @@ style WorkIcon
   @media (max-width: 819px)
     width=44 height=44 border-radius=22
 
-style WorkLink
-  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius=8 cursor="pointer"
-  color="ink.muted" font="type.row" background-color="transparent" text-align="start" min-height=30 box-sizing="border-box"
-  :hover
-    background-color="fill.hover"
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=1
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    min-height=44
-
 style WorkInput
   font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
   border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 box-sizing="border-box"
@@ -237,30 +216,6 @@ style WorkDateInput
   border-width=1 border-style="solid" border-color="line.input" padding="10px 12px" min-width=0 box-sizing="border-box"
   @media (max-width: 819px)
     min-height=44 font-size=16
-
-component EntryOption
-  props
-    title: string
-    note: string
-    mark: string
-    icon: string
-    item: string
-    tid: string
-    busy: bool
-    choose: action
-  resource writing = exactPage() as shape Writing
-  view
-    button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius=12
-      row width=38 height=38 border-radius=19 background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
-        if mark != ""
-          text mark color="ink.primary" font="type.strong"
-        else
-          image iconSource(icon) font-size=17 color="ink.primary"
-      column flex=1 min-width=0 gap=2
-        text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
-        if note != ""
-          text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
 
 style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box"
@@ -517,7 +472,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false)
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           row align-items="center" gap=12 padding=0 padding-inline="11 17" min-height=54 flex-shrink=0
             @media (max-width: 819px)
               min-height=41 padding="max(4px, env(safe-area-inset-top)) 0 0" padding-inline=12 gap=6
