@@ -2,6 +2,8 @@ use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColo
 
 use ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource, shortHash from "./review.contract"
 
+use glyph, IconSmall from "./controls.contract"
+
 shape WorkApp
   id: string
   title: string
@@ -185,10 +187,15 @@ style WorkButton
   @media (max-width: 819px)
     min-height=44
 
-fn resultTone(status: string): string = status == "confirmed" ? "emerald" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
-fn resultTitle(status: string): string = status == "denied" ? "Not allowed" : status == "refused" ? "Not accepted" : status == "stale" ? "Record changed" : status == "unknown" ? "Not confirmed" : status == "unchecked" ? "Not checked" : status == "failed" ? "Couldn’t finish" : status == "offline" ? "Connection problem" : status == "expired" ? "Session ended" : status == "updating" ? "Still updating" : status == "invalid" ? "Check the values" : ""
+fn resultTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
+fn resultTitle(status: string): string = status == "denied" ? "Not allowed" : status == "refused" ? "Not accepted" : status == "stale" ? "Record changed" : status == "unknown" ? "Not confirmed" : status == "unchecked" ? "Not checked" : status == "failed" ? "Couldn’t finish" : status == "offline" ? "Connection problem" : status == "expired" ? "Session ended" : status == "updating" ? "Still updating" : status == "invalid" ? "Check the values" : status == "replay" ? "Already recorded" : status == "replayed" ? "Original receipt" : status == "accepted" ? "Accepted · pending" : ""
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? "Yes" : value == "false" ? "No" : "Not answered" : value == "" ? "Not entered" : value
+fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
+fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
+fn effectText(effect: string, summary: string): string = effect == "irreversible" ? "Can’t be undone" : effect == "destructive" ? "Removes or replaces recorded data" : effect == "money" ? summary == "" ? "Moves money" : "Moves money · " + summary : effect == "external" ? "Sends to an outside system" : effect == "async" ? "Finishes later. You’ll see Accepted, then the result." : effect
+fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 
 style WorkPrimary
   display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" min-width=0 min-height=36 padding="7px 16px" gap=7
@@ -377,7 +384,7 @@ component WorkNotice
     dismiss: action
     again: action
   state copied = ""
-  derive problem = status != "" and status != "confirmed" and status != "partial"
+  derive problem = status != "" and status != "confirmed" and status != "partial" and status != "replayed" and status != "accepted"
   action copy
     copyText(receipt)
     copied = receipt
@@ -389,9 +396,11 @@ component WorkNotice
             WorkProblem(status=status, message=message, busy=false, again=again)
         else
           row gap=8 align-items="center" flex-wrap="wrap" flex=1 min-width=128 role="status"
-            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(status == "partial" ? "viz.amber" : "viz.emerald") aria-hidden=true
+            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(status == "partial" or status == "accepted" ? "viz.amber" : "viz.emerald") aria-hidden=true
             if status == "partial"
               text "Partly recorded" font="type.strong" color="ink.primary"
+            else if status == "replayed" or status == "accepted"
+              text resultTitle(status) font="type.strong" color="ink.primary"
             else if receipt != ""
               text "Recorded" font="type.strong" color="ink.primary"
             text message color="ink.primary" font="type.row" flex=1 min-width=128 overflow-wrap="anywhere"
@@ -1497,6 +1506,8 @@ component WorkSteps
   derive busy = checking or submitting
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
+  derive replay = match prepared { case some(r) => r.status == "replay", case none => false }
+  derive final = finalStep(step.effects)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
   action resetStep
@@ -1547,7 +1558,7 @@ component WorkSteps
             for arg in step.inputs key=arg.key
               row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                 text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-                text answerText(arg.kind, answerOf(answers, arg.key, arg.value)) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
+                text checkedText(arg, answerOf(answers, arg.key, arg.value)) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
           else
             row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
               text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
@@ -1563,22 +1574,7 @@ component WorkSteps
             column flex=1 min-width=0
               @media (max-width: 1039px)
                 flex="none"
-              if arg.kind == "bool"
-                row role="radiogroup" aria-label=arg.label gap=6 align-self="flex-start"
-                  button class=WorkButton role="radio" aria-checked=(answerOf(answers, arg.key, arg.value) == "true") press=editField(arg.key, "true") disabled=busy background-color=(answerOf(answers, arg.key, arg.value) == "true" ? "surface.well" : "surface.island") testId=`step-${arg.key}-yes`
-                    if answerOf(answers, arg.key, arg.value) == "true"
-                      image "symbol:checkmark" font-size=12 aria-hidden=true
-                    text "Yes"
-                  button class=WorkButton role="radio" aria-checked=(answerOf(answers, arg.key, arg.value) == "false") press=editField(arg.key, "false") disabled=busy background-color=(answerOf(answers, arg.key, arg.value) == "false" ? "surface.well" : "surface.island") testId=`step-${arg.key}-no`
-                    if answerOf(answers, arg.key, arg.value) == "false"
-                      image "symbol:checkmark" font-size=12 aria-hidden=true
-                    text "No"
-              else if arg.kind == "date"
-                input class=WorkDateInput type="date" value=answerOf(answers, arg.key, arg.value) input=editField(arg.key) aria-label=arg.label aria-required=arg.required disabled=busy testId=`step-${arg.key}`
-              else if arg.kind == "int"
-                input class=WorkInput inputmode="numeric" placeholder="Whole number" value=answerOf(answers, arg.key, arg.value) input=editField(arg.key) aria-label=arg.label aria-required=arg.required disabled=busy font-variant-numeric="tabular-nums" direction="ltr" testId=`step-${arg.key}`
-              else
-                input class=WorkInput value=answerOf(answers, arg.key, arg.value) input=editField(arg.key) aria-label=arg.label aria-required=arg.required disabled=busy testId=`step-${arg.key}`
+              WorkField(field=arg, value=answerOf(answers, arg.key, arg.value), busy=busy, edit=editField)
       else if step.field != ""
         text step.field font="type.strong"
         if step.choices.items.length > 0
@@ -1592,13 +1588,28 @@ component WorkSteps
       else if submitting
         row gap=8 align-items="center" role="status" testId="work-step-status"
           view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.neutral" aria-hidden=true
-          text (step.reveal ? "Opening the protected value…" : step.recovery ? "Retrieving the original receipt…" : "Recording…") font="type.row" color="ink.muted"
+          text (step.reveal ? "Opening the protected value…" : step.recovery or replay ? "Retrieving the original receipt…" : "Recording…") font="type.row" color="ink.muted"
       else if failed(prepared)
         WorkProblem(status="unchecked", message="Couldn’t check this change, so nothing was submitted. Try again.", busy=busy, again=again)
+      else if ready and replay
+        row gap=8 align-items="center" flex-wrap="wrap" role="status" testId="work-step-status"
+          view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(resultTone("replay")) aria-hidden=true
+          text resultTitle("replay") font="type.strong" color="ink.primary"
+          match prepared
+            case some(r)
+              text r.message font="type.row" color="ink.muted" flex=1 min-width=160 overflow-wrap="anywhere"
+            case none
+              view height=0
       else if ready
         row gap=8 align-items="center" role="status" testId="work-step-status"
           view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.emerald" aria-hidden=true
           text (step.recovery ? "Receipt found" : "Ready to confirm") font="type.strong" color="ink.primary"
+        if step.effects.length > 0
+          column gap=6 min-width=0 role="list" aria-label="What confirming does" testId="work-effects"
+            for effect in step.effects key=effect
+              row gap=8 align-items="center" min-width=0 role="listitem" testId=`work-effect-${effect}`
+                view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(effectTone(effect)) aria-hidden=true
+                text effectText(effect, step.effectSummary) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       else
         match prepared
           case some(r)
@@ -1614,11 +1625,14 @@ component WorkSteps
         if step.reveal
           button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
             text (submitting ? "Opening…" : "Reveal for review")
+        else if ready and replay
+          button class=WorkPrimary press=confirm disabled=busy testId="work-confirm"
+            text (submitting ? "Retrieving…" : "Get receipt")
         else if ready and step.choices.items.length > 0
-          ReviewSubmit(choices=step.choices, selected=entry, busy=busy, reason="The assignment takes effect on confirmation.", caption=(submitting ? "Recording…" : "Confirm"), confirm=confirm)
+          ReviewSubmit(choices=step.choices, selected=entry, busy=busy, reason="The assignment takes effect on confirmation.", caption=(submitting ? "Recording…" : final ? "Confirm, can’t be undone" : "Confirm"), confirm=confirm)
         else if ready
           button class=WorkPrimary press=confirm disabled=busy testId="work-confirm"
-            text (submitting ? step.recovery ? "Retrieving…" : "Recording…" : step.recovery ? "Get receipt" : "Confirm")
+            text (submitting ? step.recovery ? "Retrieving…" : "Recording…" : step.recovery ? "Get receipt" : final ? "Confirm, can’t be undone" : "Confirm")
         else
           button class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
             text (checking ? "Checking…" : step.recovery ? "Check receipt" : "Check change")
@@ -1847,3 +1861,100 @@ component ImportResults
                   else
                     text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 text line.status font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
+
+style WorkAffix
+  position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none"
+  overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
+
+component WorkLookup
+  props
+    field: WorkFormField
+    value: string
+    busy: bool
+    pick: action
+  state query = ""
+  derive needle = query.trim().toLowerCase()
+  derive matches = needle == "" ? field.options : field.options.filter(o => o.label.toLowerCase().includes(needle) or o.id.toLowerCase().includes(needle))
+  action search(next: string)
+    query = next
+  action choose(id: string)
+    query = ""
+    pick(id)
+  view
+    column gap=6 min-width=0
+      match first(field.options.filter(o => o.id == value))
+        case some(option)
+          row gap=10 align-items="center" min-width=0 padding="7px 6px 7px 12px" border-radius=10 background-color="surface.well" border-width=1 border-style="solid" border-color="line.well"
+            column flex=1 min-width=0 gap=1
+              text option.label font="type.strong" color="ink.primary" overflow-wrap="anywhere" testId=`step-${field.key}-chosen`
+              if option.label != option.id
+                text option.id font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere"
+            button class=WorkLink press=choose("") disabled=busy aria-label=`Change ${field.label}` testId=`step-${field.key}-change`
+              text "Change"
+        case none
+          if field.options.length > 6
+            row align-items="center" position="relative" min-width=0
+              input class=WorkInput width="100%" padding-inline-start=34 value=query input=search placeholder="Search by name or reference" aria-label=`Find ${field.label}` aria-required=field.required disabled=busy testId=`step-${field.key}`
+              image glyph("search") class=IconSmall position="absolute" inset-inline-start=12 color="ink.muted" aria-hidden=true pointer-events="none"
+          if matches.length == 0
+            text "No matches. Try another name or reference." font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
+          else
+            column gap=0 min-width=0 role="group" aria-label=(field.options.length > 6 ? `${field.label} matches` : field.label)
+              for option in matches.slice(0, 6) key=option.id
+                button class=WorkLink press=choose(option.id) disabled=busy min-width=0 padding="8px 10px" testId=`step-${field.key}-${option.id}`
+                  text option.label color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+                  if option.label != option.id
+                    text option.id class=WorkMuted font="type.mono" direction="ltr" max-width="45%"
+              if matches.length > 6
+                text `${matches.length - 6} more. Refine the search to see them.` font="type.meta" color="ink.muted" padding-inline=10 overflow-wrap="anywhere"
+
+component WorkField
+  props
+    field: WorkFormField
+    value: string
+    busy: bool
+    edit: action
+  derive hintId = field.hint == "" ? "" : `work-hint-${field.key}`
+  derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity"
+  action put(next: string)
+    edit(field.key, next)
+  view
+    column gap=5 min-width=0
+      if field.kind == "bool"
+        row role="radiogroup" aria-label=field.label gap=6 align-self="flex-start"
+          button class=WorkButton role="radio" aria-checked=(value == "true") press=put("true") disabled=busy background-color=(value == "true" ? "surface.well" : "surface.island") testId=`step-${field.key}-yes`
+            if value == "true"
+              image glyph("checkmark") class=IconSmall aria-hidden=true
+            text "Yes"
+          button class=WorkButton role="radio" aria-checked=(value == "false") press=put("false") disabled=busy background-color=(value == "false" ? "surface.well" : "surface.island") testId=`step-${field.key}-no`
+            if value == "false"
+              image glyph("checkmark") class=IconSmall aria-hidden=true
+            text "No"
+      else if field.kind == "enum" and field.options.length <= 4
+        row role="radiogroup" aria-label=field.label aria-describedby=hintId gap=6 flex-wrap="wrap" align-self="flex-start" min-width=0
+          for option in field.options key=option.id
+            button class=WorkButton role="radio" aria-checked=(value == option.id) press=put(option.id) disabled=busy background-color=(value == option.id ? "surface.well" : "surface.island") testId=`step-${field.key}-${option.id}`
+              if value == option.id
+                image glyph("checkmark") class=IconSmall aria-hidden=true
+              text option.label overflow-wrap="anywhere"
+      else if field.kind == "enum" or field.kind == "reference"
+        WorkLookup(field=field, value=value, busy=busy, pick=put)
+      else if field.kind == "date"
+        input class=WorkDateInput type="date" value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      else if field.kind == "instant"
+        input class=WorkDateInput type="datetime-local" value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      else if field.kind == "json"
+        textarea class=WorkInput rows=4 value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" spellcheck=false testId=`step-${field.key}`
+      else if numeric
+        row position="relative" align-items="center" min-width=0 direction="ltr"
+          input class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? "Whole number" : "Amount") value=value input=put aria-label=(field.unit == "" ? field.label : field.label + " in " + field.unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" padding-inline-end=(field.unit == "" ? 12 : 24 + field.unit.length * 8) testId=`step-${field.key}`
+          if field.unit != ""
+            text field.unit class=WorkAffix aria-hidden=true
+      else if field.kind == "currency"
+        input class=WorkInput value=value input=put placeholder="USD" maxlength=3 autocapitalize="characters" autocorrect="off" spellcheck=false aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" testId=`step-${field.key}`
+      else if field.kind == "duration"
+        input class=WorkInput value=value input=put placeholder="1h 30m" aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy direction="ltr" testId=`step-${field.key}`
+      else
+        input class=WorkInput value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      if field.hint != ""
+        text field.hint id=hintId font="type.meta" color="ink.muted" overflow-wrap="anywhere"
