@@ -1,5 +1,5 @@
 import type { AppDesign, Blueprint, CompanyObject } from "../exact/blueprint.ts"
-import { objectGrants, objectPolicy } from "./studio-permissions.ts"
+import { governedSources, objectGrants, objectPolicy } from "./studio-permissions.ts"
 import { WorkCatalogSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
 import { bindNewObject, companyGrants, dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
@@ -10,6 +10,7 @@ import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkDomains } from "./domain-source.ts"
 import { checkModel, starterModel } from "./model-source.ts"
+import { checkSecurity, securityKinds, workAccess } from "../exact/security-model.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkVocabulary } from "./studio-vocabulary.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
@@ -65,7 +66,9 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
 }
 
 export function assignedApps(install: Installation, user: string) {
-  return appsForGrants(install,objectGrants(install.blueprint).filter(grant=>grant.user===user))
+  const granted=objectGrants(install.blueprint).filter(grant=>grant.user===user)
+  for (const source of governedSources(install.blueprint,user)) if (!granted.some(grant=>grant.source===source)) granted.push({user,duty:"",source,role:""})
+  return appsForGrants(install,granted)
 }
 
 export function appsForGrants({blueprint,pages}:Installation, granted:readonly {source:string;role:string}[]) {
@@ -84,7 +87,8 @@ export function appsForGrants({blueprint,pages}:Installation, granted:readonly {
     for (const page of routes) ids.add(page.id)
     return {...shared,surfaces:routes}
   })
-  const catalog=decodeStrict(WorkCatalogSchema,{objects,apps})
+  const access=workAccess(blueprint,used)
+  const catalog=decodeStrict(WorkCatalogSchema,{objects,apps,...(access.length ? {access} : {})})
   return {catalog,pages:pages.filter(page=>ids.has(page.id))}
 }
 
@@ -125,7 +129,8 @@ export function makeDesign(kind:string,title:string,space:string,address:string,
 }
 
 function accessSignature(blueprint: Blueprint) {
-  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])])]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(objectPolicy),blueprint.apps.map(a => [a.id,a.source,a.feed,
+  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])]),
+    d.declarations.filter(item=>(securityKinds as readonly string[]).includes(item.kind))]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(objectPolicy),blueprint.apps.map(a => [a.id,a.source,a.feed,
     (a.surfaces ?? []).map(page=>[page.id,page.role] as const).sort(([a],[b])=>a.localeCompare(b)),
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null])])
 }
@@ -216,6 +221,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       throw Error("Assign counting and reviewing the same till to different people.")
   }
   objectGrants(blueprint)
+  checkSecurity(blueprint)
   for (const app of apps) {
     if (!/^[a-z][a-z0-9-]{0,23}$/.test(app.id) || app.id.endsWith("-") || app.id.includes("--") ||
         adapters.some(a => a.id===app.id && a.id!==app.kind))

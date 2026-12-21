@@ -111,7 +111,7 @@ async function install(host:Host) {
   const review=await view("@","releases")
   assert.match(review.review,/^[a-f0-9]{64}$/)
   assert(!(await edit(review,"publish",{},"wrong")).ok)
-  const publish=await edit(review,"publish")
+  const publish=await edit(review,"publish",review.fields.some(field=>field.key==="widening") ? {widening:"confirm"} : {})
   assert(publish.ok,publish.message)
   assert(!(await workspace(host,"pat").profile()).appPin)
   assert(!(await profile()).workApps.length)

@@ -2,6 +2,7 @@ import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { checkModel, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { noSecurity, type SecurityLowering } from "./security-source.ts"
 export { domainProgram, typeSource } from "./domain-source.ts"
 export { checkModel } from "../exact/record-model.ts"
 
@@ -13,12 +14,12 @@ const nativeType = {
   date:"T.date()",
 } satisfies Record<AppField["kind"],string>
 const fieldType = (field: AppField) => nativeType[field.kind]
-const properties = (fields: AppField[]) => [
+const properties = (fields: AppField[], typed: (field: AppField) => string = fieldType) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
   `label: T.text({ maxBytes: 120 })`,
   `reference: T.text({ maxBytes: 120 })`,
-  ...fields.map(field => `${field.key}: ${fieldType(field)}`),
+  ...fields.map(field => `${field.key}: ${typed(field)}`),
   `stage: T.text({ maxBytes: 24 })`,
   `revision: T.int({ lo: 1, hi: 2000000000 })`,
   `created_by: T.text({ maxBytes: 256 })`,
@@ -77,17 +78,18 @@ function requiredChecks(prefix: string, fields: AppField[]) {
     .map(field => `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.${field.key})), 0), ${prefix}MissingField)`)
 }
 
-function grants(prefix: string, object: CompanyObject) {
+function grants(prefix: string, object: CompanyObject, extra: ReadonlyMap<string, readonly string[]>) {
   const model = object.model
   const access = recordAccess(object)
   const actions = new Map(access.actions.map(action => [action.key,action.roles]))
-  const entries = model.roles.flatMap(role => {
+  const granted = new Map(model.roles.map(role => {
     const duty = modelRole(object,role.key)
-    const granted = [...actions].filter(([,roles]) => roles.includes(duty)).map(([key]) => prefix + key)
-    return granted.length ? `${quote(duty)}: [${granted.join(", ")}]` : null
-  })
+    return [duty, [...actions].filter(([,roles]) => roles.includes(duty)).map(([key]) => prefix + key)]
+  }))
+  for (const [duty, ids] of extra) granted.set(duty, [...granted.get(duty) ?? [], ...ids])
+  const entries = [...granted].filter(([,ids]) => ids.length).map(([duty,ids]) => `${quote(duty)}: [${ids.join(", ")}]`)
   const roles = access.read.roles.map(quote)
-  return { entries: entries.filter((entry): entry is string => entry !== null), roles }
+  return { entries, roles }
 }
 
 const eventDefinition = (prefix: string) => `export const ${prefix}StepEvent = Norn.object(${prefix}domain, {
@@ -113,15 +115,15 @@ export function modelSource(object: CompanyObject): string {
   return modelProgram([object])
 }
 
-export function modelProgram(objects: CompanyObject[]): string {
+export function modelProgram(objects: CompanyObject[], security: SecurityLowering = noSecurity): string {
   if (new Set(objects.map(object => object.source)).size !== objects.length)
     throw Error("Compile each company object once.")
   return `import { E, Norn, T } from "@norn/authoring/v2"
 
-${[...objects].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0).map(modelDeclarations).join("\n")}`
+${[...objects].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0).map(object => modelDeclarations(object,security)).join("\n")}`
 }
 
-function modelDeclarations(object: CompanyObject) {
+function modelDeclarations(object: CompanyObject, security: SecurityLowering) {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(object.source)) throw Error("Use a stable lowercase company object key.")
   checkModel(object)
   const namespace = modelNamespace(object)
@@ -137,7 +139,7 @@ function modelDeclarations(object: CompanyObject) {
     ...model.fields.filter(field => field.required && field.kind === "text")
       .map(field => `require_${field.key}: row => ${present(field,"row")}`),
   ]
-  const { entries, roles } = grants(prefix, object)
+  const { entries, roles } = grants(prefix, object, security.grants(namespace))
   const log = (key:string,label:string,to:string) => {
     if (!object.history) return ""
     const creating = key === "create"
@@ -174,7 +176,7 @@ function modelDeclarations(object: CompanyObject) {
     ]
     return `export const ${prefix}${step.key} = Norn.action(${prefix}domain, {
   id: ${quote(step.key)},
-  access: ${quote(namespace + ".permissions")},
+  access: ${quote(namespace + ".permissions")},${security.actionMembers(namespace + "." + step.key)}
   pins: { record: ${prefix}Record },${events}
   input: { previous: T.int({ lo: 1, hi: 2000000000 }) },
   refusal: [${prefix}StaleRevision, ${prefix}WrongStage, ${prefix}RevisionExhausted${step.independent ? `, ${prefix}IndependentStep` : ""}${step.when?.length ? `, ${prefix}RouteCondition` : ""}${model.rules.filter(rule => rule.on === "all" || rule.on === step.key).map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
@@ -205,7 +207,7 @@ export const ${prefix}Record = Norn.object(${prefix}domain, {
   name: "Record",
   implements: [${quote(model.steps.length ? "core.Process" : "canon.Catalog")}],
   properties: {
-    ${properties(model.fields)},
+    ${properties(model.fields,field => security.fieldType(namespace,"Record",field.key,fieldType(field)))},
   },
   unique: [["reference"]],
   invariants: { ${invariants.join(", ")} },
@@ -213,7 +215,7 @@ export const ${prefix}Record = Norn.object(${prefix}domain, {
 
 ${object.history ? eventDefinition(prefix) : ""}export const ${prefix}create = Norn.action(${prefix}domain, {
   id: "create",
-  access: ${quote(namespace + ".permissions")},
+  access: ${quote(namespace + ".permissions")},${security.actionMembers(namespace + ".create")}
   produces: { record: ${prefix}Record${object.history ? `, event: ${prefix}StepEvent` : ""} },
   input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
   refusal: [${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
@@ -230,7 +232,7 @@ ${object.history ? eventDefinition(prefix) : ""}export const ${prefix}create = N
 
 export const ${prefix}edit = Norn.action(${prefix}domain, {
   id: "edit",
-  access: ${quote(namespace + ".permissions")},
+  access: ${quote(namespace + ".permissions")},${security.actionMembers(namespace + ".edit")}
   pins: { record: ${prefix}Record },${events}
   input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
   refusal: [${prefix}StaleRevision, ${prefix}EditLocked, ${prefix}RevisionExhausted, ${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "edit").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
@@ -247,8 +249,8 @@ export const ${prefix}permissions = Norn.access(${prefix}domain, {
   grants: {
     ${entries.join(",\n    ")},
   },
-})
-`
+${security.policyMembers(namespace,recordAccess(object).actions.map(action => action.id))}})
+${security.statements(namespace,prefix + "domain")}`
 }
 
 export function starterModel(label="Name",review=true): RecordModel {

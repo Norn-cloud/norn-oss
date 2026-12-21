@@ -72,6 +72,8 @@ const workspaces = [{
 const scope = "?orgId=company&environmentId=dev"
 const panelUrl = (app: string,section: string,item: string) => "/api/studio?" + new URLSearchParams({app,section,item})
 
+export const confirmWidening = (panel: StudioPanel): Record<string,string> => panel.fields.some(field => field.key === "widening") ? {widening:"confirm"} : {}
+
 export async function login(host: Host, id: string) {
   const origin = host.account?.origin ?? host.url
   const headers = {origin,host:new URL(origin).host,"content-type":"application/json","sec-fetch-site":"same-origin"}
@@ -111,7 +113,7 @@ export async function login(host: Host, id: string) {
     const review = await get("releases","@")
     assert.match(review.review,/^[a-f0-9]{64}$/)
     await assert.rejects(submit(review,"publish",{},"wrong"),/review/i)
-    return submit(review,"publish")
+    return submit(review,"publish",confirmWidening(review))
   }
   const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
   async function act(id: string,key: string,values: Record<string,string> = {},refusal = "",app = "expenses") {

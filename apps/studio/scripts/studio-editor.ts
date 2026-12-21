@@ -6,7 +6,7 @@ import { designFor, rolesOf, type Editor, type Person } from "./studio-project.t
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
-import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
+import { entry, fieldValue, form, choice, quantity, type Context, type Form, names } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
@@ -30,6 +30,9 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { securityDisclosure, securityMarkings, securityPolicies, securitySeparation } from "./studio-security.ts"
+import { securityImpact } from "./security-impact.ts"
+import { isOverlay, readSecurity } from "../exact/security-model.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -150,10 +153,17 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
+  const access = saved && !stale ? securityImpact(live.blueprint,project,people) : {lines:[],widening:[],narrowing:[]}
+  if (access.lines.length) f.panel.releaseGroups = [...f.panel.releaseGroups ?? [],
+    ...(access.widening.length ? [releaseGroup("Access widens",access.widening,"grant")] : []),
+    ...(access.narrowing.length ? [releaseGroup("Access narrows",access.narrowing,"remove")] : [])]
+  if (review && access.widening.length) f.select("widening","Wider access",[choice("review","Not confirmed"),choice("confirm","I confirm these people gain access")],"review",
+    access.widening.length + " access change" + (access.widening.length === 1 ? "" : "s") + " widen what people can do or see.")
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
+  if (review && editor.publish && !test.person) f.action("publish","Publish release",async values => {
+    if (access.widening.length && values.widening !== "confirm") throw Error("Confirm the wider access before publishing.")
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
     return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
   })
@@ -178,7 +188,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const active = store.active()
   const designs=resolveApps(project)
   const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
-  const app = selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
+  const governed=(project.domains ?? []).filter(domain=>!isOverlay(project,domain) && domain.objects.length)
+  const selectedDomain=governed.find(domain=>"domain/"+domain.namespace===selection.app)
+  const app = selectedDomain ? undefined : selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
     designs.find(a => a.id === selection.app) ?? designs[0]
   const records = app?.kind === "records"
   const stale = draft.base !== active.revision
@@ -205,6 +217,13 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     }
     if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
+    if (records) {
+      const security=readSecurity(project)
+      tool("security","Policies",security.policies.filter(item=>item.namespace===app.source).length)
+      tool("separation","Separation",security.separations.filter(item=>item.namespace===app.source).length)
+      tool("markings","Markings",security.markings.filter(item=>item.namespace===app.source).length)
+      tool("disclosure","Disclosure")
+    }
     tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
     if (editor.assign) tool("grants","Assign duties")
     tool("groups","Groups",project.groups?.length ?? 0)
@@ -212,14 +231,22 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
+  if (selectedDomain) {
+    const security=readSecurity(project)
+    const count=(items:readonly {namespace:string}[])=>items.filter(item=>item.namespace===selectedDomain.namespace).length
+    tool("security","Policies",count(security.policies))
+    tool("separation","Separation",count(security.separations))
+    tool("markings","Markings",count(security.markings))
+    tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
+  }
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
+  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedDomain ? "security" : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
-    stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
+    stamp,saved,stale,tools,section,app:selectedDomain ? selection.app : app?.id ?? "",item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
     state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
-    apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
+    apps:[...project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),...governed.map(domain => entry("domain/"+domain.namespace,names(domain.namespace),"Model","indigo"))],title:"",caption:"",group:"",rows:[],
     heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:test.person,
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],matrices:[],
   }
@@ -230,8 +257,11 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (selectedDomain && (section === "security" || section === "separation" || section === "markings"))
+    ({security:securityPolicies,separation:securitySeparation,markings:securityMarkings})[section](f,{...ctx,namespace:selectedDomain.namespace})
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions,
+      security:securityPolicies,separation:securitySeparation,markings:securityMarkings,disclosure:securityDisclosure}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
     if (section === "data") data(f,selected,test.import)

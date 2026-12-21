@@ -1,5 +1,6 @@
 import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
+import { fieldMarkings, projectObjectGovernance, type ObjectGovernanceData } from "./object-governance.ts"
 
 type Field = { id: string; value: string }
 type RecordView = {
@@ -191,7 +192,7 @@ export function systemName(domain:string) {
   }
 }
 
-export type OntologyField = { id: string; label: string; type: string }
+export type OntologyField = { id: string; label: string; type: string; markings?: string[] }
 export type OntologyRelation = { id: string; label: string; targetType: string; description: string }
 export type OntologyMapping = { system?: string; gap?: boolean; id: string; source: string; from: string; to: string; rule: string }
 export type OntologyType = {
@@ -208,6 +209,7 @@ export type OntologyType = {
   incoming: OntologyRelation[]
   outgoing: OntologyRelation[]
   mappings: OntologyMapping[]
+  governance?: ObjectGovernanceData
 }
 
 const humanizeType = (name: string) => name.split(".").at(-1)!.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -282,7 +284,8 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
       if (!dict(raw) || !ontologyName(raw.id) || !dict(raw.type) || !ontologyName(raw.type.kind))
         throw Error("Invalid ontology property")
       const type = raw.type.kind === "ref" && ontologyName(raw.type.name) ? raw.type.name : raw.type.kind
-      fields.set(raw.id, { id: raw.id, label: humanizeType(raw.id), type })
+      const markings = fieldMarkings(raw)
+      fields.set(raw.id, { id: raw.id, label: humanizeType(raw.id), type, ...(markings.length ? { markings } : {}) })
     }
     return [...fields.values()].sort((a, b) => a.label.localeCompare(b.label))
   }
@@ -352,6 +355,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
       incoming: [],
       outgoing: links.map(link => toRelation(link, link.target)).sort((a, b) => a.label.localeCompare(b.label)),
       mappings: mapped.get(id) ?? [],
+      governance: projectObjectGovernance(artifacts, { id, label: humanizeType(id), fields }),
     }
   }).sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
   const byId = new Map(types.map(type => [type.id, type]))
