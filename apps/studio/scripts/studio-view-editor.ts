@@ -39,21 +39,20 @@ function previewAction(f:Form,ctx:Context,d:DraftDomain,key:string,views:string[
     const sample = fieldValue(values,"sample")
     const scenario = sample ? d.declarations.find(x => x.kind === "scenario" && x.id === sample) : undefined
     if (sample && !scenario) throw Error("Choose a saved scenario for sample data.")
-    const domains = ctx.project.domains ?? []
     try {
-      const {seeded,results} = await readDraftViews(domains,d,views,scenario)
-      remember(key,domains,sample,results)
+      const {seeded,results} = await readDraftViews(ctx.project,d,views,scenario)
+      remember(key,ctx.project,sample,results)
       return {readOnly:true,message:seeded ? "Previewed after "+seeded+" sample actions." : "Previewed on an empty draft cell."}
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0,600)
-      remember(key,domains,sample,new Map(views.map(id => [id,{ok:false as const,code:"draft.refused",message}])))
+      remember(key,ctx.project,sample,new Map(views.map(id => [id,{ok:false as const,code:"draft.refused",message}])))
       return {readOnly:true,message:"The draft cell refused this preview."}
     }
   },"quiet")
 }
 
 function results(f:Form,ctx:Context,d:DraftDomain,key:string,items:{shape:Shape;view:string;spec:ViewSpec}[]) {
-  const seen = recall(key,ctx.project.domains ?? [])
+  const seen = recall(key,ctx.project)
   const out:ViewResult[] = items.map(({shape,view,spec}) => resultFor(d,shape,spec,seen?.results.get(view),!!seen?.stale,seen?.sample ?? ""))
   f.panel.results = out
   return seen?.sample ?? ""

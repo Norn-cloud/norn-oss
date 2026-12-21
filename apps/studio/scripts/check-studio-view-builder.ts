@@ -5,8 +5,9 @@ import { accountProfile } from "../exact/dashboard.ts"
 import { studioView, studioEdit } from "../exact/studio-client.ts"
 import { scoped, type InstalledCatalog } from "./studio-compile.ts"
 import { publicTarget } from "./check-studio-rebuild.ts"
-import { available, drive, edit, publish, type Controls } from "./rebuild/controls.ts"
+import { authorView, available, drive, edit, publish, type Controls } from "./rebuild/controls.ts"
 import { describe, extension, type Artifact } from "./rebuild/describe.ts"
+import { declarationControls } from "./rebuild/action-controls.ts"
 
 const workspace = {id:"company",environmentId:"dev"}
 type Host = Awaited<ReturnType<Awaited<ReturnType<typeof studioFixture>>["start"]>>
@@ -47,8 +48,9 @@ const views = (artifacts:Artifact[]) => new Map(artifacts.flatMap(a => (extensio
 
 export async function checkViewBuilder() {
   const {expected,scenarios} = await publicTarget()
-  const kinds = new Set(["object","field","key","numbering","link","marking","view","aggregate"])
-  const brief = describe(expected,scenarios).filter(c => kinds.has(c.kind))
+  const all = describe(expected,scenarios)
+  declarationControls(all,expected)
+  const brief = all
   const target = views(expected)
   assert(target.size > 0)
   const {start,home} = await studioFixture(false)
@@ -68,7 +70,8 @@ export async function checkViewBuilder() {
     await edit(ui,viewItem,"save",{max:"25"})
     assert.equal(await edit(ui,viewItem,"undo"),ns)
     await assert.rejects(ui.view("","model",viewItem),/existing view/)
-    assert((await drive(ui,brief.filter(c => c.kind === "view"),true)).every(a => a.saved && !a.gap))
+    const redo = brief.find(c => c.kind === "view" && c.key === viewId)!
+    assert.equal(await authorView(ui,ns,viewId!,redo.view!),"")
     const spec = target.get(viewId!)!
     const measure = spec.select.find(c => c.value.kind === "aggregate" && c.value.fun !== "count")!.name
     const label = spec.select.find(c => c.value.kind === "field")!.name
@@ -84,7 +87,7 @@ export async function checkViewBuilder() {
     const previewed = await ui.submit(report,"preview",{})
     assert(previewed.ok,previewed.message)
     const after = await ui.view("","model",page)
-    assert.deepEqual(after.results!.map(r => r.state),["empty","empty","empty"])
+    assert.deepEqual(after.results!.map(r => r.state),["empty","empty","empty"],JSON.stringify(after.results))
     const prior = (await ui.view("","model",viewItem)).fields.find(f => f.key === "max")!.value
     await edit(ui,viewItem,"save",{max:"25"})
     const stale = await ui.view("","model",page)

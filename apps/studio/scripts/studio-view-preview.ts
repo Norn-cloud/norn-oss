@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
+import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
+import { checkSecurity, isOverlay } from "../exact/security-model.ts"
 import type { ViewResult } from "../exact/studio-view.ts"
 import { installedAction } from "../exact/installed.ts"
 import { domainProgram } from "./domain-source.ts"
 import { nativeCli } from "./native-cli.ts"
+import { typedSecurity } from "./security-source.ts"
 import { scenarioSteps } from "./studio-draft-scenario.ts"
 import { columnPhrase, drillFilter, type ViewSpec } from "./studio-view-builder.ts"
 
@@ -55,14 +57,26 @@ async function seed(c: Cell, scenario: DraftDeclaration | undefined) {
   return count
 }
 
-export async function readDraftViews(domains: DraftDomain[], d: DraftDomain, views: string[], scenario?: DraftDeclaration) {
+function draftSource(project: Blueprint) {
+  const governed = typedSecurity(project, (project.domains ?? []).filter(domain => !isOverlay(project, domain)))
+  return domainProgram(governed.domains) + governed.statements
+}
+
+function readerRoles(project: Blueprint, d: DraftDomain) {
+  const policy = checkSecurity(project).policies.find(p => p.namespace === d.namespace && d.namespace + "." + p.id === d.access)
+  const roles = [...new Set([...policy?.spec.readers ?? [], ...d.readerRoles ?? [], ...policy?.spec.grants.map(g => g.role) ?? []])]
+  if (!roles.length) throw Error("No role can read " + d.namespace + " yet. Add a reader to its access policy, then preview.")
+  return roles
+}
+
+export async function readDraftViews(project: Blueprint, d: DraftDomain, views: string[], scenario?: DraftDeclaration) {
   const dir = mkdtempSync(join(tmpdir(), "studio-view-"))
   try {
-    writeFileSync(join(dir, "draft.ts"), domainProgram(domains), { mode: 0o600 })
+    writeFileSync(join(dir, "draft.ts"), draftSource(project), { mode: 0o600 })
     const c = await cell(dir)
     try {
       const seeded = await seed(c, scenario)
-      const reader = client(c, "studio-preview", d.readerRoles ?? [d.namespace.replaceAll(".", "_") + "_reader"])
+      const reader = client(c, "studio-preview", readerRoles(project, d))
       const results = new Map<string, Read>()
       for (const id of views) {
         const response = await reader("/v1/views/" + d.namespace + "." + id, {})
@@ -97,14 +111,16 @@ export function resultFor(d: DraftDomain, shape: Shape, spec: ViewSpec, read: Re
 }
 
 const previews = new Map<string, { source: string; sample: string; results: Map<string, Read> }>()
-export function remember(key: string, domains: DraftDomain[], sample: string, results: Map<string, Read>) {
-  previews.set(key, { source: domainProgram(domains), sample, results })
+export function remember(key: string, project: Blueprint, sample: string, results: Map<string, Read>) {
+  let source = ""
+  try { source = draftSource(project) } catch { source = "" }
+  previews.set(key, { source, sample, results })
   if (previews.size > 64) previews.delete(previews.keys().next().value!)
 }
-export function recall(key: string, domains: DraftDomain[]) {
+export function recall(key: string, project: Blueprint) {
   const found = previews.get(key)
   if (!found) return undefined
   let source = ""
-  try { source = domainProgram(domains) } catch { source = "" }
+  try { source = draftSource(project) } catch { source = "" }
   return { ...found, stale: found.source !== source }
 }

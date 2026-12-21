@@ -68,7 +68,7 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
   return answer.item
 }
 
-async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
+export async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
   if (view.filtered) return "view filter"
   const local=id.slice(ns.length+1)
   const item=await edit(ui,ns+"/view/+","save",{id:local,from:route(view.from).name,groupBy:view.groupBy.join(", ")})

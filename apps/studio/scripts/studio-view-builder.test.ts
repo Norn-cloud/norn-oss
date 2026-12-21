@@ -88,14 +88,14 @@ describe("draft cell preview",() => {
       {kind:"action",id:"order_create",spec:{bindings:[{name:"order",mode:"produce",object:"Order"}],
         inputs:[{name:"label",type:{kind:"text",maxBytes:64}},{name:"amount",type:{kind:"decimal",scale:2,lo:"0.01",hi:"1000.00"}},{name:"currency",type:{kind:"enum",values:["EGP","USD"]}}],
         writes:["label","amount","currency"].map(p => ({binding:"order",property:p,expression:{op:"ref",args:["input."+p]}})),
-        guards:[],links:[],ownedRows:[],timers:[],transfers:[]}},
+        guards:[],links:[],ownedRows:[],timers:[],transfers:[],commands:[]}},
       {kind:"scenario",id:"sample",spec:{steps:([["o1","4.50","EGP"],["o2","5.50","EGP"],["o3","2.00","USD"]] as const).map(([id,value,currency]) => ({
         op:"action",actor:{userId:"maker",roles:["store_reader"]},actionId:"store.order_create",idempotencyKey:"k-"+id,
         input:{ids:{order:id},input:{label:"Order "+id,amount:value,currency}},expect:{assertReceipt:true}}))}},
     ])
     d.objects[1]!.fields=d.objects[1]!.fields.filter(f => f.name !== "placed")
     expect(domainProgram([d])).toContain("Agg.sum")
-    const {seeded,results} = await readDraftViews([d],d,["totals"],d.declarations[2])
+    const {seeded,results} = await readDraftViews({domains:[d],objects:[],duties:[],apps:[],assignments:[]},d,["totals"],d.declarations[2])
     expect(seeded).toBe(3)
     expect(results.get("totals")).toEqual({ok:true,rows:[{currency:"EGP",total:"10.00",orders:2},{currency:"USD",total:"2.00",orders:1}]})
   },60000)
