@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 30
     env:
       PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
+      SWEEP_BASE: ${{ github.event.before || 'HEAD' }}
       EXACT_STUDIO_PREBUILT_ONLY: "1"
       EXACT_CHECKOUT: ${{ github.workspace }}/sdk
       EXACT_PREVIEW_HOME: ${{ github.workspace }}/preview
@@ -55,6 +56,7 @@ jobs:
           (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
           bun run pack:preview
+          bun run pack:work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

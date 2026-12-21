@@ -1,3 +1,6 @@
+import { journeys } from "./sweep-journeys.ts"
+import { previewStates } from "./sweep-states.ts"
+import { workRoutes } from "./sweep-work.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { present } from "../exact/screens.ts"
 import { shellDefinition } from "./shell-admission.ts"
@@ -6,10 +9,31 @@ import type { SweepConfig, Screen } from "./sweep.ts"
 export function studio(url:string): SweepConfig {
   return {
     url,
-    async routes() {
+    journeys,
+    budget:"sweep-budget.json",
+    breakpoints:[819,820,1019,1020],
+    async configure(page,locale,theme) {
+      const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
+      await main.waitFor()
+      const expected = locale === "ar" ? "rtl" : "ltr"
+      const appearance = () => main.evaluate(el => [getComputedStyle(el).direction,getComputedStyle(el).colorScheme])
+      const [dir,color] = await appearance()
+      if (dir !== expected || color !== theme) {
+        const mobile = page.viewportSize()!.width < 820
+        if (mobile) await page.getByTestId("switch-spaces").click()
+        await page.locator(mobile ? '[data-testid="compact-settings"]:visible' : '[data-testid^="preferences-"]:visible').click()
+        await page.getByTestId("theme-"+theme).click()
+        await page.getByTestId("language-"+locale).click()
+        await page.keyboard.press("Escape")
+        if (await page.getByTestId("close-spaces").isVisible()) await page.getByTestId("close-spaces").click()
+        const actual = await appearance()
+        if (actual[0] !== expected || actual[1] !== theme) throw Error("Unexpected presentation: "+actual.join(" "))
+      }
+    },
+    async routes(browser) {
       const {spaces} = shellDefinition()
       const drafts = present(await (await fetch(url + "__norn/screens")).json()).map(item => item.page)
-      return spaces.flatMap(space => {
+      const preview = spaces.flatMap(space => {
         const menu = workspaceNavigation(spaces,space.id,true,{})
         const pages = menu.pages.flatMap(item => item.owner === "dashboards" && drafts.length ? drafts : [item])
         return pages.map((item): Screen => ({
@@ -39,6 +63,7 @@ export function studio(url:string): SweepConfig {
           },
         }))
       })
+      return [...preview,...previewStates(url),...await workRoutes(browser)]
     },
   }
 }
