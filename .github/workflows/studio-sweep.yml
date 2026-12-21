@@ -42,10 +42,10 @@ jobs:
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
           cd "$RUNNER_TEMP"
           for file in norn-linux-x86_64.tar.gz norn-registry.tar.gz; do
-            curl -fsSL --retry 3 -o "$file" "https://github.com/Norn-cloud/norn-oss/releases/download/cli-8584d60b492cfc7153086767de8de3a6d2adb1d3/$file"
+            curl -fsSL --retry 3 -o "$file" "https://github.com/Norn-cloud/norn-oss/releases/download/cli-b60067dbcc45464138fbb5a3f7a58619aab5eb8e/$file"
           done
-          echo 'e89fde4a3cdf40e4a6bab44de8afb5a0a54d57625b428ffd9ff5602a93a87b42  norn-linux-x86_64.tar.gz' | sha256sum -c -
-          echo 'ec6df1f0285f5f2f0cd5b4baff751a456204561662c694ded2d6658f9f6cf02b  norn-registry.tar.gz' | sha256sum -c -
+          echo '49ff7e32790c7f3c7d5ccbec822e204fd7031407e690c5eb8a635ad84f399f3d  norn-linux-x86_64.tar.gz' | sha256sum -c -
+          echo '157b892a68a538b475f405e0abed6d486368a57f66521133e7430fb882b23a5a  norn-registry.tar.gz' | sha256sum -c -
           mkdir cli
           tar xf norn-linux-x86_64.tar.gz -C cli
           tar xf norn-registry.tar.gz -C cli

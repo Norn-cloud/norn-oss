@@ -93,13 +93,29 @@ function startMeasurement() {
 
 function report(out:string, rows:Result[],errors:string[]) {
   const escape = (s:string) => s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+  const count = rows.reduce((sum,row) => sum + row.findings.length,0)
+  const failed = rows.filter(row => row.error).length
   const cards = rows.map(row => {
     const m = row.ms
     const details = [row.error,...row.findings.map(f => [f.kind,f.source,f.detail].join(" · "))].filter(Boolean)
     const timing = m?.receipt !== undefined ? `Action to receipt ${m.receipt} ms · ${row.video}` : m ? `First content ${m.content} ms · Stable ${m.stable} ms · CLS ${m.cls!.toFixed(5)}` : "No timing"
-    return `<article><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
+    return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
-  writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1><pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>`)
+  writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
+<p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget or fixture errors</p>
+<p>Click to first visible change and last geometry change, followed by 200 ms of stability.
+CLS excludes recent input. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
+<label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
+<label><input id="problems" type="checkbox"> Only screens with findings</label>
+<pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>
+<script>
+const query = document.getElementById("query"), problems = document.getElementById("problems")
+document.addEventListener("input", () => {
+  for (const card of document.querySelectorAll("article"))
+    card.hidden = (problems.checked && card.dataset.problems === "0") ||
+      !card.querySelector("h2").textContent.toLowerCase().includes(query.value.toLowerCase())
+})
+</script>`)
   writeFileSync(join(out,"results.json"),JSON.stringify(rows.map(({screenshot,...r}) => r),null,2))
 }
 
