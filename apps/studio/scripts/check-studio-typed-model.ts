@@ -123,6 +123,13 @@ export async function checkStudioTypedModel(withUnits=false) {
     const leave=packs.starters?.find(pack=>pack.id==="+packs/app-leave")
     assert(leave)
     await run(leave.id,"create",{"person/editor":"alex"})
+    await author.run("security","+policy","create-policy",{label:"Stock access",key:"stock_access",reader:"company_leave_editor"},"domain/inventory")
+    const policies=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="access")!.options
+    assert(policies.some(option=>option.id==="inventory.stock_access" && option.label==="Stock access"))
+    const other=(await author.get("ontology","transport","")).fields.find(f=>f.key==="access")!.options
+    assert(!other.some(option=>option.id==="inventory.stock_access"))
+    await assert.rejects(run("transport","save",{access:"inventory.stock_access"}),/value of access/)
+    await run("inventory","save",{access:"inventory.stock_access"})
     const checked=await run("inventory","check")
     assert.match(checked.lines.join(),/Definition receipt · [a-f0-9]{64}/)
     await author.run("releases","@","review")
@@ -137,7 +144,7 @@ export async function checkStudioTypedModel(withUnits=false) {
       const release=JSON.parse(row.content)
       const project=readBlueprint(release.blueprint)
       const inventory=project.domains?.find(domain=>domain.namespace==="inventory")
-      assert.equal(inventory?.access,"inventory.stock")
+      assert.equal(inventory?.access,"inventory.stock_access")
       assert.equal(inventory?.name,"Warehouse stock")
       const transport=project.domains?.find(domain=>domain.namespace==="transport")
       assert.equal(transport?.access,"transport.shipments")
@@ -152,6 +159,8 @@ export async function checkStudioTypedModel(withUnits=false) {
       assert(project.objects.some(object=>object.source==="company_leave"))
       assert.deepEqual(compiled.report.diagnostics.diagnostics,[])
       const artifacts=JSON.parse(compiled.artifacts)
+      assert(artifacts.some((value:{artifactId:string})=>value.artifactId==="inventory.stock_access.policy"))
+      assert(!artifacts.some((value:{artifactId:string})=>value.artifactId==="inventory.stock.policy"))
       const object=artifacts.find((value:{artifactId:string})=>value.artifactId==="inventory.Parcel.entity").payload.objectType
       assert(object.properties.length>16)
       assert.deepEqual(object.identity.map((key:{properties:string[]})=>key.properties),[["number"],["reference","batch"],["serial"]])
