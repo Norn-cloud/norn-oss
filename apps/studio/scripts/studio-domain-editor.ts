@@ -1,4 +1,6 @@
 import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exact/studio-schema.ts"
+import { domainPolicyName } from "./domain-source.ts"
+import { memberId } from "../exact/security-model.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { memberEditor } from "./studio-member-editor.ts"
@@ -16,14 +18,20 @@ const nsFor=(name:string,fallback:string)=>{
 }
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
+function distinguish(choices:ReturnType<typeof choice>[]) {
+  const counts=new Map<string,number>()
+  for (const {label} of choices) counts.set(label,(counts.get(label) ?? 0)+1)
+  return choices.map(item=>counts.get(item.label)===1 ? item : choice(item.id,item.label+" · "+item.id))
+}
+
 function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const {project}=ctx
   const domains=project.domains ?? []
   const packs=studioPacks(ctx.dir).map(pack=>choice(pack.id,pack.first.title))
   for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
     if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
-  const roles=[...new Set([...project.duties.map(d=>d.id),...domains.flatMap(d=>d.readerRoles ?? [])])]
-  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose who can read them.")
+  const roles=project.duties.filter(duty=>memberId.test(duty.id)).map(duty=>choice(duty.id,duty.label))
+  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose the domain’s members.")
   f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
   const used=new Set([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)])
   let index=1
@@ -39,16 +47,17 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
   f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
     "Sets the local time used for dates and schedules.")
-  const policies=(domain?.declarations ?? []).filter(d=>d.kind==="policy").map(d=>{
-    const id=domain!.namespace+"."+d.id
-    return choice(id,typeof d.spec.label==="string" ? d.spec.label : id)
-  })
-  if (domain?.access && !policies.some(p=>p.id===domain.access)) policies.push(choice(domain.access))
-  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],domain?.access ?? "",
+  const policies=domain ? domain.declarations.flatMap(d=>{
+    const id=domain.namespace+"."+d.id
+    if (d.kind!=="policy" || !domainPolicyName(domain.namespace,id)) return []
+    return [choice(id,typeof d.spec.label==="string" ? d.spec.label : id)]
+  }) : []
+  const pending=domain?.access && !policies.some(p=>p.id===domain.access)
+  f.select("access","Access policy",[choice("","Not set"),...distinguish(policies),choice("__new__","Name a new policy")],pending ? "__new__" : domain?.access ?? "",
     "Actions use this policy. Choose one before publishing.")
-  f.field("accessId","New policy name","",[],"This name identifies the policy within this domain.")
-  f.chips("readerRoles","Who can read",roles.map(id=>choice(id,project.duties.find(d=>d.id===id)?.label ?? id)),domain?.readerRoles ?? [],
-    "Only the roles you choose here are added as readers.",true)
+  f.field("accessId","New policy name",pending ? domainPolicyName(domain.namespace,domain.access) : "",[],"Use a local name without dots, such as stock_access.")
+  f.chips("readerRoles","Members",distinguish(roles),domain?.readerRoles ?? [],
+    "These roles can read every record and run every action in this domain.")
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
   f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
@@ -64,8 +73,9 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
     if (!scope.length || new Set(scope).size!==scope.length) throw Error("Choose one or more distinct scopes.")
     const selected=fieldValue(values,"access")
     const accessId=fieldValue(values,"accessId")
-    if (selected==="__new__" && !accessId) throw Error("Give the policy a name.")
     const access=selected==="__new__" ? namespace+"."+accessId : selected
+    if (access && !domainPolicyName(namespace,access))
+      throw Error("Use a policy name without dots. Start with a lowercase letter and use only lowercase letters, digits or underscores.")
     const next:DraftDomain=domain ?? {namespace,version:"",scope,access,objects:[],interfaces:[],settings:[],declarations:[]}
     next.access=access
     next.name=name
