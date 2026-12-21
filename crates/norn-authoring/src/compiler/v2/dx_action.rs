@@ -143,7 +143,7 @@ pub(super) fn action(
     link_writes.extend(finished.links);
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
-    let confidential_outcome = parse_confidential_outcome(scope, &record)?;
+    let confidential_outcome = parse_confidential_outcome(scope, registry, &record)?;
     let contract = ActionContractV2 {
         action_id: action_id.clone(),
         action_version: ActionVersionV2::V2,
@@ -240,6 +240,7 @@ fn parse_action_access(
 
 fn parse_confidential_outcome(
     scope: &Scope,
+    registry: &Registry,
     record: &Record,
 ) -> Result<Vec<MarkingId>, CompileError> {
     let Some(node) = record.get("confidentialOutcome") else {
@@ -250,6 +251,29 @@ fn parse_confidential_outcome(
         return Err(CompileError::new(
             "NORN-V2-LITERAL",
             "confidentialOutcome must list at least one non-public marking; omit confidentialOutcome for a public outcome",
+            node,
+        ));
+    }
+    let carried = |id: &MarkingId| {
+        registry
+            .objects
+            .values()
+            .chain(registry.base_objects.values())
+            .any(|object| {
+                object.markings.contains(id)
+                    || object
+                        .properties
+                        .values()
+                        .any(|property| property.markings.contains(id))
+            })
+    };
+    if let Some(id) = ids.iter().find(|id| !carried(id)) {
+        return Err(CompileError::new(
+            "NORN-V2-ACCESS",
+            format!(
+                "confidentialOutcome names {}, which no object or property carries",
+                id.0
+            ),
             node,
         ));
     }

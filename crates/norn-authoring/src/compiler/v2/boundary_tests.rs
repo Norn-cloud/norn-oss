@@ -1404,6 +1404,11 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
             "timer cannot fire",
         ),
         (
+            "id: \"approve\",",
+            "id: \"approve\", confidentialOutcome: [\"floor.nope\"],",
+            "which no object or property carries",
+        ),
+        (
             "manager: [close, file]",
             "manager: [close, file, approve]",
             "grants of floor.desk permits it on every record",
