@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { readFileSync } from "node:fs"
-import { checkBudget, countContracts, lintContracts, total, type UiPolicy } from "../scripts/check-ui-lint.ts"
+import { checkBudget, countContracts, lintContracts, lintLocale, localeCounts, total, type LocalePolicy, type UiPolicy } from "../scripts/check-ui-lint.ts"
 
 const roots: string[] = []
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }) })
@@ -40,7 +40,7 @@ function fixture(contract: string, extra: Record<string, string> = {}) {
   roots.push(root)
   mkdirSync(join(root, "exact/marks"), { recursive: true })
   const files: Record<string, string> = { "exact/app.forma": forma, "exact/controls.contract": controls, "exact/app.contract": contract, "exact/marks/brand.svg": "<svg/>", ...extra }
-  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text)
+  for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) }
   return root
 }
 const lint = (contract: string, extra?: Record<string, string>) => lintContracts(policy, fixture(contract, extra))
@@ -148,5 +148,71 @@ describe("directional glyphs", () => {
     expect(sided.filter(token => !studioPolicy.directional.physical.includes(token))).toEqual(["external", "mapper"])
     expect([lucide("external"), lucide("mapper")]).toEqual(["arrow-up-right", "arrow-right-left"])
     expect(glyph("external")).toBe("symbol:icon.external")
+  })
+})
+
+describe("locale lint", () => {
+  const locale: LocalePolicy = {
+    messages: "scripts/strings.ts", table: "messages", identical: ["SHA-256"],
+    textTags: ["text", "option"], textProps: ["aria-label", "placeholder", "title"], typescript: ["exact"], skipTypescript: [".test.ts"],
+  }
+  const strings = "const messages = {\n  \"Save\": \"حفظ\",\n  \"Same\": \"Same\",\n  \"SHA-256\": \"SHA-256\",\n  \"Empty\": \"\",\n  \"Payment was refused\": \"رُفض الدفع\",\n  \"Unused\": \"غير مستخدم\",\n}\n"
+  const report = (contract: string, extra: Record<string, string> = {}) =>
+    lintLocale({ ...policy, locale }, fixture(contract, { "scripts/strings.ts": strings, ...extra }))
+  const found = (contract: string, extra?: Record<string, string>) =>
+    report(contract, extra).findings.map(f => `${f.category} ${f.file}:${f.line} ${f.value}`).sort()
+
+  test("keyed text, identifiers and slots are not literal text", () => {
+    expect(found(view("button aria-label=t(\"Save\") testId=\"save-button\" press=go(\"orders\")\n      text t(\"Save\") font=\"type.row\"\n      text \"@space.studio.label\"\n      text `${count} · ${total}`"))).toEqual([])
+  })
+
+  test("refuses literal text in text tags, text props, component props, derived values and functions", () => {
+    const contract = [
+      "fn stateLabel(x: string): string = x == \"draft\" ? \"Draft copy\" : t(\"Save\")",
+      "component Card", "  props", "    heading: string", "    id: string", "  view", "    text heading", "    view testId=id",
+      "component Page", "  state open = false", "  derive label = open ? \"Opened\" : \"Closed\"", "  view", "    column",
+      "      text \"Save draft\" font=\"type.row\"", "      input placeholder=\"Find a field\" title=t(\"Save\")",
+      "      Card(heading=\"Hello there\", id=\"card-1\")", "      text label", "      text stateLabel(kind)", "      option `${n} rows` value=\"rows\"",
+    ].join("\n")
+    expect(found(contract)).toEqual([
+      "text app.contract:1 Draft copy", "text app.contract:11 Closed", "text app.contract:11 Opened", "text app.contract:14 Save draft",
+      "text app.contract:15 Find a field", "text app.contract:16 Hello there", "text app.contract:19  rows",
+    ])
+  })
+
+  test("refuses keys without Arabic and Arabic identical to English unless listed", () => {
+    expect(found(view("text t(\"Unknown\")\n      text t(\"Empty\")\n      text t(\"Same\")\n      text t(\"SHA-256\")\n      text t(\"Save\")"))).toEqual([
+      "identicalArabic app.contract:6 Same", "missingArabic app.contract:4 Unknown", "missingArabic app.contract:5 Empty",
+    ])
+    expect(report(view("text t(\"Save\")")).unused).toEqual(["Same", "SHA-256", "Empty", "Payment was refused", "Unused"])
+  })
+
+  test("refuses English assembled in TypeScript but not errors, comparisons, keys or per-language tables", () => {
+    const rows = [
+      "export const note = (n: number) => `Paid ${n} invoices today`",
+      "export const label = \"Settlement pending review\"",
+      "export const keyed = \"Payment was refused\"",
+      "export function check(x: string) { if (x === \"needs a review\") throw Error(\"Bad input value\"); return x }",
+      "export const copy = { en: { hello: \"Hello there\" }, ar: { hello: \"مرحبا\" } }",
+      "const english = { bye: \"See you soon\" }", "const arabic = { bye: \"إلى اللقاء\" }", "export const languages = { en: english, ar: arabic }",
+      "export const id = \"single\"", "console.log(\"debug line here\")",
+    ].join("\n")
+    expect(found(view("text t(\"Save\")"), { "exact/rows.ts": rows, "exact/rows.test.ts": "export const x = \"ignored test words\"" })).toEqual([
+      "tsText exact/rows.ts:1 Paid  x  invoices today", "tsText exact/rows.ts:2 Settlement pending review",
+    ])
+  })
+
+  test("locale categories join the app-wide shrink-only budget", () => {
+    const root = fixture(view("text \"Save draft\""), { "scripts/strings.ts": strings, "exact/rows.ts": "export const a = \"Settlement pending review\"" })
+    const counts = localeCounts(lintLocale({ ...policy, locale }, root), countContracts(join(root, "exact"), policy.sharedStyles))
+    expect(total(counts)).toEqual({ px: 2, styles: 0, text: 1, missingArabic: 0, identicalArabic: 0, tsText: 1 })
+    const allowed = total(counts)
+    expect(checkBudget(counts, allowed, allowed)).toEqual([])
+    expect(checkBudget(counts, { ...allowed, text: 0 }, undefined)).toEqual(["literal user-facing texts: 1 across the app exceed the budget of 0"])
+    expect(checkBudget(counts, { ...allowed, tsText: 2 }, allowed)).toEqual(["texts assembled in TypeScript: budget 2 grew from 1 at base"])
+    expect(checkBudget(counts, { px: 2, styles: 0 }, undefined)).toEqual([
+      "literal user-facing texts: missing from the budget", "locale keys without Arabic: missing from the budget",
+      "locale keys with Arabic identical to English: missing from the budget", "texts assembled in TypeScript: missing from the budget",
+    ])
   })
 })
