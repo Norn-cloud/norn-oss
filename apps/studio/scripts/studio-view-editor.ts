@@ -112,9 +112,9 @@ function metricEditor(f:Form,ctx:Context,d:DraftDomain,id:string) {
   f.select("measure","Measures",measures,spec ? spec.view+"/"+spec.column : undefined)
   f.field("label","Label",spec?.label ?? "")
   f.field("unit","Unit",spec?.unit ?? "",[],"Optional, for example EGP or items")
-  f.select("grain","Time grain",grainChoices,spec?.grain ?? "none")
-  f.field("time","Time field",spec?.time ?? "",[],"Date or time field for the grain")
-  f.field("freshness","Fresh within",spec?.freshness ? String(spec.freshness) : "",[],"Minutes. Leave blank for no freshness target.")
+  f.select("grain","Time grain",grainChoices,spec?.grain ?? "none","Draft only. The published model does not keep or enforce this yet.")
+  f.field("time","Time field",spec?.time ?? "",[],"Draft only. The published model does not keep or enforce this yet.")
+  f.field("freshness","Fresh within (minutes)",spec?.freshness ? String(spec.freshness) : "",[],"Draft only. The published model does not keep or enforce this yet.")
   const key = ctx.editor.id+"/"+itemFor(d,"metric",id)
   if (current) {
     const sample = results(f,ctx,d,key,[{shape:{kind:"stat",title:spec!.label,columns:[spec!.column]},view:current.id,spec:metricView(d,spec!)}])
