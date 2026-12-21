@@ -285,7 +285,53 @@ impl Graph<'_> {
 }
 
 #[derive(Default)]
+struct Coverage {
+    complete: usize,
+    without_laws: usize,
+    checked: usize,
+    exhaustive: usize,
+    conditional: usize,
+}
+
+impl Coverage {
+    fn include(
+        &mut self,
+        subject: &Subject<'_>,
+        assessment: Option<&Assessment>,
+        preservation: &serde_json::Map<String, Value>,
+    ) {
+        let count = subject.laws.len().saturating_add(subject.inherited.len());
+        if count == 0 {
+            self.without_laws = self.without_laws.saturating_add(1);
+            return;
+        }
+        let proved = assessment.and_then(Assessment::local_proof);
+        match proved {
+            Some(LawProofStatus::CheckedProof) => {
+                self.checked = self.checked.saturating_add(count);
+            }
+            Some(LawProofStatus::ExhaustiveFinite) => {
+                self.exhaustive = self.exhaustive.saturating_add(count);
+            }
+            _ => {
+                let preserved = preservation
+                    .values()
+                    .filter(|item| {
+                        item.get("status").and_then(Value::as_str) == Some("checked-implication")
+                            && item.get("digest").is_some_and(Value::is_string)
+                    })
+                    .count();
+                self.conditional = self.conditional.saturating_add(preserved);
+                return;
+            }
+        }
+        self.complete = self.complete.saturating_add(1);
+    }
+}
+
+#[derive(Default)]
 struct Statements {
+    coverage: Coverage,
     writers: Vec<Value>,
     laws: Vec<Value>,
     boundaries: Vec<String>,
@@ -294,6 +340,21 @@ struct Statements {
 }
 
 impl Statements {
+    fn coverage(&self) -> Value {
+        let c = &self.coverage;
+        let total = self.laws.len();
+        json!({
+            "records":{
+                "total":self.objects.len(), "complete":c.complete, "withoutLaws":c.without_laws
+            },
+            "applications":{
+                "total":total, "checkedProof":c.checked, "exhaustiveFinite":c.exhaustive,
+                "unproved":total.saturating_sub(c.checked).saturating_sub(c.exhaustive),
+                "conditionalPreservation":c.conditional
+            }
+        })
+    }
+
     fn add_obligations(
         &mut self,
         subject: &Subject<'_>,
@@ -396,6 +457,7 @@ impl Statements {
         } else {
             serde_json::Map::new()
         };
+        self.coverage.include(subject, assessment, &preservation);
         let inherited = inherited_evidence(subject, assessment, pins, &mut preservation)?;
         let mut object = json!({
             "inheritedLaws":inherited,
@@ -502,6 +564,7 @@ pub(crate) fn challenge(
             "format":"norn/intent@1", "artifactSetSha256":pins.sha256,
             "inheritanceFormat":"norn/inherited-laws@1",
             "scope":"declared_v2_row_writes_before_commit", "records":records, "issues":issues,
+            "coverage":statements.coverage(),
             "objects":statements.objects, "standalone":graph.catalog.inventory(&graph)
         }
     }))

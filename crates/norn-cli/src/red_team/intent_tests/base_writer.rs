@@ -81,3 +81,50 @@ fn base_writer_closure_updates_and_revokes_wide_journal_proof() -> Result<()> {
 fn separate_candidate_custom_writer_depends_on_base_record_closure() -> Result<()> {
     verify_closure(true)
 }
+
+#[test]
+fn plain_candidate_and_installed_record_touched_by_custom_writer_stay_in_scope() -> Result<()> {
+    let artifacts: Vec<Value> = serde_json::from_str(&fixture_envelopes("book.ts", SOURCE)?)?;
+    let mut voucher = artifacts
+        .iter()
+        .find(|a| s(a, "/payload/objectType/name") == Some("book.Voucher"))
+        .ok_or("missing voucher")?
+        .clone();
+    voucher["payload"] = json!({
+        "entityVersion":"2.0", "objectType":{"name":"book.Voucher",
+        "properties":[{"id":"posted","type":{"kind":"boolean"}}]}
+    });
+    let writer = artifacts
+        .iter()
+        .find(|a| s(a, "/payload/actionId") == Some("book.post"))
+        .ok_or("missing custom writer")?;
+    let summary = |local: &[&Value], base: &[&Value]| -> Result<Value> {
+        Ok(super::super::obligation_summary(
+            &serde_json::to_string(local)?,
+            &json!({"base":base}).to_string(),
+        ))
+    };
+    let standalone = summary(&[&voucher], &[])?;
+    let installed = summary(&[writer], &[&voucher])?;
+    for report in [&standalone, &installed] {
+        assert_eq!(
+            report.pointer("/intent/coverage/records"),
+            Some(&json!({"total":1,"complete":0,"withoutLaws":1})),
+            "{report}"
+        );
+        assert_eq!(
+            s(report, "/intent/objects/0/objectType"),
+            Some("book.Voucher")
+        );
+        assert_eq!(s(report, "/intent/objects/0/status"), Some("no_row_law"));
+    }
+    assert_eq!(
+        installed.pointer("/intent/objects/0/writers"),
+        Some(&json!(["book.post"]))
+    );
+    assert_eq!(
+        summary(&[], &[&voucher])?.pointer("/intent/objects"),
+        Some(&json!([]))
+    );
+    Ok(())
+}

@@ -120,18 +120,7 @@ impl<'a> Graph<'a> {
                         .and_modify(|slot| *slot = None)
                         .or_insert(Some(payload));
                 }
-                let stored = at(payload, "/objectType");
-                if ext.get("object").is_some()
-                    || stored.get("extends").is_some()
-                    || ["invariants", "implements"].into_iter().any(|key| {
-                        stored
-                            .get(key)
-                            .is_some_and(|items| !items.as_array().is_some_and(Vec::is_empty))
-                    })
-                    || !laws(payload).is_empty()
-                {
-                    graph.entity(name, artifact, payload, index >= start);
-                }
+                graph.entity(name, artifact, payload, index >= start);
             }
         }
         let mut unresolved = None;
@@ -152,11 +141,19 @@ impl<'a> Graph<'a> {
                         .insert(format!("inherited writes through {}", artifact.artifact_id));
                 }
             }
+            if index >= start
+                && artifact.kind() == ArtifactKind::Entity
+                && let Some(target) = string(payload, "/objectTypeExtension/target")
+                && let Some(subject) = graph.subjects.get_mut(target)
+            {
+                subject.candidate = true;
+            }
             if artifact.kind() == ArtifactKind::Connector {
                 for mapping in array(at(payload, "/mappings")) {
                     if let Some(kind) = string(mapping, "/targetObjectKind") {
                         definitions.record_external_writer(kind, &artifact.artifact_id);
                         if let Some(subject) = graph.subjects.get_mut(kind) {
+                            subject.candidate |= index >= start;
                             subject
                                 .boundaries
                                 .insert(format!("connector {}", artifact.artifact_id));

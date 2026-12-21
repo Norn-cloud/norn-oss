@@ -440,6 +440,14 @@ fn transitive_diamond_interface_integrity_laws_prove_and_exclude_quality() -> Re
     let inherited = inherited_map(row)?;
     assert_eq!(s(&obligations, "/status"), Some("analyzed"));
     assert_eq!(obligations.get("totalGoals"), Some(&json!(10)));
+    assert_eq!(
+        obligations.pointer("/intent/coverage"),
+        Some(&json!({
+            "records":{"total":1,"complete":1,"withoutLaws":0},
+            "applications":{"total":2,"checkedProof":0,"exhaustiveFinite":2,
+                "unproved":0,"conditionalPreservation":0}
+        }))
+    );
     let goal = find(
         &obligations,
         "/goals",

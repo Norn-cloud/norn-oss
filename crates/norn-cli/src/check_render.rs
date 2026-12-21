@@ -359,6 +359,7 @@ fn obligations_summary(value: &Value) -> Value {
         }
         json!({
             "rowModels":rows,
+            "coverage":value.pointer("/intent/coverage"),
             "intentRecords":value.pointer("/intent/records").and_then(Value::as_array).map_or(0,Vec::len),
             "gaps":gaps,
             "status": value.get("status").cloned().unwrap_or(Value::Null),
@@ -653,6 +654,31 @@ fn structural_duplicates_line(summary: &Value) -> String {
     })
 }
 
+fn coverage_line(summary: &Value) -> Option<String> {
+    let coverage = summary.get("coverage")?;
+    let records = coverage.get("records")?;
+    let laws = coverage.get("applications")?;
+    Some(format!(
+        "Proof coverage for {} includes {} with all applicable laws proved and {} with no modeled law. Across {} the checker reports {} checked proofs, {} exhaustive finite checks and {} unproved cases ({} conditional only).",
+        plural(
+            usize::try_from(records.get("total")?.as_u64()?).ok()?,
+            "record type",
+            "record types"
+        ),
+        records.get("complete")?.as_u64()?,
+        records.get("withoutLaws")?.as_u64()?,
+        plural(
+            usize::try_from(laws.get("total")?.as_u64()?).ok()?,
+            "law application",
+            "law applications"
+        ),
+        laws.get("checkedProof")?.as_u64()?,
+        laws.get("exhaustiveFinite")?.as_u64()?,
+        laws.get("unproved")?.as_u64()?,
+        laws.get("conditionalPreservation")?.as_u64()?,
+    ))
+}
+
 fn gap_line(gap: &Value) -> String {
     let subject = gap.get("on").and_then(Value::as_str).unwrap_or("unknown");
     let status = gap
@@ -727,6 +753,9 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
                     .unwrap_or(0),
                 counts_line(summary.get("rowModels"))
             ));
+            if let Some(line) = coverage_line(summary) {
+                lines.push(line);
+            }
             for gap in summary
                 .get("gaps")
                 .and_then(Value::as_array)
@@ -848,6 +877,35 @@ mod tests {
     use super::CheckFormat;
     use norn_testkit::hegel::generators as gs;
     use serde_json::{Value, json};
+
+    #[test]
+    fn compact_obligations_keep_conditional_coverage_separate_even_when_goals_truncate() {
+        let coverage = json!({
+            "records":{"total":3,"complete":1,"withoutLaws":1},
+            "applications":{"total":6,"checkedProof":2,"exhaustiveFinite":0,
+                "unproved":4,"conditionalPreservation":3}
+        });
+        let mut report = json!({
+            "status":"analyzed", "totalGoals":123,
+            "truncated":true, "intent":{"coverage":coverage,"objects":[
+                {"objectType":"demo.Entry","status":"checked-proof"},
+                {"objectType":"demo.Note","status":"no_row_law"},
+                {"objectType":"demo.Item","status":"unknown"}
+            ]}
+        });
+        let summary = super::obligations_summary(&report);
+        assert_eq!(summary.get("coverage"), Some(&coverage));
+        let summaries = super::Summaries::of(&json!({"obligations": report}), None, None);
+        let lines = super::summary_lines(&summaries);
+        assert!(
+            lines
+                .iter()
+                .any(|text| text.contains("1 with all applicable laws proved")
+                    && text.contains("4 unproved cases (3 conditional only)"))
+        );
+        report["status"] = json!("unavailable");
+        assert!(super::coverage_line(&super::obligations_summary(&report)).is_none());
+    }
 
     #[test]
     fn compact_reuse_keeps_invalid_waivers_and_incomplete_checks_visible() {

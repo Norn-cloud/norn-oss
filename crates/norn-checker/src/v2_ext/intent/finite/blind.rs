@@ -154,12 +154,24 @@ impl Columns {
         Ok(Self { names })
     }
 
-    pub(super) fn retain_amounts(
+    pub(super) fn retain_amounts<'a>(
         subject: &Subject<'_>,
         shape: &mut Shape,
-        effective: Option<&EffectiveObjectType>,
-        marked: &BTreeSet<&str>,
+        effective: Option<&'a EffectiveObjectType>,
+        marked: &mut BTreeSet<&'a str>,
     ) {
+        if let Some(entity) = effective {
+            marked.extend(
+                entity
+                    .properties
+                    .iter()
+                    .filter(|p| !p.markings.is_empty())
+                    .map(|p| p.id.as_str()),
+            );
+        }
+        if marked.is_empty() {
+            return;
+        }
         let eligible = effective.and_then(|entity| {
             let object = at(at(subject.payload, EXT), "/object");
             if object.get("markings").is_some()

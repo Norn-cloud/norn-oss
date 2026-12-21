@@ -1,6 +1,7 @@
 mod cash_variance;
 mod catalog_proof;
 mod classification;
+mod coverage;
 mod customization;
 mod foundation;
 mod named_values;

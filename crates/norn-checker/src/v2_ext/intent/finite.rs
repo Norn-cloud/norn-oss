@@ -475,18 +475,7 @@ fn declared_fields(
         named::enrich(subject, effective, &mut shape);
     }
     if project {
-        if let Some(entity) = effective {
-            marked.extend(
-                entity
-                    .properties
-                    .iter()
-                    .filter(|p| !p.markings.is_empty())
-                    .map(|p| p.id.as_str()),
-            );
-        }
-        if !marked.is_empty() {
-            blind::Columns::retain_amounts(subject, &mut shape, effective, &marked);
-        }
+        blind::Columns::retain_amounts(subject, &mut shape, effective, &mut marked);
     }
     for (key, field) in annotated {
         if !shape.get(key).is_some_and(|ty| {

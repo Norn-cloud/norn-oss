@@ -10,11 +10,16 @@ fn context() -> String {
     format!(r#"{{"base":{}}}"#, foundation_artifacts_json())
 }
 
-fn check(source: &str, expected: bool) -> Result<Value> {
+pub(crate) fn compiled_input(source: &str) -> Result<(String, String)> {
     let artifacts = fixture_envelopes("book.ts", source)?;
     let ctx = context();
     let candidates =
         crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &ctx)?;
+    Ok((candidates, ctx))
+}
+
+fn check(source: &str, expected: bool) -> Result<Value> {
+    let (candidates, ctx) = compiled_input(source)?;
     let (report, admitted) = check_with_red_team(&candidates, &ctx)?;
     let value: Value = serde_json::from_str(&report)?;
     assert_eq!(admitted, expected, "{}", value["diagnostics"]);

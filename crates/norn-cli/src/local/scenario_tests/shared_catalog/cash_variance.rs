@@ -6,7 +6,7 @@ use super::classification::{assert_sha256, object_row, str_at};
 use super::customization::{
     assert_not_full_grade, check_report, object_preservation, replace_once,
 };
-use crate::red_team::intent_tests::check_entry;
+use crate::red_team::intent_tests::{check_entry, compiled_input};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -52,14 +52,27 @@ fn assert_no_witness_or_sensitive(row: &Value, analysis: &Value, entry: &Value) 
     );
 }
 
-fn check_variance(source: &str, proved: bool) -> Result<()> {
-    let report = check_report(source)?;
-    assert_eq!(report.get("admitted"), Some(&json!(true)), "{report}");
+fn check_variance(report: &Value, proved: bool) -> Result<()> {
     assert_eq!(
         report.pointer("/obligations/intent/records"),
         Some(&json!([]))
     );
-    let row = object_row(&report, COUNT_VARIANCE)?;
+    let coverage = report
+        .pointer("/obligations/intent/coverage/applications")
+        .ok_or("coverage")?;
+    let unproved = coverage
+        .get("unproved")
+        .and_then(Value::as_u64)
+        .ok_or("unproved count")?;
+    let conditional = coverage
+        .get("conditionalPreservation")
+        .and_then(Value::as_u64)
+        .ok_or("conditional count")?;
+    assert!(unproved > 0 && conditional <= unproved, "{coverage}");
+    if proved {
+        assert!(conditional > 0, "{coverage}");
+    }
+    let row = object_row(report, COUNT_VARIANCE)?;
     assert_eq!(row.get("laws"), Some(&json!([CASH_CONSERVED])), "{row}");
     assert_eq!(row.get("writers"), Some(&json!(WRITERS)), "{row}");
     assert_eq!(row.get("boundaries"), Some(&json!([])), "{row}");
@@ -71,7 +84,7 @@ fn check_variance(source: &str, proved: bool) -> Result<()> {
         str_at(analysis, "/reason").is_some_and(|why| !why.is_empty()),
         "{analysis}"
     );
-    let preservation = object_preservation(&report, COUNT_VARIANCE)?
+    let preservation = object_preservation(report, COUNT_VARIANCE)?
         .as_object()
         .ok_or("missing CountVariance preservation map")?;
     assert_eq!(preservation.len(), 1, "{preservation:?}");
@@ -99,20 +112,43 @@ fn check_variance(source: &str, proved: bool) -> Result<()> {
             "{reason}"
         );
     }
-    assert_not_full_grade(&report, CASH_CONSERVED)
+    Ok(())
 }
 
 #[test]
 fn cash_count_variance_proves_conditional_preservation_without_full_grade() -> Result<()> {
-    check_variance(CASH_DESK_TS, true)
+    let report = check_report(CASH_DESK_TS)?;
+    assert_eq!(report.get("admitted"), Some(&json!(true)), "{report}");
+    check_variance(&report, true)?;
+    assert_not_full_grade(&report, CASH_CONSERVED)
 }
 
 #[test]
-fn reversed_cash_variance_writer_preserves_admission_and_fails_preservation() -> Result<()> {
+fn reversed_cash_variance_fails_both_confidentiality_and_preservation() -> Result<()> {
     let mutated = replace_once(
         CASH_DESK_TS,
         "variance_amount: variance,",
         "variance_amount: E.sub(ctx.account.expected_balance, ctx.count.counted_amount),",
     );
-    check_variance(&mutated, false)
+    let (candidates, ctx) = compiled_input(&mutated)?;
+    let report: Value = serde_json::from_str(
+        &norn_checker_wasm::check_artifact_set_with_obligations_json(&candidates, &ctx)?,
+    )?;
+    assert_eq!(report.get("admitted"), Some(&json!(false)), "{report}");
+    let diagnostics = report
+        .pointer("/diagnostics/diagnostics")
+        .and_then(Value::as_array)
+        .ok_or("missing confidentiality refusal")?;
+    assert!(
+        diagnostics.iter().any(|d| str_at(d, "/artifactId")
+            == Some("treasury.reconcile_count.action")
+            && str_at(d, "/code") == Some("v2.ifc.flow")
+            && str_at(d, "/message").is_some_and(|msg| msg.contains(CASH_CONSERVED))),
+        "{diagnostics:?}"
+    );
+    let obligations: Value = serde_json::from_str(&norn_checker_wasm::analyze_obligations_json(
+        &candidates,
+        &ctx,
+    )?)?;
+    check_variance(&json!({"obligations":obligations}), false)
 }

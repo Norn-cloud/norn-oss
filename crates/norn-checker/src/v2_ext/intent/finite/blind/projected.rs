@@ -534,14 +534,18 @@ fn drops_marked_decimal_with_conflicting_parent_declarations() -> TestResult {
     let mut row_marked_base = doc("demo.Base", None, json!([flag.clone()]), flag_typed.clone());
     row_marked_base["objectType"]["markings"] = json!(["demo.row"]);
     row_marked_base["extensions"]["norn.v2/1.0.0"]["object"]["markings"] = json!(["demo.row"]);
-    for base in [
-        &typed_dup_base,
-        &legacy_dup_base,
-        &typed_only_dup_base,
-        &row_marked_base,
-    ] {
+    for base in [&typed_dup_base, &legacy_dup_base, &typed_only_dup_base] {
         assert_child_drops(&child, &[base])?;
     }
+    let protected = resolve(&[&child, &row_marked_base], &[])?;
+    assert_eq!(protected.properties.len(), 2);
+    assert!(protected.properties.iter().all(|property| {
+        property
+            .markings
+            .iter()
+            .any(|label| label.as_str() == "demo.row")
+    }));
+    assert!(project(&child, &[&row_marked_base], Some(&protected))?.is_empty());
 
     let root = plain_doc("demo.Root", None, json!([plain_amount]));
     let mid = doc(
