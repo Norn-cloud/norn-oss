@@ -43,7 +43,10 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
   const text = (en: string, ar: string) => (arabic ? ar : en)
   const list = (items: readonly string[]) => items.join(text(", ", "، "))
   const security = readSecurity(project)
-  const grants = security.policies.filter((p) => p.namespace === d.namespace).flatMap((p) => p.spec.grants)
+  const policy = security.policies.find(
+    (p) => p.namespace === d.namespace && p.namespace + "." + p.id === d.access,
+  )?.spec
+  const grants = policy?.grants ?? []
   const actionId = d.namespace + "." + id
   const label = (role: string) => project.duties.find((d) => d.id === role)?.label || names(role)
   const roles = grants.length
@@ -56,7 +59,7 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
               ? text(" when ", " عندما ") + g.when.map((x) => x.field + " = " + x.equals).join(text(" and ", " و "))
               : ""),
         )
-    : (d.readerRoles ?? []).map(label)
+    : [...new Set([...(d.readerRoles ?? []), ...(policy?.readers ?? [])])].map(label)
   const needs = action.inputs.map((i) => names(i.name))
   for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
     if (spec.rule === "makerChecker" || spec.rule === "independentActor") {
@@ -123,7 +126,9 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
     ? text("Available to ", "متاح لـ ") + list(roles)
     : grants.length
       ? text("No role has this action", "لم تُمنح صلاحية هذا الإجراء لأي دور")
-      : text("Access follows ", "تُحدّد الصلاحية وفق ") + d.access
+      : d.access
+        ? text("Access follows ", "تُحدّد الصلاحية وفق ") + d.access
+        : text("Choose an access policy", "اختر سياسة الوصول")
   const effects = list(changes)
   return (
     [

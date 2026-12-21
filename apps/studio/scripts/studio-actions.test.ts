@@ -69,6 +69,7 @@ describe("action declarations", () => {
     for (const guardOrder of ["before", "after"]) {
       const draft: DraftDomain = {
         ...domain,
+        access: "sample.access",
         readerRoles: ["observer"],
         declarations: [
           approve,
@@ -83,6 +84,13 @@ describe("action declarations", () => {
             }),
             owner: "Request",
           },
+          declaration("policy", "other", {
+            label: "Other policy",
+            readers: [],
+            grants: [{ role: "observer", action: "sample.approve" }],
+            reveal: [],
+            declassify: [],
+          }),
           declaration("policy", "access", {
             label: "Reviews",
             readers: ["observer"],

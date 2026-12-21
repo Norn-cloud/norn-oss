@@ -119,6 +119,8 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
     await edit("separation", "+", "save", { action: maker.action, rule: "makerChecker", field: maker.requesterField })
   for (const rule of access.separationOfDuties ?? []) {
     const data: Record<string, string> = { action: rule.action, rule: rule.kind }
+    if (rule.kind !== "independentActor" && rule.lifecycle !== "status")
+      throw Error("The typed separation control requires a status lifecycle")
     if (rule.kind === "independentActor") {
       if (
         !rule.actorFields.length ||
