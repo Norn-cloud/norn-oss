@@ -64,7 +64,11 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
   for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
     if (spec.rule === "makerChecker" || spec.rule === "independentActor") {
       const fields = spec.rule === "makerChecker" ? [spec.requesterField] : spec.actorFields
-      needs.push(text("someone other than the person recorded in ", "شخصًا غير المسجّل في ") + list(fields))
+      const binding = spec.rule === "independentActor" ? spec.binding : undefined
+      const object = d.objects.find((o) => o.name === action.bindings.find((b) => b.name === binding)?.object)
+      const personFields = fields.map((field) => object?.presentation?.[field]?.label || names(field))
+      const context = binding ? text(" on ", " في ") + (object?.title || names(binding)) : ""
+      needs.push(text("a different person from ", "شخصًا مختلفًا عن ") + list(personFields) + context)
     } else if (spec.rule === "priorApproval")
       needs.push(text("prior approval by ", "موافقة مسبقة من ") + list(spec.approvalActions))
   }

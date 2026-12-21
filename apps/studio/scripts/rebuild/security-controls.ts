@@ -3,7 +3,7 @@ import type { Artifact } from "./describe.ts"
 import { names } from "../studio-form.ts"
 
 type Separation =
-  | { kind: "independentActor"; action: string; actorFields: string[] }
+  | { kind: "independentActor"; action: string; binding?: string; actorFields: string[] }
   | { kind: "priorApproval"; action: string; approvalActions: string[]; lifecycle: string }
   | { kind: "emergencyStop"; action: string; lifecycle: string }
 
@@ -22,7 +22,23 @@ type Access = {
 type Marking = { id: string; label: string; severity: string; mask: { kind: string } }
 export type PolicyControls = { access: Access; markings: { marking: Marking; fields: string[] }[] }
 
+function orderActions(rows: Construct[], grants: string[][]) {
+  const actions = rows.filter((row) => row.kind === "action")
+  const preceding = new Map(actions.map((action) => [action.key, new Set<string>()]))
+  for (const grant of grants) {
+    for (let i = 1; i < grant.length; i++) preceding.get(grant[i]!)?.add(grant[i - 1]!)
+  }
+  for (const [index, row] of rows.entries()) {
+    if (row.kind !== "action") continue
+    const next = actions.findIndex((action) => !preceding.get(action.key)!.size)
+    if (next < 0) throw Error("The requested grants cannot share a single action order")
+    const [action] = actions.splice(next, 1)
+    rows[index] = action!
+    for (const dependencies of preceding.values()) dependencies.delete(action!.key)
+  }
+}
 export function securityControls(rows: Construct[], artifacts: Artifact[]) {
+  const grants: string[][] = []
   const marks = artifacts.flatMap((a) => a.payload.markings ?? []) as Marking[]
   for (const a of artifacts) {
     const access = a.payload.extensions?.["norn.v2/1.0.0"]?.access as Access | undefined
@@ -39,9 +55,11 @@ export function securityControls(rows: Construct[], artifacts: Artifact[]) {
           .map((r) => "field:" + r.owner.slice(namespace.length + 1) + ":" + r.key),
       }))
     policy.security = { access, markings }
+    grants.push(...Object.values(access.grants ?? {}))
     for (const grant of rows)
       if (grant.kind === "grant" && grant.owner === access.policyId) grant.via = { kind: "policy", key: policy.key }
   }
+  orderActions(rows, grants)
 }
 
 export async function authorAccess(ui: Controls, { access, markings }: PolicyControls, roles: Set<string>) {
@@ -122,6 +140,7 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
     if (rule.kind !== "independentActor" && rule.lifecycle !== "status")
       throw Error("The typed separation control requires a status lifecycle")
     if (rule.kind === "independentActor") {
+      if (rule.binding) data.binding = rule.binding
       if (
         !rule.actorFields.length ||
         rule.actorFields.length > 8 ||

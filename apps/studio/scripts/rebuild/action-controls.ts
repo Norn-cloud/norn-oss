@@ -34,6 +34,7 @@ type Target = {
   refusals?: { code: string; category: string }[]
   action?: {
     contract: { actionId: string; bindings: { mode: string; name: string; objectType: string }[] }
+    refusals?: string[]
     inputSchema?: Record<string, ValueType>
     writes?: { binding: string; property: string; rule: Rule }[]
     linkWrites?: { alias: string; link: string; targetBinding?: string; rule?: Rule }[]
@@ -206,14 +207,18 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
         if (linkValue) add(row, base + "/links/+", { target, binding: "@id", linkValue })
       }
     }
+    let lastGuard: Construct | undefined
     for (const [index, g] of guards.entries()) {
       if (paired.has(index)) continue
       const condition = expression(g.rule)
-      if (condition)
-        add(find("guard", actionId + "/" + index + "/" + g.refusal), base + "/guards/+", {
-          condition,
-          refusal: short(g.refusal),
-        })
+      if (condition) {
+        lastGuard = find("guard", actionId + "/" + index + "/" + g.refusal)
+        add(lastGuard, base + "/guards/+", { condition, refusal: short(g.refusal) })
+      }
+    }
+    if (a.refusals?.length && !isDeepStrictEqual(a.refusals, [...new Set(guards.map((g) => g.refusal))])) {
+      if (!lastGuard) throw Error("No guard can declare the requested refusal list")
+      add(lastGuard, base, Object.fromEntries(a.refusals.map((code, i) => ["refusalOrder/" + i, short(code)])))
     }
   }
 }
