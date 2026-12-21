@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_core::{Dec, TurnFuel, Value as Cell};
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::core::{BinOp, Literal};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{DecimalLiteral, ObjectTypeName};
 use serde_json::{Value, json};
 
+use super::super::super::program::{Analysis, FUEL_ERROR};
+use super::super::reach::{guarded_samples, sample_inputs};
 use super::dependency::Scope;
 use super::metadata::{PII, TestResult, VAULT, dec, doc, resolve, subject, text};
-use super::{Action, Columns, Program, Result, Shape};
+use super::{Action, Columns, Program, Result, Row, Shape};
 
 const ALIAS: &str = "row";
 const FIN: &[&str] = &["demo.fin"];
@@ -380,12 +383,12 @@ fn rejects_mixed_public_private_guard_and_public_copy_of_private_input() -> Resu
 
     let input_guard = mixed_guard(
         "r.g_amt_in",
-        &[("note_in", text(16)), ("amount_in", amt.clone())],
+        &[("amount_in", amt.clone()), ("note_in", text(16))],
         false,
-        &json!({"kind": "param", "param": 0}),
+        &json!({"kind": "param", "param": 1}),
         &(
             &amt,
-            json!({"kind": "param", "param": 1}),
+            json!({"kind": "param", "param": 0}),
             threshold_op("50.00"),
             BinOp::Ge,
         ),
@@ -457,5 +460,167 @@ fn rejects_marked_status_with_lifecycle() -> TestResult {
     });
     let lc_eff = resolve(&[&with_lifecycle], &[])?;
     assert!(Columns::load(&subject(&with_lifecycle, &[]), &shape, Some(&lc_eff)).is_err());
+    Ok(())
+}
+
+fn amount_refusal(id: &str, input: &str, op: BinOp, threshold: &str) -> Result<Program> {
+    let amt = amount_ty();
+    let body = json!({
+        "lets": [
+            {"id": 0, "ty": &amt, "op": {"kind": "param", "param": 0}},
+            {"id": 1, "ty": &amt, "op": threshold_op(threshold)},
+            {"id": 2, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": op, "lhs": 0, "rhs": 1}}
+        ],
+        "result": 2
+    });
+    rule(id, &[(input, amt)], false, &CoreType::Bool, &body)
+}
+
+fn guarded_action(inputs: Shape, refusals: Vec<Program>, writes: Vec<(&str, Program)>) -> Action {
+    Action {
+        binding: ResourceBinding {
+            name: ALIAS.to_owned(),
+            object_type: ObjectTypeName(VAULT.to_owned()),
+            mode: BindingMode::Pin,
+            object_id_field: None,
+        },
+        needs_peer: false,
+        lifecycle: None,
+        sampled_day: None,
+        inputs,
+        refusals,
+        writes: writes.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+    }
+}
+
+fn dec_cell(literal: &str) -> Result<Cell> {
+    Dec::parse(literal)
+        .map(Cell::Dec)
+        .ok_or_else(|| "invalid amount".to_owned())
+}
+
+fn allows_all(guards: &[Program], row: &Row, fuel: &mut TurnFuel) -> Analysis<bool> {
+    let before = Row::new();
+    for guard in guards {
+        if guard.test(&before, row, fuel)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn private_amount_guards_select_interior_neighbor_and_preserve_public_rows() -> Analysis<()> {
+    let columns = cols(&[("amount", FIN)], &[]);
+    let hints = [Cell::Text("vip".to_owned())];
+    let inputs = Shape::from([
+        ("note_in".into(), text(16)),
+        ("flag_in".into(), CoreType::Bool),
+        ("amount_in".into(), amount_ty()),
+    ]);
+    let action = guarded_action(
+        inputs,
+        vec![
+            amount_refusal("r.lo", "amount_in", BinOp::Le, "37.41")?,
+            amount_refusal("r.hi", "amount_in", BinOp::Ge, "37.43")?,
+        ],
+        vec![
+            ("note", text_param("note_in")?),
+            ("amount", dec_param("amount_in")?),
+        ],
+    );
+
+    let expected = dec_cell("37.42")?;
+    let mut baseline = sample_inputs(&action, &columns, &hints)?;
+    assert_ne!(
+        baseline.first().and_then(|row| row.get("amount_in")),
+        Some(&expected)
+    );
+
+    let mut fuel = TurnFuel::new(100_000);
+    let rows = guarded_samples(&action, &columns, &hints, &mut fuel)?;
+    assert!(rows.len() > 1);
+    for row in &rows {
+        assert_eq!(row.get("amount_in"), Some(&expected));
+        assert!(allows_all(&action.refusals, row, &mut fuel)?);
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.get("flag_in") == Some(&Cell::Bool(false)))
+            && rows
+                .iter()
+                .any(|row| row.get("flag_in") == Some(&Cell::Bool(true)))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.get("note_in") == Some(&Cell::Text("vip".to_owned())))
+            && rows
+                .iter()
+                .any(|row| row.get("note_in") == Some(&Cell::Text("a".to_owned())))
+    );
+    for row in &mut baseline {
+        row.insert("amount_in".to_owned(), expected.clone());
+    }
+    assert_eq!(rows, baseline);
+    Ok(())
+}
+
+#[test]
+fn inconsistent_private_amount_guards_cannot_both_be_witnessed() -> Analysis<()> {
+    let columns = cols(&[("amount", FIN)], &[]);
+    let inputs = Shape::from([
+        ("note_in".into(), text(16)),
+        ("amount_in".into(), amount_ty()),
+    ]);
+    let action = guarded_action(
+        inputs,
+        vec![
+            amount_refusal("r.lo", "amount_in", BinOp::Le, "37.42")?,
+            amount_refusal("r.hi", "amount_in", BinOp::Ge, "37.42")?,
+        ],
+        vec![
+            ("note", text_param("note_in")?),
+            ("amount", dec_param("amount_in")?),
+        ],
+    );
+
+    let mut fuel = TurnFuel::new(100_000);
+    let rows = guarded_samples(&action, &columns, &[], &mut fuel)?;
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert!(!allows_all(&action.refusals, row, &mut fuel)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn private_amount_guard_selection_errors_on_low_fuel() -> Analysis<()> {
+    let columns = cols(&[("amount", FIN)], &[]);
+    let inputs = Shape::from([("amount_in".into(), amount_ty())]);
+    let action = guarded_action(
+        inputs,
+        vec![
+            amount_refusal("r.lo", "amount_in", BinOp::Le, "37.41")?,
+            amount_refusal("r.hi", "amount_in", BinOp::Ge, "37.43")?,
+        ],
+        vec![("amount", dec_param("amount_in")?)],
+    );
+
+    let mut full = TurnFuel::new(100_000);
+    let expected = guarded_samples(&action, &columns, &[], &mut full)?;
+    let cost = full.spent();
+    assert!(cost > 1);
+
+    for budget in 0..cost {
+        let err = guarded_samples(&action, &columns, &[], &mut TurnFuel::new(budget))
+            .err()
+            .ok_or("low fuel unexpectedly succeeded")?;
+        assert_eq!(err.reason, FUEL_ERROR);
+    }
+
+    let mut exact = TurnFuel::new(cost);
+    let rows = guarded_samples(&action, &columns, &[], &mut exact)?;
+    assert_eq!(rows, expected);
+    assert_eq!(exact.remaining(), 0);
     Ok(())
 }

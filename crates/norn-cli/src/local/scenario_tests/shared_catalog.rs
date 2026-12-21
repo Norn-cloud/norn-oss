@@ -9,6 +9,7 @@ mod measured_metadata;
 mod named_values;
 mod optional_label;
 mod organization;
+mod party_unit;
 mod private_classification;
 mod private_note;
 mod purchasing;

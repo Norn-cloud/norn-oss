@@ -1,5 +1,6 @@
 mod alignment;
 pub(super) mod coupled;
+mod private;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,17 @@ struct Samples {
     alignment: alignment::Alignment,
 }
 
+pub(super) fn guarded_samples(
+    action: &Action,
+    columns: &super::blind::Columns,
+    hints: &[Cell],
+    fuel: &mut TurnFuel,
+) -> Analysis<Vec<Row>> {
+    let mut rows = sample_inputs(action, columns, hints)?;
+    private::select(action, columns, &mut rows, fuel)?;
+    Ok(rows)
+}
+
 impl Samples {
     fn new(
         action: &Action,
@@ -33,7 +45,7 @@ impl Samples {
         fuel: &mut TurnFuel,
     ) -> Analysis<Self> {
         Ok(Self {
-            rows: sample_inputs(action, columns, hints)?,
+            rows: guarded_samples(action, columns, hints, fuel)?,
             alignment: alignment::Alignment::collect(action, fuel)?,
         })
     }

@@ -80,6 +80,22 @@ impl Columns {
             && self.amount_inputs(private, &used, None))
     }
 
+    pub(in super::super) fn amount_guards<'a>(
+        &self,
+        action: &'a Action,
+    ) -> Result<(Shape, Vec<&'a Program>)> {
+        let private = self.inputs(action)?;
+        let mut guards = Vec::new();
+        let mut used = Shape::new();
+        for guard in &action.refusals {
+            if self.private_guard(guard, &private)? {
+                guard.include_inputs(&mut used)?;
+                guards.push(guard);
+            }
+        }
+        Ok((used, guards))
+    }
+
     pub(in super::super) fn public_rules<'a>(
         &self,
         action: &'a Action,

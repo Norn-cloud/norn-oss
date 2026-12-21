@@ -29,7 +29,9 @@ const WEAK_NAME_GUARD: &str = "E.len(ctx.input.display_name) === 0";
 const AMOUNT_GUARD: &str = r#"ctx.input.baseline_draft + ctx.input.adjusted_draft < E.dec("0.00")"#;
 const DENY_ALL_AMOUNTS: &str =
     r#"ctx.input.baseline_draft + ctx.input.adjusted_draft < E.dec("200.01")"#;
-const HIDDEN: [&str; 10] = [
+const UNIQUE_AMOUNT_PAIR: &str =
+    r#"ctx.input.baseline_draft !== E.dec("0.01") || ctx.input.adjusted_draft !== E.dec("0.00")"#;
+const HIDDEN: [&str; 13] = [
     BASE_FIELD,
     ADJ_FIELD,
     TIER_FIELD,
@@ -40,9 +42,12 @@ const HIDDEN: [&str; 10] = [
     TIER_INCREASED,
     TIER_DECREASED,
     "fuelWitness",
+    "0.01",
+    "0.00",
+    "1.10",
 ];
 
-fn source() -> String {
+pub(super) fn source() -> String {
     format!(
         r#"import {{ E, Norn, T, marking }} from "@norn/authoring/v2"
 export const roster = Norn.domain({{ namespace: "roster", version: "1.0.0", timezone: "UTC", scope: ["org", "environment"], access: "roster.editor" }})
@@ -84,12 +89,9 @@ fn assert_no_disclosures(row: &Value, analysis: &Value, forbid_sample_word: bool
     }
 }
 
-#[test]
-fn extended_party_private_classification_proves_identity_law_and_reaches_all_writers() -> Result<()>
-{
-    let src = source();
-    assert_clean_source(&src);
-    let report = check_report(&src)?;
+fn assert_private_proved(src: &str) -> Result<String> {
+    assert_clean_source(src);
+    let report = check_report(src)?;
     assert_eq!(report.get("admitted"), Some(&json!(true)), "{report}");
     assert_proved(&report, PROFILE, RULE, &WRITERS)?;
     let row = object_row(&report, PROFILE)?;
@@ -109,6 +111,25 @@ fn extended_party_private_classification_proves_identity_law_and_reaches_all_wri
         Some(&json!([]))
     );
     assert_no_disclosures(row, analysis, true);
+    Ok(str_at(row, &format!("/modelDigests/{RULE}"))
+        .ok_or("modelDigest")?
+        .to_owned())
+}
+
+#[test]
+fn extended_party_private_classification_proves_identity_law_and_reaches_all_writers() -> Result<()>
+{
+    let _ = assert_private_proved(&source())?;
+    Ok(())
+}
+
+#[test]
+fn unique_nonzero_amount_pair_proves_private_classification_without_disclosure() -> Result<()> {
+    let base = source();
+    let base_digest = assert_private_proved(&base)?;
+    let variant = replace_once(&base, AMOUNT_GUARD, UNIQUE_AMOUNT_PAIR);
+    let variant_digest = assert_private_proved(&variant)?;
+    assert_ne!(variant_digest, base_digest);
     Ok(())
 }
 
