@@ -89,6 +89,11 @@ export const journeys: Record<string,Journey> = {
     await page.getByTestId("studio-notice").filter({ hasText: "Saved to your draft." }).waitFor()
     await page.getByTestId("studio-review").click()
     await page.getByTestId("studio-action-review").click()
+    await page.getByTestId("studio-action-publish").waitFor()
+    const access = page.getByTestId("studio-choice-widening")
+    if (await access.isVisible()) await access.click()
+    const confirm = page.getByRole("radio", {name:"I confirm these people gain access",exact:true})
+    if (await confirm.isVisible()) await confirm.click()
     await measure(() => page.getByTestId("studio-action-publish").click(),
       () => page.getByTestId("studio-notice").filter({ hasText: "Release 1 is live." }).waitFor())
   },

@@ -829,7 +829,7 @@ component ModelDeclarations
             row gap="expression.toolbar" align-items="center" min-width=0
               text info.label font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
               text info.key font="type.meta" color="ink.muted" direction="ltr" max-width="40%" overflow-wrap="anywhere"
-            text (locale == "ar" ? info.arabic : info.english) font="type.reading" white-space="pre-wrap" overflow-wrap="anywhere" color="ink.primary" testId="action-summary"
+            text (locale == "ar" ? info.arabic : info.english) font="type.reading" min-width=0 white-space="normal" overflow-wrap="anywhere" color="ink.primary" testId="action-summary"
           for member in items key=member.id
             if member.tag == "section"
               row min-width=0 padding-inline="action.inset" align-items="center" flex-shrink=0 gap="expression.toolbar" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
