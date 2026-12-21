@@ -36,6 +36,7 @@ export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"gr
 export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
   starters?: Entry[]
+  actionOverview?: { item: string; label: string; key: string; english: string; arabic: string } | null
   stamp: string
   release: string
   state: string

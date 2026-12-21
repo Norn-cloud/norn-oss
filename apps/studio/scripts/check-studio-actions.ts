@@ -18,11 +18,16 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
     await model(path + "/implements/+", "create", { interface: "core.Process" })
     await model(path + "/field/+", "add", { name: field, kind: "int" })
   }
-  await edit("refusal/+", { id: "low_score", message: "Increase the inspection score." })
-  await edit("refusal/+", { id: "wrong_stage", status: "conflict", message: "Review the inspection stage." })
+  await edit("refusal/+", { id: "low_score", label: "Score below minimum", message: "Increase the inspection score." })
+  await edit("refusal/+", {
+    id: "wrong_stage",
+    label: "Wrong stage",
+    status: "conflict",
+    message: "Review the inspection stage.",
+  })
   await edit("invariant/+/Inspection", { id: "within_range", expression: "item.score >= 0" })
   for (const id of ["open", "review", "close"]) {
-    await edit("action/+", { id })
+    await edit("action/+", { id, label: id === "review" ? "Review inspection" : "" })
     await edit("action/" + id + "/bindings/+", {
       name: "inspection",
       object: "Inspection",
@@ -48,6 +53,16 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   const checked = await builder.get("declarations", "quality/action/review/guards/0", "")
   assert.equal(checked.stamp, before.stamp)
   assert.equal(checked.fields.find((f) => f.key === "condition")?.value, "(inspection.score < 60)")
+  assert.equal(checked.actionOverview?.label, "Review inspection")
+  assert.match(
+    checked.actionOverview?.english ?? "",
+    /Company register editor.*Inspection in open.*creates Finding.*inspection score is below 60/,
+  )
+  assert.equal(checked.fields.find((f) => f.key === "refusal")?.options[0]?.label, "Score below minimum")
+  assert.deepEqual(
+    checked.starters?.filter((r) => r.tag === "section").map((r) => r.detail),
+    ["0", "2", "1", "1", "0", "0", "0", "0", "0"],
+  )
   const machine = await builder.get("declarations", "quality/lifecycle/inspection_flow", "")
   assert.equal(machine.graphs[0]?.nodes.filter((n) => n.kind === "state").length, 3)
   await edit("scenario/+", { id: "review_case" })

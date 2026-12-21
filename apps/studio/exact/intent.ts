@@ -141,8 +141,9 @@ export function studioIntent(section: string, locale: string, title: string, ter
       const expected=meta.targets?.[fields.find(f=>f.key==="target")?.value??""]??meta.expected
       const scope=Object.fromEntries(Object.entries(types).map(([name,type])=>[name,{type,source:name}]))
       try {
-        parseExpression(field.value,scope,expected)
-        return {...field,hint:expected?.kind ?? ""}
+        const tree=parseExpression(field.value,scope,expected)
+        const type=tree.type ?? expected?.kind ?? ""
+        return {...field,hint:type==="bool" ? locale==="ar" ? "قيمة منطقية" : "Boolean" : type}
       } catch (error) {
         const span=error instanceof ExpressionError ? " ["+(error.start+1)+"–"+Math.max(error.end,error.start+1)+"] "+field.value.slice(error.start,error.end) : ""
         return {...field,hint:"! "+(error instanceof Error ? error.message : String(error))+span}
