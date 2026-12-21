@@ -83,7 +83,9 @@ export const issue = Norn.action(ops, {
   decide: (ctx) => ({ write: { ticket: { cap: E.readSetting(limit) } } }),
 })
 export const operator = Norn.access(ops, { id: "operator", roles: ["operator"] })
-"#.replace("KIND",kind).replace("VALUE",value);
+"#
+        .replace("KIND", kind)
+        .replace("VALUE", value);
         let output = expect_ok(&[(PATH, &source)], &Options::default());
         let program = output
             .core_programs

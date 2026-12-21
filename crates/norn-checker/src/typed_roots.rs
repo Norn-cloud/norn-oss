@@ -175,13 +175,23 @@ fn check_setting_typed_root(
     ) else {
         return;
     };
-    let Some(raw_type) = root
+    let Some(extension) = root
         .extensions
         .as_ref()
         .and_then(|extensions| extensions.get(crate::v2_ext::EXTENSION_KEY))
-        .and_then(norn_ir::JsonValue::as_object)
-        .and_then(|extension| extension.get("type"))
     else {
+        return;
+    };
+    let Some(fields) = extension.as_object() else {
+        diagnostics.push(invalid_diagnostic(
+            "setting.validation.invalid_payload",
+            "expected an object for typed setting metadata",
+            "payload.extensions.norn.v2/1.0.0",
+            artifact_id,
+        ));
+        return;
+    };
+    let Some(raw_type) = fields.get("type") else {
         return;
     };
     if let Err(path) = setting_window(&root) {

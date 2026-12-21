@@ -1,4 +1,6 @@
+mod assurance;
 mod change;
+mod distinct;
 mod immutable;
 
 use serde_json::{Value, json};

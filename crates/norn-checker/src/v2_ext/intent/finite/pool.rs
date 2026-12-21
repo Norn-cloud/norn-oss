@@ -26,38 +26,44 @@ type Results<'a> = BTreeMap<&'a str, Analysis<Outcome>>;
 type Step<'g, 'a> = (&'g Subject<'a>, Option<linked::Group<'a>>);
 
 fn path<'g, 'a>(
-    mut row: &'g Subject<'a>,
+    root: &'g Subject<'a>,
     graph: &'g Graph<'a>,
     pairs: &BTreeMap<&str, coupled::Pair<'g, 'a>>,
 ) -> Result<Vec<Step<'g, 'a>>> {
     let mut steps = Vec::<Step<'g, 'a>>::new();
-    loop {
+    let mut pending = vec![root];
+    let mut coupled_sources = Vec::new();
+    while let Some(row) = pending.pop() {
         if steps.len() > DEFAULT_MAX_JOIN_HOPS {
             return Err(format!("more than {DEFAULT_MAX_JOIN_HOPS} required links"));
         }
-        if steps.iter().any(|(prior, _)| !independent(prior, row)) {
-            return Err("required links need an acyclic chain of independent types".into());
+        let prior = || {
+            steps
+                .iter()
+                .map(|(subject, _)| *subject)
+                .chain(coupled_sources.iter().copied())
+        };
+        if prior().any(|seen| !independent(seen, row)) {
+            return Err("required links need an acyclic tree of independent types".into());
         }
         if let Some(pair) = pairs.get(row.name) {
             if !steps.is_empty() && row.name != pair.target.name {
                 return Err("a coupled child cannot serve as a pinned record".into());
             }
-            if steps
-                .iter()
-                .any(|(prior, _)| !independent(prior, pair.source))
-            {
+            if prior().any(|seen| !independent(seen, pair.source)) {
                 return Err("required links need an independent coupled source".into());
             }
+            coupled_sources.push(pair.source);
             steps.push((row, None));
-            break;
+            continue;
         }
         let edge = linked::group(row)?;
         steps.push((row, edge));
-        let Some(link) = edge else { break };
-        row = graph
-            .subjects
-            .get(link.target())
-            .ok_or("missing link target")?;
+        if let Some(group) = edge {
+            for target in group.targets() {
+                pending.push(graph.subjects.get(target).ok_or("missing link target")?);
+            }
+        }
     }
     Ok(steps)
 }
@@ -71,26 +77,19 @@ fn with_peer(
     retain: bool,
     fuel: &mut TurnFuel,
 ) -> Analysis<Outcome> {
-    let outcome = results
-        .get(link.target())
-        .ok_or("missing pinned record analysis")?
-        .as_ref()
-        .map_err(|why| why.on_target(link.target()))?;
-    let target = outcome
-        .target
-        .as_ref()
-        .filter(|t| !t.samples.is_empty() && outcome.assessment.local_proof().is_some())
-        .ok_or_else(|| {
-            format!(
-                "{} needs a proved and reachable pinned record",
-                link.target()
-            )
-        })?;
-    let parent = graph
-        .subjects
-        .get(link.target())
-        .ok_or("missing link target")?;
-    let dependency = Dependency::new(&link, target, parent, fuel)?;
+    let lookup = |name: &str| {
+        let outcome = results
+            .get(name)
+            .ok_or("missing pinned record analysis")?
+            .as_ref()
+            .map_err(|why| why.on_target(name))?;
+        outcome
+            .target
+            .as_ref()
+            .filter(|t| !t.samples.is_empty() && outcome.assessment.local_proof().is_some())
+            .ok_or_else(|| format!("{name} needs a proved and reachable pinned record").into())
+    };
+    let dependency = Dependency::new(&link, graph, lookup, fuel)?;
     analyze(subject, types, Some(&dependency), retain, fuel)
 }
 
@@ -118,7 +117,9 @@ pub(in super::super) fn assess<'g, 'a>(
                 for (row, edge) in steps.into_iter().rev() {
                     if planned.insert(row.name) {
                         if let Some(link) = edge {
-                            last_use.insert(link.target(), row.name);
+                            for target in link.targets() {
+                                last_use.insert(target, row.name);
+                            }
                         }
                         jobs.push((row, edge));
                     }
@@ -147,10 +148,12 @@ pub(in super::super) fn assess<'g, 'a>(
         let outcome = match edge {
             Some(link) => {
                 let outcome = with_peer(subject, link, graph, types, &results, retain, fuel);
-                if last_use.get(link.target()).copied() == Some(subject.name)
-                    && let Some(Ok(owner)) = results.get_mut(link.target())
-                {
-                    owner.target = None;
+                for target in link.targets() {
+                    if last_use.get(target).copied() == Some(subject.name)
+                        && let Some(Ok(owner)) = results.get_mut(target)
+                    {
+                        owner.target = None;
+                    }
                 }
                 outcome
             }

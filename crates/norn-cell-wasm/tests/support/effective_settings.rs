@@ -108,7 +108,7 @@ fn assert_reconcile_read_setting_refused(
     let mut local = LocalCell::load(&patched, env.snapshot)?;
     let shift_before = local.query(env.shift_query);
     let count_before = local.query(env.count_query);
-    assert!(count_before.rows.is_empty());
+    assert_eq!(count_before.rows.len(), 0);
 
     let pf = local.preflight(env.req, Some(&token), 10);
     assert!(!pf.can_run && pf.optimistic_preview.is_none());

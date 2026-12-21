@@ -19,15 +19,15 @@ pub(in super::super) fn bindings<'a>(
     action: &Value,
     bindings: &'a [ResourceBinding],
 ) -> Result<Site<'a>> {
-    let target = target_type(name, links)?;
+    let links = declared_links(name, links)?;
     let action_object = action.as_object().ok_or("missing action definition")?;
-    let (primary, peers) = resolve(name, target, links.len(), bindings)?;
+    let (primary, peers) = resolve(name, links, bindings)?;
     let slice = parse_slice(action_object)?;
     let aliases = match primary.mode {
         BindingMode::Produce => {
-            validate_produce(name, links, action_object, primary, &peers, &slice)?
+            validate_produce(name, &links, action_object, primary, &peers, &slice)?
         }
-        BindingMode::Pin => validate_pin(links, action_object, primary, &peers, &slice)?,
+        BindingMode::Pin => validate_pin(&links, action_object, primary, &peers, &slice)?,
         BindingMode::Consume => {
             return Err("linked action primary cannot be consumed".to_owned());
         }
@@ -40,7 +40,7 @@ pub(in super::super) fn bindings<'a>(
     })
 }
 
-fn target_type<'a>(name: &str, links: &[Link<'a>]) -> Result<&'a str> {
+fn declared_links<'a>(name: &str, links: &[Link<'a>]) -> Result<[Link<'a>; 2]> {
     let [first, second] = links else {
         return Err("multi-link action requires exactly two declared links".to_owned());
     };
@@ -49,20 +49,21 @@ fn target_type<'a>(name: &str, links: &[Link<'a>]) -> Result<&'a str> {
         || second.name.is_empty()
         || first.name == second.name
         || first.target.is_empty()
-        || first.target != second.target
+        || second.target.is_empty()
         || first.target == name
+        || second.target == name
     {
         return Err("invalid linked object metadata".to_owned());
     }
-    Ok(first.target)
+    Ok([*first, *second])
 }
 
 fn resolve<'a>(
     name: &str,
-    target: &str,
-    link_count: usize,
+    links: [Link<'_>; 2],
     bindings: &'a [ResourceBinding],
 ) -> Result<(&'a ResourceBinding, Vec<&'a ResourceBinding>)> {
+    let [first, second] = links;
     let mut seen_names = BTreeSet::new();
     let mut primary = None;
     let mut peers = Vec::new();
@@ -78,7 +79,7 @@ fn resolve<'a>(
                 return Err("linked action primary cannot be consumed".to_owned());
             }
             primary = Some((index, binding));
-        } else if binding.object_type.0 == target {
+        } else if binding.object_type.0 == first.target || binding.object_type.0 == second.target {
             if binding.mode != BindingMode::Pin {
                 return Err("linked action peer must be pinned".to_owned());
             }
@@ -92,7 +93,7 @@ fn resolve<'a>(
     };
     match primary.mode {
         BindingMode::Produce => {
-            if peers.len() != link_count {
+            if peers.len() != links.len() {
                 return Err("multi-link constructor requires one pinned peer per link".to_owned());
             }
         }
@@ -100,12 +101,19 @@ fn resolve<'a>(
             if primary_index != 0 {
                 return Err("link source must be bound before the target".to_owned());
             }
-            if !(1..=link_count).contains(&peers.len()) {
+            if !(1..=links.len()).contains(&peers.len()) {
                 return Err("multi-link edit requires one or two pinned peer bindings".to_owned());
             }
         }
         BindingMode::Consume => {
             return Err("linked action primary cannot be consumed".to_owned());
+        }
+    }
+    if let [left, right] = peers.as_slice() {
+        let matched = (left.object_type.0 == first.target && right.object_type.0 == second.target)
+            || (left.object_type.0 == second.target && right.object_type.0 == first.target);
+        if !matched {
+            return Err("linked action must bind primary and target types".to_owned());
         }
     }
     Ok((primary, peers))
@@ -159,6 +167,12 @@ fn validate_produce<'a>(
             .copied()
             .find(|peer| peer.name == target_binding)
             .ok_or("constructor link write must bind a declared peer")?;
+        if peer.object_type.0 != declared.target {
+            return Err(
+                "constructor link write target binding type must match declared link target"
+                    .to_owned(),
+            );
+        }
         check_edge(edge, name, declared, primary, peer)?;
         if !seen_links.insert(declared.name) {
             return Err("duplicate constructor link write".to_owned());
@@ -223,6 +237,9 @@ fn validate_pin<'a>(
             .copied()
             .find(|item| item.name == link.as_str())
             .ok_or("linked edit slice references an undeclared link")?;
+        if peer.object_type.0 != declared.target {
+            return Err("linked edit peer slice type must match declared link target".to_owned());
+        }
         if !seen_links.insert(declared.name) {
             return Err("linked edit cannot bind the same link twice".to_owned());
         }

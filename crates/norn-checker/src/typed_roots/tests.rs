@@ -10,15 +10,15 @@ fn setting_envelope(value_type: &str, value: Value, extensions: Option<Value>) -
         "settingVersion": "0.1",
         "settingKey": "demo.limit",
         "valueType": value_type,
-        "value": value,
         "effectiveFrom": "2026-01-01T00:00:00Z",
         "review": { "state": "draft" },
         "scopeRequired": ["orgId", "environmentId"]
     });
-    if let Some(ext) = extensions
-        && let Some(object) = payload.as_object_mut()
-    {
-        object.insert("extensions".to_owned(), ext);
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("value".to_owned(), value);
+        if let Some(ext) = extensions {
+            object.insert("extensions".to_owned(), ext);
+        }
     }
     json!({
         "irVersion": "0.1",
@@ -35,7 +35,7 @@ fn setting_envelope(value_type: &str, value: Value, extensions: Option<Value>) -
     })
 }
 
-fn typed_setting(ty: Value, value_type: &str, value: Value) -> Value {
+fn typed_setting(ty: &Value, value_type: &str, value: Value) -> Value {
     setting_envelope(
         value_type,
         value,
@@ -109,7 +109,7 @@ fn valid_v2_scalar_settings_pass_validation() -> TestResult {
         (json!({ "kind": "duration" }), "text", json!("1000000000")),
     ];
     for (ty, value_type, value) in cases {
-        let doc = typed_setting(ty, value_type, value);
+        let doc = typed_setting(&ty, value_type, value);
         validate_raw(&doc).map_err(|diagnostics| format!("unexpected failure: {diagnostics:?}"))?;
     }
     Ok(())
@@ -124,7 +124,7 @@ fn malformed_time_v2_settings_fail_validation() {
         "2026-06-15T00:00:00Z",
     ] {
         assert_invalid(
-            &typed_setting(json!({ "kind": "date" }), "text", json!(bad_date)),
+            &typed_setting(&json!({ "kind": "date" }), "text", json!(bad_date)),
             "payload.value",
         );
     }
@@ -140,7 +140,7 @@ fn malformed_time_v2_settings_fail_validation() {
         "9999-12-31T23:59:59-05:00",
     ] {
         assert_invalid(
-            &typed_setting(json!({ "kind": "instant" }), "text", json!(bad_instant)),
+            &typed_setting(&json!({ "kind": "instant" }), "text", json!(bad_instant)),
             "payload.value",
         );
     }
@@ -153,7 +153,7 @@ fn malformed_time_v2_settings_fail_validation() {
         "PT1M2H",
     ] {
         assert_invalid(
-            &typed_setting(json!({ "kind": "duration" }), "text", json!(bad_duration)),
+            &typed_setting(&json!({ "kind": "duration" }), "text", json!(bad_duration)),
             "payload.value",
         );
     }
@@ -229,7 +229,7 @@ fn out_of_bounds_and_mismatched_v2_settings_fail_validation() {
         ),
     ];
     for (ty, value_type, value) in cases {
-        assert_invalid(&typed_setting(ty, value_type, value), "payload.value");
+        assert_invalid(&typed_setting(&ty, value_type, value), "payload.value");
     }
 }
 
@@ -245,7 +245,7 @@ fn invalid_v2_setting_declared_types_fail_validation() {
         json!({ "kind": "decimal", "scale": 29, "lo": "0", "hi": "1" }),
     ] {
         assert_invalid(
-            &typed_setting(bad_type, "text", json!("anything")),
+            &typed_setting(&bad_type, "text", json!("anything")),
             "payload.extensions.norn.v2/1.0.0.type",
         );
     }
@@ -259,7 +259,7 @@ fn typed_setting_ranges_need_at_least_one_utc_day() -> TestResult {
         ("2026-02-29T00:00:00Z", "2026-03-01T00:00:00Z"),
         ("2026-01-01T00:00:00Z", "2026-01-02T01:00:00+02:00"),
     ] {
-        let mut doc = typed_setting(json!({"kind":"bool"}), "boolean", json!(true));
+        let mut doc = typed_setting(&json!({"kind":"bool"}), "boolean", json!(true));
         let payload = doc
             .get_mut("payload")
             .and_then(Value::as_object_mut)
@@ -276,6 +276,14 @@ fn typed_setting_ranges_need_at_least_one_utc_day() -> TestResult {
         );
     }
     Ok(())
+}
+
+#[test]
+fn malformed_setting_extensions_are_refused() {
+    for bad in [Value::Null, json!("bad"), json!([])] {
+        let doc = setting_envelope("boolean", json!(true), Some(json!({"norn.v2/1.0.0": bad})));
+        assert_invalid(&doc, "payload.extensions.norn.v2/1.0.0");
+    }
 }
 
 #[test]

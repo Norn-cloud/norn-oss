@@ -39,10 +39,15 @@ pub(super) struct Target {
     pub(super) binding: [u8; 32],
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Pinned<'a> {
+    Single(linked::Link<'a>, &'a Target),
+    Pair(&'a [linked::Link<'a>; 2], [&'a Target; 2]),
+}
+
 pub(super) struct Dependency<'a> {
-    pub(super) group: &'a linked::Group<'a>,
+    pub(super) pinned: Pinned<'a>,
     samples: Cow<'a, [Vec<Row>]>,
-    pub(super) target: &'a Target,
 }
 
 pub(super) fn independent(left: &Subject<'_>, right: &Subject<'_>) -> bool {
@@ -91,21 +96,34 @@ fn pin_digest(binding: &[u8; 32]) -> Result<String> {
 impl<'a> Dependency<'a> {
     pub(super) fn new(
         group: &'a linked::Group<'a>,
-        target: &'a Target,
-        parent: &Subject<'_>,
+        graph: &Graph<'_>,
+        lookup: impl Fn(&str) -> super::Analysis<&'a Target>,
         fuel: &mut TurnFuel,
     ) -> super::Analysis<Self> {
-        let samples = match group {
-            linked::Group::Single(_) => Cow::Borrowed(target.samples.as_slice()),
-            linked::Group::Pair(links) => {
-                Cow::Owned(vec![product::samples(links, target, parent, fuel)?])
+        match group {
+            linked::Group::Single(link) => {
+                let target = lookup(link.target)?;
+                Ok(Self {
+                    pinned: Pinned::Single(*link, target),
+                    samples: Cow::Borrowed(target.samples.as_slice()),
+                })
             }
-        };
-        Ok(Self {
-            group,
-            samples,
-            target,
-        })
+            linked::Group::Pair(links @ [a, b]) => {
+                let left = lookup(a.target)?;
+                let (right, rows) = if a.target == b.target {
+                    let parent = graph.subjects.get(a.target).ok_or("missing link target")?;
+                    (left, product::samples(links, left, parent, fuel)?)
+                } else {
+                    let right = lookup(b.target)?;
+                    let rows = product::disjoint(links, &left.samples, &right.samples, fuel)?;
+                    (right, rows)
+                };
+                Ok(Self {
+                    pinned: Pinned::Pair(links, [left, right]),
+                    samples: Cow::Owned(vec![rows]),
+                })
+            }
+        }
     }
 
     pub(super) fn rows(&self) -> &[Vec<Row>] {
@@ -113,15 +131,28 @@ impl<'a> Dependency<'a> {
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {
-        pinned_binding(local, self.target.binding)
+        match self.pinned {
+            Pinned::Pair([a, b], [left, right]) if a.target != b.target => {
+                pinned_binding(pinned_binding(local, left.binding), right.binding)
+            }
+            Pinned::Single(_, target) | Pinned::Pair(_, [target, _]) => {
+                pinned_binding(local, target.binding)
+            }
+        }
     }
 
     pub(super) fn evidence(&self) -> Result<Value> {
-        match self.group {
-            linked::Group::Single(link) => pinned_evidence(*link, &self.target.binding),
-            linked::Group::Pair([a, b]) => Ok(json!({
+        match self.pinned {
+            Pinned::Single(link, target) => pinned_evidence(link, &target.binding),
+            Pinned::Pair([a, b], [left, right]) if a.target != b.target => Ok(json!({
+                "targets": [
+                    pinned_evidence(*a, &left.binding)?,
+                    pinned_evidence(*b, &right.binding)?,
+                ],
+            })),
+            Pinned::Pair([a, b], [target, _]) => Ok(json!({
                 "objectType": a.target, "links": [a.name, b.name],
-                "bindingDigest": pin_digest(&self.target.binding)?
+                "bindingDigest": pin_digest(&target.binding)?
             })),
         }
     }
@@ -130,7 +161,7 @@ impl<'a> Dependency<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
     Direct,
-    Pinned(&'a linked::Group<'a>, &'a Target),
+    Pinned(Pinned<'a>),
     Coupled {
         source: &'a str,
         link: linked::Link<'a>,
@@ -141,18 +172,21 @@ pub(super) enum Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn law_target(self, name: &str) -> Option<(Vec<&'a str>, &'a Shape)> {
+    pub(super) fn law_target(self, name: &str) -> Option<Vec<(&'a str, &'a Shape)>> {
         match self {
-            Self::Pinned(group, target) => Some((
-                group.links().iter().map(|link| link.name).collect(),
-                &target.immutable.0,
-            )),
+            Self::Pinned(Pinned::Single(link, target)) => {
+                Some(vec![(link.name, &target.immutable.0)])
+            }
+            Self::Pinned(Pinned::Pair([a, b], [left, right])) => Some(vec![
+                (a.name, &left.immutable.0),
+                (b.name, &right.immutable.0),
+            ]),
             Self::Coupled {
                 source,
                 link,
                 immutable: Some(fields),
                 ..
-            } if source == name => Some((vec![link.name], &fields.0)),
+            } if source == name => Some(vec![(link.name, &fields.0)]),
             Self::Direct | Self::Coupled { .. } => None,
         }
     }
@@ -202,22 +236,31 @@ impl<'a> Site<'a> {
         }
         let (primary, other, fields, slice, sibling) = match scope {
             Scope::Direct => return Err("multiple or absent row bindings".to_owned()),
-            Scope::Pinned(linked::Group::Pair(links), target) => {
+            Scope::Pinned(Pinned::Pair(links, targets)) => {
                 let site = linked::multiple::bindings(name, links, action, bindings)?;
                 return Ok(Self {
                     primary: site.primary,
                     sibling: None,
                     peers: site
                         .aliases
-                        .keys()
-                        .map(|&alias| (alias, &target.shape))
-                        .collect(),
+                        .iter()
+                        .map(|(&alias, &link)| {
+                            let fields = links
+                                .iter()
+                                .zip(targets)
+                                .find_map(|(declared, target)| {
+                                    (declared.name == link).then_some(&target.shape)
+                                })
+                                .ok_or("unknown peer link")?;
+                            Ok((alias, fields))
+                        })
+                        .collect::<Result<_>>()?,
                     aliases: site.aliases,
                     slice: site.slice,
                 });
             }
-            Scope::Pinned(linked::Group::Single(link), target) => {
-                let (primary, pinned, slice) = linked::bindings(name, *link, action, bindings)?;
+            Scope::Pinned(Pinned::Single(link, target)) => {
+                let (primary, pinned, slice) = linked::bindings(name, link, action, bindings)?;
                 (primary, pinned, &target.shape, slice, None)
             }
             Scope::Coupled {

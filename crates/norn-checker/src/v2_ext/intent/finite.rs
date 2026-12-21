@@ -499,7 +499,7 @@ fn law_program(
     law: &str,
     raw: &Value,
     shape: &Shape,
-    target: Option<(Vec<&str>, &Shape)>,
+    target: Option<Vec<(&str, &Shape)>>,
 ) -> Result<Program> {
     let alias = trigger(raw);
     if alias.is_empty() || raw.get("onUnknown").is_some() {
@@ -507,10 +507,10 @@ fn law_program(
     }
     if subject.inherited.contains_key(law) {
         Program::for_inherited(raw, &alias, subject.name, shape)
-    } else if let Some((link, immutable)) = target
+    } else if let Some(links) = target
         && array(at(at(subject.payload, EXT), "/laws")).contains(raw)
     {
-        Program::for_link_law(raw, &alias, subject.name, shape, &link, immutable)
+        Program::for_link_law(raw, &alias, subject.name, shape, &links)
     } else {
         Program::for_row(
             raw,
@@ -609,7 +609,7 @@ fn analyze(
     let effective = types.get(subject.name).copied();
     let shape = Prepared::shape_for(subject, effective)?;
     let scope = peer.map_or(dependency::Scope::Direct, |p| {
-        dependency::Scope::Pinned(p.group, p.target)
+        dependency::Scope::Pinned(p.pinned)
     });
     let prepared = Prepared::load(subject, shape, scope)?;
     if prepared.columns.active()

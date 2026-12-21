@@ -26,10 +26,12 @@ pub(super) enum Group<'a> {
 }
 
 impl<'a> Group<'a> {
-    pub(super) fn target(self) -> &'a str {
-        match self {
-            Self::Single(link) | Self::Pair([link, _]) => link.target,
-        }
+    pub(super) fn targets(self) -> impl Iterator<Item = &'a str> {
+        let (first, other) = match self {
+            Self::Single(link) => (link.target, None),
+            Self::Pair([a, b]) => (a.target, (b.target != a.target).then_some(b.target)),
+        };
+        std::iter::once(first).chain(other)
     }
 
     pub(super) fn links(&self) -> &[Link<'a>] {
@@ -45,8 +47,8 @@ pub(super) fn group<'a>(subject: &Subject<'a>) -> Result<Option<Group<'a>>> {
     match declared.as_slice() {
         [] => Ok(None),
         [only] => Ok(Some(Group::Single(*only))),
-        [left, right] if left.target == right.target => Ok(Some(Group::Pair([*left, *right]))),
-        _ => Err("row induction needs one or two mandatory links to a common type".into()),
+        [left, right] => Ok(Some(Group::Pair([*left, *right]))),
+        _ => Err("row induction supports at most two mandatory links".into()),
     }
 }
 

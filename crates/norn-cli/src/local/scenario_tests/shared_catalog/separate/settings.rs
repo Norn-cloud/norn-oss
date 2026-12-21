@@ -39,9 +39,10 @@ fn settings_dispatch(val: i64, bound: Option<i64>) -> String {
 
 fn assert_state(rep: &Value, amount_ok: bool) -> Result<(String, String, Option<String>)> {
     let row = object_row(rep, REQUEST)?;
-    assert!(row.get("laws") == Some(&json!(LAWS)) && row.get("writers") == Some(&json!(WRITERS)));
-    assert!(row.get("boundaries") == Some(&json!([])));
-    assert!(row.get("inheritedLaws") == Some(&json!({})));
+    assert_eq!(row.get("laws"), Some(&json!(LAWS)));
+    assert_eq!(row.get("writers"), Some(&json!(WRITERS)));
+    assert_eq!(row.get("boundaries"), Some(&json!([])));
+    assert_eq!(row.get("inheritedLaws"), Some(&json!({})));
     let a = row.get("analysis").ok_or("analysis")?;
     assert!(a.get("linkedFields").is_none() && a.get("pinnedRecord").is_none());
     assert!(a.get("writerCertificates").is_none() && a.get("witnessedWriters").is_none());

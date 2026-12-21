@@ -213,8 +213,8 @@ impl<'a> Target<'a> {
         })
     }
 
-    pub(super) fn law_target(&self) -> (Vec<&str>, &Shape) {
-        (vec![self.link.name], &self.stable)
+    pub(super) fn law_target(&self) -> Vec<(&str, &Shape)> {
+        vec![(self.link.name, &self.stable)]
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {

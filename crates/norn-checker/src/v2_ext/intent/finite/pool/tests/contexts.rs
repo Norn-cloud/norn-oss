@@ -10,8 +10,11 @@ use super::{
 
 const PARENT: &str = "demo.Category";
 const CHILD: &str = "demo.Transfer";
+const SECOND_ROOT: &str = "demo.Region";
 const LEFT: &str = "left";
 const RIGHT: &str = "right";
+const LINK_A: &str = "a";
+const LINK_B: &str = "b";
 const ROOT_INACTIVE: &str = "demo.create_inactive_taxonomy";
 const PARENT_TRUE: &str = "demo.create_parent_true";
 const PARENT_FALSE: &str = "demo.create_parent_false";
@@ -304,5 +307,137 @@ fn compatible_single_root_context_and_same_label_guard_witness_child() -> Result
     );
     check_upstream(&report)?;
     assert_ne!(check_witnessed_child(&report)?, digest);
+    Ok(())
+}
+
+fn paired_child_node(first: (&str, &str, &str), second: (&str, &str, &str)) -> NodeSpec {
+    let card = json!({"from": "many", "to": "one", "required": true});
+    let payload = json!({
+        "entityVersion": "2.0",
+        "objectType": {"name": CHILD, "properties": [{"id": "ok", "type": {"kind": "boolean"}}], "links": [{"id": first.0, "target": first.1, "cardinality": card}, {"id": second.0, "target": second.1, "cardinality": card}]},
+        "extensions": {"norn.v2/1.0.0": {"object": {"name": CHILD, "properties": {"ok": {"type": CoreType::Bool}}, "links": {first.0: {"target": first.1, "cardinality": card}, second.0: {"target": second.1, "cardinality": card}}}}}
+    });
+    let slice = json!([{"name": "first_peer", "objectType": first.1, "key": "triggerObject"}, {"name": "second_peer", "objectType": second.1, "key": "triggerObject"}]);
+    let r0 = json!({"id": 0, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": "first_peer", "property": first.2}}});
+    let r1 = json!({"id": 1, "ty": CoreType::Bool, "op": {"kind": "read", "path": {"alias": "second_peer", "property": second.2}}});
+    let and = json!({"id": 2, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "and", "lhs": 0, "rhs": 1}});
+    let extension = json!({"action": {
+        "contract": {"bindings": [{"name": "rec", "objectType": CHILD, "mode": "produce"}, {"name": "first_peer", "objectType": first.1, "mode": "pin"}, {"name": "second_peer", "objectType": second.1, "mode": "pin"}]},
+        "slice": slice,
+        "preconditions": [{"refusal": "inactive_paired_peers", "rule": rule("demo.paired_guard", &slice, &json!([r0, r1, and, {"id": 3, "ty": CoreType::Bool, "op": {"kind": "un", "fun": "not", "arg": 2}}]), 3)}],
+        "writes": [{"binding": "rec", "objectType": CHILD, "property": "ok", "rule": rule("demo.paired_ok", &slice, &json!([r0, r1, and]), 2)}],
+        "linkWrites": [{"alias": "rec", "objectType": CHILD, "link": first.0, "targetType": first.1, "targetBinding": "first_peer"}, {"alias": "rec", "objectType": CHILD, "link": second.0, "targetType": second.1, "targetBinding": "second_peer"}]
+    }});
+    NodeSpec {
+        name: CHILD.to_owned(),
+        field: "ok",
+        writer_id: CHILD_CREATE.to_owned(),
+        payload,
+        extension,
+        candidate: true,
+    }
+}
+
+fn check_proved<'a>(
+    report: &'a BTreeMap<&str, Assessment>,
+    name: &str,
+    status: &str,
+) -> Result<&'a Assessment> {
+    let node = report.get(name).ok_or("missing assessment")?;
+    assert_eq!(node.status, status);
+    assert!(node.local_proof().is_some());
+    let key = match status {
+        EXHAUSTIVE => "reachable",
+        _ => "witnessedWriters",
+    };
+    assert_eq!(node.evidence.get(key), Some(&json!(1)));
+    Ok(node)
+}
+
+fn check_rejected_child(report: &BTreeMap<&str, Assessment>) -> Result<()> {
+    let child = report.get(CHILD).ok_or("missing child assessment")?;
+    assert_ne!(child.status, CHECKED);
+    assert_ne!(child.status, EXHAUSTIVE);
+    assert!(unproved(report, CHILD));
+    assert!(child.evidence.get("witnessedWriters").is_none());
+    assert!(child.evidence.get("pinnedRecord").is_none());
+    if let Some(reason) = child.evidence.get("reason").and_then(Value::as_str) {
+        assert!(!reason.trim().is_empty());
+        assert!(!reason.contains(FUEL_ERROR));
+    }
+    Ok(())
+}
+
+fn check_distinct_child<'a>(report: &'a BTreeMap<&str, Assessment>) -> Result<&'a Value> {
+    let child = check_proved(report, CHILD, CHECKED)?;
+    let has_cert = child
+        .evidence
+        .get("writerCertificates")
+        .and_then(Value::as_object)
+        .is_some_and(|map| map.contains_key(CHILD_CREATE));
+    assert!(has_cert);
+    child
+        .evidence
+        .get("pinnedRecord")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| "missing pinnedRecord for child".to_owned())
+}
+
+#[test]
+fn diamond_overlapping_history_child_has_no_full_proof() -> Result<()> {
+    for links in [
+        ((LINK_A, PARENT, "ok"), (LINK_B, PEER, "active")),
+        ((LINK_A, PEER, "active"), (LINK_B, PARENT, "ok")),
+    ] {
+        let fx = Fixture {
+            nodes: vec![
+                NodeSpec::root(PEER, "demo.create_taxonomy", true),
+                parent_node(),
+                paired_child_node(links.0, links.1),
+            ],
+        };
+        let graph = fx.graph();
+        check_rejected_child(&run(&graph, &[CHILD], PROJECT_FUEL)?.0)?;
+        for order in [
+            [PEER, PARENT, CHILD],
+            [PARENT, PEER, CHILD],
+            [CHILD, PARENT, PEER],
+            [CHILD, PEER, PARENT],
+        ] {
+            let (report, _) = run(&graph, &order, PROJECT_FUEL)?;
+            assert_eq!(report.len(), 3);
+            check_proved(&report, PEER, EXHAUSTIVE)?;
+            check_proved(&report, PARENT, CHECKED)?;
+            check_rejected_child(&report)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn distinct_independent_two_leaf_targets_witness_child() -> Result<()> {
+    let fx = Fixture {
+        nodes: vec![
+            NodeSpec::root(PEER, "demo.create_taxonomy", true),
+            NodeSpec::root(SECOND_ROOT, "demo.create_region", true),
+            paired_child_node((LINK_A, PEER, "active"), (LINK_B, SECOND_ROOT, "active")),
+        ],
+    };
+    let graph = fx.graph();
+    let (hidden, _) = run(&graph, &[CHILD], PROJECT_FUEL)?;
+    assert_eq!(hidden.len(), 1);
+    let pin = check_distinct_child(&hidden)?;
+    for order in [
+        [PEER, SECOND_ROOT, CHILD],
+        [SECOND_ROOT, PEER, CHILD],
+        [CHILD, PEER, SECOND_ROOT],
+        [CHILD, SECOND_ROOT, PEER],
+    ] {
+        let (report, _) = run(&graph, &order, PROJECT_FUEL)?;
+        assert_eq!(report.len(), 3);
+        check_proved(&report, PEER, EXHAUSTIVE)?;
+        check_proved(&report, SECOND_ROOT, EXHAUSTIVE)?;
+        assert_eq!(check_distinct_child(&report)?, pin);
+    }
     Ok(())
 }

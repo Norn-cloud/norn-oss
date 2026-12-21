@@ -288,7 +288,7 @@ impl Program {
         alias: &str,
         object: &str,
         inputs: &Shape,
-        links: &[&str],
+        links: &[(&str, &Shape)],
     ) -> Result<Self> {
         if rule.slice.len() > 1
             || rule.slice.iter().any(|entry| {
@@ -310,7 +310,7 @@ impl Program {
         Ok(direct)
     }
 
-    fn admit(rule: RulePayloadV3, inputs: &Shape, links: &[&str]) -> Result<Self> {
+    fn admit(rule: RulePayloadV3, inputs: &Shape, links: &[(&str, &Shape)]) -> Result<Self> {
         if rule.params.keys().any(|key| is_peer_key(key))
             || rule
                 .program
@@ -334,7 +334,7 @@ impl Program {
             if let Op::Read { path } = op {
                 unsupported |= match path.hops.as_slice() {
                     [] => false,
-                    [hop] => !links.contains(&hop.as_str()),
+                    [hop] => !links.iter().any(|(name, _)| *name == hop.as_str()),
                     _ => true,
                 };
                 reads.insert(path.clone());
@@ -386,8 +386,7 @@ impl Program {
         alias: &str,
         object: &str,
         row: &Shape,
-        links: &[&str],
-        immutable: &Shape,
+        links: &[(&str, &Shape)],
     ) -> Result<Self> {
         let mut law = Self::direct(decode(value)?, alias, object, &Shape::new(), links)?;
         for path in std::mem::take(&mut law.reads) {
@@ -396,12 +395,16 @@ impl Program {
             } else {
                 let key = path.property.as_str();
                 let link = path.hops.first().ok_or("missing link name")?.as_str();
-                let ty = immutable.get(key).ok_or_else(|| {
-                    format!(
-                        "{} requires a public constructor-only field {link}.{key}",
-                        law.id
-                    )
-                })?;
+                let ty = links
+                    .iter()
+                    .find(|(name, _)| *name == link)
+                    .and_then(|(_, immutable)| immutable.get(key))
+                    .ok_or_else(|| {
+                        format!(
+                            "{} requires a public constructor-only field {link}.{key}",
+                            law.id
+                        )
+                    })?;
                 if law.facts.admitted().read_types().get(&path) != Some(ty) {
                     return Err(format!(
                         "{} reads {link}.{key} with a different type",

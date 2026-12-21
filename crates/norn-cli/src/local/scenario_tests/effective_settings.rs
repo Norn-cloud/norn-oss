@@ -232,7 +232,7 @@ export const desk = Norn.access(ops, {
 })
 "#;
 
-fn schedule_call(actor: &Value, key: &str, id: &str, input: Value, expect: &Value) -> Value {
+fn schedule_call(actor: &Value, key: &str, id: &str, input: &Value, expect: &Value) -> Value {
     json!({
         "op": "action",
         "actionId": "ops.record",
@@ -280,22 +280,22 @@ fn effective_scalar_settings_enforce_guards_writes_and_windows() -> Result<(), B
         "env": "dev",
         "clockMs": JAN_01_2026_MS,
         "steps": [
-            schedule_call(&member, "before", "before", valid(), &trap),
+            schedule_call(&member, "before", "before", &valid(), &trap),
             schedule_get(&member, "before", &missing),
             json!({ "op": "advance_clock", "ms": DAY_MS }),
-            schedule_call(&guest, "denied", "denied", valid(), &denied),
-            schedule_call(&member, "wrong-currency", "wrong-currency", input("EUR", "2026-01-02T11:00:00Z", "PT60S"), &wrong_currency),
+            schedule_call(&guest, "denied", "denied", &valid(), &denied),
+            schedule_call(&member, "wrong-currency", "wrong-currency", &input("EUR", "2026-01-02T11:00:00Z", "PT60S"), &wrong_currency),
             schedule_get(&member, "wrong-currency", &missing),
-            schedule_call(&member, "past-cutoff", "past-cutoff", input("USD", "2026-01-02T12:00:01Z", "PT60S"), &past_cutoff),
+            schedule_call(&member, "past-cutoff", "past-cutoff", &input("USD", "2026-01-02T12:00:01Z", "PT60S"), &past_cutoff),
             schedule_get(&member, "past-cutoff", &missing),
-            schedule_call(&member, "wait-too-long", "wait-too-long", input("USD", "2026-01-02T11:00:00Z", "PT301S"), &wait_too_long),
+            schedule_call(&member, "wait-too-long", "wait-too-long", &input("USD", "2026-01-02T11:00:00Z", "PT301S"), &wait_too_long),
             schedule_get(&member, "wait-too-long", &missing),
-            schedule_call(&member, "in-window", "in-window", valid(), &ok),
-            schedule_call(&member, "in-window", "in-window", valid(), &replay),
+            schedule_call(&member, "in-window", "in-window", &valid(), &ok),
+            schedule_call(&member, "in-window", "in-window", &valid(), &replay),
             schedule_get(&member, "in-window", &row),
             schedule_get(&guest, "in-window", &authz),
             json!({ "op": "advance_clock", "ms": 2 * DAY_MS }),
-            schedule_call(&member, "at-end", "at-end", valid(), &trap),
+            schedule_call(&member, "at-end", "at-end", &valid(), &trap),
             schedule_get(&member, "at-end", &missing),
             json!({ "op": "list_objects", "type": "ops.Schedule", "actor": &member, "expect": { "count": 1 } }),
         ],
