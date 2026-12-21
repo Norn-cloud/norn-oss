@@ -290,6 +290,93 @@ fn coefficient_constant_unit_and_layer_mutations_fail_closed() {
     });
 }
 #[test]
+fn admitting_a_ledger_requires_every_leg_and_partition_prefix_to_fit() {
+    let overflow = |pack: &LedgerPackIr, context: &str| {
+        assert_eq!(
+            oracle_symbolically_balanced(pack),
+            Err(OracleError::Overflow)
+        );
+        let validation = validate_ledger_pack(pack);
+        assert!(!validation.ok);
+        assert!(validation.certificates.is_empty());
+        assert!(
+            validation
+                .diagnostics
+                .iter()
+                .any(|d| d.code == diagnostic_codes::BOUND_OVERFLOW && d.message.contains(context)),
+            "{:?}",
+            validation.diagnostics
+        );
+        assert!(compile_ledger_pack(pack).is_err());
+        assert!(norn_checker::quantity_ledger::seal_ledger_pack(pack).is_err());
+    };
+    for (coefficient, endpoint) in [(2, i128::MAX), (-1, i128::MIN)] {
+        let mut pack = fixed_pack(
+            &PARAMETERS,
+            &[
+                ("first", &[("alpha", coefficient)]),
+                ("second", &[("alpha", -coefficient)]),
+            ],
+        );
+        let alpha = &mut pack.templates[0].parameters[0];
+        alpha.min_unscaled = endpoint.min(0).to_string();
+        alpha.max_unscaled = endpoint.max(0).to_string();
+        overflow(&pack, "leg `first` amount");
+    }
+    let mut subtotal = fixed_pack(
+        &PARAMETERS,
+        &[
+            ("first", &[("zeta", -1), ("alpha", i128::MAX)]),
+            ("second", &[("zeta", 1), ("alpha", -i128::MAX)]),
+        ],
+    );
+    subtotal.templates[0].legs[0].amount.constant_unscaled = "1".into();
+    subtotal.templates[0].legs[1].amount.constant_unscaled = "-1".into();
+    overflow(&subtotal, "leg `first` amount");
+    for (large, step) in [(i128::MAX, 1), (-i128::MAX, -2)] {
+        overflow(
+            &fixed_pack(
+                &PARAMETERS,
+                &[
+                    ("first", &[("alpha", large)]),
+                    ("second", &[("zeta", step)]),
+                    ("third", &[("alpha", -large)]),
+                    ("fourth", &[("zeta", -step)]),
+                ],
+            ),
+            "runtime partition prefix through leg `second`",
+        );
+    }
+}
+
+#[test]
+fn exact_runtime_limits_and_correlated_cancellation_still_admit() {
+    for (large, step) in [(i128::MAX - 1, 1), (-i128::MAX, -1), (i128::MAX, 0)] {
+        let mut pack = fixed_pack(
+            &PARAMETERS,
+            &[
+                ("first", &[("alpha", large)]),
+                ("second", &[("zeta", step)]),
+                ("third", &[("alpha", -large)]),
+                ("fourth", &[("zeta", -step)]),
+            ],
+        );
+        pack.templates[0].parameters[0].min_unscaled = "0".into();
+        assert_eq!(oracle_symbolically_balanced(&pack), Ok(true));
+        let compiled = compile_ledger_pack(&pack).expect("exact prefix fits");
+        for x in ["0", "1"] {
+            let inputs = [("alpha", x), ("zeta", "1")].map(|(key, value)| LedgerParameterValue {
+                parameter_id: key.into(),
+                scale: 0,
+                unscaled: value.into(),
+            });
+            let receipt =
+                evaluate_ledger_template(&compiled, "move", &inputs).expect("prefix is bounded");
+            assert_eq!(receipt.legs.len(), 4);
+        }
+    }
+}
+#[test]
 fn unsafe_parameter_bounds_that_overflow_the_oracle_are_refused() {
     crate::checker_fixture::hegel(64, |tc| {
         let mut pack = generated_balanced_pack(&tc);
