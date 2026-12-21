@@ -103,7 +103,11 @@ export function detectGeometry(): Finding[] {
     if (box.width <= 1 || box.height <= 1) continue
     const start = findings.length
     const content = el.matches(control + ",img,canvas,video,[data-testid],[data-exact-text]")
-    if (content || box.left < 0 || box.right > root.clientWidth || box.top + window.scrollY < 0 || style(el).position === "fixed")
+    const css = style(el)
+    const painted = el.childNodes.length || css.backgroundColor !== "rgba(0, 0, 0, 0)" ||
+      css.backgroundImage !== "none" || el.clientLeft || el.clientTop || css.boxShadow !== "none"
+    if (content || (painted && (box.left < 0 || box.right > root.clientWidth ||
+        box.top + window.scrollY < 0 || css.position === "fixed")))
       inspect(el,box,false)
     if (findings.length !== start || el.matches("textarea,select")) continue
     for (const child of el.childNodes) {
@@ -118,7 +122,7 @@ export function detectGeometry(): Finding[] {
 
 export async function testGeometry(page:Page) {
   const cases = [
-    ["horizontal-scroll",'<div style="width:120vw"></div>'],
+    ["horizontal-scroll",'<div style="width:120vw;height:20px">Wide</div>'],
     ["outside-viewport",'<button style="position:fixed;top:110vh">Save</button>'],
     ["outside-viewport",'<div style="position:absolute;left:-120px">Lost</div>'],
     ["clipped-control",'<div style="overflow:hidden;width:40px"><input style="width:100px"></div>'],
@@ -141,6 +145,7 @@ export async function testGeometry(page:Page) {
     <div style="width:20px;overflow:hidden" title="Account">Account</div>
     <div style="width:50px;height:40px;overflow:auto"><div style="width:200vw;height:200vh"><button>Account</button></div></div>
     <div style="display:none;width:200vw">Hidden</div>
+    <div style="width:0;height:0;overflow:hidden"><div style="width:10000em;height:1em"></div></div>
     <div style="height:110vh"></div><button>Below fold</button>
   `), [])
 }
