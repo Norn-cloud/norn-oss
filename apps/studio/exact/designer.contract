@@ -1,6 +1,3 @@
-use glyph, Writing, glyphDir from "./controls.contract"
->>>>>>>>> Temporary merge branch 2
-=======
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 

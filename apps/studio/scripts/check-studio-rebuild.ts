@@ -9,8 +9,8 @@ import { studioView, studioEdit } from "../exact/studio-client.ts"
 import { scoped, type InstalledCatalog } from "./studio-compile.ts"
 import { nativeCli } from "./native-cli.ts"
 import { compareArtifacts } from "./rebuild/compare.ts"
-import { drive, edit, route, publish, available, type Attempt, type Controls, type Construct } from "./rebuild/controls.ts"
-import { describe, extension, type Artifact, type Scenario } from "./rebuild/describe.ts"
+import { drive, edit, route, publish, available, type Attempt, type Controls } from "./rebuild/controls.ts"
+import { inventory, type Artifact, type Scenario } from "./rebuild/describe.ts"
 
 const workspace={id:"company",environmentId:"dev"}
 const scope=["--org",workspace.id,"--env",workspace.environmentId]
@@ -60,42 +60,27 @@ function run(args:string[]) {
   return Bun.spawnSync([nativeCli(),...args,"--no-cache",...scope],{timeout:120_000})
 }
 
-function score(attempts:Attempt[], brief:Construct[], expected:Artifact[], actual:Artifact[]) {
+type Inventory=ReturnType<typeof inventory>
+
+export function score(attempts:Attempt[], {brief,lookup:before}:Inventory, {lookup:after}:Inventory) {
   const summary:Record<string,{created:number;total:number;saved:number}>=Object.create(null)
   const gaps:Record<string,number>=Object.create(null)
-  function lookup(list:Artifact[]) {
-    const objects=new Map(list.flatMap(a=>{
-      const obj=extension(a)?.object
-      return obj ? [[obj.name,{obj,fields:a.payload.objectType!.properties}] as const] : []
-    }))
-    return ({kind,key,owner}:Construct)=>{
-      const item=objects.get(owner)
-      if (kind==="marking") return list.flatMap(a=>a.payload.markings ?? []).find(m=>m.id===key)
-      if (!item) return
-      const {obj,fields}=item
-      if (kind==="object") return [obj.name,obj.implements,obj.version,obj.scope,obj.timezone]
-      if (kind==="field" && obj.properties[key]) return [obj.properties[key],fields.find(f=>f.id===key)]
-      if (kind==="key") return obj.unique?.find(tuple=>tuple.join(",")===key)
-      if (kind==="link") return obj.links?.[key]
-      if (kind==="numbering") return obj.namingSeries
-    }
+  for (const c of brief) {
+    assert(before(c)!==undefined,"Missing target definition for "+c.kind)
+    const row=summary[c.kind] ??= {created:0,total:0,saved:0}
+    row.total++
   }
-  const before=lookup(expected), after=lookup(actual)
-  for (const {kind} of brief) (summary[kind] ??= {created:0,total:0,saved:0}).total++
   for (const a of attempts) {
     const {kind}=a.construct
-    const row=summary[kind]!
-    if (a.saved) row.saved++
+    const row=summary[kind]
     const left=before(a.construct), right=after(a.construct)
-    if (a.saved && left!==undefined && isDeepStrictEqual(left,right)) {
+    assert(row && left!==undefined,"Unknown target construct for "+kind)
+    if (a.saved) row.saved++
+    if (a.saved && isDeepStrictEqual(left,right)) {
       row.created++
       a.gap=""
     }
     else {
-      if (actual.length && a.gap==="omit decimal rounding") {
-        const field=after(a.construct) as [{type:{rounding?:string}}] | undefined
-        assert.equal(field?.[0].type.rounding,"refuse")
-      }
       a.gap ||= right===undefined ? "missing on readback" : "changed on readback"
       const reason=kind+" · "+a.gap+" · "+a.file
       gaps[reason]=(gaps[reason] ?? 0)+1
@@ -137,7 +122,8 @@ async function controlReplay(expected:Artifact[],scenarios:Scenario[]) {
 }
 
 export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoing:boolean, browser?: (url:string)=>Promise<Controls>) {
-  const brief=describe(expected,scenarios)
+  const target=inventory(expected,scenarios)
+  const {brief}=target
   assert(brief.some(c=>c.kind==="object"))
   const {start,home}=await studioFixture(false,undefined,undefined,browser ? resolve(process.env.EXACT_PREVIEW_HOME!,"sweep-work") : undefined)
   let host:Host|undefined
@@ -194,7 +180,7 @@ export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoi
     assert(control.every(r=>r.passed),"Target scenario failed against its own definitions")
     const kinds=(items:typeof missing)=>Object.fromEntries(Object.entries(Object.groupBy(items,i=>i.kind)).map(([k,v])=>[k,v!.length]))
     return {published:true,restarted:true,restored,admitted,equal,missing:kinds(missing),extra:kinds(extra),changed:kinds(changed),
-      ...score(attempts,brief,expected,actual),control,replay:await replay(home,scenarios,file)}
+      ...score(attempts,target,inventory(actual)),control,replay:await replay(home,scenarios,file)}
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})
