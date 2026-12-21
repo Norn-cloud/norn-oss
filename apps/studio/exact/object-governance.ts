@@ -1,3 +1,5 @@
+import { accessRelation, type AccessRelation, type Condition } from "./access-relation.ts"
+
 type Row = Record<string, unknown>
 type Field = { id: string; label: string; markings?: readonly string[] }
 
@@ -37,46 +39,40 @@ export function fieldMarkings(raw: unknown) {
   return dict(raw) ? texts(raw.markings) : []
 }
 
-function envelopes(artifacts: readonly unknown[]) {
+function invariants(artifacts: readonly unknown[], type: string) {
   return artifacts.flatMap(raw => {
     if (!dict(raw)) return []
     const artifact = dict(raw.artifact) ? raw.artifact : raw
-    return dict(artifact.payload) && text(artifact.kind)
-      ? [{ kind: artifact.kind, artifactId: text(artifact.artifactId) ? artifact.artifactId : "", payload: artifact.payload }] : []
+    const payload = dict(artifact.payload) ? artifact.payload : {}
+    return artifact.kind === "entity" && dict(payload.objectType) && payload.objectType.name === type ? rows(payload.objectType.invariants) : []
   })
 }
 
-export function projectObjectGovernance(artifacts: readonly unknown[], type: GovernanceType): ObjectGovernanceData {
-  const all = envelopes(artifacts)
-  const definitions = new Map<string, Row>()
-  for (const { kind, payload } of all) if (kind === "entity")
-    for (const marking of rows(payload.markings)) if (text(marking.id)) definitions.set(marking.id, marking)
+const requester = (condition: Condition) => !("raw" in condition) && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+const clause = (condition: Condition, hoisted: ReadonlySet<string>) => {
+  if ("raw" in condition) return ["a native condition holds"]
+  const field = humanize(condition.field).toLowerCase()
+  const subject = requester(condition)
+  if (subject) return hoisted.has(subject) ? [] : [`the person recorded in ${field} is someone else`]
+  const value = condition.principal ? `the caller's ${humanize(condition.value).toLowerCase()}` : condition.value
+  if (condition.op === "eq") return [`${field} is ${value}`]
+  if (condition.op === "ne") return [`${field} is not ${value}`]
+  return [`${field} ${condition.op} ${value}`]
+}
+const conditionOf = (conditions: readonly Condition[], hoisted: ReadonlySet<string>) => sentenceList(conditions.flatMap(item => clause(item, hoisted)))
+
+export function projectObjectGovernance(artifacts: readonly unknown[], type: GovernanceType, relation: AccessRelation = accessRelation(artifacts)): ObjectGovernanceData {
+  const definitions = new Map(relation.markings.map(marking => [marking.id, marking]))
   const markedFields = type.fields.flatMap(field => (field.markings ?? []).map((marking): GovernanceField => {
     const known = definitions.get(marking)
-    const label = known && text(known.label) ? known.label : marking
-    const severity = known && text(known.severity) ? known.severity : ""
-    const mask = known && dict(known.mask) && text(known.mask.kind) ? known.mask.kind : ""
+    const label = known?.label ?? marking, severity = known?.severity ?? "", mask = known?.mask ?? ""
     return { id: field.id + ":" + marking, field: field.id, fieldLabel: field.label, marking, label, severity, mask,
       tone: severityTone[severity] ?? "neutral",
       sentence: mask ? `${field.label} carries ${label}; without a reveal grant it is shown ${mask}.` : `${field.label} carries ${label}.`, revealedBy: "" }
   }))
   const marks = new Set(markedFields.map(field => field.marking))
-
-  const bound = all.flatMap(({ kind, payload }) => {
-    if (kind !== "action" || !text(payload.actionId)) return []
-    const extension = dict(payload.extensions) ? payload.extensions["norn.v2/1.0.0"] : undefined
-    const contract = dict(extension) && dict(extension.action) && dict(extension.action.contract) ? extension.action.contract : {}
-    const access = dict(payload.access) && text(payload.access.artifactId) ? payload.access.artifactId : ""
-    return rows(contract.bindings).filter(binding => binding.objectType === type.id && text(binding.name) && text(binding.mode))
-      .slice(0, 1).map(binding => ({ id: payload.actionId as string, binding: binding.name as string, mode: binding.mode as string,
-        access, policy: access.replace(/\.policy$/, "") }))
-  })
-  const policies = new Map<string, Row>()
-  for (const { kind, artifactId, payload } of all) if (kind === "policy" && artifactId) policies.set(artifactId, payload)
-  const members = (policy: Row) => {
-    const extension = dict(policy.extensions) ? policy.extensions["norn.v2/1.0.0"] : undefined
-    return dict(extension) && dict(extension.access) ? texts(extension.access.roles) : []
-  }
+  const bound = relation.actions.flatMap(action => action.bindings.filter(binding => binding.object === type.id).slice(0, 1)
+    .map(binding => ({ id: action.id, binding: binding.name, mode: binding.mode, policy: action.access.replace(/\.policy$/, "") })))
 
   const grants = new Map<string, Map<string, Set<string>>>()
   const grant = (role: string, column: string, condition: string) => {
@@ -87,57 +83,31 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
   const makers: { action: string; field: string }[] = []
   const duties: Row[] = []
   const membership = new Map<string, Set<string>>()
-  const ruleRoles = (rule: Row) => rows(rule.allOf).flatMap(condition => dict(condition.role) ? texts(condition.role.anyOf) : [])
-  const requester = (condition: Row) => dict(condition.resource) && condition.resource.op === "ne" && dict(condition.resource.value) &&
-    condition.resource.value.principalAttribute === "subject_id" && text(condition.resource.name) ? condition.resource.name : ""
-  const shown = (value: unknown) => dict(value) && text(value.principalAttribute)
-    ? `the caller's ${humanize(value.principalAttribute).toLowerCase()}` : typeof value === "string" ? value : JSON.stringify(value)
-  const clause = (condition: Row, hoisted: ReadonlySet<string>) => {
-    if (!dict(condition.resource) || !text(condition.resource.name)) return []
-    const field = humanize(condition.resource.name).toLowerCase(), value = shown(condition.resource.value)
-    const subject = requester(condition)
-    if (subject) return hoisted.has(subject) ? [] : [`the person recorded in ${field} is someone else`]
-    if (condition.resource.op === "eq") return [`${field} is ${value}`]
-    if (condition.resource.op === "ne") return [`${field} is not ${value}`]
-    return [`${field} ${String(condition.resource.op)} ${value}`]
-  }
-  const conditionOf = (rule: Row, hoisted: ReadonlySet<string>) => sentenceList(rows(rule.allOf).flatMap(condition => clause(condition, hoisted)))
-  for (const { kind, payload } of all) {
-    if (kind !== "policy") continue
-    for (const rule of rows(payload.rules)) {
-      const roles = ruleRoles(rule)
-      const actions = texts(rule.actions)
-      if (rule.resourceType === type.id && actions.includes("norn.read")) {
-        columns.set("read", { id: "read", label: "Read", kind: "read" })
-        for (const role of roles) grant(role, "read", conditionOf(rule, new Set()))
-      }
-      if (rule.resourceType === "norn.Marking") {
-        const covered = rows(rule.allOf).flatMap(condition => dict(condition.marking) ? texts(condition.marking.anyOf) : []).filter(m => marks.has(m))
-        for (const action of actions) for (const marking of covered) {
-          const verb = action === "norn.reveal" ? "reveal" : action === "norn.declassify" ? "declassify" : ""
-          if (!verb) continue
-          const id = verb + ":" + marking
-          columns.set(id, { id, label: `${verb === "reveal" ? "Reveal" : "Declassify"} ${definitions.get(marking)?.label ?? marking}`, kind: verb })
-          for (const role of roles) grant(role, id, "")
-        }
-      }
+  for (const held of relation.grants) {
+    if (held.capability === "read" && held.target === type.id) {
+      columns.set("read", { id: "read", label: "Read", kind: "read" })
+      grant(held.role, "read", conditionOf(held.conditions, new Set()))
+    }
+    if ((held.capability === "reveal" || held.capability === "declassify") && marks.has(held.target)) {
+      const id = held.capability + ":" + held.target
+      columns.set(id, { id, label: `${held.capability === "reveal" ? "Reveal" : "Declassify"} ${definitions.get(held.target)?.label ?? held.target}`, kind: held.capability })
+      grant(held.role, id, "")
     }
   }
   for (const action of bound) {
     columns.set(action.id, { id: action.id, label: humanize(action.id), kind: "action" })
-    const policy = policies.get(action.access)
-    if (!policy) continue
-    const own = rows(policy.rules).filter(rule => texts(rule.actions).includes(action.id))
-    const hoisted = new Set(own.length ? rows(own[0]!.allOf).map(requester).filter(field => field &&
-      own.every(rule => rows(rule.allOf).some(condition => requester(condition) === field))) : [])
+    const own = relation.grants.filter(held => held.capability === "run" && held.target === action.id)
+    const hoisted = new Set(own.length ? own[0]!.conditions.map(requester).filter(field => field &&
+      own.every(held => held.conditions.some(condition => requester(condition) === field))) : [])
     for (const field of hoisted) makers.push({ action: action.id, field })
-    for (const rule of own) for (const role of ruleRoles(rule)) grant(role, action.id, conditionOf(rule, hoisted))
-    for (const role of members(policy)) {
-      if (!grants.get(role)?.has(action.id)) grant(role, action.id, "")
-      membership.set(role, (membership.get(role) ?? new Set()).add(action.policy))
+    for (const held of own) {
+      grant(held.role, action.id, conditionOf(held.conditions, hoisted))
+      if (held.member) membership.set(held.role, (membership.get(held.role) ?? new Set()).add(held.policy))
     }
-    for (const duty of rows(policy.separationOfDuties))
-      if (duty.resourceType === type.id && duty.action === action.id && text(duty.kind)) duties.push(duty)
+    for (const constraint of relation.constraints) if (constraint.kind === "separation" && constraint.target === action.id) {
+      const duty: unknown = JSON.parse(constraint.detail)
+      if (dict(duty) && duty.resourceType === type.id && text(duty.kind)) duties.push(duty)
+    }
   }
   const order = ["read", "action", "reveal", "declassify"]
   const columnList = [...columns.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.label.localeCompare(b.label))
@@ -199,8 +169,7 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
     }
   }
 
-  const laws = all.flatMap(({ kind, payload }) => kind === "entity" && dict(payload.objectType) && payload.objectType.name === type.id
-    ? rows(payload.objectType.invariants) : [])
+  const laws = invariants(artifacts, type.id)
     .flatMap((law): GovernanceLaw[] => text(law.id) ? [{ id: law.id, classification: text(law.classification) ? law.classification : "",
       sentence: `Every ${type.label} must satisfy ${law.id}.` }] : [])
 

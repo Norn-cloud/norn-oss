@@ -14,6 +14,7 @@ import { impactGroups } from "./studio-impact-view.ts"
 import { modelProgram } from "./model-source.ts"
 import { assignedRoles, makeDesign, type LiveVersion } from "./studio-project.ts"
 import { installedFinance } from "./studio-finance.ts"
+import { accessRelation } from "../exact/access-relation.ts"
 import { projectOf } from "./studio-ontology.ts"
 import { hash } from "./screen-admission.ts"
 
@@ -158,7 +159,7 @@ async function preview() {
     }
     const input={live,project:candidate,compiled,plan,stamp:hash(candidate)}
     const replay=await captureImpact(input,observed)
-    const capabilities=dutyChanges(current,candidate,installedFinance(current,JSON.parse(base.artifacts)),compiled,live.pages)
+    const capabilities=dutyChanges(current,candidate,{relation:accessRelation(JSON.parse(base.artifacts)),finance:installedFinance(current,JSON.parse(base.artifacts))},compiled,live.pages)
     const groups=impactGroups(target,live,actor,plan,capabilities,replay)
     for (const group of groups) console.log(group.label,group.rows.map(row=>row.label).join("\n"))
     assert(preflights.length>0)
@@ -178,7 +179,8 @@ async function preview() {
     assert.equal(historical.totals.find(total=>total.field==="minutes")?.difference,"-660")
     assert(replay.some(r=>r.evidence.coverage==="complete" && r.evidence.origin==="authenticated" &&
       r.evidence.rows[0]?.candidate?.inputVersion==="central v1"))
-    assert.deepEqual(capabilities.map(c=>[c.role,c.change]),[["company_hours_editor","lost"],["company_hours_reviewer","gained"]])
+    assert.deepEqual(capabilities.map(c=>[c.role,c.capability,c.change]),[["company_hours_editor","run company_hours.edit","lost"],
+      ["company_hours_reviewer","run company_hours.edit","gained"],["person "+actor,"run company_hours.edit","lost"]])
     const proposals=historical.rows.flatMap(row=>row.proposed ?? [])
     assert.equal(proposals.length,1)
     if (reviewed) {

@@ -34,6 +34,14 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
+function keepPublishedPolicies(before:Blueprint,next:Blueprint) {
+  const policies=(project:Blueprint)=>(project.domains ?? []).flatMap(domain=>domain.declarations.filter(item=>item.kind==="policy")
+    .map(item=>({id:domain.namespace+"."+item.id,label:(item.spec as {label?:string}).label ?? item.id})))
+  const kept=new Set(policies(next).map(policy=>policy.id))
+  for (const policy of policies(before)) if (!kept.has(policy.id))
+    throw Error("Policy "+policy.label+" is live, and the cell keeps every installed policy. Remove its grants and reveals instead of deleting it.")
+}
+
 function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
   const names=new Map(people.map(person=>[person.id,person.name]))
   const changed=(project:Blueprint,other:Blueprint,verb:string)=>{
@@ -177,6 +185,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       checkAccessChange(current.project,project,editor)
       checkBlueprint(project,people)
       if (typeof input !== "number") checkAddresses(current.project,project)
+      if (typeof input !== "number") keepPublishedPolicies(live.blueprint,project)
       const content = JSON.stringify(decodeBlueprint(project))
       if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
       db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
@@ -308,7 +317,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
-    const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
+    const capabilities=dutyChanges(live.blueprint,project,{relation:publishedRelation,finance:publishedFinance},compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
     const before = objectGrants(live.blueprint)
     const coverage = project.objects.flatMap(object => {

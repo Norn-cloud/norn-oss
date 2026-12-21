@@ -1,10 +1,12 @@
 import type { AccessCell, AccessMatrix } from "../exact/access-matrix.ts"
 import type { Blueprint, DraftDeclaration } from "../exact/studio-schema.ts"
 import {
-  abilities, abilitySummary, accessPolicyId, checkSecurity, domainMembers, nativeMarkings, conditionSummary, maskSummary, markingGap, policySummary, pruneSecurityDomain,
+  accessPolicyId, checkSecurity, nativeMarkings, conditionSummary, maskSummary, markingGap, pruneSecurityDomain, relationText,
   readSecurity, securityCatalogs, securityDomain, separationSummary, type MarkingSpec, type PolicySpec, type SecurityCatalog, type SeparationSpec,
 } from "../exact/security-model.ts"
 import { checkBlueprint } from "./studio-project.ts"
+import { draftRelation } from "./studio-compile.ts"
+import type { AccessRelation, Grant } from "../exact/access-relation.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
 import { choice, entry, fieldValue, keyFor, names, quantity, type Active, type Form, type Values } from "./studio-form.ts"
 import { createHash } from "node:crypto"
@@ -57,36 +59,51 @@ const named = (values: Values, field = "label") => {
   return value
 }
 
-export function securityMatrix(project: Blueprint, catalog: SecurityCatalog, selected = ""): AccessMatrix {
+export function securityMatrix(project: Blueprint, relation: AccessRelation, catalog: SecurityCatalog, selected = ""): AccessMatrix {
+  const words = relationText(project, relation)
+  const own = (id: string) => id.slice(0, Math.max(0, id.lastIndexOf("."))) === catalog.namespace
+  const all = relation.grants.filter(grant => own(grant.target))
   const security = readSecurity(project)
-  const all = abilities(project).filter(item => item.namespace === catalog.namespace)
   const declared = security.markings.filter(item => item.namespace === catalog.namespace)
-  const markings = [...declared.map(marking => ({ id: marking.marking, label: marking.spec.label, mask: maskSummary(marking.spec.mask) })),
-    ...nativeMarkings(project, catalog.namespace).filter(entry => !declared.some(item => item.id === entry.id))
-      .map(entry => ({ id: catalog.namespace + "." + entry.id, label: entry.label, mask: maskSummary({ kind: "redacted" }) }))]
+  const markings = [...new Set([...declared.map(marking => marking.marking), ...nativeMarkings(project, catalog.namespace).map(entry => catalog.namespace + "." + entry.id),
+    ...relation.markings.map(marking => marking.id).filter(own), ...all.filter(grant => grant.capability === "reveal" || grant.capability === "declassify").map(grant => grant.target)])]
+    .map(id => ({ id, label: words.marking(id), mask: maskSummary(declared.find(item => item.marking === id)?.spec.mask ?? { kind: "redacted" }) }))
+  const objects = [...new Set([...relation.objects.map(object => object.id).filter(own), ...all.filter(grant => grant.capability === "read").map(grant => grant.target)])]
+  const actions = [...new Set([...relation.actions.map(action => action.id).filter(own), ...all.filter(grant => grant.capability === "run").map(grant => grant.target)])]
   const columns = [
-    { id: "read", label: "Read", detail: "Read " + catalog.objects.map(object => object.label).join(", ") },
-    ...catalog.actions.map(action => ({ id: action.id, label: action.label, detail: action.id })),
-    ...markings.map(marking => ({ id: "reveal:" + marking.id, label: "See " + marking.label, detail: marking.mask + " for everyone else" })),
+    ...objects.map(id => ({ id: "read:" + id, label: "Read " + words.object(id), detail: id, capability: "read" as const, target: id })),
+    ...actions.map(id => ({ id, label: words.action(id), detail: id, capability: "run" as const, target: id })),
+    ...markings.map(marking => ({ id: "reveal:" + marking.id, label: "See " + marking.label, detail: marking.mask + " for everyone else", capability: "reveal" as const, target: marking.id })),
+    ...markings.map(marking => ({ id: "share:" + marking.id, label: "Share " + marking.label, detail: "Declassify " + marking.label + " into outcomes others can read", capability: "declassify" as const, target: marking.id })),
   ]
-  const roles = project.duties.filter(duty => all.some(item => item.role === duty.id))
-  const rows = roles.map(duty => {
-    const mine = all.filter(item => item.role === duty.id)
+  const ids = [...new Set(all.map(grant => grant.role))]
+  const rows = ids.map(role => {
+    const mine = all.filter(grant => grant.role === role)
     const cells: AccessCell[] = columns.map(column => {
-      const found = mine.filter(item => column.id === "read" ? item.kind === "read" : column.id.startsWith("reveal:")
-        ? item.kind === "reveal" && "reveal:" + item.target === column.id : item.kind === "act" && item.target === column.id)
+      const found = mine.filter(grant => grant.capability === column.capability && grant.target === column.target)
       if (!found.length) return { id: column.id, state: "none", label: "—", detail: column.detail }
-      const free = found.find(item => !item.when.length)
-      const open = !!free && !free.checks.length
-      const detail = free ? abilitySummary(free, project) : [...new Set(found.map(item => abilitySummary(item, project)))].join(" Or: ")
-      return { id: column.id, state: open ? "granted" : "constrained", label: open ? "Granted" : "Granted · checked", detail }
+      const free = found.find(grant => !grant.conditions.length)
+      const detail = free ? words.role(role) + " " + words.phrase(free) + "." : [...new Set(found.map(grant => words.role(role) + " " + words.phrase(grant) + "."))].join(" Or: ")
+      return { id: column.id, state: free ? "granted" : "constrained", label: free ? "Granted" : "Granted · checked", detail }
     })
-    const sources = [...new Set(mine.map(item => item.source === "generated" ? "Generated record policy" : (security.policies.find(policy =>
-      policy.namespace + "." + policy.id === item.source)?.spec.label ?? item.source) + (item.member ? " · member" : "")))]
-    return { id: "role:" + duty.id, label: duty.label, detail: duty.id + " · " + sources.join(", "), tag: quantity(mine.length, "ability", "abilities"), cells }
+    const sources = [...new Set(mine.map(grant => grant.policy + (grant.member ? " · member" : "")))]
+    return { id: "role:" + role, label: words.role(role), detail: role + " · " + sources.join(", "), tag: quantity(cells.filter(cell => cell.state !== "none").length, "ability", "abilities"), cells }
   })
-  return { title: "Who can do what", caption: "Every cell comes from the generated record policy or a policy you authored. Members of the policy that admits the actions run every action. Checked cells carry a condition or a separation rule.",
-    scope: catalog.label + " · " + catalog.namespace, count: quantity(rows.length, "role"), selected, empty: rows.length === 0, actions: columns, rows }
+  return { title: "Who can do what", caption: "Every cell comes from the compiled policies the cell enforces. Members of the policy that admits an action run every action it admits. Checked cells hold only under a condition or a separation rule.",
+    scope: catalog.label + " · " + catalog.namespace, count: quantity(rows.length, "role"), selected, empty: rows.length === 0, actions: columns.map(({ id, label, detail }) => ({ id, label, detail })), rows }
+}
+
+function relationOf(f: Form, ctx: Scope) {
+  try { return draftRelation(ctx.dir, ctx.project) }
+  catch (error) {
+    f.note("Studio shows access only from the compiled draft, and the draft does not compile yet. " + (error instanceof Error ? error.message : String(error)).slice(0, 240))
+    return undefined
+  }
+}
+
+function grantLines(project: Blueprint, relation: AccessRelation, keep: (grant: Grant) => boolean) {
+  const words = relationText(project, relation)
+  return [...new Set(relation.grants.filter(keep).map(grant => words.role(grant.role) + " " + words.phrase(grant) + "."))]
 }
 
 export function securityPolicies(f: Form, ctx: Scope) {
@@ -96,18 +113,23 @@ export function securityPolicies(f: Form, ctx: Scope) {
   const security = readSecurity(project)
   const policies = security.policies.filter(item => item.namespace === catalog.namespace)
   const roles = project.duties
+  const relation = relationOf(f, ctx)
+  const inNamespace = (grant: Grant) => grant.target.slice(0, Math.max(0, grant.target.lastIndexOf("."))) === catalog.namespace
   const item = f.list("Roles and policies", "Roles are company duties. Policies grant them reads, actions and reveals on " + catalog.label + ".", "Policies and roles", [
     entry("@", "Who can do what", "Matrix of every role on " + catalog.label),
-    ...policies.map(policy => entry("policy:" + policy.id, policy.spec.label, quantity(policy.spec.grants.length, "action grant") + " · " + (!catalog.generated && policy.id === accessPolicyId(catalog)
-      ? quantity(domainMembers(project, catalog).length, "member") : quantity(policy.spec.readers.length, "reader")), "Policy")),
+    ...policies.map(policy => {
+      const compiled = relation?.policies.find(entry => entry.id === catalog.namespace + "." + policy.id)
+      return entry("policy:" + policy.id, policy.spec.label, quantity(policy.spec.grants.length, "action grant") + " · " + (compiled?.admits.length
+        ? quantity(compiled.members.length, "member") : quantity(policy.spec.readers.length, "reader")), "Policy")
+    }),
     ...roles.map(duty => entry("role:" + duty.id, duty.label, duty.id, "Role")),
     ...(editor.assign ? [entry("+policy", "+ Add policy"), entry("+role", "+ Add role")] : []),
   ], "@")
-  f.panel.matrices.push(securityMatrix(project, catalog, item.startsWith("role:") ? item : ""))
+  if (relation) f.panel.matrices.push(securityMatrix(project, relation, catalog, item.startsWith("role:") ? item : ""))
   if (item === "@") {
     f.heading("Who can do what", "Plain-language summary of every authored rule on " + catalog.label + ".")
-    const lines = abilities(project).filter(ability => ability.namespace === catalog.namespace && ability.source !== "generated").map(ability => abilitySummary(ability, project))
-    f.note(...(lines.length ? [...new Set(lines)] : ["Only the generated record policy applies. Add a policy to grant more."]))
+    const lines = relation ? grantLines(project, relation, inNamespace) : []
+    f.note(...(lines.length ? lines : ["No role can read or act on " + catalog.label + " yet. Add a policy to grant access."]))
     const domain = catalog.generated ? undefined : (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
     const access = domain?.access.startsWith(catalog.namespace + ".") ? domain.access.slice(catalog.namespace.length + 1) : ""
     if (access && !policies.some(policy => policy.id === access)) {
@@ -137,9 +159,9 @@ export function securityPolicies(f: Form, ctx: Scope) {
     const id = item.slice(5)
     const duty = project.duties.find(entry => entry.id === id)
     if (!duty) return
-    const mine = abilities(project).filter(ability => ability.role === id && ability.namespace === catalog.namespace)
+    const mine = relation ? grantLines(project, relation, grant => grant.role === id && inNamespace(grant)) : []
     f.heading(duty.label, "Role · " + id)
-    f.note(...(mine.length ? [...new Set(mine.map(ability => abilitySummary(ability, project)))] : ["This role has no access to " + catalog.label + "."]))
+    f.note(...(mine.length ? mine : ["This role has no access to " + catalog.label + "."]))
     if (!editor.assign) return f.note("Access management permission required.")
     f.field("label", "Role name", duty.label)
     f.action("save-role", "Save role", values => {
@@ -196,7 +218,7 @@ export function securityPolicies(f: Form, ctx: Scope) {
   const domain = (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
   const inherited = membership ? domain?.readerRoles ?? [] : []
   f.heading(current.label, "Policy · " + (catalog.generated ? catalog.namespace + ".policy_" + policy.id : catalog.namespace + "." + policy.id))
-  f.note(...policySummary(policy, project),
+  f.note(...(relation ? grantLines(project, relation, grant => grant.policy === catalog.namespace + "." + policy.id) : []),
     ...(membership ? ["Members of " + catalog.access + " read every record and run every action of " + catalog.label + ". Grant one action to a role that should not run the rest."]
       : catalog.generated ? [] : ["Actions of " + catalog.label + " are admitted through " + catalog.access + ". Readers here only read; grant actions in that policy."]))
   if (!editor.assign) return f.note("Access management permission required.")
@@ -220,7 +242,7 @@ export function securityPolicies(f: Form, ctx: Scope) {
     const action = catalog.actions.find(entry => entry.id === grant.action)
     f.note(dutyLabel(project, grant.role) + " can " + (action?.label ?? grant.action).toLowerCase() + " only when " + conditionSummary(grant.when ?? [], catalog, action?.object ?? "") + ".")
   }
-  const members = new Set(domainMembers(project, catalog))
+  const members = new Set(relation?.policies.find(entry => entry.id === catalog.access)?.members ?? [])
   const candidates = roles.filter(duty => !members.has(duty.id)).map(duty => choice(duty.id, duty.label))
   const fields = catalog.objects.flatMap(object => object.fields.filter(field => field.kind === "text" || field.kind === "enum").map(field => choice(field.name, object.label + " · " + field.label)))
   const conditions = admits && candidates.length && catalog.actions.length && fields.length
@@ -277,8 +299,8 @@ export function securityPolicies(f: Form, ctx: Scope) {
 const ruleLabels = { makerChecker: "Maker-checker", independentActor: "Independent actor", priorApproval: "Prior approval", emergencyStop: "Emergency stop" } as const
 
 export function separationId(rule: SeparationSpec["rule"], action: string, binding = "") {
-  const id = [rule.replace(/[A-Z]/g, letter => "_" + letter.toLowerCase()), action.split(".").at(-1)!, ...(binding ? [binding] : [])].join("_")
-  return id.length <= 48 ? id : id.slice(0, 39) + "_" + createHash("sha256").update(id).digest("hex").slice(0, 8)
+  const readable = [rule.replace(/[A-Z]/g, letter => "_" + letter.toLowerCase()), action.split(".").at(-1)!, ...(binding ? [binding] : [])].join("_").slice(0, 39)
+  return readable + "_" + createHash("sha256").update(JSON.stringify([rule, action, binding])).digest("hex").slice(0, 8)
 }
 
 export function securitySeparation(f: Form, ctx: Scope) {
@@ -339,7 +361,13 @@ export function securitySeparation(f: Form, ctx: Scope) {
         : rule === "priorApproval" ? { rule, approvalActions: [fieldValue(values, "approval")] } : { rule }
       const id = separationId(rule, action.id, rule === "independentActor" ? binding : "")
       change(ctx, catalog.namespace, declarations => {
-        if (declarations.some(entry => entry.kind === "separation" && entry.id === id)) throw Error("This action already has that rule.")
+        const same = (entry: DraftDeclaration) => {
+          const old = entry.spec as unknown as SeparationSpec
+          return entry.owner === action.id && old.rule === rule && (old.rule === "independentActor" ? old.binding ?? "" : "") === (rule === "independentActor" ? binding : "")
+        }
+        const existing = declarations.filter(entry => entry.kind === "separation")
+        if (existing.some(same)) throw Error("This action already has that rule.")
+        if (existing.some(entry => entry.id === id)) throw Error("Another separation rule already uses the key " + id + ". Delete or rename it before adding this rule.")
         declarations.push({ kind: "separation", id, owner: action.id, spec: spec(value) })
       })
       return { item: "rule:" + id, message: "Rule added. It applies to everyone who may run this action." }
@@ -380,7 +408,7 @@ export function securityMarkings(f: Form, ctx: Scope) {
       "Can share it · " + ([...new Set(sharers)].join(", ") || "no one"),
       ...(marking.spec.confidentialOutcomes.length ? ["Outcomes of " + marking.spec.confidentialOutcomes.map(id => catalog.actions.find(action => action.id === id)?.label ?? id).join(", ") + " stay confidential."] : []))
   }
-  f.note(markingGap, ...(catalog.generated ? [] : ["Confidential outcomes apply to record apps only: Studio does not lower them for typed actions yet."]))
+  f.note(markingGap)
   if (!editor.assign) return f.note("Access management permission required.")
   f.field("label", "Marking name", marking?.spec.label ?? "")
   if (!marking) f.field("key", "Stable key", "", [], "Optional. Lowercase letters, digits and underscores.")
@@ -388,14 +416,14 @@ export function securityMarkings(f: Form, ctx: Scope) {
   f.select("mask", "Mask", [choice("redacted", "Full mask")], "redacted")
   for (const field of fields) f.field("field:" + field.object + ":" + field.name, "Mark " + field.label,
     marking?.spec.fields.some(entry => entry.object === field.object && entry.field === field.name) ? "yes" : "no", yesNo)
-  if (catalog.generated) for (const action of catalog.actions) f.field("outcome:" + action.id, "Confidential outcome · " + action.label,
+  for (const action of catalog.actions) f.field("outcome:" + action.id, "Confidential outcome · " + action.label,
     marking?.spec.confidentialOutcomes.includes(action.id) ? "yes" : "no", yesNo, "Refusals and results of this action carry the marking.")
   f.action("save", marking ? "Save marking" : "Add marking", values => {
     const id = marking?.id ?? key(values, "label")
     const next: MarkingSpec = {
       label: named(values), severity: "high", mask: { kind: "redacted" },
       fields: fields.filter(field => fieldValue(values, "field:" + field.object + ":" + field.name) === "yes").map(field => ({ object: field.object, field: field.name })),
-      confidentialOutcomes: catalog.generated ? catalog.actions.filter(action => fieldValue(values, "outcome:" + action.id) === "yes").map(action => action.id) : [],
+      confidentialOutcomes: catalog.actions.filter(action => fieldValue(values, "outcome:" + action.id) === "yes").map(action => action.id),
     }
     if (fieldValue(values, "severity") !== "high" || fieldValue(values, "mask") !== "redacted") throw Error(markingGap)
     change(ctx, catalog.namespace, declarations => {

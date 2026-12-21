@@ -32,7 +32,8 @@ import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 import { securityDisclosure, securityMarkings, securityPolicies, securitySeparation } from "./studio-security.ts"
 import { securityImpact } from "./security-impact.ts"
-import { isOverlay, readSecurity } from "../exact/security-model.ts"
+import { draftRelation } from "./studio-compile.ts"
+import { isOverlay, readSecurity, repairSecurity, securityDamage } from "../exact/security-model.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -89,7 +90,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+function releases(f: Form, {project,people,editor,dir}: Context, {store,native,current,test}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
@@ -153,7 +154,14 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
-  const access = saved && !stale ? securityImpact(live.blueprint,project,people) : {lines:[],widening:[],narrowing:[]}
+  const access = saved && !stale ? accessImpact() : {lines:[],widening:[],narrowing:[]}
+  function accessImpact() {
+    try { return securityImpact({project:live.blueprint,relation:store.publishedRelation()},{project,relation:draftRelation(dir,project)},people) }
+    catch (error) {
+      const line = "Studio cannot compare access until the draft compiles. " + (error instanceof Error ? error.message : String(error)).slice(0,240)
+      return {lines:[line],widening:[line],narrowing:[]}
+    }
+  }
   if (access.lines.length) f.panel.releaseGroups = [...f.panel.releaseGroups ?? [],
     ...(access.widening.length ? [releaseGroup("Access widens",access.widening,"grant")] : []),
     ...(access.narrowing.length ? [releaseGroup("Access narrows",access.narrowing,"remove")] : [])]
@@ -185,6 +193,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const {editor,dir,store,people:members,test} = host
   const draft = store.draft(editor.id)
   const {stamp,project,saved} = draft
+  const damaged = saved ? securityDamage(project) : ""
   const active = store.active()
   const designs=resolveApps(project)
   const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
@@ -218,7 +227,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
     if (records) {
-      const security=readSecurity(project)
+      const security=damaged ? {policies:[],separations:[],markings:[]} : readSecurity(project)
       tool("security","Policies",security.policies.filter(item=>item.namespace===app.source).length)
       tool("separation","Separation",security.separations.filter(item=>item.namespace===app.source).length)
       tool("markings","Markings",security.markings.filter(item=>item.namespace===app.source).length)
@@ -232,7 +241,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     if (!selectedObject) tool("test","Test as")
   }
   if (selectedDomain) {
-    const security=readSecurity(project)
+    const security=damaged ? {policies:[],separations:[],markings:[]} : readSecurity(project)
     const count=(items:readonly {namespace:string}[])=>items.filter(item=>item.namespace===selectedDomain.namespace).length
     tool("security","Policies",count(security.policies))
     tool("separation","Separation",count(security.separations))
@@ -252,7 +261,21 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
+  if (damaged) {
+    f.heading("This draft needs repair","Studio refuses to open a draft whose access rules it cannot enforce exactly.")
+    f.note(damaged,"Repair removes the members, access policy or access rules that cause this, and lists what it removed. Discard returns to the published release.")
+    f.action("repair-access","Remove the access rules Studio cannot enforce",() => {
+      const removed = repairSecurity(project)
+      const left = securityDamage(project)
+      if (left) throw Error("Repair could not fix this draft. Discard it instead. " + left)
+      return {message:"Removed: " + removed.join(" · ") + ". Review the release before publishing."}
+    })
+    f.action("discard-draft","Discard draft",() => {
+      store.save(editor,stamp,null)
+      return {readOnly:true,message:"Draft discarded."}
+    },"quiet")
+  }
+  else if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)

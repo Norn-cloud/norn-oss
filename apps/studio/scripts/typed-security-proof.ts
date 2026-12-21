@@ -38,16 +38,25 @@ async function publish(alex: Session) {
   return alex.submit(review, "publish", widening ? { widening: "confirm" } : {})
 }
 
-export async function typedSecurityProof(users: { alex: Session; sam: Session; kim: Session; pat: Session }): Promise<ProofOutcome[]> {
-  const { alex, sam, kim, pat } = users
+export async function typedSecurityProof(users: { alex: Session; sam: Session; kim: Session; pat: Session; jo: Session }): Promise<ProofOutcome[]> {
+  const { alex, sam, kim, pat, jo } = users
   await buildQualityWorkflow(alex)
   await alex.run("ontology", "quality/object/Inspection/field/+", "add", { name: "opened_by", kind: "text" }, "")
+  const declare = (item: string, values: Record<string, string>, command = "save") => alex.run("declarations", "quality/" + item, command, values, "")
+  await alex.run("ontology", "quality/object/Inspection/field/+", "add", { name: "remark", kind: "text" }, "")
+  await declare("action/open/writes/+", { target: "inspection.remark", value: "actor" })
+  await declare("action/+", { id: "annotate", label: "" })
+  await declare("action/annotate/bindings/+", { name: "inspection", object: "Inspection", mode: "pin" })
+  await declare("action/annotate/inputs/+", { name: "remark", type: "Inspection.remark" })
+  await declare("action/annotate/writes/+", { target: "inspection.remark", value: "input.remark" })
   await alex.run("declarations", "quality/action/open/writes/+", "save", { target: "inspection.opened_by", value: "actor" }, "")
   const security = (item: string, command: string, values: Record<string, string> = {}) => alex.run("security", item, command, values, app)
   for (const [label, key] of [["Inspector", "inspector"], ["Auditor", "auditor"], ["Opener", "opener"]] as const)
     await security("+role", "create-role", { label, key })
   await security("@", "add-access-policy")
-  await security("policy:reader", "save", { "act:inspector:quality.review": "yes", "act:opener:quality.open": "yes", "act:inspector:quality.open": "yes" })
+  await alex.run("markings", "+", "save", { label: "Remark", key: "remark_mark", "field:Inspection:remark": "yes", "outcome:quality.annotate": "yes" }, app)
+  await security("policy:reader", "save", { "act:inspector:quality.review": "yes", "act:opener:quality.open": "yes", "act:inspector:quality.open": "yes", "act:inspector:quality.annotate": "yes",
+    "reveal:inspector:remark_mark": "yes" })
   await security("+policy", "create-policy", { label: "Audit", key: "audit", reader: "auditor" })
   await alex.run("separation", "+", "choose", { action: "quality.review" }, app)
   await alex.run("separation", "new:quality.review", "save", { rule: "makerChecker", field: "opened_by" }, app)
@@ -60,7 +69,7 @@ export async function typedSecurityProof(users: { alex: Session; sam: Session; k
   await security("role:visitor", "delete-role")
   const after = await domainRoles()
   const undeclared = await alex.run("ontology", "quality", "save", { readerRoles: "company_register_editor,shadow_admin" }, "").then(() => "accepted", (error: Error) => error.message)
-  for (const [user, duty] of [["sam", "company_register_editor"], ["kim", "inspector"], ["pat", "auditor"], ["pat", "opener"]] as const)
+  for (const [user, duty] of [["sam", "company_register_editor"], ["kim", "inspector"], ["pat", "auditor"], ["jo", "opener"]] as const)
     await alex.run("people", "+", "save", { user, duty }, "register")
   const matrix = (await alex.get("security", "@", app)).matrices[0]
   assert(matrix, "the policies page shows the access matrix")
@@ -69,7 +78,7 @@ export async function typedSecurityProof(users: { alex: Session; sam: Session; k
   const published = await publish(alex)
   assert(published.message?.includes("is live"), published.message)
 
-  const people = { sam: { session: sam, roles: ["company_register_editor"] }, kim: { session: kim, roles: ["inspector"] }, pat: { session: pat, roles: ["auditor", "opener"] } }
+  const people = { sam: { session: sam, roles: ["company_register_editor"] }, kim: { session: kim, roles: ["inspector"] }, pat: { session: pat, roles: ["auditor"] }, jo: { session: jo, roles: ["opener"] } }
   const outcomes: ProofOutcome[] = []
   outcomes.push({ id: "role-removed", label: "Deleting a role removes it from the domain's members", passed: before.includes("visitor") && !after.includes("visitor"),
     detail: "before " + before + " · after " + after })
@@ -102,17 +111,28 @@ export async function typedSecurityProof(users: { alex: Session; sam: Session; k
     }
   }
   outcomes.push({ id: "matrix-truth", label: "Every action the matrix shows is admitted, every other is refused with 403", passed: !mismatches.length,
-    detail: mismatches.join(" | ") || "sam (member), kim (inspector), pat (auditor, opener) × open, review, close match the matrix · " + layers.join(", ") })
+    detail: mismatches.join(" | ") || "sam (member), kim (inspector), pat (auditor), jo (opener) × open, review, close match the matrix · " + layers.join(", ") })
 
   const auditorRead = await hosts.pat!.read("i-sam")
-  outcomes.push({ id: "reader-reads", label: "A reader of a policy actions do not use reads and runs nothing", passed: auditorRead.status === 200 && !shown(["auditor"]).has("quality.review"),
-    detail: "pat read " + auditorRead.status })
+  const auditorActs = await Promise.all(actions.map(action => hosts.pat!.act(action, action === "quality.review" ? { inspection: "i-sam", finding: "f-pat" } : { inspection: action === "quality.open" ? "i-pat" : "i-sam" },
+    action === "quality.open" ? { score: 80 } : {})))
+  outcomes.push({ id: "reader-reads", label: "A person holding only a reader role of a policy no action uses reads and runs nothing",
+    passed: auditorRead.status === 200 && auditorActs.every(refused) && !actions.some(action => shown(["auditor"]).has(action)),
+    detail: "pat (auditor only) read " + auditorRead.status + " · " + auditorActs.map(brief).join(" · ") })
 
   const memberMaker = await hosts.sam!.act("quality.review", { inspection: "i-sam", finding: "f-sam" })
   const inspectorMaker = await hosts.kim!.act("quality.review", { inspection: "i-kim", finding: "f-kim" })
   const checker = await hosts.kim!.act("quality.review", { inspection: "i-sam", finding: "f-sam-2" })
+  const uncleared = await hosts.sam!.act("quality.annotate", { inspection: "i-kim" }, { remark: "first" })
+  const cleared = await hosts.kim!.act("quality.annotate", { inspection: "i-kim" }, { remark: "second" })
+  outcomes.push({ id: "confidential-outcome", label: "A caller without the reveal grant gets an opaque receipt for a confidential typed outcome; a cleared caller gets the outcome",
+    passed: uncleared.status === 200 && uncleared.data.output === null && typeof uncleared.data.receiptHash === "string" && cleared.status === 200 && cleared.data.output !== null,
+    detail: "sam (no reveal) " + brief(uncleared) + " · kim (reveals Remark) " + brief(cleared) })
   outcomes.push({ id: "maker-refused", label: "The maker is refused review through every role that can run it", passed: refused(memberMaker) && refused(inspectorMaker) && checker.status === 200,
     detail: "sam as member " + brief(memberMaker) + " · kim as inspector " + brief(inspectorMaker) + " · kim on sam's " + checker.status })
+  const livePolicy = await security("policy:audit", "delete").then(() => "deleted", (error: Error) => error.message)
+  outcomes.push({ id: "live-policy-kept", label: "A published policy cannot be deleted, because the cell keeps every installed policy",
+    passed: livePolicy.includes("Policy Audit is live, and the cell keeps every installed policy."), detail: livePolicy.slice(-160) })
   await alex.run("ontology", "+", "save", { namespace: "archive", access: "__new__", accessId: "desk" }, "")
   await alex.run("ontology", "archive/object/+", "save", { name: "Box" }, "")
   await alex.run("security", "@", "add-access-policy", {}, "domain/archive")

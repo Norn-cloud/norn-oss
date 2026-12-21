@@ -63,7 +63,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   assert.match(checked.actionOverview?.arabic ?? "", /محرّر/)
   assert.match(
     checked.actionOverview?.english ?? "",
-    /Available to Editor\..*Inspection in open.*creates Finding.*inspection score is below 60/,
+    /Available to Editor \(member\)\..*Inspection in open.*creates Finding.*inspection score is below 60/,
   )
   assert.equal(checked.fields.find((f) => f.key === "refusal")?.options[0]?.label, "Score below minimum")
   assert.deepEqual(

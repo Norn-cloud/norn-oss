@@ -73,7 +73,7 @@ export type OperationsHostOptions = {
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
+function tokenClaims(issuer: string, workspace: Pick<OperationsWorkspace, "id" | "environmentId">, session: StudioSession, roles: string[], now: number, lifetime: number) {
   const subject = userSubject(session.user.id)
   return {
     iss: issuer,
@@ -92,7 +92,7 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
   }
 }
 
-function signJwt(privateKey: string, issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
+export function signJwt(privateKey: string, issuer: string, workspace: Pick<OperationsWorkspace, "id" | "environmentId">, session: StudioSession, roles: string[], lifetime: number, definitions = false) {
   const now = Math.floor(Date.now() / 1000)
   const claims = tokenClaims(issuer, workspace, session, roles, now, lifetime)
   if (definitions) claims.norn.role = "admin"
@@ -554,6 +554,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   return {
     url: issuer,
     revision: options.revision(),
+    cell: (workspaceId: string) => cells.get(workspaceId)?.origin,
     close: async () => {
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))

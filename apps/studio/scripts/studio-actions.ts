@@ -359,7 +359,7 @@ function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: Dr
   )
   return (v: Values) => ({ name: fieldValue(v, "name"), type: parameterType(types.get(fieldValue(v, "type"))!) })
 }
-export function actionForm(f: Form, d: DraftDomain, kind: string, project: Blueprint, current?: DraftDeclaration) {
+export function actionForm(f: Form, d: DraftDomain, kind: string, project: Blueprint, dir: string, current?: DraftDeclaration) {
   const id = current?.id ?? ""
   f.heading(current ? declarationName(current) : "New " + kind, id || d.namespace)
   const base = declarationItem(d, { kind, id })
@@ -468,8 +468,8 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     item: base,
     label: declarationName(current),
     key: id,
-    english: actionSummary(project, d, s, id, false),
-    arabic: actionSummary(project, d, s, id, true),
+    english: actionSummary(project, dir, d, s, id, false),
+    arabic: actionSummary(project, dir, d, s, id, true),
   }
   for (const [k, [label, plural]] of Object.entries(groups)) {
     const rows = s[k as keyof typeof groups]

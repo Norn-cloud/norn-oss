@@ -2,22 +2,27 @@ import { describe, expect, test } from "bun:test"
 import { actionSummary } from "./studio-action-overview.ts"
 import { actionSpec, actionSource } from "./studio-actions.ts"
 import type { DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
+import { projectOf } from "./studio-ontology.ts"
+import { definitionsDir, typedAccess } from "../test/typed-access-fixture.ts"
 
 const domain: DraftDomain = {
   namespace: "sample",
-  version: "2",
-  scope: ["workspace"],
+  version: "1.0.0",
+  scope: ["org", "environment"],
   access: "open",
   objects: [
     {
       name: "Request",
       fields: [
+        { name: "id", type: { kind: "text", maxBytes: 120 } },
+        { name: "code", type: { kind: "text", maxBytes: 120 } },
         { name: "status", type: { kind: "text", maxBytes: 32 } },
         { name: "total", type: { kind: "decimal", scale: 2, lo: "0", hi: "1000" } },
+        ...["opened_by", "initial_reviewer", "witness"].map((name) => ({ name, type: { kind: "text" as const, maxBytes: 120 } })),
       ],
       links: [],
-      implements: [],
-      unique: [],
+      implements: ["canon.Catalog"],
+      unique: [["code"]],
       ownedRows: [],
     },
   ],
@@ -71,6 +76,7 @@ describe("action declarations", () => {
         ...domain,
         access: "sample.access",
         readerRoles: ["observer"],
+        objects: domain.objects.map((object) => ({ ...object, fields: object.fields.filter((field) => field.name !== "status") })),
         declarations: [
           approve,
           {
@@ -94,8 +100,8 @@ describe("action declarations", () => {
           },
           declaration("policy", "other", {
             label: "Other policy",
-            readers: [],
-            grants: [{ role: "observer", action: "sample.approve" }],
+            readers: ["outsider"],
+            grants: [],
             reveal: [],
             declassify: [],
           }),
@@ -121,19 +127,30 @@ describe("action declarations", () => {
       })
       expect(ordered).toContain("refusal: [domain0_refusal_too_large, domain0_refusal_wrong_stage]")
       expect([...ordered.matchAll(/Norn[.]refuseIf.*?domain0_refusal_([a-z_]+)/g)].map((m) => m[1])).toEqual(refusals)
-      const project = {
-        domains: [draft],
-        duties: [{ id: "inspector", label: "Quality reviewer" }],
-        apps: [],
-        objects: [],
-        assignments: [],
-      }
-      const summary = actionSummary(project, draft, actionSpec(approve), approve.id, false)
-      expect(summary).toContain("Available to Observer, Quality reviewer.")
+      const project = projectOf([])
+      project.domains = [draft]
+      project.duties.push(
+        { id: "inspector", label: "Quality reviewer" },
+        { id: "observer", label: "Observer" },
+        { id: "outsider", label: "Outsider" },
+      )
+      const summary = actionSummary(project, definitionsDir, draft, actionSpec(approve), approve.id, false)
+      expect(summary).toContain("Available to Observer (member), Quality reviewer.")
       expect(summary).toContain("a different person from Opened by")
       expect(summary).toContain("Initial reviewer, Witness on Request")
     }
-  })
+  }, 60_000)
+  test("the overview of a typed action lists its policy members and a conditional grantee from the compiled relation", () => {
+    const project = typedAccess()
+    const draft = project.domains![0]!
+    const approve = draft.declarations.find((item) => item.id === "approve")!
+    const ship = draft.declarations.find((item) => item.id === "ship")!
+    expect(actionSummary(project, definitionsDir, draft, actionSpec(approve), "approve", false))
+      .toStartWith("Available to Clerk (member), Auditor when code = open.")
+    expect(actionSummary(project, definitionsDir, draft, actionSpec(ship), "ship", false)).toStartWith("Available to Clerk (member).")
+    expect(actionSummary(project, definitionsDir, draft, actionSpec(approve), "approve", true))
+      .toStartWith("متاح لـ Clerk (عضو)، Auditor عندما code = open.")
+  }, 60_000)
   test("lowers refusal with stable code and supported status", () => {
     expect(
       actionSource(domain, declaration("refusal", "not_ready", { status: "conflict", message: "Wait", payload: [] })),

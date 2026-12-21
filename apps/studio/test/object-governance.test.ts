@@ -3,6 +3,8 @@ import { emptyGovernance, projectObjectGovernance } from "../exact/object-govern
 import { projectOntology } from "../exact/objects.ts"
 import { exploreOntology } from "../exact/ontology.ts"
 import { uiLimits } from "../exact/cardinality.ts"
+import { draftRelation } from "../scripts/studio-compile.ts"
+import { definitionsDir, typedAccess } from "./typed-access-fixture.ts"
 
 const contract = await Bun.file(new URL("../exact/object-governance.contract", import.meta.url)).text()
 const artifacts: unknown[] = await Bun.file(new URL("./fixtures/object-governance.definitions.json", import.meta.url)).json()
@@ -67,7 +69,7 @@ const action = (id: string, access: string) => ({ artifact: { artifactId: id + "
 } } })
 const policy = (id: string, members: string[], rules: unknown[], separationOfDuties: unknown[] = []) => ({ artifact: {
   artifactId: id + ".policy", kind: "policy", payload: { policyId: id, rules, separationOfDuties,
-    extensions: { "norn.v2/1.0.0": { access: { policyId: id, roles: members, version: "1.0.0" }, declared: true } } },
+    extensions: { "norn.v2/1.0.0": { access: { policyId: id, roles: members, separationOfDuties, version: "1.0.0" }, declared: true } } },
 } })
 const rule = (actions: string[], roles: string[], ...conditions: unknown[]) =>
   ({ actions, resourceType: "shop.Order", allOf: [{ role: { anyOf: roles } }, ...conditions] })
@@ -133,3 +135,17 @@ test("independent actor rules on different bindings of one action are all shown"
     ["independentActor:shop.ship:parcel", "Ship must be done by someone other than the person recorded in packed by on parcel."],
   ])
 })
+
+test("a compiled typed member runs every admitted action and a conditional grant shows its condition", () => {
+  const data = projectObjectGovernance([], { id: "depot.Parcel", label: "Parcel", fields: [{ id: "code", label: "Code" }] },
+    draftRelation(definitionsDir, typedAccess()))
+  const cell = (role: string, column: string) => data.roles.find(item => item.id === role)?.cells.find(item => item.id === column)
+  expect(cell("duty_clerk", "depot.approve")).toEqual({ id: "depot.approve", allowed: true, condition: "" })
+  expect(cell("duty_clerk", "depot.ship")).toEqual({ id: "depot.ship", allowed: true, condition: "" })
+  expect(cell("duty_auditor", "depot.approve")).toEqual({ id: "depot.approve", allowed: true, condition: "only when code is open" })
+  expect(cell("duty_auditor", "depot.ship")!.allowed).toBe(false)
+  expect(data.roles.find(item => item.id === "duty_clerk")!.sentence)
+    .toBe("Duty clerk may read Parcel and run Approve and Ship. As a member of depot.reader it runs every action through that policy.")
+  expect(data.actions.find(item => item.id === "depot.approve")!.sentence).toBe(
+    "Approve changes an existing Parcel under depot.reader; Duty clerk runs every action through depot.reader as a member; Duty auditor may run it only when code is open.")
+}, 60_000)

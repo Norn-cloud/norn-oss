@@ -1,6 +1,7 @@
 import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { fieldMarkings, projectObjectGovernance, type ObjectGovernanceData } from "./object-governance.ts"
+import { accessRelation } from "./access-relation.ts"
 
 type Field = { id: string; value: string }
 type RecordView = {
@@ -334,6 +335,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
     }
   }
 
+  const relation = accessRelation(artifacts)
   const types = [...objectTypes.entries()].map(([id, { spec }]): OntologyType => {
     const implemented = [...new Set([...objectAncestors(id).reverse().flatMap(parent => (objectTypes.get(parent)?.spec.implements ?? []) as string[]), ...(spec.implements ?? []) as string[]])]
     const parts = interfaceClosure(implemented)
@@ -355,7 +357,7 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
       incoming: [],
       outgoing: links.map(link => toRelation(link, link.target)).sort((a, b) => a.label.localeCompare(b.label)),
       mappings: mapped.get(id) ?? [],
-      governance: projectObjectGovernance(artifacts, { id, label: humanizeType(id), fields }),
+      governance: projectObjectGovernance(artifacts, { id, label: humanizeType(id), fields }, relation),
     }
   }).sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
   const byId = new Map(types.map(type => [type.id, type]))

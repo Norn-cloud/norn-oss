@@ -9,7 +9,8 @@ import type { ViewWidget } from "../exact/view-widgets.ts"
 import { validatePage, type WorkPage } from "../exact/work-pages.ts"
 import { compileProject, type Compilation } from "../scripts/studio-compile.ts"
 import { installedFinance } from "../scripts/studio-finance.ts"
-import { dutyChanges } from "../scripts/studio-impact.ts"
+import { dutyChanges, type PriorAccess } from "../scripts/studio-impact.ts"
+import { accessRelation } from "../exact/access-relation.ts"
 import { projectOf } from "../scripts/studio-ontology.ts"
 import { makeDesign } from "../scripts/studio-project.ts"
 
@@ -98,6 +99,10 @@ function financePolicy(project: Blueprint, compiled: Compilation) {
   return installedFinance(project, JSON.parse(compiled.artifacts))
 }
 
+function prior(project: Blueprint, compiled: Compilation, finance = financePolicy(project, compiled)): PriorAccess {
+  return { relation: accessRelation(JSON.parse(compiled.artifacts)), finance }
+}
+
 function surface(id: string, role: string): SharedPage {
   return {
     id,
@@ -131,7 +136,7 @@ describe("dutyChanges widget view capabilities", () => {
     withCashWorkspace(({ dir, setDomain }) => {
       const project = cashProject()
       const baseCompiled = compileProject(dir, target, project, people)
-      const basePolicy = financePolicy(project, baseCompiled)
+      const basePolicy = prior(project, baseCompiled)
 
       expect(dutyChanges(project, project, basePolicy, baseCompiled)).toEqual([])
       expect(dutyChanges(project, project, basePolicy, baseCompiled, baseCompiled.pages)).toEqual([])
@@ -141,13 +146,15 @@ describe("dutyChanges widget view capabilities", () => {
       const withFourWidgets = withWidgets(project, viewsCompiled, {
         "cash-count": [tillsMetrics, tillsChart, balancesMetrics, sharedMetrics],
       })
-      const withWidgetsPolicy = financePolicy(project, withFourWidgets)
+      const withWidgetsPolicy = prior(project, withFourWidgets)
 
       expect(dutyChanges(project, project, basePolicy, withFourWidgets, baseCompiled.pages)).toEqual([
+        { role: "cashier", capability: "reveal treasury.closure_seal", change: "gained" },
         { role: "cashier", capability: "view treasury.shared", change: "gained" },
         { role: "supervisor", capability: "view treasury.balances", change: "gained" },
         { role: "supervisor", capability: "view treasury.shared", change: "gained" },
         { role: "supervisor", capability: "view treasury.tills", change: "gained" },
+        { role: "treasury.CashAccount.closed_by", capability: "now marked treasury.closure_seal", change: "lost" },
       ])
 
       expect(dutyChanges(project, project, withWidgetsPolicy, withFourWidgets, withFourWidgets.pages)).toEqual([])
@@ -166,10 +173,12 @@ describe("dutyChanges widget view capabilities", () => {
       ])
 
       expect(dutyChanges(project, project, withWidgetsPolicy, baseCompiled, withFourWidgets.pages)).toEqual([
+        { role: "cashier", capability: "reveal treasury.closure_seal", change: "lost" },
         { role: "cashier", capability: "view treasury.shared", change: "lost" },
         { role: "supervisor", capability: "view treasury.balances", change: "lost" },
         { role: "supervisor", capability: "view treasury.shared", change: "lost" },
         { role: "supervisor", capability: "view treasury.tills", change: "lost" },
+        { role: "treasury.CashAccount.closed_by", capability: "no longer marked treasury.closure_seal", change: "gained" },
       ])
     })
   })
@@ -178,21 +187,27 @@ describe("dutyChanges widget view capabilities", () => {
     withCashWorkspace(({ dir, setDomain }) => {
       const project = cashProject()
       const baseCompiled = compileProject(dir, target, project, people)
-      const basePolicy = financePolicy(project, baseCompiled)
+      const basePolicy = prior(project, baseCompiled)
 
       setDomain(extraViews)
       const jointCompiled = withWidgets(project, compileProject(dir, target, project, people), {
         "cash-count": [jointBalancesMetrics],
       })
-      const jointPolicy = financePolicy(project, jointCompiled)
+      const jointPolicy = prior(project, jointCompiled)
       const treasury = project.objects[0]!
 
-      expect(jointPolicy(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["cashier"])).toBe(false)
-      expect(jointPolicy(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["supervisor"])).toBe(false)
-      expect(jointPolicy(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["cashier", "supervisor"])).toBe(true)
+      expect(jointPolicy.finance(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["cashier"])).toBe(false)
+      expect(jointPolicy.finance(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["supervisor"])).toBe(false)
+      expect(jointPolicy.finance(treasury).canReadView("treasury.CashAccount", "treasury.joint_balances", ["cashier", "supervisor"])).toBe(true)
 
-      expect(dutyChanges(project, project, basePolicy, jointCompiled, baseCompiled.pages)).toEqual([])
-      expect(dutyChanges(project, project, jointPolicy, baseCompiled, jointCompiled.pages)).toEqual([])
+      expect(dutyChanges(project, project, basePolicy, jointCompiled, baseCompiled.pages)).toEqual([
+        { role: "cashier", capability: "reveal treasury.closure_seal", change: "gained" },
+        { role: "treasury.CashAccount.closed_by", capability: "now marked treasury.closure_seal", change: "lost" },
+      ])
+      expect(dutyChanges(project, project, jointPolicy, baseCompiled, jointCompiled.pages)).toEqual([
+        { role: "cashier", capability: "reveal treasury.closure_seal", change: "lost" },
+        { role: "treasury.CashAccount.closed_by", capability: "no longer marked treasury.closure_seal", change: "gained" },
+      ])
     })
   })
 
@@ -202,7 +217,7 @@ describe("dutyChanges widget view capabilities", () => {
       const scoped = cashProject()
       scoped.apps[0]!.surfaces = [surface("supervisor-desk", "supervisor")]
       const compiled = compileProject(dir, target, scoped, people)
-      const policy = financePolicy(scoped, compiled)
+      const policy = prior(scoped, compiled)
 
       const noWidgetPages = compiled.pages
       const surfaceShared = withWidgets(scoped, compiled, {
@@ -244,7 +259,7 @@ describe("dutyChanges widget view capabilities", () => {
       const originalCompiled = withWidgets(original, compileProject(dir, target, original, people), {
         "cash-count": [sharedMetrics, cashierOnlyMetrics],
       })
-      const originalPolicy = financePolicy(original, originalCompiled)
+      const originalPolicy = prior(original, originalCompiled)
       const rebound = cashProject()
       rebound.duties = [
         { id: "duty_teller", label: "Teller" },
@@ -271,11 +286,11 @@ describe("dutyChanges widget view capabilities", () => {
       recordsAfter.objects[0]!.model.roles[0]!.edit = false
       recordsAfter.objects[0]!.model.roles[1]!.edit = true
       const recordsCompiled = compileProject(dir, target, recordsAfter, people)
-      const emptyPolicy = installedFinance(recordsBefore, [])
+      const emptyPolicy = prior(recordsBefore, compileProject(dir, target, recordsBefore, people), installedFinance(recordsBefore, []))
       const recordPages: WorkPage[] = recordsCompiled.pages
       expect(dutyChanges(recordsBefore, recordsAfter, emptyPolicy, recordsCompiled, recordPages)).toEqual([
-        { role: "company_notes_editor", capability: "company_notes.edit", change: "lost" },
-        { role: "company_notes_reviewer", capability: "company_notes.edit", change: "gained" },
+        { role: "company_notes_editor", capability: "run company_notes.edit", change: "lost" },
+        { role: "company_notes_reviewer", capability: "run company_notes.edit", change: "gained" },
       ])
     })
   })
@@ -303,7 +318,7 @@ describe("dutyChanges widget view capabilities", () => {
         "cash-count": [tillsMetrics, tillsChart, sharedMetrics],
         "supervisor-desk": [tillsMetrics, sharedMetrics],
       })
-      expect(dutyChanges(project, project, tracked, compiled, duplicated.pages)).toEqual([
+      expect(dutyChanges(project, project, prior(project, compiled, tracked), compiled, duplicated.pages)).toEqual([
         { role: "cashier", capability: "view treasury.shared", change: "lost" },
         { role: "supervisor", capability: "view treasury.shared", change: "lost" },
         { role: "supervisor", capability: "view treasury.tills", change: "lost" },

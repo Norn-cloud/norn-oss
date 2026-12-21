@@ -20,14 +20,14 @@ const ctx:Active={dir:"/tmp",project,people:directory,editor:{id:"u1",publish:tr
 const rows=accessMatrix(ctx,"people").rows
 const direct=rows.find(row=>row.id==="user:u1")!,inherited=rows.find(row=>row.id==="user:u2")!
 const approve=accessMatrix(ctx,"people").actions.findIndex(action=>action.id==="company_requests.approve")
-assert(approve>=0 && direct.cells[approve]?.state==="constrained","native action cells resolve the company duty to the object's bound capability")
+assert(approve>=0 && direct.cells[approve]?.state==="granted" && direct.cells[approve]!.detail.includes("Independent step"),"native action cells resolve the company duty to the object's bound capability and name its native checks")
 assert(inherited.tag==="Group" && inherited.detail.includes("Review team"),"effective person access reports the company group source")
 const secondCtx={...ctx,app:second}
-assert(accessMatrix(secondCtx,"people").rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="constrained","one company duty grants actions on every object bound to it")
+assert(accessMatrix(secondCtx,"people").rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="granted","one company duty grants actions on every object bound to it")
 const projections=project.apps;project.apps=[]
 const objectOnly={...second,id:"object/"+second.source,title:second.name,space:"Company"}
 const withoutProjection=accessMatrix({...ctx,app:objectOnly},"people")
-assert(withoutProjection.rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="constrained","object access matrix derives grants directly from company object bindings without a page projection")
+assert(withoutProjection.rows.find(row=>row.id==="user:u1")?.cells[approve]?.state==="granted","object access matrix derives grants directly from company object bindings without a page projection")
 project.apps=projections
 assert(inspectPerson(project,"grant:"+JSON.stringify(["u2",shared]))==="u2" && inspectPerson(project,"company:"+shared)===undefined,"person inspection resolves grant selections only")
 const assign=form(panel(first.id,"people","+"));people(assign,ctx)

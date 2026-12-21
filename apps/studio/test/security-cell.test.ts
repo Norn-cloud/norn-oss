@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import "./native-compile.ts"
+import { compileSource } from "./native-compile.ts"
+import { accessRelation, admits } from "../exact/access-relation.ts"
 import type { DraftDeclaration } from "../exact/studio-schema.ts"
 import { parseExpression } from "../exact/expression.ts"
-import { abilities } from "../exact/security-model.ts"
 import { domainProgram } from "../scripts/model-source.ts"
 import { runScenario } from "../scripts/security-disclosure.ts"
 import { typedSecurity } from "../scripts/security-source.ts"
@@ -35,7 +35,10 @@ test("the cell admits exactly the actions Studio shows for each role", () => {
   const draft = project()
   const lowered = typedSecurity(draft, draft.domains!)
   const source = domainProgram(lowered.domains) + lowered.statements
-  const shown = new Set(abilities(draft).filter(item => item.kind === "act" && !item.when.length).map(item => item.role + ":" + item.target))
+  const relation = accessRelation(compileSource(source))
+  const seeded = { code: "c1", opened_by: "opener-user" }
+  const shown = new Set(["clerk", "opener", "inspector", "auditor"].flatMap(role => ["inventory.open", "inventory.review"]
+    .filter(action => admits(relation, [role], "run", action, action === "inventory.open" ? {} : seeded, role + "-user")).map(action => role + ":" + action)))
   const steps: object[] = []
   let key = 0
   const step = (actionId: string, role: string, parcel: string) => {

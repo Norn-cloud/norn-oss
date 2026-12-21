@@ -124,8 +124,8 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
     let folded = false
     for (const policy of policies) {
       const { spec } = policy
-      if (empty(policy)) throw Error("Policy " + spec.label + " grants nothing. Add a reader, an action or a reveal grant, or delete it.")
       const roles = [...new Set([...spec.readers, ...(policy.id === access ? domain.readerRoles ?? [] : [])])]
+      if (empty(policy) && !roles.length) throw Error("Policy " + spec.label + " grants nothing. Add a member, an action or a reveal grant, or delete it.")
       folded ||= policy.id === access
       const plain = new Map<string, string[]>()
       const rules: string[] = []

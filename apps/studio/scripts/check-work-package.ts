@@ -1,21 +1,22 @@
 import assert from "node:assert/strict"
 import { nativeCli } from "./native-cli.ts"
 import { copyCatalog } from "./hosted-project.ts"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { assertPackageFile, checkFiles, fileHash } from "./operations-files.ts"
 import { appSources, checkPackProject, packIds } from "./work-sources.ts"
 import { addPack, studioPacks } from "./studio-packs.ts"
-import { checkPackPages } from "./studio-compile.ts"
+import { checkPackPages, draftRelation } from "./studio-compile.ts"
 import { blank } from "./studio-project.ts"
-import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
+import { installedFinance } from "./studio-finance.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { load } from "./screen-admission.ts"
 import { hostedDirectory } from "./operations-directory.ts"
 
 const app=resolve(import.meta.dir,"..")
 const scratch=mkdtempSync(join(tmpdir(),"work-package-check-"))
+const reducedRoot=mkdtempSync(join(tmpdir(),"work-package-reduced-"))
 const dir=join(scratch,"definitions")
 function write(name:string,contents:string) {
   const path=join(scratch,name)
@@ -93,7 +94,6 @@ try {
   assert.throws(()=>addPack(empty,packs[0]!),/already exists/)
   const cash=blank()
   addPack(cash,packs.find(pack=>pack.id==="app-cash-count")!)
-  const draft=createFinancePolicyReader(dir)
   const published=installedFinance(cash,load(dir,"cash-desk").artifacts)
   const role=cash.objects[0]!.bindings.supervisor!
   const endpoint="/v2/actions/treasury.register_account"
@@ -101,13 +101,13 @@ try {
   const initial=readFileSync(join(scratch,policyFile),"utf8")
   const reduced=initial.replace("supervisor: [registerAccount, ","supervisor: [")
   assert.notEqual(initial,reduced)
-  assert(allowedEndpoints(cash,[role],draft)(endpoint))
-  write(policyFile,reduced)
-  assert(!allowedEndpoints(cash,[role],draft)(endpoint))
-  assert(allowedEndpoints(cash,[role],published)(endpoint))
-  assert(!allowedEndpoints(cash,["cashier"],published)(endpoint))
-  write(policyFile,initial)
-  assert(allowedEndpoints(cash,[role],draft)(endpoint))
+  const full=draftRelation(dir,cash)
+  assert(allowedEndpoints(cash,[role],full,published)(endpoint))
+  assert(allowedEndpoints(cash,[role],full,published)("/v1/objects/treasury.CashAccount"))
+  assert(!allowedEndpoints(cash,["cashier"],full,published)(endpoint))
+  cpSync(scratch,reducedRoot,{recursive:true})
+  writeFileSync(join(reducedRoot,policyFile),reduced)
+  assert(!allowedEndpoints(cash,[role],draftRelation(join(reducedRoot,"definitions"),cash),published)(endpoint))
   const leave="packs/app-leave/"
   const projection=leave+"studio.json"
   const original=readFileSync(join(scratch,projection),"utf8")
@@ -178,4 +178,7 @@ try {
   await manifest()
   assert.equal((await checkFiles(scratch)).origin,"https://studio.example.com")
   console.log("App source, projection and release file checks passed")
-} finally { rmSync(scratch,{recursive:true,force:true}) }
+} finally {
+  rmSync(scratch,{recursive:true,force:true})
+  rmSync(reducedRoot,{recursive:true,force:true})
+}
