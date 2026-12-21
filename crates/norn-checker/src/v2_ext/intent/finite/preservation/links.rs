@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::v2_ext::{decode, each_op};
 use norn_ir::SliceKey;
 use norn_ir::v2::core::{Op, RulePayloadV3};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::{dependency, lineage::ColumnLineage, linked, named};
 use super::{
@@ -44,45 +44,61 @@ impl<'a> References<'a> {
         source: &Subject<'a>,
         shapes: &Shapes<'a>,
         fuel: &mut TurnFuel,
-    ) -> Result<&Target<'a>> {
+    ) -> Result<Dependencies<'_>> {
         let rule: RulePayloadV3 = decode(raw)?;
-        let mut selected = None;
+        let mut selected = BTreeMap::new();
         each_op(&rule.program, &mut |op| {
             if let Op::Read { path } = op
                 && let [link] = path.hops.as_slice()
-                && selected.is_none()
+                && let Some(field) = self.0.get(link.as_str())
             {
-                selected = self.0.get(link.as_str());
+                selected.insert(field.link.name, field);
             }
         });
-        let field = selected.ok_or("no direct declared reference")?;
-        field
-            .target
-            .get_or_init(|| Target::resolve(source, shapes, field.link, fuel))
-            .as_ref()
-            .map_err(Clone::clone)
+        if selected.is_empty() {
+            return Err("no direct declared reference".into());
+        }
+        let mut parents = BTreeMap::new();
+        for field in selected.values() {
+            let name = field.link.target;
+            let row = shapes
+                .get(name)
+                .ok_or("missing closed target declaration")?
+                .subject;
+            if parents.insert(name, row).is_none()
+                && parents
+                    .values()
+                    .any(|other| other.name != name && !dependency::independent(other, row))
+            {
+                return Err("overlapping reference types".into());
+            }
+        }
+        let targets = selected
+            .into_values()
+            .map(|field| {
+                field
+                    .target
+                    .get_or_init(|| Target::resolve(source, shapes, field.link, fuel))
+                    .as_ref()
+                    .map_err(Clone::clone)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Dependencies(targets))
     }
 }
 
-pub(super) struct Target<'a> {
+struct Target<'a> {
     link: linked::Link<'a>,
     stable: Shape,
     binding: [u8; 32],
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Selection<'a> {
-    Retained(Option<&'a str>),
-    Assigned(&'a str),
-}
+pub(super) struct Dependencies<'a>(Vec<&'a Target<'a>>);
 
-impl<'a> Selection<'a> {
-    pub(super) fn alias(self) -> Option<&'a str> {
-        match self {
-            Self::Retained(alias) => alias,
-            Self::Assigned(alias) => Some(alias),
-        }
-    }
+#[derive(Default)]
+pub(super) struct Selection<'a> {
+    pub(super) aliases: BTreeMap<&'a str, &'a str>,
+    pub(super) assigned: bool,
 }
 
 fn written_row<'a>(name: &str, targets: &'a Targets) -> Result<&'a ResourceBinding> {
@@ -174,7 +190,7 @@ impl<'a> Target<'a> {
                 peers: &peers,
                 inputs: &inputs,
                 action,
-                reference: Selection::Retained(None),
+                reference: &Selection::default(),
                 settings: super::settings::Mode::Closed,
             };
             let mut fields = BTreeSet::new();
@@ -212,17 +228,32 @@ impl<'a> Target<'a> {
             binding: induction::binding(parent)?,
         })
     }
+}
 
+impl<'a> Dependencies<'a> {
     pub(super) fn law_target(&self) -> Vec<(&str, &Shape)> {
-        vec![(self.link.name, &self.stable)]
+        self.0
+            .iter()
+            .map(|target| (target.link.name, &target.stable))
+            .collect()
     }
 
     pub(super) fn bind(&self, local: [u8; 32]) -> [u8; 32] {
-        dependency::pinned_binding(local, self.binding)
+        self.0.iter().fold(local, |digest, target| {
+            dependency::pinned_binding(digest, target.binding)
+        })
     }
 
     pub(super) fn evidence(&self) -> Result<Value> {
-        dependency::pinned_evidence(self.link, &self.binding)
+        if let [only] = self.0.as_slice() {
+            return dependency::pinned_evidence(only.link, &only.binding);
+        }
+        let targets = self
+            .0
+            .iter()
+            .map(|target| dependency::pinned_evidence(target.link, &target.binding))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"targets": targets}))
     }
 
     pub(super) fn selection<'t>(
@@ -231,7 +262,10 @@ impl<'a> Target<'a> {
         targets: &'t Targets,
         action: &Value,
         references: &References<'_>,
-    ) -> Result<Selection<'t>> {
+    ) -> Result<Selection<'t>>
+    where
+        'a: 't,
+    {
         if action.get("acceptReceipt").is_some() {
             return Err("receipt writes are outside linked preservation".into());
         }
@@ -262,7 +296,33 @@ impl<'a> Target<'a> {
         if primary.mode == BindingMode::Produce && writes.len() != references.0.len() {
             return Err("each mandatory reference needs a constructor binding".into());
         }
-        if let Some(&alias) = writes.get(self.link.name) {
+        let mut selected = Selection::default();
+        for target in &self.0 {
+            let assigned = writes.get(target.link.name).copied();
+            selected.assigned |= assigned.is_some();
+            if let Some(alias) = target.binding_alias(targets, primary, assigned)? {
+                let role = if self.0.len() == 1 {
+                    ""
+                } else {
+                    target.link.name
+                };
+                if selected.aliases.insert(alias, role).is_some() {
+                    return Err("ambiguous reference binding for multiple roles".into());
+                }
+            }
+        }
+        Ok(selected)
+    }
+}
+
+impl Target<'_> {
+    fn binding_alias<'t>(
+        &self,
+        targets: &'t Targets,
+        primary: &ResourceBinding,
+        assigned: Option<&'t str>,
+    ) -> Result<Option<&'t str>> {
+        if let Some(alias) = assigned {
             if primary.mode != BindingMode::Produce
                 && !targets
                     .slice
@@ -271,7 +331,7 @@ impl<'a> Target<'a> {
             {
                 return Err("a replacement needs a directly selected target".into());
             }
-            return Ok(Selection::Assigned(alias));
+            return Ok(Some(alias));
         }
         let mut matching = targets
             .slice
@@ -295,6 +355,6 @@ impl<'a> Target<'a> {
         {
             return Err("expected a required pin to the declared target".into());
         }
-        Ok(Selection::Retained(peer))
+        Ok(peer)
     }
 }

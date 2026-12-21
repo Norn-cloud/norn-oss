@@ -129,7 +129,7 @@ fn prove_writer<'a>(
             .iter()
             .enumerate()
             .flat_map(|(index, (terms, _))| terms.iter().map(move |term| (index, term)));
-        let projection = projection::Projection::new(fields, action, laws.clone(), guards)?;
+        let projection = projection::Projection::new(fields, action, laws.clone(), guards, false)?;
         for (index, &(_, total)) in choices.iter().enumerate() {
             let used = projection
                 .refusals
@@ -201,6 +201,32 @@ impl Certificates {
     }
 }
 
+pub(super) fn linked_fields<'a>(
+    laws: impl Iterator<Item = &'a super::Program>,
+) -> Result<Option<Value>> {
+    let mut plain = BTreeSet::new();
+    let mut indexed = BTreeMap::<_, BTreeSet<_>>::new();
+    for (link, field) in laws.flat_map(super::Program::reference_fields) {
+        if let Some(link) = link {
+            indexed.entry(link).or_default().insert(field);
+        } else {
+            plain.insert(field);
+        }
+    }
+    if !plain.is_empty() || !indexed.is_empty() {
+        if !plain.is_empty() && !indexed.is_empty() {
+            return Err("inconsistent linked record slots".into());
+        }
+        let fields = if plain.is_empty() {
+            json!(indexed)
+        } else {
+            json!(plain)
+        };
+        return Ok(Some(fields));
+    }
+    Ok(None)
+}
+
 fn certificates(
     prepared: &super::Prepared,
     writer_set_digest: [u8; 32],
@@ -247,24 +273,7 @@ fn certificates(
         "omittedRefusals":omitted_guards,
         "writerCertificates":evidence
     });
-    let mut plain = BTreeSet::new();
-    let mut indexed = BTreeMap::<_, BTreeSet<_>>::new();
-    for (link, field) in laws.values().flat_map(super::Program::reference_fields) {
-        if let Some(link) = link {
-            indexed.entry(link).or_default().insert(field);
-        } else {
-            plain.insert(field);
-        }
-    }
-    if !plain.is_empty() || !indexed.is_empty() {
-        if !plain.is_empty() && !indexed.is_empty() {
-            return Err("inconsistent linked record slots".into());
-        }
-        let fields = if plain.is_empty() {
-            json!(indexed)
-        } else {
-            json!(plain)
-        };
+    if let Some(fields) = linked_fields(laws.values())? {
         report
             .as_object_mut()
             .ok_or("missing evidence record")?

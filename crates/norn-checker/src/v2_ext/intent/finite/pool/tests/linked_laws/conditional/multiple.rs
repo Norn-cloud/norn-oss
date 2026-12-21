@@ -300,7 +300,7 @@ fn wrong_selected_alias_loses_claim() -> Result<()> {
 }
 
 #[test]
-fn law_mixing_references_loses_claim() -> Result<()> {
+fn law_mixing_declared_references_binds_both_and_rejects_unknown_role() -> Result<()> {
     let mut fx = with_sibling(false)?;
     let slice = node(&mut fx, FIRST)?
         .extension
@@ -323,7 +323,40 @@ fn law_mixing_references_loses_claim() -> Result<()> {
         {"id": 4, "ty": CoreType::Bool, "op": {"kind": "bin", "fun": "eq", "lhs": 0, "rhs": 3}}
     ]);
     let mixed = rule(LAW_ID, &law_slice, &law_lets, 4);
-    check(&graph_with_law(&mut fx, FIRST, LAW_ID, mixed)?, None, false)?;
+    let result = super::entry(&graph_with_law(&mut fx, FIRST, LAW_ID, mixed)?, None)?;
+    assert_eq!(
+        result.get("status"),
+        Some(&json!("checked-implication")),
+        "{result}"
+    );
+    assert_eq!(
+        result.get("linkedFields"),
+        Some(&json!({(LINK):["active"], (SIBLING):["active"]}))
+    );
+    let pins = result
+        .pointer("/pinnedRecord/targets")
+        .and_then(Value::as_array)
+        .ok_or("missing roles")?;
+    let [first, second] = pins.as_slice() else {
+        return Err("expected two references".into());
+    };
+    for (pin, name) in [(first, SIBLING), (second, LINK)] {
+        assert_eq!(pin.get("link"), Some(&json!(name)));
+        assert_eq!(pin.get("objectType"), Some(&json!(PEER)));
+    }
+    let digest = first
+        .get("bindingDigest")
+        .and_then(Value::as_str)
+        .ok_or("missing binding")?;
+    assert_eq!(
+        second.get("bindingDigest").and_then(Value::as_str),
+        Some(digest)
+    );
+    assert!(
+        result
+            .pointer("/writerCertificates/demo.create_order")
+            .is_some()
+    );
 
     let mut fx = with_sibling(false)?;
     let ghost = linked_eq_law(LAW_ID, FIRST, &["ghost"], "active");

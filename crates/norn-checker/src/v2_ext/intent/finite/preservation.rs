@@ -63,7 +63,7 @@ struct Group<'a> {
     peers: &'a BTreeMap<&'a str, &'a Shape>,
     inputs: &'a Shape,
     action: &'a Value,
-    reference: links::Selection<'a>,
+    reference: &'a links::Selection<'a>,
     settings: settings::Mode,
 }
 
@@ -77,7 +77,7 @@ impl Group<'_> {
     fn proposal(&self, mut rule: RulePayloadV3, row: &Shape, ty: &CoreType) -> Result<Program> {
         let inputs = self.settings.bind(&mut rule, self.inputs)?;
         Program::for_proposal(rule, self.slice, self.members, self.peers, &inputs, row, ty)
-            .map(|program| program.identify_peer(self.reference.alias()))
+            .map(|program| program.identify_peers(&self.reference.aliases))
     }
 
     fn assignments(
@@ -169,7 +169,7 @@ struct Predicate<'a> {
     target: &'a Program,
     keys: BTreeSet<&'a str>,
     include_amounts: bool,
-    linked: Option<&'a links::Target<'a>>,
+    linked: Option<&'a links::Dependencies<'a>>,
     binding: [u8; 32],
 }
 
@@ -239,7 +239,7 @@ impl<'a> Context<'a> {
             };
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
-        if keys.is_empty() {
+        if keys.is_empty() && linked.is_none() {
             return Err("the predicate reads no direct fields".into());
         }
         let predicate = Predicate {
@@ -250,8 +250,10 @@ impl<'a> Context<'a> {
                     .iter()
                     .any(|k| !self.declaration.fields.contains_key(*k)),
             keys,
-            linked,
-            binding: linked.map_or(self.bindings, |p| p.bind(self.bindings)),
+            linked: linked.as_ref(),
+            binding: linked
+                .as_ref()
+                .map_or(self.bindings, |p| p.bind(self.bindings)),
         };
         let mut proofs = BTreeMap::new();
         for (id, writer) in &self.subject.writers {
@@ -267,11 +269,9 @@ impl<'a> Context<'a> {
             .as_object_mut()
             .ok_or("missing conditional certificate map")?;
         let (domain, body): (&[u8], &Value) = if let Some(parent) = linked {
-            let names = target
-                .peer_reads()
-                .map(|(_, key)| key)
-                .collect::<BTreeSet<_>>();
-            data.insert("linkedFields".to_owned(), json!(names));
+            let fields = induction::linked_fields(std::iter::once(&target))?
+                .ok_or("linked law needs a reference field")?;
+            data.insert("linkedFields".to_owned(), fields);
             data.insert("pinnedRecord".to_owned(), parent.evidence()?);
             (b"norn.typed-linked-preservation/1", &evidence)
         } else {
@@ -315,7 +315,7 @@ impl<'a> Context<'a> {
                 action,
                 self.references.as_ref().map_err(Clone::clone)?,
             )?,
-            None => links::Selection::Retained(None),
+            None => links::Selection::default(),
         };
         let inputs = proposal_inputs(action)?;
         let peers = peer_shapes(&targets, self.shapes, predicate.include_amounts);
@@ -331,7 +331,7 @@ impl<'a> Context<'a> {
                 peers: &peers,
                 inputs: &inputs,
                 action,
-                reference,
+                reference: &reference,
                 settings: settings::Mode::EffectiveDay,
             };
             proofs.push(self.case(predicate, &group, fuel)?);
@@ -366,7 +366,7 @@ impl<'a> Context<'a> {
         projection::check_size(&row)?;
         let guards = array(at(group.action, "/preconditions"));
         let mut sources = refusals::Sources::default();
-        let refusals = if writes.is_empty() {
+        let refusals = if writes.is_empty() && !group.reference.assigned {
             Vec::new()
         } else {
             sources.collect(guards, fuel, |rule| {
@@ -387,12 +387,12 @@ impl<'a> Context<'a> {
             &proposal,
             [target],
             proposal.refusals.iter().enumerate(),
+            group.reference.assigned,
         )?;
-        let core = match group.reference {
-            links::Selection::Retained(_) => proposal_condition(&row, target, &projected)?,
-            links::Selection::Assigned(_) => {
-                super::condition::condition(&row, std::iter::empty(), target, &projected)?
-            }
+        let core = if group.reference.assigned {
+            super::condition::condition(&row, std::iter::empty(), target, &projected)?
+        } else {
+            proposal_condition(&row, target, &projected)?
         };
         let mut proof = induction::certify(
             predicate.law,

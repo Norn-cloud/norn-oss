@@ -325,6 +325,21 @@ fn peer_eval_separates_distinct_aliases() -> Result<()> {
             )
             .is_err()
     );
+    let remapped = distinct.identify_peers(&BTreeMap::from([("left", "right")]));
+    let mut inputs = Shape::new();
+    remapped.include_inputs(&mut inputs)?;
+    assert_eq!(inputs.len(), 2);
+    let role = peer_key("right", "active");
+    let other = inputs
+        .keys()
+        .find(|key| **key != role)
+        .ok_or("unrelated pin")?;
+    let bindings = Row::from([(role, Cell::Bool(true)), (other.clone(), Cell::Bool(false))]);
+    assert!(
+        remapped
+            .test(&Row::new(), &bindings, &mut fuel)
+            .map_err(|why| why.reason)?
+    );
     Ok(())
 }
 

@@ -233,6 +233,7 @@ fn disjoint_law_chains_split_thirty_two_projected_fields_and_certify() -> Result
             seed,
             part.laws.values().copied(),
             seed.refusals.iter().enumerate(),
+            false,
         )?;
         assert!(proj.creates);
         assert_eq!(proj.writes.len(), MAX_FIELDS);

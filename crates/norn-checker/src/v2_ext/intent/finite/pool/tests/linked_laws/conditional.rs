@@ -34,6 +34,11 @@ fn check_fields(
     linked: bool,
     fields: &[&str],
 ) -> Result<()> {
+    let e = entry(g, eff)?;
+    check_entry(&e, linked, fields)
+}
+
+fn entry(g: &Graph<'_>, eff: Option<&EffectiveObjectType>) -> Result<Value> {
     let subject = g.subjects.get(FIRST).ok_or("missing first")?;
     let named = eff.map_or_else(ResolvedTypes::new, |e| ResolvedTypes::from([(PEER, e)]));
     let shapes = preservation::shapes(g.subjects.values(), &named);
@@ -46,6 +51,10 @@ fn check_fields(
     let mut map = preservation::assess(subject, &pins, &shapes, &mut fuel);
     let e = map.remove(LAW_ID).ok_or("missing preservation entry")?;
     assert_eq!(e.get("reachability"), Some(&json!(UNK)));
+    Ok(e)
+}
+
+fn check_entry(e: &Value, linked: bool, fields: &[&str]) -> Result<()> {
     let status = if linked { "checked-implication" } else { UNK };
     assert_eq!(e.get("status"), Some(&json!(status)), "{e}");
     if linked {

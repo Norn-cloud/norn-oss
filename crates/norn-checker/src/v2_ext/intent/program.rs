@@ -529,13 +529,14 @@ impl Program {
         Ok(self)
     }
 
-    pub(super) fn identify_peer(mut self, alias: Option<&str>) -> Self {
-        if let Some(alias) = alias {
-            for (path, key) in &mut self.peers {
-                if path.alias.as_str() == alias {
-                    *key = PeerSlot::Plain(peer_key("", path.property.as_str()));
-                }
-            }
+    pub(super) fn identify_peers(mut self, roles: &BTreeMap<&str, &str>) -> Self {
+        for (path, key) in &mut self.peers {
+            let slot = if let Some(role) = roles.get(path.alias.as_str()) {
+                peer_key(role, path.property.as_str())
+            } else {
+                format!("{PEER_KEY_PREFIX}:{}", key.key())
+            };
+            *key = PeerSlot::Plain(slot);
         }
         self
     }

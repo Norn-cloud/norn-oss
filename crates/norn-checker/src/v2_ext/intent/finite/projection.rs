@@ -241,6 +241,7 @@ impl<'a> Projection<'a> {
         action: &'a Action,
         laws: impl IntoIterator<Item = &'b Program>,
         guards: impl IntoIterator<Item = (usize, &'a Program)>,
+        relinks: bool,
     ) -> Result<Self> {
         let creates = action.binding.mode == BindingMode::Produce;
         let mut writes = BTreeMap::new();
@@ -261,7 +262,7 @@ impl<'a> Projection<'a> {
         for rule in writes.values() {
             scale = extend_program_scale(scale, rule)?;
         }
-        if !creates && writes.is_empty() {
+        if !creates && writes.is_empty() && !relinks {
             return Ok(Self {
                 creates,
                 inputs,

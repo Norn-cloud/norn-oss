@@ -29,7 +29,7 @@ pub(crate) const fn text_format_tag(
     }
 }
 
-pub const GENERATOR_PROFILE: &str = "norn.application-obligations/57";
+pub const GENERATOR_PROFILE: &str = "norn.application-obligations/58";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChallengeError {
