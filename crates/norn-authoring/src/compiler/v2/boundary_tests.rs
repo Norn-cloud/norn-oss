@@ -1360,7 +1360,7 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
         (
             "actions: [approve, quote]",
             "actions: [file]",
-            "principal-relative rule",
+            "creates its primary record",
         ),
         (
             "id: \"approve\",",
@@ -1378,6 +1378,11 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
             "not a text or enum property",
         ),
         ("reads: Expense", "reads: Mandate", "reads names"),
+        (
+            "resource: { holder: { principal: \"subject_id\" } }",
+            "resource: {}",
+            "at least one resource condition",
+        ),
         (
             "company: { principal: \"company\" }",
             "company: { principal: \"roles\" }",

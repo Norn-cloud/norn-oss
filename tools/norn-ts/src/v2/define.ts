@@ -482,7 +482,7 @@ export type SeparationOfDutiesSpec =
 export interface Abac {
   readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
   readonly rules?: ReadonlyArray<
-    { readonly roles: readonly [string, ...string[]]; readonly resource?: Readonly<Record<string, string | PrincipalRef>> } & (
+    { readonly roles: readonly [string, ...string[]]; readonly resource: Readonly<Record<string, string | PrincipalRef>> } & (
       | { readonly actions: readonly [ActionRef, ...ActionRef[]]; readonly reads?: ObjectRef }
       | { readonly actions?: never; readonly reads: ObjectRef }
     )

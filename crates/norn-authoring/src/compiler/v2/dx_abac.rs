@@ -153,19 +153,27 @@ fn maker_checker(
 }
 
 fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDecl, CompileError> {
-    let record = scope.record(node, &["roles", "actions", "reads", "resource"], &["roles"])?;
+    let record = scope.record(
+        node,
+        &["roles", "actions", "reads", "resource"],
+        &["roles", "resource"],
+    )?;
     let roles = names(scope, record.require("roles")?)?;
     let mut actions = Vec::new();
     let mut resource_type: Option<ObjectTypeName> = None;
-    let mut unscopable = None;
+    let mut global = None;
     if let Some(list) = record.get("actions") {
         for item in scope.list(list)? {
             let action = action_ref(scope, registry, item)?;
             let binding = primary(registry, &action, item)?;
-            if binding.mode == BindingMode::Produce
-                || registry.locals.global_actions.contains(&action)
-            {
-                unscopable = Some(item);
+            if binding.mode == BindingMode::Produce {
+                return Err(access_error(
+                    item,
+                    "an abac rule cannot govern an action that creates its primary record",
+                ));
+            }
+            if registry.locals.global_actions.contains(&action) {
+                global = Some(item);
             }
             let object_type = binding.object_type.clone();
             if resource_type
@@ -212,41 +220,46 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
     };
     let mut resource = BTreeMap::new();
     let mut principal = BTreeMap::new();
-    if let Some(node) = record.get("resource") {
-        for (name, value, prop) in scope.entries(node)? {
-            let ty = property(registry, &resource_type, name);
-            if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
-                if !matches!(ty, Some(CoreType::Text { .. } | CoreType::Enum { .. })) {
-                    return Err(access_error(
-                        prop,
-                        format!(
-                            "{name:?} is not a text or enum property of {}",
-                            resource_type.0
-                        ),
-                    ));
-                }
-                principal.insert(name.to_owned(), principal_match(scope, value)?);
-                continue;
-            }
-            let literal = scope.string(value)?;
-            if !literal_fits(ty, literal) {
+    let conditions = record.require("resource")?;
+    for (name, value, prop) in scope.entries(conditions)? {
+        let ty = property(registry, &resource_type, name);
+        if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
+            if !matches!(ty, Some(CoreType::Text { .. } | CoreType::Enum { .. })) {
                 return Err(access_error(
                     prop,
                     format!(
-                        "{name:?} = {literal:?} is not a value of a text or enum property of {}",
+                        "{name:?} is not a text or enum property of {}",
                         resource_type.0
                     ),
                 ));
             }
-            resource.insert(name.to_owned(), literal.to_owned());
+            principal.insert(name.to_owned(), principal_match(scope, value)?);
+            continue;
         }
+        let literal = scope.string(value)?;
+        if !literal_fits(ty, literal) {
+            return Err(access_error(
+                prop,
+                format!(
+                    "{name:?} = {literal:?} is not a value of a text or enum property of {}",
+                    resource_type.0
+                ),
+            ));
+        }
+        resource.insert(name.to_owned(), literal.to_owned());
     }
-    if let Some(item) = unscopable
+    if resource.is_empty() && principal.is_empty() {
+        return Err(access_error(
+            conditions,
+            "an abac rule states at least one resource condition",
+        ));
+    }
+    if let Some(item) = global
         && !principal.is_empty()
     {
         return Err(access_error(
             item,
-            "a principal-relative rule cannot govern a global action or one that creates its primary record",
+            "a principal-relative rule cannot govern a global action",
         ));
     }
     Ok(AbacRuleDecl {
