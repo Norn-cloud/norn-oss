@@ -25,7 +25,7 @@ export type Facts = {
   waived: Map<Mode, Set<string>>
   producer: Producer
 }
-export type Producer = { cli: { version: unknown; api: string }; model: string }
+export type Producer = { cli: { version: unknown; contractSha256: string }; modelSha256: string }
 export type Diagnostic = { rule: string; mode?: Mode; subject: string; detail?: string }
 export type How = "derived" | "declared" | "receipt"
 
@@ -44,7 +44,7 @@ function schemaCaps(doc: Json, prefix: string, add: (id: string, family: string)
   const emit = (owner: string, path: string[], value: unknown) => {
     if (!text(value) || versioned.test(value) || [owner, ...path].some(part => /version$/i.test(part))) return
     const family = prefix + "." + [owner, ...path].join(".")
-    add(prefix + ":" + [owner, ...path].join(".") + "=" + value, family)
+    add(prefix + ":" + [owner, ...path].join(".") + "/" + value, family)
   }
   const walk = (node: unknown, owner: string, path: string[]) => {
     if (Array.isArray(node)) return node.forEach(item => walk(item, owner, path))
@@ -84,7 +84,7 @@ export function engineFacts(api: unknown, schemas: string | undefined, add: (id:
   const category = api.components.schemas.RefusalCategory
   if (!record(category) || !Array.isArray(category.enum) || !category.enum.length) throw Error("Missing refusal categories")
   for (const value of category.enum) add("refusal-category:" + value, "engine.refusal_category")
-  schemaCaps(api, "api", add)
+  schemaCaps(api, "wire", add)
   if (schemas === undefined) return
   const files = readdirSync(schemas).filter(f => f.endsWith(".schema.json")).sort()
   if (!files.length) throw Error("No IR schemas in " + schemas)
@@ -154,9 +154,9 @@ export function modelFacts(artifacts: unknown, add: (id: string, family: string)
     const id = action && record(action.contract) && text(action.contract.actionId) ? action.contract.actionId : undefined
     if (!action || !id) continue
     add("action:" + id, "model.action")
-    for (const effect of effects(payload, action)) add("effect:" + id + "=" + effect, "model.effect")
+    for (const effect of effects(payload, action)) add("effect:" + id + "/" + effect, "model.effect")
     const basis = record(action.decisionBasis) ? action.decisionBasis.kind : action.decisionBasis
-    if (text(basis)) add("basis:" + id + "=" + basis, "model.basis")
+    if (text(basis)) add("basis:" + id + "/" + basis, "model.basis")
     for (const timer of list(action.timers)) if (record(timer) && text(timer.id)) add("timer:" + id + "." + timer.id, "model.timer")
   }
 }
@@ -167,8 +167,8 @@ export function readBaseline(raw: string, source: string) {
   const doc: unknown = JSON.parse(raw)
   if (!record(doc) || doc.format !== "norn-ui-coverage-baseline/1") throw Error("Invalid coverage baseline " + source)
   const pin = doc.producer
-  const producer: Producer | undefined = record(pin) && record(pin.cli) && text(pin.cli.api) && text(pin.model)
-    ? { cli: { version: pin.cli.version, api: pin.cli.api }, model: pin.model } : undefined
+  const producer: Producer | undefined = record(pin) && record(pin.cli) && text(pin.cli.contractSha256) && text(pin.modelSha256)
+    ? { cli: { version: pin.cli.version, contractSha256: pin.cli.contractSha256 }, modelSha256: pin.modelSha256 } : undefined
   const waived = empty()
   for (const mode of modes) {
     const groups = doc[mode]
@@ -184,6 +184,18 @@ export function readBaseline(raw: string, source: string) {
   return { waived, producer }
 }
 
+const credentialShape = /[\w.-]{0,50}?(?:access|auth|api|credential|creds|key|passw(?:or)?d|secret|token)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[`'"\s=]{0,5}([\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:[`'"\s;]|\\[nr]|$)/gi
+
+function entropy(value: string) {
+  const counts = new Map<string, number>()
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1)
+  return -[...counts.values()].reduce((sum, n) => sum + n / value.length * Math.log2(n / value.length), 0)
+}
+
+export function credentialLike(text: string) {
+  return [...text.matchAll(credentialShape)].filter(match => entropy(match[1]!) >= 3.5).map(match => match[0].trim())
+}
+
 export function writeBaseline(facts: Facts, waived: Map<Mode, Set<string>>) {
   const doc: Record<string, unknown> = { format: "norn-ui-coverage-baseline/1", producer: facts.producer }
   for (const mode of modes) {
@@ -191,7 +203,10 @@ export function writeBaseline(facts: Facts, waived: Map<Mode, Set<string>>) {
     for (const id of [...waived.get(mode)!].sort()) (groups[facts.cap.get(id) ?? "unknown"] ??= []).push(id)
     doc[mode] = Object.fromEntries(Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)))
   }
-  return JSON.stringify(doc, null, 2) + "\n"
+  const written = JSON.stringify(doc, null, 2) + "\n"
+  const shaped = credentialLike(written)
+  if (shaped.length) throw Error("The baseline would trip the generic-api-key secret rule: " + shaped.slice(0, 3).join(" | "))
+  return written
 }
 
 export function readEvidence(raw: string, source: string): Receipt[] {
@@ -234,7 +249,7 @@ export function coverage(facts: Facts) {
   }
   const kinds = new Set(facts.valueKind.values())
   for (const [s, f] of facts.renderer) if (!families.has(f)) diagnostics.push({ rule: "ui.coverage.unknown_cap", mode: "render", subject: f, detail: s })
-  for (const [s, k] of facts.renders) if (!kinds.has(k)) diagnostics.push({ rule: "ui.coverage.unknown_cap", mode: "render", subject: valueFamily + "=" + k, detail: s })
+  for (const [s, k] of facts.renders) if (!kinds.has(k)) diagnostics.push({ rule: "ui.coverage.unknown_cap", mode: "render", subject: valueFamily + "/" + k, detail: s })
   for (const r of facts.receipt) if (!facts.cap.has("action:" + r.action)) diagnostics.push({ rule: "ui.coverage.unknown_cap", mode: "act", subject: "action:" + r.action, detail: r.surface })
   const anyRendered = new Set(facts.renders.map(([, k]) => k))
   for (const [, item, k] of facts.part) if (kinds.has(k) && !anyRendered.has(k)) diagnostics.push({ rule: "ui.coverage.kind_unrendered", subject: item, detail: k })
@@ -267,7 +282,7 @@ export function summary(facts: Facts, how: Map<Mode, Map<string, How>>, diagnost
   const lines = ["| Family | Caps | Render | Act (receipts) | Author |", "|---|---|---|---|---|"]
   const total: Row = { caps: 0, families: new Set(), cells: Object.fromEntries(modes.map(m => [m, { need: 0, derived: 0, declared: 0, receipt: 0, waived: 0 }])) as Row["cells"] }
   for (const [g, row] of [...rows].sort(([a], [b]) => a.localeCompare(b))) {
-    const label = g === "ir" || g === "api" ? `${g} (${row.families.size} enums)` : g
+    const label = g === "ir" || g === "wire" ? `${g} (${row.families.size} enums)` : g
     lines.push(`| ${label} | ${row.caps} | ${cell(row.cells.render, "render")} | ${cell(row.cells.act, "act")} | ${cell(row.cells.author, "author")} |`)
     total.caps += row.caps
     for (const m of modes) for (const k of ["need", "derived", "declared", "receipt", "waived"] as const) total.cells[m][k] += row.cells[m][k]
@@ -335,7 +350,7 @@ function uiSources(paths: string[]) {
 
 export function collect(config: CoverageConfig, surfaces: Surfaces, waived: Map<Mode, Set<string>>): Facts {
   const facts: Facts = { cap: new Map(), need: [], valueKind: new Map(), part: [], binding: new Map(), live: new Set(),
-    covers: [], renderer: [], renders: [], receipt: [], waived, producer: { cli: { version: null, api: "" }, model: "" } }
+    covers: [], renderer: [], renders: [], receipt: [], waived, producer: { cli: { version: null, contractSha256: "" }, modelSha256: "" } }
   const add = (id: string, family: string) => {
     const known = facts.cap.get(id)
     if (known !== undefined && known !== family) throw Error("Capability " + id + " in two families")
@@ -344,12 +359,12 @@ export function collect(config: CoverageConfig, surfaces: Surfaces, waived: Map<
     facts.need.push([id, "render"])
     if (family === "model.action") facts.need.push([id, "act"])
     if (family.startsWith("ir.")) facts.need.push([id, "author"])
-    if (family === valueFamily) facts.valueKind.set(id, id.slice(id.indexOf("=") + 1))
+    if (family === valueFamily) facts.valueKind.set(id, id.slice(id.indexOf("/") + 1))
   }
   engineFacts(JSON.parse(readFileSync(config.openapi, "utf8")), config.schemas, add)
   modelFacts(JSON.parse(cli(["compile", "."], config.model)), add, (owner, item, k) => facts.part.push([owner, item, k]))
-  facts.producer = { cli: { version: JSON.parse(cli(["version", "--json"], config.model)), api: digest(cli(["openapi"], config.model)) },
-    model: modelDigest(facts) }
+  facts.producer = { cli: { version: JSON.parse(cli(["version", "--json"], config.model)), contractSha256: digest(cli(["openapi"], config.model)) },
+    modelSha256: modelDigest(facts) }
   const source = uiSources(config.sources)
   for (const binding of surfaces.bindings) {
     if (!text(binding.id) || !text(binding.name) || facts.binding.has(binding.id) || !Array.isArray(binding.surfaces) || !Array.isArray(binding.covers))
@@ -379,12 +394,12 @@ export function checkCoverage(config: CoverageConfig, surfaces: Surfaces, option
   const facts = collect(config, surfaces, recorded?.waived ?? empty())
   const written = !!options.write || !present
   if (recorded && !recorded.producer && !written) throw Error(relative(process.cwd(), config.baseline) + " has no producer pin; regenerate it with --write.")
-  const pinned = !!recorded?.producer && recorded.producer.cli.api === facts.producer.cli.api &&
+  const pinned = !!recorded?.producer && recorded.producer.cli.contractSha256 === facts.producer.cli.contractSha256 &&
     JSON.stringify(recorded.producer.cli.version) === JSON.stringify(facts.producer.cli.version)
-  if (recorded?.producer && !written && recorded.producer.model !== facts.producer.model) throw Error(pinned
+  if (recorded?.producer && !written && recorded.producer.modelSha256 !== facts.producer.modelSha256) throw Error(pinned
     ? "The installed model changed since " + relative(process.cwd(), config.baseline) + " was written; rerun coverage-admission.ts --write and commit the baseline."
-    : "The norn CLI on PATH (api " + facts.producer.cli.api.slice(0, 19) + ") is not the one that produced " + relative(process.cwd(), config.baseline) +
-      " (api " + recorded.producer!.cli.api.slice(0, 19) + ") and compiles different model facts. Use the pinned CLI, or regenerate with --write using a CLI built from this commit.")
+    : "The norn CLI on PATH (contract " + facts.producer.cli.contractSha256.slice(0, 19) + ") is not the one that produced " + relative(process.cwd(), config.baseline) +
+      " (contract " + recorded.producer!.cli.contractSha256.slice(0, 19) + ") and compiles different model facts. Use the pinned CLI, or regenerate with --write using a CLI built from this commit.")
   if (written) {
     const gaps = empty()
     for (const d of coverage({ ...facts, waived: empty() }).diagnostics) if (d.rule === "ui.coverage.missing" && d.mode) gaps.get(d.mode)!.add(d.subject)
