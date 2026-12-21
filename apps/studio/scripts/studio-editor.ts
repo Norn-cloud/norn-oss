@@ -212,7 +212,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
-  if (project.domains?.length) tool("declarations","Actions and rules",project.domains.reduce((count,d)=>count+d.declarations.length,0))
+  if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
   const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {

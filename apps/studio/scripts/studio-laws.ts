@@ -40,8 +40,8 @@ export function lawSource(d:DraftDomain,decl:DraftDeclaration) {
     for (const t of lifecycle(decl).transitions) {
       const action=d.declarations.find(x=>x.kind==="action" && x.id===t.action)
       const bindings=action?.spec.bindings
-      if (!Array.isArray(bindings) || bindings.filter(b=>b && typeof b==="object" && "object" in b && b.object===object.name && b.mode==="pin").length!==1)
-        throw Error(t.action+" must pin one "+object.name+" to drive this transition.")
+      if (!Array.isArray(bindings) || bindings.filter(b=>b && typeof b==="object" && "object" in b && b.object===object.name && (b.mode==="pin" || b.mode==="consume")).length!==1)
+        throw Error(t.action+" must pin or consume one "+object.name+" to drive this transition.")
     }
     return ""
   }

@@ -120,7 +120,7 @@ export function actionSource(d:DraftDomain,decl:DraftDeclaration) {
     const machine=transitionsFor(d,b.object,decl.id)
     if (!machine) continue
     if (b.mode==="produce") set(b.name,"status",q(machine.initial))
-    else if (b.mode==="pin" && machine.transition) {
+    else if (machine.transition) {
       const t=machine.transition
       guard("ctx."+b.name+".status !== "+q(t.from),t.refusal,{})
       if (t.when) guard("E.not("+emit(t.when,objectScope(d,b.object,"item","ctx."+b.name))+")",t.refusal,{})

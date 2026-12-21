@@ -7,6 +7,7 @@ import { domainProgram } from "./domain-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
 import { declarationItem, saveDeclaration } from "./studio-declarations.ts"
+import { objectScope } from "./studio-declarations.ts"
 import { actionSpec, lookup } from "./studio-actions.ts"
 
 const text=Schema.NonEmptyString
@@ -20,7 +21,8 @@ const step=Schema.Union([
     expect:Schema.Union([failure,Schema.Struct({assertReceipt:Schema.Literal(true),replayed:Schema.optional(Schema.Boolean)})])}),
   Schema.Struct({op:Schema.Literal("get_object"),...object,expect:Schema.Union([failure,Schema.Struct({ok:Schema.Literal(true),fields:Schema.JsonObject})])}),
   Schema.Struct({op:Schema.Literal("reveal"),...object,property:text,purpose:text,idempotencyKey:text,
-    expect:Schema.Union([failure,Schema.Struct({ok:Schema.Literal(true)})]),expectValue:Schema.optional(Schema.Json)}),
+    expect:Schema.optional(Schema.Union([failure,Schema.Struct({ok:Schema.Literal(true)})])),expectValue:Schema.optional(Schema.Json),
+    expectStatus:Schema.optional(Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:100,maximum:599}))),expectMarkings:Schema.optional(Schema.Array(text))}),
 ])
 export function scenarioSteps(decl:DraftDeclaration) {
   return decodeStrict(Schema.Struct({steps:Schema.Array(step)}),decl.spec).steps
@@ -40,7 +42,7 @@ export function runDraftScenario(domains:DraftDomain[],decl:DraftDeclaration) {
     const observed=report.scenarios?.[0]
     if (report.ok!==true || observed?.passed!==true || observed.steps?.length!==steps.length ||
       steps.some((_,i)=>observed.steps[i]?.passed!==true)) throw Error("The runtime did not confirm every step.")
-    return steps.map((s,i)=>[i+1,s.op==="action"?s.actionId:s.op,"expect" in s && "refusalCode" in s.expect?s.expect.refusalCode:"Passed"].join(" · "))
+    return steps.map((s,i)=>[i+1,s.op==="action"?s.actionId:s.op,"expect" in s && s.expect && "refusalCode" in s.expect?s.expect.refusalCode:"Passed"].join(" · "))
   } finally { rmSync(dir,{recursive:true,force:true}) }
 }
 function sample(type:DraftType,value:string):Schema.Json {
@@ -81,7 +83,7 @@ export function scenarioForm(f:Form,domains:DraftDomain[],d:DraftDomain,current?
     const prior=old && old.op!=="advance_clock" ? old : undefined
     f.field("user","Sample user",prior?.actor.userId)
     f.field("roles","Roles",prior?.actor.roles.join(", ") ?? d.readerRoles?.join(", "))
-    f.field("refusal","Expected refusal",prior && "refusalCode" in prior.expect?prior.expect.refusalCode:"",[],"Leave blank to expect success.")
+    f.field("refusal","Expected refusal",prior?.expect && "refusalCode" in prior.expect?prior.expect.refusalCode:"",[],"Leave blank to expect success.")
     const common=(v:Values)=>({op,actor:{userId:v.user,roles:v.roles!.split(",").map(x=>x.trim()).filter(Boolean)}})
     const expected=(v:Values,success:object)=>v.refusal ? {refusalCode:v.refusal}:success
     if (op==="action") {
@@ -101,15 +103,23 @@ export function scenarioForm(f:Form,domains:DraftDomain[],d:DraftDomain,current?
       const read=(v:Values)=>({...common(v),type:d.namespace+"."+name,id:v.record})
       if (op==="get_object") {
         const fields=prior?.op==="get_object" && "fields" in prior.expect ? prior.expect.fields:{}
-        for (const p of o.fields) f.field("expect_"+p.name,"Expected "+p.name,show(fields[p.name]),[],"Leave blank to skip.")
-        prepare=v=>({...read(v),expect:expected(v,{ok:true,fields:Object.fromEntries(o.fields.filter(p=>v["expect_"+p.name]).map(p=>[p.name,sample(p.type,v["expect_"+p.name]!)]))})})
+        const properties=o.fields.map(p=>({name:p.name,type:p.type}))
+        const status=objectScope(d,o.name,"item","item")["item.status"]
+        if (status && !properties.some(p=>p.name==="status")) properties.push({name:"status",type:status.type})
+        for (const p of properties) f.field("expect_"+p.name,"Expected "+p.name,show(fields[p.name]),[],"Leave blank to skip.")
+        prepare=v=>({...read(v),expect:expected(v,{ok:true,fields:Object.fromEntries(properties.filter(p=>v["expect_"+p.name]).map(p=>[p.name,sample(p.type,v["expect_"+p.name]!)]))})})
       } else {
         const reveal=prior?.op==="reveal"?prior:undefined
         f.select("property","Property",o.fields.map(p=>choice(p.name)),reveal?.property)
         f.field("purpose","Purpose",reveal?.purpose)
         f.field("key","Request key",reveal?.idempotencyKey ?? current.id+"-"+(pos+1))
+        f.field("status","Expected HTTP status",show(reveal?.expectStatus),[],"For example, 200 or 403.")
+        f.field("markings","Expected markings",reveal?.expectMarkings?.join(", "),[],"Separate identifiers with commas.")
         f.field("value","Expected value",show(reveal?.expectValue))
-        prepare=v=>({...read(v),property:v.property,purpose:v.purpose,idempotencyKey:v.key,expect:expected(v,{ok:true}),
+        prepare=v=>({...read(v),property:v.property,purpose:v.purpose,idempotencyKey:v.key,
+          ...(v.refusal || !v.status ? {expect:expected(v,{ok:true})}:{}),
+          ...(v.status ? {expectStatus:Number(v.status)}:{}),
+          ...(v.markings ? {expectMarkings:v.markings.split(",").map(key=>key.trim())}:{}),
           ...(v.value ? {expectValue:sample(o.fields.find(x=>x.name===v.property)!.type,v.value)}:{})})
       }
     }

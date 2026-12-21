@@ -32,12 +32,10 @@ export async function openDeclarations(page:Page) {
     await visible(page,"switch-spaces").click()
     await visible(page,"shortcut-declarations").click()
   } else {
-    const rail=page.locator('[data-testid^="rail-"]:visible').first()
-    const toggle=rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
-    if (await toggle.isVisible()) await toggle.click()
-    const target=visible(page,"page-studio-declarations")
-    if (!await target.isVisible()) await visible(page,"pin-studio-flows").click()
-    await target.click()
+    const section=visible(page,"studio-section-declarations")
+    if (!await section.isVisible()) await visible(page,"pin-studio-flows").click()
+    await section.or(visible(page,"studio-action-admit")).first().waitFor()
+    if (await section.isVisible()) await section.click()
   }
 }
 

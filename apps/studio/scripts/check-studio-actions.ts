@@ -44,6 +44,7 @@ export async function buildQualityWorkflow(builder:Pick<Builder,"run"|"get">) {
   await run("action/review",{id_inspection:"I1",id_finding:"F1",key:"review-good"})
   await run("action/review",{id_inspection:"I1",id_finding:"F1",key:"review-good",replay:"replay"})
   await run("get_object/Finding",{record:"F1",expect_observed:"85"})
+  await run("reveal/Finding",{record:"F1",property:"observed",purpose:"Review",roles:"visitor",status:"403"})
   await edit("scenario/review_case/+/advance_clock",{ms:"1000"})
   await run("action/close",{id_inspection:"I1"})
   await run("action/open",{id_inspection:"I2",in_score:"14"})
@@ -51,7 +52,7 @@ export async function buildQualityWorkflow(builder:Pick<Builder,"run"|"get">) {
   await run("action/open",{id_inspection:"I3",in_score:"80",roles:"visitor",refusal:"action.permission_denied"})
   await edit("scenario/review_case",{},"admit")
   const result=await edit("scenario/review_case",{},"run")
-  assert.equal(result.lines.length,9)
+  assert.equal(result.lines.length,10)
   return result.lines
 }
 
