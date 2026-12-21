@@ -14,9 +14,15 @@ export type SurfaceField = { key: string; label: string; kind: string; group?: s
 export type SurfaceLink = { type: string; label?: string }
 
 export type RecordState = { id: string; label: string; state: "done" | "current" | "upcoming" | "terminal"; terminal: boolean }
+export type RecordTransition = { id: string; label: string; from: string; to: string; available: boolean; reason: string }
+export type RecordTimer = { id: string; label: string; due: string; detail: string }
+export type RecordClaim = { id: string; label: string; mode: "pinned" | "single-use" | "consumed"; detail: string }
+export type RecordLifecycle = { states: RecordState[]; transitions: RecordTransition[]; timers: RecordTimer[]; claims: RecordClaim[] }
+export type RelatedItem = { type: string; id: string; title: string; detail: string }
+export type RelatedGroup = { id: string; label: string; items: RelatedItem[] }
 
 export type ActivityKind = "edit" | "approval" | "receipt" | "refusal" | "timer" | "import" | "created"
-export type ActivityEntry = { id: string; kind: ActivityKind; title: string; detail: string; by: string; at: string; receipt: string }
+export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; by: string; at: string; receipt: string }
 export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; by?: string }
 export type ActivityReceipt = {
   id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string
@@ -24,7 +30,7 @@ export type ActivityReceipt = {
 }
 
 export type TableColumn = { id: string; label: string; align: "start" | "end"; width: "narrow" | "normal" | "wide" }
-export type TableCell = { id: string; value: string; align: "start" | "end"; width: "narrow" | "normal" | "wide"; status: boolean }
+export type TableCell = { id: string; value: string; align: "start" | "end"; width: "narrow" | "normal" | "wide"; status: boolean; rank: number }
 export type TableRow = { id: string; cells: TableCell[]; tone: string; status: string }
 export type TableRecord = { id: string; values: Readonly<Record<string, unknown>>; tone?: string; status?: string }
 
@@ -196,6 +202,22 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
   return rows.sort((a, b) => b.ms - a.ms || a.order - b.order).map(row => row.entry)
 }
 
+export function historyRows(doc: unknown, type: string, id: string): HistoryRow[] {
+  if (!dict(doc) || doc.objectType !== type || doc.id !== id || !Array.isArray(doc.versions) || doc.versions.length > 64)
+    throw Error("Invalid history")
+  return doc.versions.map((version): HistoryRow => {
+    if (!dict(version) || !Number.isSafeInteger(version.version) || Number(version.version) < 1 || !Number.isSafeInteger(version.commit) ||
+        !Number.isSafeInteger(version.logicalTime) || Number(version.logicalTime) < 0 || Number(version.logicalTime) > 8640000000000000 ||
+        !dict(version.writer)) throw Error("Invalid history")
+    const writer = version.writer
+    const lineage = writer.kind === "mapping" && dict(writer.lineage) && dict(writer.lineage.sourceRecordRef) ? writer.lineage.sourceRecordRef : undefined
+    const source = lineage && scalar(lineage.system) && scalar(lineage.record) ? scalar(lineage.system) + " · " + scalar(lineage.record) : ""
+    return { version: Number(version.version), commit: Number(version.commit), recordedAt: new Date(Number(version.logicalTime)).toISOString(),
+      writer: writer.kind === "mapping" ? "Mapped from source" : writer.kind === "action" && scalar(writer.actionId) ? "Action · " + scalar(writer.actionId) : "Updated",
+      source, ...scalar(writer.actor) ? { by: scalar(writer.actor).replace(/^user:/, "") } : {} }
+  })
+}
+
 export function lifecycleStates(states: readonly (string | { id: string; label?: string })[], initial: string, terminal: readonly string[],
   current: string): RecordState[] {
   const list = states.map(item => typeof item === "string" ? { id: item, label: humanize(item) } : { id: item.id, label: item.label ?? humanize(item.id) })
@@ -237,9 +259,7 @@ function sortKey(kind: RecordValueKind, value: unknown): number | string | undef
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
 
-export function tableRows(fields: readonly SurfaceField[], records: readonly TableRecord[], sortColumn = "", descending = false,
-  statusColumn = "status"): TableRow[] {
-  const columns = tableColumns(fields)
+function sorted(fields: readonly SurfaceField[], records: readonly TableRecord[], sortColumn: string, descending: boolean) {
   const field = fields.find(item => item.key === sortColumn)
   const kind = field ? valueKind(field.kind) : "text"
   const keyed = records.map((record, order) => ({ record, order, key: field ? sortKey(kind, record.values[field.key]) : undefined }))
@@ -248,12 +268,20 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
     const cmp = typeof a.key === "number" && typeof b.key === "number" ? a.key - b.key : collator.compare(String(a.key), String(b.key))
     return (descending ? -cmp : cmp) || a.order - b.order
   })
-  return keyed.map(({ record }) => ({
+  return keyed.map(item => item.record)
+}
+
+export function tableRows(fields: readonly SurfaceField[], records: readonly TableRecord[], sortColumn = "", descending = false,
+  statusColumn = "status"): TableRow[] {
+  const columns = tableColumns(fields)
+  const ranks = new Map(fields.map(item => [item.key, new Map(sorted(fields, records, item.key, false).map((record, index) => [record, index]))]))
+  return sorted(fields, records, sortColumn, descending).map(record => ({
     id: record.id, tone: record.tone ?? "", status: record.status ?? "",
     cells: fields.map((item, index) => {
       const isStatus = item.key === statusColumn
       const value = isStatus && record.status ? record.status : displayText(valueKind(item.kind), record.values[item.key], item.options)
-      return { id: item.key, value, align: columns[index]!.align, width: columns[index]!.width, status: isStatus }
+      return { id: item.key, value, align: columns[index]!.align, width: columns[index]!.width, status: isStatus,
+        rank: ranks.get(item.key)!.get(record)! }
     }),
   }))
 }

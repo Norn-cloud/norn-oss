@@ -2,6 +2,7 @@ import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } fr
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
+import { activityFrom, historyRows, type ActivityEntry } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
@@ -141,6 +142,14 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
+async function objectActivity(work: Workspace, type: string, id: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
+  try {
+    const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/history", {})
+    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id)), activityState: "ready" }
+  } catch {}
+  return { activity: [], activityState: "unavailable" }
+}
+
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
   const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
@@ -214,7 +223,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -252,10 +261,18 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
+  const activity = !selected?.activity ? { activity: [], activityState: "" } : incomplete ? { activity: [], activityState: "unavailable" } :
+    await objectActivity(work,selected.activity,selected.id)
+  const opened = new Set(offers.map(offer => offer.id))
+  const lifecycle = selected?.lifecycle
+  const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
+    { ...move, available: false, reason: incomplete ? "Paused until every record can be read." : "Not available to you." })
+  const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
+    columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
@@ -263,7 +280,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
-      evidence: comparison(selected.facts), history: events(history) }] : [],
+      evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),

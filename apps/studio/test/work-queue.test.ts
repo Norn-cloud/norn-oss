@@ -162,3 +162,12 @@ test("an installed action has one destination, scope, set of targets and input s
   expect(() => validatePage({...page,bindings:[{...binding,after:"other"}]},receivables)).toThrow()
   expect(() => validatePage({...page,bindings:[binding,binding]},receivables)).toThrow()
 })
+
+test("hand-composed records add no generated record surfaces", async () => {
+  const { send: read } = transport()
+  const send: Send = (path,init) => path === "/api/work/model" ? Promise.resolve(new Response(null,{status:404})) : read(path,init)
+  const queue = await loadQueue(send,programs,page.id,pin,"ORD-001","",0,"all")
+  expect([queue.columns, queue.table]).toEqual([[], []])
+  expect(queue.detail[0]).toMatchObject({ groups: [], states: [], transitions: [], timers: [], claims: [], related: [], reveals: [],
+    activity: [], activityState: "" })
+})

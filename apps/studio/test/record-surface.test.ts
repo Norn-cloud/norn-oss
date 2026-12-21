@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activityFrom, fieldCategory, fieldGroups, lifecycleStates, tableColumns, tableRows, timerLabel, type SurfaceField } from "../exact/record-surface.ts"
+import { activityFrom, fieldCategory, fieldGroups, historyRows, lifecycleStates, tableColumns, tableRows, timerLabel, type SurfaceField } from "../exact/record-surface.ts"
 
 const fields: SurfaceField[] = [
   { key: "notes", label: "Notes", kind: "text" },
@@ -109,10 +109,12 @@ test("table rows sort stably, numerically and with blanks last", () => {
   expect(ids(tableRows(cols, records, "missing"))).toEqual(["a", "b", "c", "d"])
   const [first] = tableRows(cols, records, "")
   expect(first!.cells).toEqual([
-    { id: "name", value: "Item 10", align: "start", width: "wide", status: false },
-    { id: "amount", value: "9", align: "end", width: "narrow", status: false },
-    { id: "status", value: "Open", align: "start", width: "normal", status: true },
+    { id: "name", value: "Item 10", align: "start", width: "wide", status: false, rank: 3 },
+    { id: "amount", value: "9", align: "end", width: "narrow", status: false, rank: 0 },
+    { id: "status", value: "Open", align: "start", width: "normal", status: true, rank: 0 },
   ])
+  const byAmount = tableRows(cols, records, "").map(row => [row.id, row.cells[1]!.rank])
+  expect(byAmount).toEqual([["a", 0], ["b", 2], ["c", 3], ["d", 1]])
   expect(tableColumns(cols).map(c => c.align)).toEqual(["start", "end", "start"])
 })
 
@@ -121,4 +123,19 @@ test("timer labels drop the current year", () => {
   expect(timerLabel("Expires", "2026-12-24T09:00:00Z", now)).toBe("Expires 24 Dec, 09:00 UTC")
   expect(timerLabel("Due", "2027-01-03T17:30:00+02:00", now)).toBe("Due 3 Jan 2027, 15:30 UTC")
   expect(timerLabel("Due", "soon", now)).toBe("Due soon")
+})
+
+test("object history becomes activity rows and rejects another record's history", () => {
+  const doc = { objectType: "shop.Order", id: "O-1", truncated: false, versions: [
+    { version: 2, commit: 7, logicalTime: Date.parse("2026-12-02T10:00:00Z"), writer: { kind: "action", actionId: "shop.approve_order", actor: "user:mona" } },
+    { version: 1, commit: 3, logicalTime: Date.parse("2026-12-01T09:00:00Z"), writer: { kind: "mapping", lineage: { sourceRecordRef: { system: "erp", record: "o/1" } } } },
+  ] }
+  const rows = historyRows(doc, "shop.Order", "O-1")
+  expect(rows).toEqual([
+    { version: 2, commit: 7, recordedAt: "2026-12-02T10:00:00.000Z", writer: "Action · shop.approve_order", source: "", by: "mona" },
+    { version: 1, commit: 3, recordedAt: "2026-12-01T09:00:00.000Z", writer: "Mapped from source", source: "erp · o/1" },
+  ])
+  expect(activityFrom(rows).map(entry => [entry.kind, entry.title, entry.by])).toEqual([["approval", "Approve order", "mona"], ["created", "Created", ""]])
+  expect(() => historyRows(doc, "shop.Order", "O-2")).toThrow("Invalid history")
+  expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1, writer: {} }] }, "shop.Order", "O-1")).toThrow("Invalid history")
 })

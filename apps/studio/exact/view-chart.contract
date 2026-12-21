@@ -1,4 +1,5 @@
 use vizColor from "./registry.contract"
+use Dot, Track from "./controls.contract"
 
 shape ChartPoint
   id: string
@@ -24,8 +25,8 @@ component ViewChart
           for point in points key=point.id
             row gap=10 align-items="center" min-width=0 testId=`chart-point-${point.id}`
               text point.label flex="0 1 32%" min-width=0 font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=point.label
-              row flex=1 min-width=0 height=10 border-radius=5 background-color="viz.track" overflow="hidden"
-                view width=`${point.share}%` height=10 border-radius=5 background-color=vizColor(point.value < 0 ? "rose" : point.tone)
+              row class=Track flex=1 min-width=0 height=10 overflow="hidden"
+                view class=Track width=`${point.share}%` height=10 background-color=vizColor(point.value < 0 ? "rose" : point.tone)
               text point.display flex-shrink=0 max-width="30%" font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
       else
         row height=172 gap=4 align-items="stretch" min-width=0 padding-inline=2 border-bottom-width=(signed ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline"
@@ -37,7 +38,7 @@ component ViewChart
                     view width="56%" max-width=40 height=`${point.share}%` border-radius="4px 4px 0 0" background-color=vizColor(point.tone)
                 else
                   column height=`${point.value < 0 ? 0 : point.share}%` align-items="center" min-height=8
-                    view width=8 height=8 flex-shrink=0 border-radius=4 background-color=vizColor(point.tone)
+                    view class=Dot background-color=vizColor(point.tone)
                     view width=2 flex=1 background-color="viz.track"
               if signed
                 view height=1 width="100%" flex-shrink=0 background-color="line.hairline"

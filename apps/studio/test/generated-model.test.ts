@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { appletSpec, entryPoints, generatedCoverage, generatedPageId, memberModel, projectModel } from "../exact/generated-model.ts"
-import { generatedPages } from "../exact/work-generated.ts"
+import { generatedAdapter, generatedPages } from "../exact/work-generated.ts"
+import type { CellRow } from "../exact/work-items.ts"
 
 const ext = (value: Record<string, unknown>) => ({ extensions: { "norn.v2/1.0.0": value } })
 
@@ -128,5 +129,63 @@ describe("generated surfaces", () => {
     const long = generatedPageId("procurement_and_sourcing.ExtremelyLongSupplierQualificationRecord")
     expect(long.length).toBeLessThanOrEqual(40)
     expect(long).toMatch(/^[a-z][a-z0-9-]{0,39}$/)
+  })
+})
+
+describe("generated record surfaces", () => {
+  const model = memberModel(artifacts, ["clerk"], "r1")
+  const object = (type: string) => model.objects.find(item => item.type === type)!
+  const orders: CellRow[] = [
+    { id: "O-1", version: 2, state: "draft", values: { code: "O-1", customer: "Harbor Supplies", currency: "USD", amount_minor: 250000,
+      placed: "2026-12-01", status: "draft", weight: { amount: "1.5" } } },
+    { id: "O-2", version: 4, state: "open", values: { code: "O-2", customer: "Beacon Foods", currency: "USD", amount_minor: 1200, status: "open" } },
+  ]
+  const context = (rows: Record<string, CellRow[]>) => ({ actor: "user:clerk", roles: ["clerk"], practice: false,
+    read: async (type: string) => rows[type] ?? [] })
+
+  test("generated items carry field groups, lifecycle, timers and an activity source", async () => {
+    const list = await generatedAdapter(model, object("shop.Order")).load(context({ "shop.Order": orders }))
+    const draft = list.rows.find(row => row.id === "O-1")!
+    const values = draft.groups!.flatMap(group => group.values)
+    expect(values.find(value => value.id === "amount_minor")).toMatchObject({ kind: "money", value: "$2,500.00", state: "value" })
+    expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
+    expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
+    expect(values.some(value => value.id === "customer")).toBe(false)
+    expect(draft.lifecycle!.states.map(state => [state.id, state.state])).toEqual([["draft", "current"], ["open", "upcoming"], ["closed", "terminal"]])
+    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", to: "Open", available: true, reason: "" }])
+    expect(draft.offers.map(offer => offer.id)).toContain("shop-submit")
+    expect(draft.lifecycle!.timers).toEqual([])
+    expect(draft.activity).toBe("shop.Order")
+    expect(draft.progress).toBeUndefined()
+    const open = list.rows.find(row => row.id === "O-2")!
+    expect(open.lifecycle!.transitions.map(move => move.id)).toEqual(["shop-close"])
+    expect(open.lifecycle!.timers).toEqual([{ id: "shop-close-auto_archive", label: "Auto archive", due: "On close", detail: "after 24h" }])
+  })
+
+  test("the list table uses the object's columns, status tone and ranks for sorting", async () => {
+    const list = await generatedAdapter(model, object("shop.Order")).load(context({ "shop.Order": orders }))
+    const order = object("shop.Order")
+    expect(list.table!.columns.map(column => column.id)).toEqual(order.columns)
+    const row = list.table!.rows.find(line => line.id === "O-1")!
+    const status = row.cells.find(cell => cell.status)!
+    expect([status.id, status.value, row.tone]).toEqual(["status", "Draft", "amber"])
+    const amount = list.table!.rows.map(line => [line.id, line.cells.find(cell => cell.id === "amount_minor")!])
+    expect(amount.map(([id, cell]) => [id, (cell as { value: string }).value, (cell as { rank: number }).rank]))
+      .toEqual([["O-1", "$2,500.00", 1], ["O-2", "$12.00", 0]])
+  })
+
+  test("links become related records that open the target's generated page", async () => {
+    const list = await generatedAdapter(model, object("shop.Shipment")).load(context({
+      "shop.Shipment": [{ id: "S-1", version: 1, state: "", values: { code: "S-1", carrier: "Fast Freight", order: "O-1" } }] }))
+    expect(list.rows[0]!.related).toEqual([{ id: "order", label: "Order", items: [{ type: "g-shop-order", id: "O-1", title: "O-1", detail: "Order" }] }])
+    const none = await generatedAdapter(model, object("shop.Shipment")).load(context({
+      "shop.Shipment": [{ id: "S-2", version: 1, state: "", values: { code: "S-2", carrier: "Fast Freight" } }] }))
+    expect(none.rows[0]!.related).toEqual([])
+  })
+
+  test("consumable objects show their single-use claim", async () => {
+    const list = await generatedAdapter(model, object("shop.Voucher")).load(context({
+      "shop.Voucher": [{ id: "V-1", version: 1, state: "", values: { code: "V-1", value_minor: 500 } }] }))
+    expect(list.rows[0]!.lifecycle!.claims).toEqual([{ id: "consumption", label: "Can be used once", mode: "single-use", detail: "Used up by Redeem" }])
   })
 })

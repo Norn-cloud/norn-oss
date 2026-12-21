@@ -1,8 +1,10 @@
 import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedField, type GeneratedObject, type MemberModel } from "./generated-model.ts"
 import { formatDate, formatInstant, formatNumber, humanize } from "./record-model.ts"
 import { formField, formInput, referenceField } from "./work-form.ts"
+import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordLifecycle, type RelatedGroup, type SurfaceField,
+  type SurfaceLink } from "./record-surface.ts"
 import { isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFormField, type WorkItem, type WorkProgress } from "./work-items.ts"
+  type WorkContext, type WorkFormField, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
@@ -54,12 +56,88 @@ function toneOf(object: GeneratedObject, state: string, attention: boolean): Ton
   return state ? "indigo" : "neutral"
 }
 
-function progress(object: GeneratedObject, state: string): WorkProgress[] {
-  const lifecycle = object.lifecycle
-  if (!lifecycle || lifecycle.states.length < 2 || lifecycle.states.length > 8) return []
-  const at = lifecycle.states.indexOf(state)
-  return lifecycle.states.map((id, index) => ({ id, label: humanize(id),
-    state: index === at ? "current" as const : at >= 0 && index < at ? "done" as const : "upcoming" as const }))
+const toneNames: Record<string, string> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo" }
+const offerId = (action: GeneratedAction) => action.id.replace(/\./g, "-")
+
+function pageOf(model: MemberModel, type: string) {
+  const target = model.objects.find(object => object.type === type)
+  return target && !target.desk && model.domains.some(domain => domain.objects.includes(type)) ? generatedPageId(type) : ""
+}
+
+const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key)
+
+function surfaceField(model: MemberModel, object: GeneratedObject, field: GeneratedField): SurfaceField {
+  const type = inner(field.type)
+  const link = linkOf(object, field.key)
+  const kind = link && pageOf(model, link.target) && type.kind === "text" ? "reference"
+    : type.kind === "currency" || type.kind === "duration" ? "text"
+    : /_minor$/.test(field.key) && (type.kind === "int" || type.kind === "decimal") && object.fields.some(f => f.key === "currency") ? "money"
+    : type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? "json" : type.kind
+  return { key: field.key, label: field.label, kind, ...type.kind === "enum" ? { options: type.values.map(id =>
+    ({ id, label: humanize(id), ...toneNames[field.tones[id] ?? ""] ? { tone: toneNames[field.tones[id]!] } : {} })) } : {} }
+}
+
+function surfaceValues(object: GeneratedObject, row: CellRow) {
+  const values: Record<string, unknown> = { ...row.values }
+  const currency = typeof row.values.currency === "string" && isCurrency(row.values.currency) ? row.values.currency : ""
+  for (const field of object.fields) {
+    const raw = row.values[field.key], type = inner(field.type)
+    if (currency && /_minor$/.test(field.key) && typeof raw === "number") values[field.key] = { currency, minor: raw }
+    else if (type.kind === "quantity" && raw && typeof raw === "object") values[field.key] = { amount: (raw as Record<string, unknown>).amount, unit: type.unit?.code ?? "" }
+  }
+  return values
+}
+
+function hiddenOf(object: GeneratedObject, row: CellRow) {
+  const masked = row.revealable ?? []
+  return { masked, withheld: object.fields.filter(f => f.marking && !(f.key in row.values) && !masked.includes(f.key)).map(f => f.key) }
+}
+
+function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup) {
+  const fields = object.fields.filter(field => field.key !== object.title).map(field => surfaceField(model, object, field))
+  const links: Record<string, SurfaceLink> = {}
+  for (const field of fields) {
+    const link = field.kind === "reference" ? linkOf(object, field.key) : undefined
+    const id = row.values[field.key]
+    const label = link && lookup.get(link.target)?.find(option => option.id === id)?.label
+    if (link && typeof id === "string") links[field.key] = { type: pageOf(model, link.target), ...label ? { label } : {} }
+  }
+  const { masked, withheld } = hiddenOf(object, row)
+  return fieldGroups(fields, surfaceValues(object, row), masked, withheld, links)
+}
+
+function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup): RelatedGroup[] {
+  return object.links.flatMap(link => {
+    if (object.fields.some(field => linkOf(object, field.key) === link && field.key !== object.title)) return []
+    const raw = row.values[link.name] ?? row.values[link.name + "_ref"]
+    const ids = (Array.isArray(raw) ? raw : [raw]).flatMap((value): string[] => {
+      const id = value && typeof value === "object" ? (value as Record<string, unknown>).id : value
+      return typeof id === "string" && id ? [id] : []
+    })
+    const page = pageOf(model, link.target)
+    if (!ids.length || !page) return []
+    const target = model.objects.find(item => item.type === link.target)!
+    return [{ id: link.name, label: link.label, items: [...new Set(ids)].slice(0, 20).map(id =>
+      ({ type: page, id, title: lookup.get(link.target)?.find(option => option.id === id)?.label ?? id, detail: target.label })) }]
+  })
+}
+
+function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string, actions: GeneratedAction[], offers: Offer[]): RecordLifecycle | undefined {
+  const cycle = object.lifecycle
+  const offered = actions.filter(action => offers.some(offer => offer.action === action.id))
+  const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
+    const action = actions.find(item => transitionFor(object, item) === t)
+    const open = !!action && offered.includes(action)
+    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: humanize(state), to: humanize(t.to),
+      available: open, reason: open ? "" : action ? "Needs a different person." : "Done by another role." }
+  })
+  const timers = offered.flatMap(action => action.timers.map(timer =>
+    ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id), due: "On " + action.label.toLowerCase(), detail: timer.detail })))
+  const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
+  const claims = object.consumption ? [{ id: "consumption", label: "Can be used once", mode: "single-use" as const,
+    detail: consumers.length ? "Used up by " + consumers.join(", ") : "" }] : []
+  const states = cycle?.states.length ? lifecycleStates(cycle.states, cycle.initial[0] ?? "", cycle.terminal, state) : []
+  return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
 
 function money_(object: GeneratedObject) {
@@ -133,7 +211,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   const recorded = (command: Command) => action.bindings.some(binding => binding.mode === "produce" &&
     (lookup.get(binding.objectType) ?? []).some(option => option.id === command.ids[binding.name]))
   return {
-    action: action.id, id: action.id.replace(/\./g, "-"), label: action.label, consequence, fields, recorded,
+    action: action.id, id: offerId(action), label: action.label, consequence, fields, recorded,
     ...(object.primary && object.primary !== action.id ? { optional: true } : !transition && row ? { optional: true } : {}),
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
@@ -172,12 +250,14 @@ function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions
     const field = object.fields.find(item => item.key === property)
     return field?.revealable ? [{ label: "Reveal " + field.label.toLowerCase(), objectType: object.type, id: row.id, version: row.version, property }] : []
   })
+  const lifecycle = lifecycleOf(model, object, state, actions, offers)
   return {
     id: row.id, version: row.version, title: titleOf(object, row), amount, amountLabel: amount ? amountField!.label : "",
     status: state ? humanize(state) : "", tone: toneOf(object, state, attention), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : waiting[0] ?? "",
-    attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, progress: progress(object, state), reveals,
-    history: [], offers,
+    attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
+    groups: groupsOf(model, object, row, lookup), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
+    activity: object.type, history: [], offers,
   }
 }
 
@@ -219,7 +299,16 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: humanize(state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
       const offers = listActions.map(action => actionOffer(model, object, action, undefined, lookup))
-      return { rows: items, records: rows, metrics, offers,
+      const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
+      const shown = new Map(items.map(entry => [entry.id, entry]))
+      const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
+        const { masked, withheld } = hiddenOf(object, row)
+        const values = surfaceValues(object, row)
+        for (const key of masked) values[key] = "Protected"
+        for (const key of withheld) values[key] = "Not shared"
+        return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
+      }), "", false, object.lifecycle?.property ?? "status") }
+      return { rows: items, records: rows, metrics, offers, table,
         empty: rows.length ? "Nothing needs your attention here." : offers.length ? "No " + object.plural.toLowerCase() + " yet. Record the first one." :
           "No " + object.plural.toLowerCase() + " yet." }
     },

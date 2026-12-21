@@ -1,5 +1,6 @@
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
+import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -159,6 +160,10 @@ export type WorkItem = {
   highlights?: WorkHighlight[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
+  groups?: RecordGroup[]
+  lifecycle?: RecordLifecycle
+  related?: RelatedGroup[]
+  activity?: string
   history: WorkEvent[]
   offers: Offer[]
 }
@@ -169,6 +174,7 @@ export type WorkList = {
   metrics: (Fact & { id: string })[]
   empty: string
   importHint?: string
+  table?: { columns: TableColumn[]; rows: TableRow[] }
   offers: Offer[]
 }
 

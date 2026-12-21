@@ -1,5 +1,5 @@
-use glyph, IconMicro, IconSmall from "./controls.contract"
-use vizColor from "./registry.contract"
+use glyph, IconMicro, IconSmall, Dot, QuietAction from "./controls.contract"
+use vizColor, TableRow from "./registry.contract"
 use shortHash from "./review.contract"
 
 shape RecordValue
@@ -75,8 +75,9 @@ shape TableCell
   align: string
   width: string
   status: bool
+  rank: number
 
-shape TableRow
+shape TableLine
   id: string
   cells: TableCell[]
   tone: string
@@ -89,38 +90,7 @@ fn claimWord(mode: string): string = mode == "pinned" ? "Pinned" : mode == "sing
 fn columnWidth(width: string): number = width == "narrow" ? 96 : width == "wide" ? 220 : 140
 fn cellLimit(width: string): number = width == "narrow" ? 160 : width == "wide" ? 420 : 260
 fn sortState(active: bool, descending: bool): string = active ? (descending ? "descending" : "ascending") : "none"
-
-style RecordInlineLink
-  display="flex" flex-direction="row" align-items="center" gap=5 min-width=0 max-width="100%" padding=0 border-width=0 cursor="pointer"
-  font="type.row" color="ink.primary" background-color="transparent" text-align="start"
-  text-decoration-line="underline" text-underline-offset=3
-  :hover
-    color="ink.indigo"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  @media (max-width: 819px)
-    min-height=44
-
-style RecordEntry
-  display="flex" flex-direction="row" align-items="center" gap=10 min-width=0 width="100%" box-sizing="border-box"
-  padding="9px 10px" border-width=0 border-radius="radius.row" cursor="pointer" text-align="start"
-  color="ink.primary" background-color="transparent"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  @media (max-width: 819px)
-    min-height=44
-
-style RecordSort
-  display="flex" flex-direction="row" align-items="center" gap=5 width="100%" min-width=0 box-sizing="border-box"
-  padding="9px 12px" border-width=0 cursor="pointer" font="type.meta" color="ink.muted" background-color="transparent"
-  :hover
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  @media (max-width: 819px)
-    min-height=44
+fn rankOf(line: TableLine, column: string, down: bool): number = sum(line.cells.filter(c => c.id == column).map(c => down and c.value == "" ? -1 : c.rank))
 
 style RecordTableLine
   cursor="pointer"
@@ -143,7 +113,7 @@ component RecordStatus
   view
     row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
       row gap=6 align-items="center" min-width=0 flex-shrink=0
-        view width=6 height=6 border-radius=3 flex-shrink=0 background-color=vizColor(tone) aria-hidden=true
+        view class=Dot background-color=vizColor(tone) aria-hidden=true
         text word font="type.meta" color="ink.muted" white-space="nowrap"
       if label != ""
         text label font="type.row" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
@@ -164,16 +134,16 @@ component RecordFieldValue
         image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
         text "Protected" font="type.row" color="ink.muted"
         if revealable
-          button class=RecordInlineLink press=reveal(item.id) aria-label=`Reveal ${item.label}` testId=`reveal-${item.id}`
+          button class=QuietAction color="ink.primary" press=reveal(item.id) aria-label=`Reveal ${item.label}` testId=`reveal-${item.id}`
             text "Reveal"
     else if item.state == "empty"
       text "—" font="type.row" color="ink.faint" aria-label="Not set"
     else if item.kind == "reference" and item.linkType != ""
-      button class=RecordInlineLink press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
+      button class=QuietAction color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
     else if item.kind == "enum" and item.tone != ""
       row gap=6 align-items="center" min-width=0
-        view width=6 height=6 border-radius=3 flex-shrink=0 background-color=vizColor(item.tone) aria-hidden=true
+        view class=Dot background-color=vizColor(item.tone) aria-hidden=true
         text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
     else if item.kind == "money" or item.kind == "number"
       text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
@@ -198,7 +168,7 @@ component RecordFields
               @media (min-width: 820px)
                 grid-template-columns="repeat(2, minmax(0, 1fr))"
               for item in group.values key=item.id
-                row gap=14 align-items="baseline" min-width=0 padding="8px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId=`field-${item.id}`
+                row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
                     text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   dd flex=1 min-width=0 margin=0
@@ -220,14 +190,14 @@ component RecordLifecycle
           row gap=14 row-gap=6 align-items="center" flex-wrap="wrap" min-width=0 role="list" aria-label="Lifecycle"
             for phase in states key=phase.id
               row gap=6 align-items="center" min-width=0 role="listitem" aria-current=(phase.state == "current" ? "step" : "") title=(phase.terminal ? `${phase.label} · Final state` : phase.label) testId=`lifecycle-${phase.id}`
-                view width=7 height=7 flex-shrink=0 border-radius=(phase.terminal ? 1 : 4) aria-hidden=true background-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "transparent") border-width=1 border-style="solid" border-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "line.input")
+                view class=Dot border-radius=(phase.terminal ? 1 : 4) aria-hidden=true background-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "transparent") border-width=1 border-style="solid" border-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "line.input")
                 text phase.label font=(phase.state == "current" ? "type.strong" : "type.meta") color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" min-width=0
                 if phase.terminal
                   text "Final" font="type.meta" color="ink.faint" white-space="nowrap"
         if possible.length > 0
           row gap=4 column-gap=14 align-items="center" flex-wrap="wrap" min-width=0
             for move in possible key=move.id
-              button class=RecordInlineLink press=choose(move.id) testId=`transition-${move.id}`
+              button class=QuietAction color="ink.primary" press=choose(move.id) testId=`transition-${move.id}`
                 text move.label overflow-wrap="anywhere" min-width=0
         if blocked.length > 0
           column gap=4 min-width=0
@@ -254,9 +224,10 @@ component RecordActivity
           row gap=11 align-items="flex-start" min-width=0 padding="12px 0" border-top-width=(index == 0 ? 0 : 1) border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
-                row gap=6 align-items="center" flex-shrink=0
-                  view width=6 height=6 border-radius=3 flex-shrink=0 background-color=vizColor(activityTone(entry.kind)) aria-hidden=true
-                  text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
+                if entry.kind != ""
+                  row gap=6 align-items="center" flex-shrink=0
+                    view class=Dot background-color=vizColor(activityTone(entry.kind)) aria-hidden=true
+                    text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
                 text entry.title font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
               if entry.detail != ""
                 text entry.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -288,7 +259,7 @@ component RelatedRecords
             else
               column gap=0 min-width=0 margin-inline=-10
                 for item in group.items key=`${item.type}:${item.id}`
-                  button class=RecordEntry press=openLink(item.type, item.id) title=(item.detail == "" ? item.title : `${item.title} · ${item.detail}`) testId=`related-${group.id}-${item.id}`
+                  button class=QuietAction width="100%" padding="8px 10px" color="ink.primary" press=openLink(item.type, item.id) title=(item.detail == "" ? item.title : `${item.title} · ${item.detail}`) testId=`related-${group.id}-${item.id}`
                     column flex=1 min-width=0 gap=2
                       text item.title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                       if item.detail != ""
@@ -296,7 +267,7 @@ component RelatedRecords
 
 component RecordTableEntry
   props
-    line: TableRow
+    line: TableLine
     selected: bool
     open: action
   action pressKey(key: string)
@@ -308,7 +279,7 @@ component RecordTableEntry
         td class=RecordCell text-align=(cell.align == "end" ? "end" : "start")
           if cell.status
             row gap=6 align-items="center" min-width=0 max-width=cellLimit(cell.width) title=cell.value
-              view width=6 height=6 border-radius=3 flex-shrink=0 background-color=vizColor(line.tone) aria-hidden=true
+              view class=Dot background-color=vizColor(line.tone) aria-hidden=true
               text cell.value white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
           else if cell.value == ""
             text "—" color="ink.faint" aria-label="Not set"
@@ -318,12 +289,13 @@ component RecordTableEntry
 component RecordTable
   props
     columns: TableColumn[]
-    rows: TableRow[]
+    rows: TableLine[]
     sortColumn: string
     sortDescending: bool
     selected: string
     sort: action
     open: action
+  derive ordered = sortColumn == "" ? rows : sortDescending ? sortBy(rows, line => rankOf(line, sortColumn, true), "desc") : sortBy(rows, line => rankOf(line, sortColumn, false))
   view
     column min-width=0 max-width="100%" testId="record-table"
       view min-width=0 max-width="100%" max-height="72vh" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
@@ -332,12 +304,12 @@ component RecordTable
             tr
               for column in columns key=column.id
                 th scope="col" aria-sort=sortState(sortColumn == column.id, sortDescending) min-width=columnWidth(column.width) padding=0 position="sticky" top=0 z-index=1 background-color="surface.subtle" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" font="type.meta"
-                  button class=RecordSort press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
+                  button class=QuietAction width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
                     text column.label white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
                     if sortColumn == column.id
                       image glyph("down") class=IconMicro rotate=(sortDescending ? "0deg" : "180deg") aria-hidden=true
           tbody
-            for line in rows key=line.id
+            for line in ordered key=line.id
               RecordTableEntry(line=line, selected=(selected == line.id), open=open)
       if rows.length == 0
         text "No records to show." font="type.row" color="ink.muted" padding="14px 12px"

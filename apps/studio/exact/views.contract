@@ -1,4 +1,4 @@
-use IconControl, IconSmall, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir, RowChevron from "./controls.contract"
+use IconControl, IconSmall, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir, RowChevron, Rule, TabAction, Track from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
 use ChartPoint, ViewChart from "./view-chart.contract"
@@ -172,8 +172,6 @@ shape ReportResult
   title: string
   checks: ViewMetric[]
 
-style ViewDivider
-  height=1 flex-shrink=0 background-color="line.hairline"
 
 style ViewLink
   display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
@@ -188,17 +186,6 @@ style ViewLink
   @media (max-width: 819px)
     min-height=44 min-width=44
 
-style ViewTab
-  display="flex" align-items="center" gap=6 min-height=38 padding="0 1px" cursor="pointer"
-  border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
-  :hover
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    min-height=44
 
 style ViewField
   display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap=14
@@ -345,7 +332,7 @@ component InstalledViews
             column gap=16 min-width=0 testId="views-loading"
               row gap=10 align-items="center" min-height=32
                 text prior.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere"
-              view class=ViewDivider
+              view class=Rule
               ViewSurfaces(surfaces=prior.surfaces, loading=true, picked="", select=selectRow)
           case none
             children
@@ -392,7 +379,7 @@ component InstalledViews
                   image glyph("refresh") class=IconControl aria-hidden=true
               if narrow and (!detailOpen or p.denied)
                 text p.heading role="heading" aria-level=1 font="type.stat" overflow-wrap="anywhere"
-              view class=ViewDivider
+              view class=Rule
               if p.denied
                 ViewEmpty(title=t("Access required"), message=t("You don’t have permission to read this view in the current workspace."), icon="lock", tid="view-denied")
               else if p.id != selected or (expected != "" and p.pin != expected)
@@ -514,11 +501,11 @@ component ViewRows
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
             row gap=12 align-items="center" flex-wrap="wrap"
-              button class=ViewTab press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
+              button class=TabAction press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
                 text t("All")
-              button class=ViewTab press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
+              button class=TabAction press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
                 text t("Pending")
-              button class=ViewTab press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
+              button class=TabAction press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
                 text t("Discrepancies")
           row gap=8 align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -600,11 +587,11 @@ component ViewRows
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0
                 row role="tablist" aria-label=item.heading gap=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                  button role="tab" class=ViewTab id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
+                  button role="tab" class=TabAction id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
                     text t("Overview")
-                  button role="tab" class=ViewTab id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"
+                  button role="tab" class=TabAction id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"
                     text (page.review ? t("Evidence") : t("Sources"))
-                  button role="tab" class=ViewTab id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
+                  button role="tab" class=TabAction id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
                     text t("Details")
                 column role="tabpanel" id=`report-panel-${item.key}` aria-labelledby=`row-${panel}-${item.key}` gap=16 min-width=0
                   if panel == "overview" and page.review
@@ -789,7 +776,7 @@ component ReportReview
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
       if !editing
-        view class=ViewDivider
+        view class=Rule
       if editing
         text (!latest ? t("A newer revision is available in History.") : t("Check the references before saving.")) font="type.meta" color="ink.muted"
       else if !latest
@@ -959,7 +946,7 @@ component ReviewEditor
                     row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
                       text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
                       text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}` direction="ltr"
-                view class=ViewDivider
+                view class=Rule
               text plan.message role="status" font="type.row" color=(ready ? "ink.primary" : "ink.rose") overflow-wrap="anywhere"
               if plan.code != "" and !ready
                 text plan.code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="review-check-code" direction="ltr"
@@ -992,8 +979,6 @@ style ViewTile
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
 
-style ViewSkeleton
-  height=12 border-radius=4 background-color="viz.track" flex-shrink=0
 
 component ViewMetricStrip
   props
@@ -1007,8 +992,8 @@ component ViewMetricStrip
       for metric in metrics key=metric.id
         column flex="1 1 128px" min-width=0 min-height=56 gap=6 testId=`metric-${metric.id}`
           if loading
-            view class=ViewSkeleton width="48%"
-            view class=ViewSkeleton height=26 width="72%"
+            view class=Track width="48%"
+            view class=Track height=26 width="72%"
           else
             text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
@@ -1022,9 +1007,9 @@ component ViewChartLoading
       column gap=8 min-width=0 min-height=120 testId="view-chart-loading"
         for point in points key=point.id
           row gap=10 align-items="center" min-width=0 min-height=20
-            view class=ViewSkeleton flex="0 1 32%" min-width=0
-            view class=ViewSkeleton height=10 flex=1 min-width=0
-            view class=ViewSkeleton width=48
+            view class=Track flex="0 1 32%" min-width=0
+            view class=Track flex=1 min-width=0
+            view class=Track width=48
     else
       column min-height=212 min-width=0 border-radius="radius.well" background-color="viz.track" testId="view-chart-loading"
 
@@ -1045,14 +1030,11 @@ component ViewTable
             for c in surface.columns key=c.id
               text c.label flex="1 1 0" min-width=0 font="type.meta" color="ink.muted" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
           for r in surface.records key=r.key
-            if loading
-              row gap=14 align-items="center" min-height=40 padding="8px 10px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                for c in r.cells key=c.id
-                  column flex="1 1 0" min-width=0 align-items=(c.numeric ? "flex-end" : "flex-start")
-                    view class=ViewSkeleton width="64%"
-            else
-              button class=ViewField press=select(r.key) padding="8px 10px" aria-current=(r.key == picked ? "true" : "false") background-color=(r.key == picked ? "surface.selection" : "transparent") testId=`table-row-${r.key}`
-                for c in r.cells key=c.id
+            button class=ViewField press=select(r.key) disabled=loading aria-label=(loading ? t("Loading…") : r.cells.map(c => c.missing ? "—" : c.display).join(" · ")) padding="8px 10px" aria-current=(r.key == picked ? "true" : "false") background-color=(r.key == picked ? "surface.selection" : "transparent") testId=`table-row-${r.key}`
+              for c in r.cells key=c.id
+                if loading
+                  view class=Track flex="1 1 0" min-width=0
+                else
                   text (c.missing ? "—" : c.display) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
 
 component ViewSchedule
@@ -1073,24 +1055,21 @@ component ViewSchedule
               text group.label role="heading" aria-level=3 font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
               text group.entries.length.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
             for entry in group.entries key=entry.key
-              if loading
-                row gap=14 align-items="center" min-height=52 padding="8px 10px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                  column flex=(timeline ? "0 1 34%" : "1 1 0") min-width=0 gap=6
-                    view class=ViewSkeleton width="70%"
-                    view class=ViewSkeleton height=10 width="45%"
-                  if timeline
-                    view class=ViewSkeleton height=8 flex=1 min-width=0
-              else
-                button class=ViewField press=select(entry.key) padding="8px 10px" min-height=52 aria-current=(entry.key == picked ? "true" : "false") background-color=(entry.key == picked ? "surface.selection" : "transparent") testId=`entry-${entry.key}`
-                  column flex=(timeline ? "0 1 34%" : "1 1 0") min-width=0 gap=3
+              button class=ViewField press=select(entry.key) disabled=loading aria-label=(loading ? t("Loading…") : [entry.title, entry.when, entry.subtitle].filter(part => part != "").join(" · ")) padding="8px 10px" min-height=52 aria-current=(entry.key == picked ? "true" : "false") background-color=(entry.key == picked ? "surface.selection" : "transparent") testId=`entry-${entry.key}`
+                column flex=(timeline ? "0 1 34%" : "1 1 0") min-width=0 gap=3
+                  if loading
+                    view class=Track width="70%"
+                    view class=Track width="45%"
+                  else
                     text entry.title font="type.strong" overflow-wrap="anywhere"
                     if entry.when != ""
                       text entry.when font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                     if entry.subtitle != ""
                       text entry.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                  if timeline
-                    row flex=1 min-width=0 height=8 border-radius=4 background-color="viz.track" aria-hidden=true
-                      view margin-inline-start=`${entry.offset}%` width=`${entry.span}%` height=8 border-radius=4 background-color="viz.indigo"
+                if timeline
+                  row class=Track flex=1 min-width=0 height=8 aria-hidden=true
+                    if !loading
+                      view class=Track margin-inline-start=`${entry.offset}%` width=`${entry.span}%` height=8 background-color="viz.indigo"
 
 component ViewGallery
   props
@@ -1105,16 +1084,14 @@ component ViewGallery
     else
       row flex-wrap="wrap" gap=14 min-width=0 testId="view-gallery"
         for tile in tiles key=tile.key
-          if loading
-            column flex="1 1 168px" min-width=0
-              view height=128 border-radius="radius.well" background-color="viz.track"
-              column padding="8px 4px 4px" min-height=44
-                view class=ViewSkeleton width="66%"
-          else
-            button class=ViewTile press=select(tile.key) flex="1 1 168px" aria-current=(tile.key == picked ? "true" : "false") testId=`tile-${tile.key}`
-              column height=128 align-items="center" justify-content="center" border-radius="radius.well" background-color="surface.well" overflow="hidden"
+          button class=ViewTile press=select(tile.key) disabled=loading aria-label=(loading ? t("Loading…") : tile.subtitle == "" ? tile.title : tile.title + " · " + tile.subtitle) flex="1 1 168px" aria-current=(tile.key == picked ? "true" : "false") testId=`tile-${tile.key}`
+            column height=128 align-items="center" justify-content="center" border-radius="radius.well" background-color=(loading ? "viz.track" : "surface.well") overflow="hidden"
+              if !loading
                 image glyph("image") class=IconLarge color="ink.faint" aria-hidden=true
-              column gap=2 padding="8px 4px 4px" min-width=0 min-height=44
+            column gap=2 padding="8px 4px 4px" min-width=0 min-height=44
+              if loading
+                view class=Track width="66%"
+              else
                 text tile.title font="type.strong" overflow-wrap="anywhere"
                 if tile.subtitle != ""
                   text tile.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere"
