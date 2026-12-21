@@ -67,6 +67,7 @@ export function studio(url:string): SweepConfig {
       if (dashboards) preview.push({
         ...dashboards,state:"loading",
         async enter(page) {
+          await page.emulateMedia({reducedMotion:"reduce"})
           await page.route(url+"__norn/screens?stream=1",() => {})
           await page.goto(url,{waitUntil:"domcontentloaded"})
         },
