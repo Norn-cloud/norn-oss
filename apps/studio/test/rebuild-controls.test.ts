@@ -41,11 +41,11 @@ for (const kind of Object.keys(controls) as Kind[]) {
 
 test("the published actions survive recovery, pass strict admission and replay the full scenario",()=>{
   expect(report).toMatchObject({published:true,restarted:true,restored:true,control:[{passed:true}],admitted:true,equal:false,unattempted:0,
-    first:{kind:"view",control:"add view"},replay:[{passed:true,executed:scenarios[0]!.steps.length,failed:0}]})
+    first:{kind:"observation",control:"add observation"},replay:[{passed:true,executed:scenarios[0]!.steps.length,failed:0}]})
   expect(report.summary).toMatchObject({
     action:{created:6,saved:6,total:6},binding:{created:7,total:7},write:{created:15,total:15},
     guard:{created:6,total:6},invariant:{created:1,total:1},lifecycle:{created:1,saved:1,total:1},
-    law:{created:1,total:1},expression:{created:1,total:1},
+    law:{created:1,total:1},expression:{created:1,total:1},view:{created:1,saved:1,total:1},aggregate:{created:2,saved:2,total:2},
   })
   expect(report.summary).toMatchObject({policy:{created:1,saved:1,total:1},grant:{created:6,saved:6,total:6},refusal:{created:5}})
   expect(report.summary.object!.created).toBe(report.summary.object!.total)

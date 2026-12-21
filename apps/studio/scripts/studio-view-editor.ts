@@ -154,7 +154,7 @@ function widgetEditor(f:Form,d:DraftDomain,current:DraftDeclaration,spec:ReportS
   const sources = [...d.declarations.filter(x => x.kind === "metric").map(x => choice("metric/"+x.id,"Metric · "+String(x.spec.label ?? x.id))),
     ...d.declarations.filter(x => x.kind === "view").map(x => choice("view/"+x.id,"View · "+x.id))]
   f.heading(old ? widgetTitle(old) : "New widget",current.id+" · "+(pos+1))
-  f.select("kind","Widget",widgetChoices,old?.kind ?? "stat")
+  f.select("widget","Widget",widgetChoices,old?.kind ?? "stat")
   f.select("source","Shows",sources,old ? old.source.kind+"/"+old.source.id : undefined)
   f.field("label","Label column",old?.label ?? "",[],"Charts only")
   f.field("value","Value column",old?.value ?? "",[],"Charts only")
@@ -165,7 +165,7 @@ function widgetEditor(f:Form,d:DraftDomain,current:DraftDeclaration,spec:ReportS
   }
   f.action("save",old ? "Save widget" : "Add widget",values => {
     const [kind,id] = fieldValue(values,"source").split("/")
-    const draft:Widget = {kind:fieldValue(values,"kind") as Widget["kind"],source:{kind:kind as "view"|"metric",id:id!},columns:list(fieldValue(values,"columns")),
+    const draft:Widget = {kind:fieldValue(values,"widget") as Widget["kind"],source:{kind:kind as "view"|"metric",id:id!},columns:list(fieldValue(values,"columns")),
       ...(values.label ? {label:values.label} : {}),...(values.value ? {value:values.value} : {})}
     const resolved = draft.kind === "stat" && !draft.columns.length ? {...draft,columns:widgetColumns(d,draft).spec.columns.map(c => c.name)} : draft
     checkWidget(d,resolved)

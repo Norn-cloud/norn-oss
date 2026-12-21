@@ -77,9 +77,9 @@ export async function checkViewBuilder() {
     const label = spec.select.find(c => c.value.kind === "field")!.name
     await edit(ui,ns+"/metric/+","save",{id:"spend",measure:local+"/"+measure,label:"Spend",grain:"none"})
     const page = await edit(ui,ns+"/report/+","save",{id:"overview",title:"Overview"})
-    await edit(ui,page+"/widget/+","save",{kind:"stat",source:"metric/spend",columns:measure})
-    await edit(ui,page+"/widget/+","save",{kind:"chart",source:"view/"+local,label,value:measure})
-    await edit(ui,page+"/widget/+","save",{kind:"table",source:"view/"+local})
+    await edit(ui,page+"/widget/+","save",{widget:"stat",source:"metric/spend",columns:measure})
+    await edit(ui,page+"/widget/+","save",{widget:"chart",source:"view/"+local,label,value:measure})
+    await edit(ui,page+"/widget/+","save",{widget:"table",source:"view/"+local})
     const report = await ui.view("","model",page)
     assert.deepEqual(report.starters!.map(s => s.label).slice(0,3),["Stat tile · spend","Chart · "+local,"Table · "+local])
     assert.equal(report.results?.length,3)

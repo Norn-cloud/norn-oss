@@ -923,6 +923,8 @@ shape ViewResult
   rows: ViewResultRow[]
 
 fn resultCell(cells: string[], at: number): string = cells.slice(at, at + 1).join("")
+fn resultText(raw: string): string = raw == "Run a preview to read this from a draft cell." ? t("Run a preview to read this from a draft cell.") : raw == "The draft changed after this preview. Run it again." ? t("The draft changed after this preview. Run it again.") : raw == "The draft cell has no rows for this yet." ? t("The draft cell has no rows for this yet.") : raw == "The engine refused this read." ? t("The engine refused this read.") : raw == "The draft cell did not start in time." ? t("The draft cell did not start in time.") : raw == "The draft cell stopped." ? t("The draft cell stopped.") : raw.endsWith(" rows from the draft cell") ? raw.slice(0, raw.indexOf(" ")) + " " + t("rows from the draft cell") : raw.endsWith(" row from the draft cell") ? raw.slice(0, raw.indexOf(" ")) + " " + t("row from the draft cell") : raw.startsWith("No role can read ") and raw.endsWith(" yet. Add a reader to its access policy, then preview.") ? t("No role can read") + " " + raw.slice(17, raw.indexOf(" yet. Add a reader to its access policy, then preview.")) + " " + t("yet. Add a reader to its access policy, then preview.") : raw
+fn resultMessage(raw: string): string = resultText(raw) != raw or !raw.includes(" · ") ? resultText(raw) : raw.slice(0, raw.indexOf(" · ") + 3) + resultText(raw.slice(raw.indexOf(" · ") + 3))
 fn resultShare(share: number): string = `${max(0, min(1, share)) * 100}%`
 
 component ViewResults
@@ -945,15 +947,15 @@ component ViewResults
               if result.sample != ""
                 text result.sample font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if result.message != "" and result.state == "ready"
-                text result.message font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text resultMessage(result.message) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if result.state == "idle"
-              ViewEmpty(title=t("Preview"), message=result.message, icon="chart", tid=`view-result-idle-${at}`)
+              ViewEmpty(title=t("Preview"), message=resultMessage(result.message), icon="chart", tid=`view-result-idle-${at}`)
             else if result.state == "empty"
-              ViewEmpty(title=t("No visible rows"), message=result.message, icon="inbox", tid=`view-result-empty-${at}`)
+              ViewEmpty(title=t("No visible rows"), message=resultMessage(result.message), icon="inbox", tid=`view-result-empty-${at}`)
             else if result.state == "refused"
               row gap="view.space8" align-items="flex-start" min-width=0 role="alert" testId=`view-result-refused-${at}`
                 image glyph("alert") class=IconControl color="ink.rose" aria-hidden=true
-                text (result.message != "" ? result.message : t("Preview unavailable")) font="type.row" color="ink.rose" flex=1 min-width=0 overflow-wrap="anywhere"
+                text (result.message != "" ? resultMessage(result.message) : t("Preview unavailable")) font="type.row" color="ink.rose" flex=1 min-width=0 overflow-wrap="anywhere"
             else
               if result.state == "stale"
                 row gap="view.space8" align-items="flex-start" min-width=0 role="status" testId=`view-result-stale-notice-${at}`
@@ -961,7 +963,7 @@ component ViewResults
                   column gap="view.space4" flex=1 min-width=0
                     StatusPill(label=t("Refresh"), tone="amber", tid=`view-result-stale-${at}`)
                     if result.message != ""
-                      text result.message font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                      text resultMessage(result.message) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if result.kind == "stat"
                 row flex-wrap="wrap" min-width=0 border-top-width="view.hairline" border-top-style="solid" border-top-color="line.hairline"
                   for line in result.rows key=line.id
