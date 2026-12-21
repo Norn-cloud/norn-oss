@@ -55,7 +55,7 @@ function signature(artifacts: ReturnType<typeof load>["artifacts"], adapter: Wor
       !adapter.actions.includes(plan.action)) throw Error("Action outside installed domain")
   const access = one(action.access + ".policy").access
   if (!access || action.access !== access.policyId) throw Error("Missing access policy")
-  const roles = Object.entries(access.grants ?? {}).filter(([, grants]) => grants.includes(plan.action)).map(([role]) => role)
+  const roles = Object.entries(access.grants ?? {}).filter(([role, grants]) => grants.includes(plan.action) && adapter.roles.includes(role)).map(([role]) => role)
   const ids = action.contract.bindings.map(raw => {
     const target = raw as { name?:string; objectType?:string; mode?:string }
     if (!target.name || !target.objectType?.startsWith(adapter.namespace + ".") ||

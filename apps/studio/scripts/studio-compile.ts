@@ -14,6 +14,7 @@ import { applyTemplateRules, templateCondition } from "./studio-template-limits.
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { modelProgram, modelSource } from "./model-source.ts"
+import { securityLowering } from "./security-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
@@ -123,7 +124,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
-    if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
+    if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records,securityLowering(project)))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {

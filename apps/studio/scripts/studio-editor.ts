@@ -28,6 +28,9 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { securityDisclosure, securityMarkings, securityPolicies, securitySeparation } from "./studio-security.ts"
+import { securityImpact } from "./security-impact.ts"
+import { readSecurity } from "../exact/security-model.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -148,10 +151,17 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
+  const access = saved && !stale ? securityImpact(live.blueprint,project,people) : {lines:[],widening:[],narrowing:[]}
+  if (access.lines.length) f.panel.releaseGroups = [...f.panel.releaseGroups ?? [],
+    ...(access.widening.length ? [releaseGroup("Access widens",access.widening,"grant")] : []),
+    ...(access.narrowing.length ? [releaseGroup("Access narrows",access.narrowing,"remove")] : [])]
+  if (review && access.widening.length) f.select("widening","Wider access",[choice("review","Not confirmed"),choice("confirm","I confirm these people gain access")],"review",
+    access.widening.length + " access change" + (access.widening.length === 1 ? "" : "s") + " widen what people can do or see.")
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
+  if (review && editor.publish && !test.person) f.action("publish","Publish release",async values => {
+    if (access.widening.length && values.widening !== "confirm") throw Error("Confirm the wider access before publishing.")
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
     return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
   })
@@ -203,6 +213,13 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     }
     if (records || !selectedObject) tool("workflow","Workflow",records ? app.model.steps.length : undefined)
     tool("roles","Duties",rolesOf(app).length)
+    if (records) {
+      const security=readSecurity(project)
+      tool("security","Roles and policies",security.policies.filter(item=>item.namespace===app.source).length)
+      tool("separation","Separation of duties",security.separations.filter(item=>item.namespace===app.source).length)
+      tool("markings","Markings",security.markings.filter(item=>item.namespace===app.source).length)
+      tool("disclosure","Disclosure preview")
+    }
     tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
     if (editor.assign) tool("grants","Assign duties")
     tool("groups","Groups",project.groups?.length ?? 0)
@@ -226,7 +243,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions,
+      security:securityPolicies,separation:securitySeparation,markings:securityMarkings,disclosure:securityDisclosure}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
     if (section === "data") data(f,selected,test.import)
