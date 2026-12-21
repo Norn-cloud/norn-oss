@@ -1,5 +1,5 @@
 use vizColor, softColor, tagInk, SegmentTrack, Segment from "./registry.contract"
-use glyph, IconControl from "./controls.contract"
+use glyph, IconControl, Writing, glyphDir from "./controls.contract"
 use StudioPress from "./intent.contract"
 
 shape FlowNode
@@ -87,6 +87,7 @@ component FlowCanvas
     canvasHeight: number
     canConnect: bool
     connectKey: string
+  resource writing = exactPage() as shape Writing
   state viewMode = ""
   state connecting = false
   state connectFrom = ""
@@ -187,7 +188,7 @@ component FlowCanvas
                   text node.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   if node.context != ""
                     text node.context font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              image glyph("chevron") font-size=12 color="ink.muted" aria-hidden=true
+              image glyphDir("forward", writing.dir) font-size=12 color="ink.muted" aria-hidden=true
       else
         FlowDiagram(graph=graph, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=canvasWidth, canvasHeight=canvasHeight, compact=compact, pick=select, connectMode=connectionMode, connectFrom=connectFrom, connectFromLabel=connectFromLabel, connectNotice=connectNotice, mayConnect=mayConnect, startConnecting=startConnecting, cancelConnecting=cancelConnecting)
 
@@ -207,6 +208,7 @@ component FlowDiagram
     mayConnect: bool
     startConnecting: action
     cancelConnecting: action
+  resource writing = exactPage() as shape Writing
   state zoomLevel = 0
   state expanded = false
   derive insetWidth = expanded ? screenWidth - 24 : canvasWidth
@@ -288,7 +290,7 @@ component FlowDiagram
                 outline="2px solid rail.focus" outline-offset=2
               row gap=8 align-items="center" min-width=0 width="100%"
                 row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=6 background-color=(node.tone == "neutral" ? "surface.well" : softColor(node.tone))
-                  image (node.kind == "action" ? glyph("chevron") : node.kind == "state" ? glyph("circle") : node.kind == "transform" ? glyph("adjust") : node.kind == "mapping" ? glyph("link") : node.kind == "condition" ? glyph("filter") : node.kind == "records" ? glyph("list") : node.kind == "add" ? glyph("plus") : node.kind == "test" ? glyph("checkmark") : glyph("layers")) font-size=12 color=tagInk(node.tone) aria-hidden=true
+                  image (node.kind == "action" ? glyphDir("forward", writing.dir) : node.kind == "state" ? glyph("circle") : node.kind == "transform" ? glyph("adjust") : node.kind == "mapping" ? glyph("link") : node.kind == "condition" ? glyph("filter") : node.kind == "records" ? glyph("list") : node.kind == "add" ? glyph("plus") : node.kind == "test" ? glyph("checkmark") : glyph("layers")) font-size=12 color=tagInk(node.tone) aria-hidden=true
                 column gap=2 flex=1 min-width=0
                   text node.title font="type.strong" overflow-wrap="anywhere" flex=1 testId=(node.id == graph.selected ? "flow-selected" : "")
                   text node.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere" max-width="100%"

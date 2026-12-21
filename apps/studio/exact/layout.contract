@@ -1,7 +1,7 @@
 use vizColor, ZenChip from "./registry.contract"
 use WorkPrimary, WorkButton, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
 use StudioInput from "./intent.contract"
-use PillAction, glyph from "./controls.contract"
+use PillAction, glyph, Writing, glyphDir from "./controls.contract"
 
 shape LayoutField
   id: string
@@ -103,6 +103,7 @@ component LayoutCanvas
     recordId: string
     selectRecord: action
     destination: action
+  resource writing = exactPage() as shape Writing
   resource preview = studioLayout(layout, inputs, recordId) as shape LayoutScreen
   derive selectedRow = first(preview.rows.filter(row => row.selected))
   derive featured = preview.blocks.filter(block => block.kind == "field")
@@ -171,11 +172,11 @@ component LayoutCanvas
                   button class=ZenChip aria-label=t("Previous page") disabled=(preview.previous == "") press=selectRecord(preview.previous) testId="layout-previous" width=36 height=36 padding=0 border-radius="radius.search" display="flex" justify-content="center" align-items="center"
                     @media (max-width: 819px)
                       width=44 height=44
-                    image glyph("back") font-size=14 aria-hidden=true
+                    image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
                   button class=ZenChip aria-label=t("Next page") disabled=(preview.next == "") press=selectRecord(preview.next) testId="layout-next" width=36 height=36 padding=0 border-radius="radius.search" display="flex" justify-content="center" align-items="center"
                     @media (max-width: 819px)
                       width=44 height=44
-                    image glyph("chevron") font-size=14 aria-hidden=true
+                    image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
           if !layered
             view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
           column flex=(layered ? "none" : 1) min-width=0 gap=22 padding="24px 26px" testId="layout-record"

@@ -1,4 +1,4 @@
-use glyph, iconSource from "./controls.contract"
+use glyph, iconSource, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource, shortHash from "./review.contract"
@@ -248,6 +248,7 @@ component EntryOption
     tid: string
     busy: bool
     choose: action
+  resource writing = exactPage() as shape Writing
   view
     button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius=12
       row width=38 height=38 border-radius=19 background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
@@ -259,7 +260,7 @@ component EntryOption
         text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
         if note != ""
           text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      image glyph("chevron") font-size=13 color="ink.muted" aria-hidden=true
+      image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
 
 style WorkCanvas
   flex=1 min-width=0 width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box"
@@ -686,6 +687,7 @@ component AppInbox
     reviewSource: action
     visit: action
     retry: action
+  resource writing = exactPage() as shape Writing
   action inspect(id: string)
     inspecting(inbox.id, id)
   view
@@ -698,7 +700,7 @@ component AppInbox
           text `${inbox.waiting}` color="ink.muted" font="type.meta"
         view flex=1
         text inbox.space font="type.meta" overflow-wrap="anywhere"
-        image glyph("chevron") font-size=12 aria-hidden=true
+        image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
       if inbox.sourceUnavailable
         row gap=8 align-items="center" flex-wrap="wrap" padding="4px 9px"
           text "Source records unavailable." font="type.row" color="ink.amber" role="status" flex=1 min-width=128
@@ -733,7 +735,7 @@ component AppInbox
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
             text `Open queue · ${inbox.waiting} waiting for you` font="type.meta"
-            image glyph("chevron") font-size=11 aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size=11 aria-hidden=true
 
 component SourceReview
   props
@@ -797,6 +799,7 @@ component WorkBoard
     compact: bool
     visit: action
     returnToList: action
+  resource writing = exactPage() as shape Writing
   state query = ""
   state term = ""
   state start = 0
@@ -961,7 +964,7 @@ component WorkBoard
                 column flex=1 min-width=0 gap=4 title=(block.label + " · " + block.value + " · " + block.detail)
                   text block.label class=WorkMuted
                   text block.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-              image glyph("chevron") font-size=12 aria-hidden=true
+              image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
             view class=WorkRule
           if !current(board)
             WorkLoadingRows(label="Loading records")
@@ -1022,9 +1025,9 @@ component WorkBoard
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
               text `${board.start + 1}–${board.end} of ${board.count}` font="type.meta" flex=1 color="ink.muted" font-variant-numeric="tabular-nums"
               button class=WorkIcon press=pageAt(board.start - board.size) disabled=(board.start == 0) aria-label="Previous page" title="Previous page"
-                image glyph("chevron") rotate="180deg" font-size=13 aria-hidden=true
+                image glyphDir("back", writing.dir) font-size=13 aria-hidden=true
               button class=WorkIcon press=pageAt(board.end) disabled=(board.end >= board.count) aria-label="Next page" title="Next page"
-                image glyph("chevron") font-size=13 aria-hidden=true
+                image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
         if !compact
           view class=WorkDivider aria-hidden=true
         if activeId != ""
@@ -1076,14 +1079,14 @@ component WorkBoard
                       button class=WorkLink padding="13px 10px" color="ink.primary" press=chooseFilter(metric.id) aria-pressed=(filter == metric.id)
                         text metric.label font="type.row" flex=1 overflow-wrap="anywhere"
                         text metric.value font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
-                        image glyph("chevron") font-size=12 color="ink.muted" aria-hidden=true
+                        image glyphDir("forward", writing.dir) font-size=12 color="ink.muted" aria-hidden=true
                       view class=WorkRule
                 else if board.blocks.length == 0
                   text (board.all > 0 ? "Choose a record to see details." : board.empty) font="type.row" color="ink.muted"
                 if board.rows.length > 0
                   button class=WorkButton press=openRecord(firstId) align-self="flex-start"
                     text "Open first record"
-                    image glyph("chevron") font-size=12 aria-hidden=true
+                    image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
 
 component WorkBlocks
   props
@@ -1172,7 +1175,7 @@ component WorkStageSummary
         else
           text progressLabel color="ink.primary" font="type.meta" overflow-wrap="anywhere"
           text `Step ${finished + 1 > progress.length ? progress.length : finished + 1} of ${progress.length}` color="ink.muted" font="type.meta"
-        image glyph("chevron") font-size=10 rotate=(expanded ? "-90deg" : "90deg") aria-hidden=true
+        image glyph("dropdown") font-size=10 rotate=(expanded ? "180deg" : "0deg") aria-hidden=true
       if expanded
         for phase in progress key=phase.id
           row gap=8 align-items="center"
@@ -1274,6 +1277,7 @@ component WorkSummary
     record: WorkDetail
     blocks: WorkBlock[]
     showAll: action
+  resource writing = exactPage() as shape Writing
   derive other = record.facts.filter(f => !record.highlights.map(h => h.fact).includes(f.id))
   derive toned = record.highlights.filter(h => h.tone != "").length > 0
   view
@@ -1305,7 +1309,7 @@ component WorkSummary
           if record.history.length > 3
             button class=WorkLink press=showAll
               text "View all" font="type.meta"
-              image glyph("chevron") font-size=12 aria-hidden=true
+              image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
         WorkTimeline(entries=record.history.slice(0, 3))
 
 component WorkRecord
@@ -1322,6 +1326,7 @@ component WorkRecord
     openRecord: action
     back: action
     done: action
+  resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
   state chosenAt = ""
@@ -1385,13 +1390,13 @@ component WorkRecord
         if compact
           row align-items="center" gap=10
             button id="work-back" class=WorkLink press=back aria-label=("Back to " + title) testId="back-to-list" min-height=44
-              image glyph("back") font-size=13 aria-hidden=true
+              image glyphDir("back", writing.dir) font-size=13 aria-hidden=true
               text title overflow-wrap="anywhere"
             view flex=1
             if current(info) and info.next != ""
               button class=WorkLink press=openRecord(info.next, info.nextStart)
                 text "Next case"
-                image glyph("chevron") font-size=13 aria-hidden=true
+                image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
         if failed(info) or (current(info) and !info.available)
           WorkOffline(reloadApp=reloadApp)
         else if !current(info)
@@ -1416,11 +1421,11 @@ component WorkRecord
                     if inbox
                       button class=WorkLink press=back aria-label=("Open in " + title) title=("Open in " + title)
                         text title font="type.meta" overflow-wrap="anywhere"
-                        image glyph("chevron") font-size=12 aria-hidden=true
+                        image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
                     else
                       if info.next != ""
                         button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label="Next case" title="Next case" background-color="surface.well"
-                          image glyph("chevron") font-size=13 aria-hidden=true
+                          image glyphDir("forward", writing.dir) font-size=13 aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=("Back to " + title) title="Back to queue overview" testId="back-to-list" background-color="surface.well"
                         image glyph("close") font-size=13 aria-hidden=true
               if info.incomplete
@@ -1625,6 +1630,7 @@ component ImportRecords
     refreshWork: action
     finish: action
     finishLabel: string
+  resource writing = exactPage() as shape Writing
   state sourceKind = "file"
   state pathName = ""
   state fileName = ""
@@ -1764,7 +1770,7 @@ component ImportRecords
                   if result.created > 0
                     button class=WorkPrimary press=finish testId="work-finish-import"
                       text finishLabel
-                      image glyph("chevron") font-size=12 aria-hidden=true
+                      image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
                   if !result.failed and (result.held > 0 or result.unconfirmed > 0)
                     button class=WorkButton press=retryPlan testId="work-import-review-again"
                       image glyph("refresh") font-size=14 aria-hidden=true

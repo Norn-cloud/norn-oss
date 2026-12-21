@@ -102,7 +102,7 @@ component StudioOptions
           @media (max-width: 819px)
             min-height=44
           text selected font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-          image glyph("chevron") font-size=11 rotate=(opened ? "-90deg" : "90deg") color="ink.muted" aria-hidden=true
+          image glyph("dropdown") font-size=11 rotate=(opened ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
       if !menu or opened
         column gap=5 min-width=0 padding=(menu ? 5 : 0) background-color=(menu ? "surface.raised" : "transparent") box-shadow=(menu ? "shadow.control" : "none") border-width=(menu ? 1 : 0) border-style="solid" border-color="line.hairline" border-radius=10
           if field.options.length > 10
@@ -245,7 +245,7 @@ component IntentLine
                   @media (max-width: 819px)
                     min-height=44 padding="8px 11px"
                   text word.text font=(small ? "type.strong" : "type.stat") color="ink.primary" overflow-wrap="anywhere" min-width=0
-                  image glyph("chevron") font-size=10 rotate=(word.id == active ? "-90deg" : "90deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
+                  image glyph("dropdown") font-size=10 rotate=(word.id == active ? "180deg" : "0deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
                 if word.suffix != ""
                   text word.suffix font=(small ? "type.row" : "type.stat") color="ink.primary"
             case none
