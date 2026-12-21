@@ -26,9 +26,14 @@ struct Samples {
 }
 
 impl Samples {
-    fn new(action: &Action, hints: &[Cell], fuel: &mut TurnFuel) -> Analysis<Self> {
+    fn new(
+        action: &Action,
+        columns: &super::blind::Columns,
+        hints: &[Cell],
+        fuel: &mut TurnFuel,
+    ) -> Analysis<Self> {
         Ok(Self {
-            rows: sample_inputs(action, hints)?,
+            rows: sample_inputs(action, columns, hints)?,
             alignment: alignment::Alignment::collect(action, fuel)?,
         })
     }
@@ -403,22 +408,38 @@ fn sample_shape(shape: &Shape, hints: &[Cell]) -> Analysis<Vec<Row>> {
     Ok(rows)
 }
 
-fn sample_inputs(action: &Action, hints: &[Cell]) -> Analysis<Vec<Row>> {
-    let Some(today) = action.sampled_day else {
+pub(super) fn sample_inputs(
+    action: &Action,
+    columns: &super::blind::Columns,
+    hints: &[Cell],
+) -> Analysis<Vec<Row>> {
+    let private = columns.inputs(action)?;
+    if private.is_empty() && action.sampled_day.is_none() {
         return sample_shape(&action.inputs, hints);
-    };
+    }
     let mut plain = action.inputs.clone();
-    plain.remove(norn_ir::v2::ingress::TODAY);
+    let mut fixed = Row::new();
+    if let Some(today) = action.sampled_day {
+        plain.remove(norn_ir::v2::ingress::TODAY);
+        fixed.insert(norn_ir::v2::ingress::TODAY.to_owned(), Cell::Date(today));
+    }
+    for key in private {
+        let ty = plain.remove(key).ok_or("missing dedicated input")?;
+        let seed = field_samples(key, &ty, &[])?
+            .into_iter()
+            .next()
+            .ok_or("no valid private input")?;
+        fixed.insert(key.to_owned(), seed);
+    }
     let mut rows = sample_shape(&plain, hints)?;
     for input in &mut rows {
-        input.insert(norn_ir::v2::ingress::TODAY.to_owned(), Cell::Date(today));
+        input.extend(fixed.clone());
     }
     Ok(rows)
 }
 
 pub(super) fn establish(
-    laws: &BTreeMap<String, Program>,
-    actions: &BTreeMap<String, Action>,
+    prepared: &super::Prepared,
     effective: Option<&super::EffectiveObjectType>,
     peers: Option<&[Row]>,
     fuel: &mut TurnFuel,
@@ -426,10 +447,16 @@ pub(super) fn establish(
     if fuel.remaining() == 0 {
         return Err(FUEL_ERROR.into());
     }
+    let super::Prepared {
+        laws,
+        actions,
+        columns,
+        ..
+    } = prepared;
     let hints = literals(laws, actions)?;
     let (mut producers, mut pins) = (Vec::new(), Vec::new());
     for (id, action) in actions {
-        let inputs = Samples::new(action, &hints, fuel).map_err(|why| why.writer(id))?;
+        let inputs = Samples::new(action, columns, &hints, fuel).map_err(|why| why.writer(id))?;
         match action.binding.mode {
             BindingMode::Produce => producers.push((id.as_str(), action, inputs)),
             BindingMode::Pin => pins.push((id.as_str(), action, inputs)),

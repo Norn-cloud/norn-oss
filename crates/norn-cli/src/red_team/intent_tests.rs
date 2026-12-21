@@ -211,25 +211,37 @@ fn guard_and_field_repairs_are_checked_on_all_proposals() -> Result<()> {
 #[test]
 fn hard_intent_refuses_vacuity_budget_exhaustion_and_wrong_bindings() -> Result<()> {
     let mut wide = SOURCE.replace("hi: 3", "hi: 5000");
-    for i in 0..16 {
+    for i in 0..30 {
         wide = wide
             .replace(
                 "posted: T.bool(),",
                 &format!("extra_{i}: T.bool(), posted: T.bool(),"),
             )
             .replace("posted: false", &format!("extra_{i}: false, posted: false"));
+        if matches!(i, 15 | 28) {
+            let value = check(&wide, true)?;
+            let row = &value["obligations"]["intent"]["objects"][0];
+            assert_eq!(row["status"], "checked-proof");
+            assert_eq!(
+                row["analysis"]["checkedFields"],
+                json!(["credit", "debit", "posted"])
+            );
+        }
     }
-    for source in [
-        wide,
-        SOURCE.replace(
-            "refuseIf(ctx.voucher.posted",
-            "refuseIf(!ctx.voucher.posted",
-        ),
-    ] {
+    let vacuous = SOURCE.replace(
+        "refuseIf(ctx.voucher.posted",
+        "refuseIf(!ctx.voucher.posted",
+    );
+    for (source, over_limit) in [(wide, true), (vacuous, false)] {
         let value = check(&source, false)?;
         let row = &value["obligations"]["intent"]["objects"][0];
         assert_eq!(row["status"], "unknown");
-        assert!(row["analysis"]["reason"].is_string());
+        let reason = row["analysis"]["reason"].as_str().ok_or("missing reason")?;
+        assert_eq!(
+            reason.contains("more than 32 fields in a record declaration"),
+            over_limit,
+            "{reason}"
+        );
         assert!(row["analysis"].get("suggestion").is_none());
     }
     for source in [

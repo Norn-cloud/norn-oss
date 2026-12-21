@@ -92,6 +92,26 @@ mod tests {
     }
 
     #[test]
+    fn private_price_keeps_exact_currency_source_and_label_requirements() {
+        let ty = price_ty(2, "0.01", "100000.00", None);
+        let shape = monied_shape(&ty);
+        let mut stored = price_field("unit_price", &json!({"links": [], "property":"currency"}));
+        let prop = json!({"markings":["catalog.restricted"]});
+        let matches = |field: &Value, decl: &Value| {
+            super::super::blind::money_matches(field, decl, &ty, &shape)
+        };
+        assert!(!matches(&stored, &prop));
+        stored["markings"] = json!(["catalog.restricted"]);
+        assert!(matches(&stored, &prop));
+        assert!(!matches(&stored, &json!({"markings":["catalog.other"]})));
+        let mut malformed = stored.clone();
+        malformed["type"]["currencySource"]["links"] = json!(["other"]);
+        assert!(!matches(&malformed, &prop));
+        stored["type"]["currencySource"]["property"] = json!("unknown");
+        assert!(!matches(&stored, &prop));
+    }
+
+    #[test]
     fn accepts_compiler_and_canonical_same_record_non_additive_prices() {
         let ty = price_ty(2, "0.01", "100000.00", None);
         let fields = monied_shape(&ty);

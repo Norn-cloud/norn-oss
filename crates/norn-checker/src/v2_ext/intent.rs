@@ -112,7 +112,7 @@ impl Assessment {
 type ResolvedTypes<'a, 'v> = BTreeMap<&'a str, &'v EffectiveObjectType>;
 
 impl<'a> Graph<'a> {
-    fn named_types<'v>(
+    fn resolved_types<'v>(
         &self,
         pool: &[(&ArtifactEnvelope, Value)],
         views: &'v ScopedViews<'_>,
@@ -126,16 +126,18 @@ impl<'a> Graph<'a> {
             .filter(|s| s.boundaries.is_empty())
             .filter_map(|s| {
                 let fields = at(at(s.payload, EXT), "/object/properties").as_object()?;
-                if !fields.values().any(|prop| prop.get("named").is_some()) {
-                    return None;
-                }
                 let owner = owners.get(s.artifact)?;
                 let effective = views
                     .known(owner)
                     .catalog()
                     .object_type_named(s.name)?
                     .ok()?;
-                Some((s.name, effective))
+                let needs_view = fields
+                    .values()
+                    .any(|prop| prop.get("named").is_some() || prop.get("markings").is_some())
+                    || !effective.markings.is_empty()
+                    || effective.properties.iter().any(|p| !p.markings.is_empty());
+                needs_view.then_some((s.name, effective))
             })
             .collect()
     }
@@ -303,7 +305,7 @@ pub(super) fn check(
             invalid.reason.clone(),
         );
     }
-    let assessments = graph.assess(&graph.required(), false, &graph.named_types(pool, views));
+    let assessments = graph.assess(&graph.required(), false, &graph.resolved_types(pool, views));
     for (id, decl) in &graph.declarations {
         let mut site = Site {
             artifact: decl.owner,

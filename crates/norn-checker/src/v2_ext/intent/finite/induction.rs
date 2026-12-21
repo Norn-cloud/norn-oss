@@ -208,6 +208,7 @@ fn certificates(
 ) -> Result<Certificates> {
     let super::Prepared {
         shape,
+        columns,
         laws,
         actions,
     } = prepared;
@@ -246,6 +247,15 @@ fn certificates(
         "omittedRefusals":omitted_guards,
         "writerCertificates":evidence
     });
+    if columns.active() {
+        report
+            .as_object_mut()
+            .ok_or("missing evidence record")?
+            .insert(
+                "writeOnlyFieldCount".to_owned(),
+                json!(columns.field_count()),
+            );
+    }
     if !weakened.is_empty() {
         report
             .as_object_mut()
@@ -298,8 +308,7 @@ pub(super) fn analyze(
     let binding = peer.map_or(direct, |p| p.bind(direct));
     let proof = certificates(prepared, binding, fuel)?;
     let samples = reach::establish(
-        &prepared.laws,
-        &prepared.actions,
+        prepared,
         effective,
         peer.map(super::dependency::Dependency::rows),
         fuel,

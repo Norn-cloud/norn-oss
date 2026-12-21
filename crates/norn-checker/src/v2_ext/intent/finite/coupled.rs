@@ -98,6 +98,9 @@ impl<'a> Pair<'_, 'a> {
         let right = types.get(target.name).copied();
         let source_shape = Prepared::shape_for(source, left)?;
         let target_shape = Prepared::shape_for(target, right)?;
+        if source_shape.columns.active() || target_shape.columns.active() {
+            return Err("coupled writers require unmarked columns".into());
+        }
         let writers = self.shared_writers()?;
         let child = Prepared::load(
             source,
@@ -105,7 +108,7 @@ impl<'a> Pair<'_, 'a> {
             Scope::Coupled {
                 source: source.name,
                 link: self.link,
-                other: &target_shape,
+                other: &target_shape.fields,
                 joint: &writers,
             },
         )?;

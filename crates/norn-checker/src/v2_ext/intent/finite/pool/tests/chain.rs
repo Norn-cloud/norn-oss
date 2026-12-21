@@ -147,8 +147,9 @@ fn reason_str<'a>(report: &'a BTreeMap<&str, Assessment>, name: &str) -> Option<
 
 fn check_rejected(report: &BTreeMap<&str, Assessment>, name: &str) -> Result<()> {
     assert!(unproved(report, name));
-    let reason = reason_str(report, name).ok_or_else(|| format!("missing reason for {name}"))?;
-    assert!(!reason.is_empty());
+    let reason = reason_str(report, name)
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| format!("missing reason for {name}"))?;
     assert!(!reason.contains(FUEL_ERROR));
     Ok(())
 }

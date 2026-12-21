@@ -1,0 +1,246 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::core::Op;
+use norn_ir::v2::ingress::SYSTEM_PREFIX;
+use norn_ir::v2::ty::CoreType;
+use serde_json::Value;
+
+use super::{
+    Action, EXT, EffectiveObjectType, Program, Result, Row, Shape, Subject, array, at, dependency,
+    stored_fields,
+};
+
+#[cfg(test)]
+mod metadata;
+#[cfg(test)]
+mod samples;
+#[cfg(test)]
+mod tests;
+
+pub(super) struct Columns {
+    names: BTreeSet<String>,
+}
+
+fn markings(field: &Value) -> Result<BTreeSet<&str>> {
+    let Some(ids) = field.get("markings") else {
+        return Ok(BTreeSet::new());
+    };
+    let ids = ids.as_array().ok_or("invalid column markings")?;
+    let mut names = BTreeSet::new();
+    for id in ids {
+        let name = id.as_str().ok_or("invalid marking id")?;
+        if name.is_empty() || name.trim() != name || !names.insert(name) {
+            return Err("invalid or duplicate column marking".into());
+        }
+    }
+    if names.is_empty() {
+        return Err("empty column markings".into());
+    }
+    Ok(names)
+}
+
+pub(super) fn money_matches(field: &Value, prop: &Value, ty: &CoreType, shape: &Shape) -> bool {
+    if field.get("markings").is_none() {
+        return prop.get("markings").is_none()
+            && super::annotations::money_matches(field, ty, shape);
+    }
+    let Ok(labels) = markings(field) else {
+        return false;
+    };
+    if markings(prop).as_ref() != Ok(&labels) {
+        return false;
+    }
+    let Some(mut plain) = field.as_object().cloned() else {
+        return false;
+    };
+    plain.remove("markings");
+    super::annotations::money_matches(&Value::Object(plain), ty, shape)
+}
+
+fn supported(ty: &CoreType) -> bool {
+    match ty {
+        CoreType::Text { .. } => true,
+        CoreType::Decimal(d) => d.scale <= 18 && d.rounding.is_none(),
+        CoreType::Int(_)
+        | CoreType::Bool
+        | CoreType::Enum { .. }
+        | CoreType::Date
+        | CoreType::Currency
+        | CoreType::Quantity(_)
+        | CoreType::Instant
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Option { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => false,
+    }
+}
+
+impl Columns {
+    pub(super) fn load(
+        subject: &Subject<'_>,
+        shape: &Shape,
+        effective: Option<&EffectiveObjectType>,
+    ) -> Result<Self> {
+        let object = at(at(subject.payload, EXT), "/object");
+        let props = at(object, "/properties");
+        let mut names = BTreeSet::new();
+        if effective.is_some_and(|entity| {
+            entity.name.as_str() != subject.name || !entity.markings.is_empty()
+        }) {
+            return Err("row-level markings are outside the writer model".into());
+        }
+        for field in stored_fields(at(subject.payload, "/objectType"))? {
+            let key = at(field, "/id").as_str().ok_or("missing property id")?;
+            let prop = props.get(key).ok_or("missing property declaration")?;
+            let labels = markings(field)?;
+            if labels != markings(prop)? {
+                return Err("inconsistent column markings".into());
+            }
+            if labels.is_empty() {
+                continue;
+            }
+            if !subject.ancestors.is_empty()
+                || !shape.get(key).is_some_and(supported)
+                || prop.get("named").is_some()
+                || array(at(object, "/unique"))
+                    .iter()
+                    .flat_map(array)
+                    .any(|p| p == key)
+            {
+                return Err("marked data must be local non-key text or decimal columns".into());
+            }
+            let entity = effective.ok_or("missing effective markings")?;
+            let storage = entity.property(key).ok_or("missing effective property")?;
+            if !matches!(
+                storage.property_kind,
+                crate::entity_instance::PropertyKind::Stored { .. }
+            ) || storage.named_type.is_some()
+                || storage.markings.len() != labels.len()
+                || labels
+                    != storage
+                        .markings
+                        .iter()
+                        .map(norn_ir::MarkingId::as_str)
+                        .collect::<BTreeSet<_>>()
+            {
+                return Err("inconsistent effective markings".into());
+            }
+            names.insert(key.to_owned());
+        }
+        if props.as_object().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|(key, prop)| prop.get("markings").is_some() && !names.contains(key))
+        }) || effective.is_some_and(|entity| {
+            entity.properties.iter().any(|property| {
+                !property.markings.is_empty() && !names.contains(property.id.as_str())
+            })
+        }) {
+            return Err("unmatched marked property".into());
+        }
+        Ok(Self { names })
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    pub(super) fn field_count(&self) -> usize {
+        self.names.len()
+    }
+
+    pub(super) fn public_target(
+        &self,
+        mut shape: Shape,
+        mut samples: Vec<Row>,
+        binding: [u8; 32],
+    ) -> dependency::Target {
+        if self.active() {
+            shape.retain(|name, _| !self.names.contains(name));
+            let mut public = Vec::new();
+            for mut row in samples {
+                row.retain(|name, _| !self.names.contains(name));
+                if !public.contains(&row) {
+                    public.push(row);
+                }
+            }
+            samples = public;
+        }
+        dependency::Target {
+            shape,
+            samples,
+            binding,
+        }
+    }
+
+    pub(super) fn inputs<'a>(&self, action: &'a Action) -> Result<BTreeSet<&'a str>> {
+        let mut private = BTreeSet::new();
+        for key in &self.names {
+            if let Some(rule) = action.writes.get(key)
+                && !private.insert(direct_input(rule)?)
+            {
+                return Err("each marked column needs a dedicated input".into());
+            }
+        }
+        Ok(private)
+    }
+
+    pub(super) fn check(
+        &self,
+        scope: dependency::Scope<'_>,
+        laws: &BTreeMap<String, Program>,
+        actions: &BTreeMap<String, Action>,
+    ) -> Result<()> {
+        if !self.active() {
+            return Ok(());
+        }
+        if matches!(scope, dependency::Scope::Coupled { .. }) {
+            return Err("coupled writers require unmarked columns".into());
+        }
+        for law in laws.values() {
+            self.disjoint(law, &BTreeSet::new())?;
+        }
+        for action in actions.values() {
+            let private = self.inputs(action)?;
+            let public = action
+                .writes
+                .iter()
+                .filter_map(|(name, rule)| (!self.names.contains(name)).then_some(rule));
+            for rule in action.refusals.iter().chain(public) {
+                self.disjoint(rule, &private)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn disjoint(&self, rule: &Program, private: &BTreeSet<&str>) -> Result<()> {
+        if rule.read_fields().any(|name| self.names.contains(name)) {
+            return Err("the writer model cannot read a marked column".into());
+        }
+        if !private.is_empty() {
+            let mut used = Shape::new();
+            rule.include_inputs(&mut used)?;
+            if used.keys().any(|name| private.contains(name.as_str())) {
+                return Err("public operations cannot use a marked assignment input".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn direct_input(rule: &Program) -> Result<&str> {
+    let program = rule.total_program()?;
+    if let [term] = program.body.lets.as_slice()
+        && term.id == program.body.result
+        && let Op::Param { param } = &term.op
+        && let Some(input) = program.params.get(*param)
+        && supported(&input.ty)
+        && supported(&term.ty)
+        && !input.name.starts_with(SYSTEM_PREFIX)
+        && !rule.needs_output_check()?
+    {
+        return Ok(&input.name);
+    }
+    Err("marked assignments require a direct input within storage bounds".into())
+}

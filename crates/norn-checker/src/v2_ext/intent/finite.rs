@@ -13,6 +13,7 @@ use super::{Subject, repair};
 #[cfg(test)]
 mod ancestry_tests;
 mod annotations;
+mod blind;
 mod condition;
 mod context;
 mod coupled;
@@ -401,7 +402,12 @@ fn declared_fields(
             named.insert(name.as_str());
             continue;
         }
-        if let Err(reason) = limited(prop, &["type"]) {
+        let allowed: &[&str] = if project || !subject.ancestors.is_empty() {
+            &["type"]
+        } else {
+            &["type", "markings"]
+        };
+        if let Err(reason) = limited(prop, allowed) {
             if project {
                 continue;
             }
@@ -432,7 +438,12 @@ fn declared_fields(
         if !fields.contains_key(key) {
             return Err(format!("unknown stored property {key}"));
         }
-        let plain = limited(field, &["id", "type", "constraints"]);
+        let allowed: &[&str] = if project || !subject.ancestors.is_empty() || named.contains(key) {
+            &["id", "type", "constraints"]
+        } else {
+            &["id", "type", "constraints", "markings"]
+        };
+        let plain = limited(field, allowed);
         if named.contains(key) {
             plain?;
             continue;
@@ -457,10 +468,9 @@ fn declared_fields(
         named::enrich(subject, effective, &mut shape);
     }
     for (key, field) in annotated {
-        if !shape
-            .get(key)
-            .is_some_and(|ty| annotations::money_matches(field, ty, &shape))
-        {
+        if !shape.get(key).is_some_and(|ty| {
+            blind::money_matches(field, fields.get(key).unwrap_or(&Value::Null), ty, &shape)
+        }) {
             return Err(format!("{key} needs a matching plain Core and stored type"));
         }
     }
@@ -503,8 +513,14 @@ fn law_program(subject: &Subject<'_>, law: &str, raw: &Value, shape: &Shape) -> 
     }
 }
 
+struct Declaration {
+    fields: Shape,
+    columns: blind::Columns,
+}
+
 struct Prepared {
     shape: Shape,
+    columns: blind::Columns,
     laws: BTreeMap<String, Program>,
     actions: BTreeMap<String, Action>,
 }
@@ -513,12 +529,22 @@ impl Prepared {
     fn shape_for(
         subject: &Subject<'_>,
         effective: Option<&EffectiveObjectType>,
-    ) -> Analysis<Shape> {
+    ) -> Analysis<Declaration> {
         check_writers(subject)?;
-        Ok(properties(subject, effective)?)
+        let fields = properties(subject, effective)?;
+        let columns = blind::Columns::load(subject, &fields, effective)?;
+        Ok(Declaration { fields, columns })
     }
 
-    fn load(subject: &Subject<'_>, shape: Shape, scope: dependency::Scope<'_>) -> Analysis<Self> {
+    fn load(
+        subject: &Subject<'_>,
+        declaration: Declaration,
+        scope: dependency::Scope<'_>,
+    ) -> Analysis<Self> {
+        let Declaration {
+            fields: shape,
+            columns,
+        } = declaration;
         let lifecycle = lifecycle::Lifecycle::load(
             at(at(subject.payload, EXT), "/object"),
             at(subject.payload, "/objectType"),
@@ -550,8 +576,10 @@ impl Prepared {
             }
             actions.insert((*id).to_owned(), action);
         }
+        columns.check(scope, &laws, &actions)?;
         Ok(Self {
             shape,
+            columns,
             laws,
             actions,
         })
@@ -574,25 +602,32 @@ fn analyze(
         dependency::Scope::Pinned(p.link, &p.target.shape)
     });
     let prepared = Prepared::load(subject, shape, scope)?;
-    if effective.is_some()
+    if prepared.columns.active()
+        || effective.is_some()
         || peer.is_some()
         || !enumerable(&prepared.shape)
         || prepared.actions.values().any(|a| !enumerable(&a.inputs))
     {
-        let proven = induction::analyze(subject, &prepared, effective, peer, fuel)?;
-        return Ok(pool::Outcome::new(
-            proven.assessment,
-            retain.then_some(dependency::Target {
-                shape: prepared.shape,
-                samples: proven.samples,
-                binding: proven.binding,
-            }),
-        ));
+        let proven =
+            induction::analyze(subject, &prepared, effective, peer, fuel).map_err(|why| {
+                if prepared.columns.active() {
+                    why.reason.into()
+                } else {
+                    why
+                }
+            })?;
+        let target = retain.then(|| {
+            prepared
+                .columns
+                .public_target(prepared.shape, proven.samples, proven.binding)
+        });
+        return Ok(pool::Outcome::new(proven.assessment, target));
     }
     let Prepared {
         shape,
         laws,
         actions,
+        ..
     } = prepared;
     let states = rows(&shape)?;
     let mut permitted: BTreeSet<_> = (0..states.len()).collect();

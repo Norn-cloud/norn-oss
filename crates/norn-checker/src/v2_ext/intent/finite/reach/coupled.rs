@@ -114,7 +114,8 @@ fn writers<'a>(
             return Err(format!("{name}: incompatible paired action inputs").into());
         }
         let action = child.or(parent).ok_or("missing paired writer")?;
-        let inputs = super::Samples::new(action, &hints, fuel).map_err(|why| why.writer(name))?;
+        let inputs = super::Samples::new(action, &source.columns, &hints, fuel)
+            .map_err(|why| why.writer(name))?;
         let sides = [
             child.map(|action| Side {
                 action,

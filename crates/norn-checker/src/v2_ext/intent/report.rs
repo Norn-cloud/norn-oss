@@ -31,7 +31,11 @@ pub(crate) fn record_proofs(
         .collect();
     let graph = Graph::build(&pool, base.len());
     let views = ScopedViews::new(artifacts, base, registry);
-    let assessments = graph.assess(&graph.required(), true, &graph.named_types(&pool, &views));
+    let assessments = graph.assess(
+        &graph.required(),
+        true,
+        &graph.resolved_types(&pool, &views),
+    );
     let installed = base
         .iter()
         .map(|a| a.artifact_id.as_str())
@@ -424,7 +428,7 @@ pub(crate) fn challenge(
     let graph = Graph::build(&pool, base.len());
     let required = graph.required();
     let views = ScopedViews::new(artifacts, base, registry);
-    let named = graph.named_types(&pool, &views);
+    let named = graph.resolved_types(&pool, &views);
     let assessments = graph.assess(&required, true, &named);
     let mut linked = BTreeSet::new();
     let mut goals = BTreeSet::new();
