@@ -1,6 +1,6 @@
 import { modelScreens } from "./sweep-model.ts"
 import { actionScreen } from "./sweep-actions.ts"
-import { journeys } from "./sweep-journeys.ts"
+import { journeys, leaveSample } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
 import { workRoutes } from "./sweep-work.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
@@ -13,6 +13,8 @@ export function studio(url:string): SweepConfig {
     url,
     journeys,
     budget:"sweep-budget.json",
+    findingsBudget:"sweep-findings.json",
+    leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
       const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
