@@ -14,7 +14,7 @@ test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
   expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
-  for (const name of ["WorkspaceFrame", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
+  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
     expect(declared("registry.contract", "component")).toContain(name)
   expect(declared("work.contract", "component")).toContain("WorkInbox")
 })
@@ -41,6 +41,17 @@ test("the shell does not swap for a loading screen when identity or access is as
   expect(app.match(/ShellBoot\(/g)?.length).toBe(2)
   expect(app).toContain("if !painted and !failed(identity)\n        ShellBoot(")
   expect(app).toContain("loading=!current(pages)")
+})
+
+test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {
+  for (const file of contracts) {
+    const source = read(file)
+    for (const part of ["RailDock", "SpaceRail", "MobileBar", "MobileApplets"])
+      expect([file, part, source.includes(`${part}(`)]).toEqual([file, part, file === "registry.contract"])
+  }
+  for (const file of ["app.contract", "work.contract", "designer.contract"])
+    expect([file, read(file).match(/\bWorkspaceFrame\(/g)?.length]).toEqual([file, 1])
+  expect(read("app.contract")).not.toContain("letter-spacing")
 })
 
 test("the boot frame and the rail share their width tokens", () => {
