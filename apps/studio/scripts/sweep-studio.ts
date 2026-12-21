@@ -1,3 +1,4 @@
+import { actionScreen } from "./sweep-actions.ts"
 import { journeys } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
 import { workRoutes } from "./sweep-work.ts"
@@ -63,7 +64,7 @@ export function studio(url:string): SweepConfig {
           },
         }))
       })
-      return [...preview,...previewStates(url),...await workRoutes(browser)]
+      return [...preview,...previewStates(url),...await workRoutes(browser),actionScreen]
     },
   }
 }

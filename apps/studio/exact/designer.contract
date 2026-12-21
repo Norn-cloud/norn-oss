@@ -2,6 +2,7 @@ use glyph, IconSmall from "./controls.contract"
 use Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
 
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioField, IntentLine, StudioText from "./intent.contract"
+use ExpressionDrawer from "./expression.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionTable, DecisionRow from "./decision.contract"
@@ -210,8 +211,8 @@ component Designer
   derive tabsBelow = panel.apps.length > 0 and screenWidth < ((narrow or floating) ? 1160 : 1350) and !compact
   derive editorWidth = screenWidth - (compact ? 0 : (narrow or floating) ? 64 : 256)
   derive inspectorWidth = editorWidth < 960 ? 332 : 392
-  derive ontology = panel.section == "ontology" or (panel.section == "model" and panel.app == "")
-  derive activeTool = ontology ? "model" : panel.section
+  derive ontology = panel.section == "declarations" or panel.section == "ontology" or (panel.section == "model" and panel.app == "")
+  derive activeTool = panel.section == "ontology" ? "model" : panel.section
   derive wideModel = ontology and editorWidth >= 980 and panel.starters.length > 0
   derive beside = !ontology and panel.starters.length > 0 and editorWidth >= 1110
   state modelPane = "outline"
@@ -232,7 +233,7 @@ component Designer
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = panel.graphs.length > 0 and (mapped.length > 0 or trial)
   derive graphHeight = screenHeight - 66 - (tabsBelow ? 47 : 0) - (hasResults ? 54 : 0) - (notice != "" or busy or panel.stale ? 44 : 0) - (leaving ? 55 : 0)
-  derive hasIntent = (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "duty").length > 0) or panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
+  derive hasIntent = panel.section == "declarations" or (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "duty").length > 0) or panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive blockKind = match first(values.filter(f => f.key == "kind")) { case some(f) => f.value, case none => "" }
   derive blockFields = values.filter(f => (f.key != "field" or blockKind != "instruction") and (f.key != "stage" or (blockKind != "instruction" and blockKind != "field")) and (f.key != "text" or blockKind == "instruction"))
@@ -301,7 +302,9 @@ component Designer
     error = false
     leaving = false
   action openEditor(target: string, area: string, entry: string)
-    if area == "ontology" or (area == "model" and target == "")
+    if area == "declarations"
+      modelPane = entry == "" ? "outline" : entry.includes("/+") or modelPane == "members" ? "inspector" : "members"
+    else if area == "ontology" or (area == "model" and target == "")
       modelPane = entry == "" ? "outline" : entry == "+" ? "inspector" : entry == "+packs" or modelPane == "outline" ? "members" : "inspector"
     if panel.app != target
       sampleRow = ""
@@ -379,7 +382,9 @@ component Designer
         if result.ok
           if compact and (result.samples.length > 0 or (panel.section == "data" and command == "run") or result.section != panel.section)
             previewCanvas()
-          if (result.section == "ontology" or (result.section == "model" and result.app == "")) and command != "check"
+          if result.section == "declarations" and command != "admit"
+            modelPane = result.item == "" ? "outline" : "members"
+          else if (result.section == "ontology" or (result.section == "model" and result.app == "")) and command != "check"
             modelPane = result.item == "" ? "outline" : command == "add" or command == "type" or command == "nested" or command.startsWith("member") or command == "parent" ? "inspector" : "members"
           if result.app != panel.app
             sampleRow = ""
@@ -663,13 +668,15 @@ component Designer
                       for field in displayed.filter(v => v.key != "importText" and (panel.section != "releases" or v.key != "discard")) key=field.key
                         if field.key == "exportText"
                           ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
+                        else if field.multiline and field.options.length > 0
+                          ExpressionDrawer(field=field, value=field.value, changeValue=changeValue, busy=busy, locale=locale)
                         else
                           StudioField(field=field, changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
                       if panel.section == "decisions" and canSave
                         text t("Saving keeps these people and sample values in the draft and its release history. Use invented data.") font="type.meta" color="ink.muted"
                       row flex-wrap="wrap" gap=9 align-items="center"
                         for ctl in actions.filter(c => !discarding and (panel.section != "releases" or c.id != "discard")) key=ctl.id
-                          button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and ctl.id == "check")) background-color=(ctl.id == primaryId ? "action.fill" : "surface.island")
+                          button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId ? "action.fill" : "surface.island")
                             color=(ctl.id == primaryId ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
                             text ctl.label overflow-wrap="anywhere"
                         if modified and !leaving and !discarding

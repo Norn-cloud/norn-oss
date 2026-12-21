@@ -1,0 +1,83 @@
+import assert from "node:assert/strict"
+import { rm } from "node:fs/promises"
+import { login, studioFixture } from "./check-studio-authoring.ts"
+
+type Builder=Awaited<ReturnType<typeof login>>
+export async function buildQualityWorkflow(builder:Pick<Builder,"run"|"get">) {
+  const model=(item:string,command:string,values:Record<string,string>)=>builder.run("ontology",item,command,values,"")
+  const edit=(item:string,values:Record<string,string>,command="save")=>builder.run("declarations","quality/"+item,command,values,"")
+  await model("+","save",{namespace:"quality",readerRoles:"company_register_editor"})
+  for (const [name,field] of [["Inspection","score"],["Finding","observed"]] as const) {
+    await model("quality/object/+","save",{name})
+    const path="quality/object/"+name
+    await model(path+"/implements/+","create",{interface:"core.Process"})
+    await model(path+"/field/+","add",{name:field,kind:"int"})
+  }
+  await edit("refusal/+",{id:"low_score",message:"Increase the inspection score."})
+  await edit("refusal/+",{id:"wrong_stage",status:"conflict",message:"Review the inspection stage."})
+  await edit("invariant/+/Inspection",{id:"within_range",expression:"item.score >= 0"})
+  for (const id of ["open","review","close"]) {
+    await edit("action/+",{id})
+    await edit("action/"+id+"/bindings/+",{name:"inspection",object:"Inspection",mode:id==="open"?"produce":"pin"})
+  }
+  await edit("action/open/inputs/+",{name:"score",type:"Inspection.score"})
+  await edit("action/open/writes/+",{target:"inspection.score",value:"input.score"})
+  await edit("action/review/bindings/+",{name:"finding",object:"Finding",mode:"produce"})
+  await edit("action/review/writes/+",{target:"finding.observed",value:"inspection.score"})
+  await edit("action/review/guards/+",{condition:"inspection.score < 60",refusal:"low_score"})
+  await edit("lifecycle/+/Inspection",{id:"inspection_flow",states:"open, reviewed, closed",initial:"open"})
+  for (const [from,to,action] of [["open","reviewed","review"],["reviewed","closed","close"]] as const)
+    await edit("lifecycle/inspection_flow/transition/+",{from,to,action,refusal:"wrong_stage"})
+  const machine=await builder.get("declarations","quality/lifecycle/inspection_flow","")
+  assert.equal(machine.graphs[0]?.nodes.filter(n=>n.kind==="state").length,3)
+  await edit("scenario/+",{id:"review_case"})
+  const run=(target:string,values:Record<string,string>)=>edit("scenario/review_case/+/"+target,{user:"sam",...values})
+  await run("action/open",{id_inspection:"I1",in_score:"85"})
+  await run("action/review",{id_inspection:"I1",id_finding:"F1",key:"review-good"})
+  await run("action/review",{id_inspection:"I1",id_finding:"F1",key:"review-good",replay:"replay"})
+  await run("get_object/Finding",{record:"F1",expect_observed:"85"})
+  await edit("scenario/review_case/+/advance_clock",{ms:"1000"})
+  await run("action/close",{id_inspection:"I1"})
+  await run("action/open",{id_inspection:"I2",in_score:"14"})
+  await run("action/review",{id_inspection:"I2",id_finding:"F2",refusal:"quality.low_score"})
+  await run("action/open",{id_inspection:"I3",in_score:"80",roles:"visitor",refusal:"action.permission_denied"})
+  await edit("scenario/review_case",{},"admit")
+  const result=await edit("scenario/review_case",{},"run")
+  assert.equal(result.lines.length,9)
+  return result.lines
+}
+
+export async function checkStudioActions() {
+  const fixture=await studioFixture(false)
+  const host=await fixture.start()
+  try {
+    const builder=await login(host,"alex")
+    const lines=await buildQualityWorkflow(builder)
+    await builder.run("apps","+records","create",{title:"Register",workflow:"simple"},"")
+    await builder.run("people","+","save",{user:"sam",duty:"company_register_editor"},"register")
+    await builder.release()
+    const user=await login(host,"sam")
+    const headers={...user.pin,"x-norn-revision":(await user.me()).revision}
+    async function perform(action:string,ids:Record<string,string>,input:Record<string,number>,idempotencyKey:string) {
+      const response=await user.send("/api/host/v2/actions/quality."+action+"?orgId=company&environmentId=dev",{
+        method:"POST",headers,body:JSON.stringify({ids,input,idempotencyKey}),
+      })
+      const data=await response.json()
+      assert(response.ok || data?.refusal,response.status+" "+JSON.stringify(data))
+      return data
+    }
+    await perform("open",{inspection:"I1"},{score:85},"open-1")
+    const review=()=>perform("review",{inspection:"I1",finding:"F1"},{},"review-1")
+    const receipt=(await review()).receiptHash
+    assert.match(receipt,/^sha256:[0-9a-f]{64}$/)
+    assert.equal((await review()).receiptHash,receipt)
+    await perform("open",{inspection:"I2"},{score:14},"open-2")
+    const denied=await perform("review",{inspection:"I2",finding:"F2"},{},"review-2")
+    assert.equal(denied.refusal.code,"quality.low_score")
+    return {receipt,refusal:denied.refusal.code,lines}
+  } finally {
+    await host.close()
+    await rm(fixture.home,{recursive:true,force:true})
+  }
+}
+if (import.meta.main) console.log(await checkStudioActions())
