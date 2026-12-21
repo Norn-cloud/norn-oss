@@ -15,7 +15,7 @@ export type ChartTick = { value: number; label: string }
 export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean }
 export type ChartData = {
   kind: ChartKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
-  low: number; high: number; gutter: number; labelWidth: number
+  low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number
   series: ChartSeries[]; points: ChartPoint[]; ticks: ChartTick[]
 }
 export type Scale = { low: number; high: number; step: number; values: number[] }
@@ -167,9 +167,16 @@ export function chartData(input: ChartInput): ChartData {
   return {
     kind: input.kind, state, unit, summary, low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
-    labelWidth: Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 12),
+    ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
     series, points, ticks,
   }
+}
+
+export const plotWidths = { wide: 860, mid: 420, narrow: 260 }
+
+export function labelSteps(count: number, label: number) {
+  const step = (width: number) => Math.max(1, Math.ceil(count * label / width))
+  return { everyWide: step(plotWidths.wide), everyMid: step(plotWidths.mid), everyNarrow: step(plotWidths.narrow) }
 }
 
 export const plotInset = { top: 8, bottom: 1 }
@@ -177,12 +184,6 @@ export const plotInset = { top: 8, bottom: 1 }
 export function plotY(chart: Pick<ChartData, "low" | "high">, value: number, height: number) {
   const span = height - plotInset.top - plotInset.bottom
   return plotInset.top + (chart.high - value) / (chart.high - chart.low) * span
-}
-
-export function pointAt(count: number, width: number, x: number, rtl: boolean) {
-  if (count <= 0 || width <= 0) return -1
-  const along = rtl ? width - x : x
-  return Math.min(count - 1, Math.max(0, Math.floor(along / (width / count))))
 }
 
 export function bandCenter(index: number, count: number, width: number, rtl: boolean) {

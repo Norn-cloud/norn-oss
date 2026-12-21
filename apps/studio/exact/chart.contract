@@ -35,7 +35,9 @@ shape ChartData
   low: number
   high: number
   gutter: number
-  labelWidth: number
+  everyWide: number
+  everyMid: number
+  everyNarrow: number
   series: ChartSeries[]
   points: ChartPoint[]
   ticks: ChartTick[]
@@ -58,28 +60,18 @@ component Chart
     inspect: action
     tid: string
   resource page = exactPage() as shape ChartPage
-  state width = 0
   state active = -1
   state focused = false
   state table = false
   derive rtl = page.dir == "rtl"
   derive count = chart.points.length
   derive ready = chart.state == "ready" and count > 0
-  derive band = count > 0 ? width / count : 0
-  derive every = width <= 0 or count == 0 ? 1 : max(1, ceil(count * chart.labelWidth / width))
   derive shown = active >= 0 and active < count ? active : count - 1
-  action fit(w: number, h: number)
-    width = w
-  action move(e: PointerEvent)
-    if ready and width > 0
-      active = min(count - 1, max(0, floor((rtl ? width - e.offsetX : e.offsetX) / band)))
-  action release(e: PointerEvent)
-    if ready and width > 0
-      match first(chart.points.slice(min(count - 1, max(0, floor((rtl ? width - e.offsetX : e.offsetX) / band))), count))
-        case some(point)
-          inspect(point.id)
-        case none
-          active = -1
+  action pick(i: number)
+    if ready
+      active = i
+  action choose(id: string)
+    inspect(id)
   action hovered(on: bool)
     if !on and !focused
       active = -1
@@ -174,23 +166,49 @@ component Chart
                     text tick.label font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
             view height="size.line" flex-shrink=0
           column flex=1 min-width=0 gap="space.sm"
-            view flex=1 min-height="size.row" position="relative" resize=fit
+            view flex=1 min-height="size.row" position="relative"
               if ready and active >= 0 and active < count
-                view position="absolute" top=0 bottom=0 inset-inline-start=(active * band) width=band border-radius="radius.row" background-color="viz.track" aria-hidden=true
+                row position="absolute" inset=0 aria-hidden=true
+                  for p, i in chart.points key=p.id
+                    view flex=1 min-width=0 border-radius="radius.row" background-color=(i == active ? "viz.track" : "transparent")
               canvas surface=chartGrid(chart, rtl) position="absolute" inset=0 width="100%" height="100%" color="line.hairline" aria-hidden=true
               if ready
                 for s, i in chart.series key=s.id
                   canvas surface=chartSeries(chart, i, active, rtl) position="absolute" inset=0 width="100%" height="100%" color=chartInk(s.tone) aria-hidden=true
-              view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=chart.summary aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" pointermove=move pointerup=release hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+              view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=chart.summary aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
                 :focus-visible
                   outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-                if chart.state == "loading"
+                if ready
+                  row position="absolute" inset=0
+                    for p, i in chart.points key=p.id
+                      view flex=1 min-width=0 pointermove=pick(i) pointerup=choose(p.id)
+                else if chart.state == "loading"
                   text t("Loading") font="type.meta" color="ink.muted" role="status"
                 else if !ready
                   text t("No data yet") font="type.row" color="ink.muted" role="status" text-align="center" padding="0 space.lg"
-            row height="size.line" min-width=0 aria-hidden=true
-              for p, i in chart.points key=p.id
-                text (i % every == 0 ? p.label : "") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" flex=1 min-width=0 text-align="center" overflow="hidden" text-overflow="ellipsis"
+            view display="flex" flex-direction="column" min-width=0 aria-hidden=true
+              @media (max-width: 1279px)
+                display="none"
+              ChartLabels(points=chart.points, every=chart.everyWide)
+            view display="none" flex-direction="column" min-width=0 aria-hidden=true
+              @media (max-width: 1279px)
+                display="flex"
+              @media (max-width: 819px)
+                display="none"
+              ChartLabels(points=chart.points, every=chart.everyMid)
+            view display="none" flex-direction="column" min-width=0 aria-hidden=true
+              @media (max-width: 819px)
+                display="flex"
+              ChartLabels(points=chart.points, every=chart.everyNarrow)
+
+component ChartLabels
+  props
+    points: ChartPoint[]
+    every: number
+  view
+    row height="size.line" min-width=0
+      for p, i in points key=p.id
+        text (i % every == 0 ? p.label : "") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" flex=1 min-width=0 text-align="center" overflow="hidden" text-overflow="ellipsis"
 
 component ChartSwatch
   props

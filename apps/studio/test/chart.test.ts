@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bandCenter, barBox, chartData, drawChart, formatTick, formatValue, niceScale, plotY, pointAt, type ChartInput } from "../exact/chart.ts"
+import { bandCenter, barBox, chartData, drawChart, formatTick, formatValue, niceScale, plotY, type ChartInput, labelSteps, plotWidths } from "../exact/chart.ts"
 
 function random(seed: number) {
   let s = seed >>> 0
@@ -138,18 +138,18 @@ test("chart input is refused when it cannot be drawn honestly", () => {
   expect(() => chartData({ ...orders, series: Array.from({ length: 9 }, (_, i) => ({ id: "s" + i, label: "s" })), points: [] })).toThrow("8 series")
 })
 
-test("pointer positions map back to the band that was drawn, in both directions", () => {
+test("each drawn band sits inside the hit cell the row lays out, in both directions", () => {
   const next = random(11)
   for (let i = 0; i < 3000; i++) {
     const count = 1 + Math.floor(next() * 400)
     const width = 40 + next() * 2000
     const index = Math.floor(next() * count)
     const rtl = next() < 0.5
-    expect(pointAt(count, width, bandCenter(index, count, width, rtl), rtl)).toBe(index)
+    const cell = width / count, start = (rtl ? count - 1 - index : index) * cell
+    const x = bandCenter(index, count, width, rtl)
+    expect(x).toBeGreaterThan(start)
+    expect(x).toBeLessThan(start + cell)
   }
-  expect(pointAt(5, 100, -10, false)).toBe(0)
-  expect(pointAt(5, 100, 140, false)).toBe(4)
-  expect(pointAt(0, 100, 10, false)).toBe(-1)
 })
 
 test("bars stay inside the plot for every kind and direction", () => {
@@ -227,5 +227,19 @@ test("hollow series stay distinct without colour: tinted fill, solid outline, da
   const line = chartData({ ...orders, kind: "line", series: c.series })
   drawChart("chartSeries", [line, 1, -1, false], ctx as unknown as Parameters<typeof drawChart>[2], { width: 300, height: 200 })
   expect(dashes.every(d => d.length === 2)).toBe(true)
+})
+
+test("x labels thin by a fixed step per layout tier, never by measuring", () => {
+  expect(labelSteps(6, 40)).toEqual({ everyWide: 1, everyMid: 1, everyNarrow: 1 })
+  const twelve = labelSteps(12, 48)
+  expect([twelve.everyWide, twelve.everyMid, twelve.everyNarrow]).toEqual([1, 2, 3])
+  for (let count = 1; count <= 400; count += 7) for (const label of [24, 40, 88]) {
+    const s = labelSteps(count, label)
+    expect(s.everyWide).toBeLessThanOrEqual(s.everyMid)
+    expect(s.everyMid).toBeLessThanOrEqual(s.everyNarrow)
+    expect(Math.ceil(count / s.everyNarrow) * label).toBeLessThanOrEqual(plotWidths.narrow + label)
+  }
+  const c = chartData(orders)
+  expect([c.everyWide, c.everyMid, c.everyNarrow]).toEqual([1, 1, 1])
 })
 
