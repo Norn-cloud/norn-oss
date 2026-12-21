@@ -3,6 +3,7 @@ import type { Form } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
+const unset = { id: "", label: "Not set" }
 const kinds = [
   "text",
   "int",
@@ -23,7 +24,7 @@ const scalar = (kind: string): DraftType => {
   if (kind === "int") return { kind, lo: 0, hi: 100 }
   if (kind === "enum") return { kind, values: ["draft"] }
   if (kind === "decimal")
-    return { kind, scale: 2, lo: "0", hi: "100", rounding: "refuse" }
+    return { kind, scale: 2, lo: "0", hi: "100" }
   if (kind === "option") return { kind, inner: { kind: "text", maxBytes: 120 } }
   if (kind === "named") return { kind, name: "core.value", inner: { kind: "text", maxBytes: 120 } }
   if (kind === "list") return { kind, maxLen: 20, inner: { kind: "text", maxBytes: 120 } }
@@ -46,7 +47,9 @@ function at(root: DraftType, path: string[]): DraftType {
       continue
     }
     if (part === "member" && value.kind === "record") {
-      value = value.members[int(path[++i]!, "member index")]!.type
+      const member = value.members[int(path[++i]!, "member index")]
+      if (!member) throw Error("The member changed. Reload the draft.")
+      value = member.type
       continue
     }
     throw Error("The nested type path changed. Reload the draft.")
@@ -106,26 +109,58 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     f.field("name", "Field name", field.name)
     f.note("Type · " + field.type.kind)
     f.action("type", "Edit type", () => ({ item: loc(base, index, []), readOnly: true }), "quiet")
+    const object = owner && "unique" in owner ? owner : undefined
+    const display = object?.presentation?.[field.name]
+    f.field("label", "Display label", display?.label ?? "")
+    const flags = [{id:"", label:"Default"}, ...choices(["yes", "no"])]
+    for (const key of ["hidden", "technical"] as const) {
+      f.select(key, key === "hidden" ? "Hide field" : "Technical field", flags,
+        display?.[key] === undefined ? "" : display[key] ? "yes" : "no")
+    }
+    const names = field.type.kind === "enum" ? field.type.values : []
+    for (const [i, name] of names.entries()) {
+      const item = display?.values?.[name]
+      f.field("label/" + i, "Label · " + name, item?.label ?? "")
+      f.select("tone/" + i, "Tone · " + name, [{id:"", label:"Default"},
+        ...choices(["neutral","info","positive","warning","critical"])], item?.tone ?? "")
+    }
     f.field("marking", "Information marking", field.marking ?? "")
     f.select("collaborative", "Collaborative editing", choices(["no", "yes"]), field.collaborative ? "yes" : "no")
     if (field.collaborative) {
-      f.select("driver", "Collaboration driver", choices(["loro", "yrs"]), field.collaborative.driver ?? "loro")
+      f.select("driver", "Collaboration driver", [unset, ...choices(["loro", "yrs"])], field.collaborative.driver ?? "")
       f.field("checkpointAction", "Checkpoint action", field.collaborative.checkpointAction ?? "")
-      f.select("presence", "Show presence", choices(["no", "yes"]), field.collaborative.presence ? "yes" : "no")
+      f.select("presence", "Show presence", [unset, ...choices(["no", "yes"])], field.collaborative.presence === undefined ? "" : field.collaborative.presence ? "yes" : "no")
     }
     f.action("save", "Save field", (v) => {
       if (owner && "unique" in owner && field.name !== v.name) {
         owner.unique = owner.unique.map((key) => key.map((name) => (name === field.name ? v.name! : name)))
         if (owner.namingSeries?.property === field.name) owner.namingSeries.property = v.name!
       }
+      if (object) {
+        const next: NonNullable<typeof display> = {}
+        if (v.label) next.label = v.label
+        for (const key of ["hidden", "technical"] as const) if (v[key]) next[key] = v[key] === "yes"
+        const labels: NonNullable<typeof next.values> = Object.create(null)
+        for (const [i, name] of names.entries()) {
+          const label = v["label/" + i], tone = v["tone/" + i]
+          if (tone && !label) throw Error("Enter a label for " + name + " before choosing a tone.")
+          if (label) labels[name] = {label, ...(tone ? {tone: tone as typeof labels[string]["tone"]} : {})}
+        }
+        if (Object.keys(labels).length) next.values = labels
+        if (object.presentation) delete object.presentation[field.name]
+        if (Object.keys(next).length) (object.presentation ??= {})[v.name!] = next
+        else if (object.presentation && !Object.keys(object.presentation).length) delete object.presentation
+        if (object.titleProperty === field.name) object.titleProperty = v.name!
+        if (object.summaryColumns) object.summaryColumns = object.summaryColumns.map(name => name === field.name ? v.name! : name)
+      }
       field.name = v.name!
       field.marking = v.marking || undefined
       field.collaborative =
         v.collaborative === "yes"
           ? {
-              driver: v.driver as "loro" | "yrs",
-              checkpointAction: v.checkpointAction || undefined,
-              presence: v.presence === "yes",
+              ...(v.driver ? {driver: v.driver as "loro" | "yrs"} : {}),
+              ...(v.checkpointAction ? {checkpointAction: v.checkpointAction} : {}),
+              ...(v.presence ? {presence: v.presence === "yes"} : {}),
             }
           : undefined
       return { item: base + "/field/" + index, message: "Field saved." }
@@ -136,6 +171,10 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       () => {
         if (owner && "unique" in owner && owner.unique.some((key) => key.includes(field.name)))
           throw Error("Remove this field from its unique keys first.")
+        if (object?.presentation) {
+          delete object.presentation[field.name]
+          if (!Object.keys(object.presentation).length) delete object.presentation
+        }
         fields.splice(index, 1)
         return { item: base, message: "Field deleted." }
       },
@@ -216,13 +255,13 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
     f.select(
       "rounding",
       "Rounding",
-      choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"]),
-      value.rounding ?? "refuse",
+      [unset, ...choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"])],
+      value.rounding ?? "",
     )
     f.select(
       "additivity",
       "Additivity",
-      [{id:"",label:"Default"},...choices(["additive", "semi_additive", "non_additive"])],
+      [unset, ...choices(["additive", "semi_additive", "non_additive"])],
       value.additivity?.kind ?? "",
     )
     f.select("unitSystem", "Unit system", [{id:"",label:"None"},...choices(["ucum","qudt"])], value.unit?.system ?? "")
@@ -296,28 +335,29 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
           .map((x) => x.trim())
           .filter(Boolean),
       }
-    else if (next.kind === "decimal")
+    else if (next.kind === "decimal") {
+      const links = (v.currencyLinks ?? "").split(",").map(key => key.trim()).filter(Boolean)
+      if (links.length && !v.currencyProperty) throw Error("Choose a currency property for this link path.")
+      if (Boolean(v.unitSystem) !== Boolean(v.unitCode)) throw Error("Provide both a unit system and a unit code.")
+      const retainEmpty = value.kind === "decimal" && value.currencySource?.links?.length === 0
       next = {
         ...next,
         scale: int(v.scale ?? "2", "scale"),
         lo: parseDecimal(v.lo ?? "0", "minimum"),
         hi: parseDecimal(v.hi ?? "100", "maximum"),
-        rounding: v.rounding as typeof next.rounding,
+        ...(v.rounding ? { rounding: v.rounding as NonNullable<typeof next.rounding> } : {}),
         ...(v.additivity ? {additivity: {kind:v.additivity as "additive" | "semi_additive" | "non_additive"}} : {}),
         ...(v.unitSystem ? { unit: { system: v.unitSystem as "ucum" | "qudt", code: v.unitCode ?? "" } } : {}),
         ...(v.currencyProperty
           ? {
               currencySource: {
                 property: v.currencyProperty,
-                links: (v.currencyLinks ?? "")
-                  .split(",")
-                  .map((x) => x.trim())
-                  .filter(Boolean),
+                ...(links.length || retainEmpty ? {links} : {}),
               },
             }
           : {}),
       }
-    else if (next.kind === "named")
+    } else if (next.kind === "named")
       next = { ...next, name: v.typeName ?? next.name, inner: value.kind === "named" ? value.inner : next.inner }
     else if (next.kind === "list")
       next = {

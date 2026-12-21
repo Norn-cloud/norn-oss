@@ -16,7 +16,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await assert.rejects(member.get("ontology","",""),/403/)
     const run=(item:string,command:string,values:Record<string,string>={})=>author.run("ontology",item,command,values,"")
     const makeObject=async (ns:string,name:string,consumption="")=>{
-      const result=await run(ns+"/object/+","save",{name,consumption})
+      const result=await run(ns+"/object/+","save",{name,consumption,...(withUnits?{title:name}:{})})
       const base=ns+"/object/"+name
       assert.equal(result.item,base)
       await run(base+"/implements/+","create",{interface:"core.Process"})
@@ -33,7 +33,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     const parcel=await makeObject("inventory","Parcel","affine")
     const line=await makeObject("inventory","ParcelLine")
     const shipment=await makeObject("transport","Shipment","linear")
-    await run(parcel+"/implements/+","create",{interface:"inventory.Trackable"})
+    await run(parcel+"/implements/+","create",{contract:"inventory.Trackable"})
     await field(line,"row_key","text")
     await field(line,"position","int")
     await field(line,"quantity","int")
@@ -50,6 +50,7 @@ export async function checkStudioTypedModel(withUnits=false) {
       ...(withUnits?{unitSystem:"ucum",unitCode:"kg"}:{})})
     const status=await field(parcel,"status","enum")
     await run(status+"/type","save",{values:"ready\nin_transit\ndelivered"})
+    if (withUnits) await run(status,"save",{label:"Status","label/0":"Ready","tone/0":"positive"})
     const metadata=await field(parcel,"metadata","option")
     await run(metadata+"/type/inner","save",{kind:"record"})
     await run(metadata+"/type/inner","memberAdd",{newMember:"source"})
@@ -57,7 +58,13 @@ export async function checkStudioTypedModel(withUnits=false) {
     await run(metadata+"/type/inner/member/1","save",{kind:"date"})
     await field(parcel,"currency","currency")
     const amount=await field(parcel,"amount","decimal")
-    await run(amount+"/type","save",{scale:"2",lo:"0",hi:"10000",rounding:"half_even",additivity:"additive",currencyProperty:"currency"})
+    const rounding=async()=>(await author.get("ontology",amount+"/type","")).fields.find(f=>f.key==="rounding")?.value
+    assert.equal(await rounding(),"")
+    await run(amount+"/type","save",{scale:"2",lo:"0",hi:"10000",rounding:"refuse",additivity:"additive",currencyProperty:"currency"})
+    assert.equal(await rounding(),"refuse")
+    await run(amount+"/type","save",{rounding:""})
+    await run(amount+"/type","save",{hi:"20000"})
+    assert.equal(await rounding(),"")
     await field(parcel,"created_at","instant")
     await field(parcel,"duration","duration")
     await field(parcel,"fragile","bool")
@@ -70,7 +77,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     await run(parcel+"/key/1","member")
     await run(parcel+"/key/1","save",{"member/0":"reference","member/1":"batch"})
     await run(parcel+"/series/0","create",{prefix:"PKG-",pad:"5",reset:"yearly",property:"serial"})
-    await link(parcel,"shipment","transport.Shipment","optional")
+    await run(parcel+"/link/+","create",{name:"shipment",object:"transport.Shipment",cardinality:"optional"})
     await link(shipment,"parcels","inventory.Parcel","oneOrMore")
     await link(shipment,"returns","inventory.Parcel","many")
     await run(parcel+"/owned/+","create",{name:"lines",of:"inventory.ParcelLine",max:"20",rowId:"row_key",order:"position",cascade:"yes"})
@@ -99,6 +106,11 @@ export async function checkStudioTypedModel(withUnits=false) {
       assert(row)
       const release=JSON.parse(row.content)
       const project=readBlueprint(release.blueprint)
+      const price=project.domains?.find(domain=>domain.namespace==="inventory")?.objects
+        .find(item=>item.name==="Parcel")?.fields.find(item=>item.name==="amount")?.type
+      assert(price?.kind==="decimal")
+      assert(!Object.hasOwn(price,"rounding"))
+      assert.deepEqual(price.currencySource,{property:"currency"})
       const compiled=compileProject(join(import.meta.dir,"../exact"),{id:"company",environmentId:"dev"},project,[])
       assert.equal(compiled.receipt,release.receipt)
       assert(project.objects.some(object=>object.source==="company_leave"))
@@ -117,7 +129,11 @@ export async function checkStudioTypedModel(withUnits=false) {
     const reopened=await login(host,"alex")
     assert.equal((await reopened.get("ontology",parcel,"")).release,"Release 1")
     await reopened.run("ontology",amount,"delete",{},"")
+    await reopened.run("releases","@","review")
     const removed=await reopened.get("releases","@")
+    const recordImpact=removed.releaseGroups?.find(group=>group.label==="Existing records in affected types")
+    for (const name of ["inventory.Parcel","inventory.ParcelLine","transport.Shipment"])
+      assert(recordImpact?.rows.some(row=>row.label.startsWith(name+" · ")))
     assert(removed.releaseGroups?.some(group=>group.label==="Removed declarations" && group.rows.some(row=>row.label.includes("Parcel.amount"))))
   } finally { await host?.close(); await rm(home,{recursive:true,force:true}) }
 }
