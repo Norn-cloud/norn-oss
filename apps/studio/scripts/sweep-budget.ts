@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 export type Timing = {content?:number,stable?:number,cls?:number,receipt?:number}
@@ -22,6 +22,59 @@ export function tighten(previous:Budget, next:Budget) {
   return errors
 }
 
+type Counts = Record<string,number>
+
+function baseline<T>(file:string) {
+  const base = process.env.SWEEP_BASE ?? "HEAD"
+  const git = (...args:string[]) => {
+    const result = Bun.spawnSync(["git",...args])
+    if (!result.success) throw Error(result.stderr.toString())
+    return result.stdout.toString().trim()
+  }
+  const commit = git("rev-parse","--verify","--end-of-options",base+"^{commit}")
+  const previous:T|undefined = git("ls-tree",commit,"--",file) ?
+    JSON.parse(git("show",commit+":"+git("ls-files","--full-name","--",file))) : undefined
+  const budget:T|undefined = existsSync(file) ? JSON.parse(readFileSync(file,"utf8")) : undefined
+  return {budget,previous}
+}
+
+function growth(before:Counts,after:Counts) {
+  const errors:string[] = []
+  for (const [key,count] of Object.entries(after)) {
+    const limit = Object.hasOwn(before,key) ? before[key]! : 0
+    if (!Number.isSafeInteger(count) || count <= 0 || count > limit)
+      errors.push(key+" has "+count+" findings (allowed "+limit+")")
+  }
+  return errors
+}
+
+export function checkFindings(file:string|undefined,out:string,rows:{findings:{kind:string,source:string}[]}[],write:boolean) {
+  const counts = new Map<string,number>()
+  for (const row of rows) for (const {kind,source} of row.findings) {
+    const key = kind+" · "+source
+    counts.set(key,(counts.get(key) ?? 0)+1)
+  }
+  const observed = Object.fromEntries([...counts].sort(([a],[b]) => a.localeCompare(b,"en")))
+  const json = JSON.stringify(observed,null,2)+"\n"
+  writeFileSync(join(out,"findings.json"),json)
+  const {budget,previous} = file ? baseline<Counts>(file) : {budget:undefined,previous:undefined}
+  const limits = budget ?? {}
+  const table = ["| Rule | Component | Allowed | Found | Delta |","|---|---|---:|---:|---:|"]
+  for (const key of [...new Set([...Object.keys(limits),...counts.keys()])].sort()) {
+    const allowed = limits[key] ?? 0, found = counts.get(key) ?? 0
+    const safe = key.replace(/[|<>\r\n]/g," ").replace(" · "," | ")
+    table.push("| "+safe+" | "+allowed+" | "+found+" | "+(found-allowed)+" |")
+  }
+  const summary = table.join("\n")+"\n"
+  console.log(summary)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary)
+  const errors = previous ? growth(previous,limits) : []
+  if (previous && !budget) errors.push("Missing findings budget "+file)
+  if (budget || previous || !write || !file) errors.push(...growth(limits,observed))
+  if (file && write && !errors.length) writeFileSync(file,json)
+  return errors
+}
+
 export function checkBudget(file:string, out:string, observations:{group:string,ms?:Timing}[]) {
   const observed:Budget = Object.create(null)
   for (const {group,ms} of observations) {
@@ -31,21 +84,18 @@ export function checkBudget(file:string, out:string, observations:{group:string,
       peak[field] = Math.max(peak[field] ?? 0,ms[field]!)
   }
   writeFileSync(join(out,"observed.json"),JSON.stringify(observed,null,2)+"\n")
-  const budget:Budget = existsSync(file) ? JSON.parse(readFileSync(file,"utf8")) : {}
-  const base = process.env.SWEEP_BASE ?? "HEAD"
-  const git = (...args:string[]) => {
-    const result = Bun.spawnSync(["git",...args])
-    if (!result.success) throw Error(result.stderr.toString())
-    return result.stdout.toString().trim()
-  }
-  const commit = git("rev-parse","--verify","--end-of-options",base+"^{commit}")
-  const previous:Budget = git("ls-tree",commit,"--",file) ?
-    JSON.parse(git("show",commit+":"+git("ls-files","--full-name","--",file))) : {}
+  const {budget = {},previous = {}} = baseline<Budget>(file)
   return [...tighten(previous,budget),...tighten(budget,observed),
     ...Object.keys(observed).filter(k => !Object.hasOwn(budget,k)).map(k => "Unbudgeted " + k)]
 }
 
 export function testBudget() {
+  const limits = {clipped:3}
+  assert.deepEqual(growth(limits,{clipped:2}),[])
+  assert.deepEqual(growth(limits,{}),[])
+  assert.equal(growth(limits,{clipped:4}).length,1)
+  assert.equal(growth(limits,{new:1}).length,1)
+  for (const clipped of [-1,0,1.2,NaN]) assert.equal(growth(limits,{clipped}).length,1)
   const sample = {page:{content:20,stable:80,cls:0.01,receipt:100}}
   assert.deepEqual(tighten(sample,{page:{...sample.page,stable:60}}),[])
   assert.equal(tighten(sample,{}).length,1)

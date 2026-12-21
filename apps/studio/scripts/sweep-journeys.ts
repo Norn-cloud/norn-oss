@@ -1,10 +1,26 @@
 import type { Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
+const sample = "http://127.0.0.1:8791"
+
+export async function leaveSample(page:Page) {
+  if (new URL(page.url()).origin !== sample) return
+  const profile = await page.request.get(sample+"/api/me")
+  if (profile.status() === 401) return
+  const response = await page.request.post(sample+"/api/auth/sign-out",{
+    headers:{origin:sample,"x-norn-session":(await profile.json()).sessionPin},
+  })
+  if (!response.ok()) throw Error("Sample sign-out failed: "+response.status())
+}
+
 async function signIn(page: Page, actor: "sam" | "kim" | "alex", workspace: "practice" | "team") {
-  await page.goto("http://127.0.0.1:8791/")
-  await page.getByTestId("sample-" + actor).click()
-  await page.getByTestId("choose-" + workspace).click()
+  await page.goto(sample+"/")
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url() === sample+"/api/demo/actors/"+actor && r.request().method() === "POST"),
+    page.getByTestId("sample-" + actor).click(),
+  ])
+  if (!response.ok()) throw Error("Sample sign-in failed: "+response.status())
+  await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
