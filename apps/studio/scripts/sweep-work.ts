@@ -8,7 +8,7 @@ import { adapters } from "../exact/operations.ts"
 import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { studioNavigation, workNavigation } from "../exact/workspace-navigation.ts"
-import { enterBuilder, enterWork } from "./sweep-journeys.ts"
+import { enterBuilder, enterWork, leaveSample } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
@@ -66,7 +66,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
     } catch (error) {
       console.error(role, "discovery failed",error, (await probe.locator("body").innerText()).slice(0,480))
       errors.push(role + " route discovery failed: " + error)
-    } finally { await probe.close() }
+    } finally {
+      try { await leaveSample(probe) }
+      finally { await probe.close() }
+    }
   }
   return routes
 }
