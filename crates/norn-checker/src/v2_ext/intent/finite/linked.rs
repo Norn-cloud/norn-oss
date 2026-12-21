@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use norn_ir::{Link as StoredLink, LinkCardinality, Multiplicity, SliceDeclaration, SliceKey};
 use serde_json::{Map, Value};
 
@@ -16,6 +18,14 @@ pub(super) struct Link<'a> {
 }
 
 pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {
+    let mut declared = declarations(subject)?;
+    if declared.len() > 1 {
+        return Err("linked row proofs require exactly one local link".to_owned());
+    }
+    Ok(declared.pop_first().map(|(_, link)| link))
+}
+
+pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str, Link<'a>>> {
     if subject.name.is_empty() {
         return Err("missing object type name".to_owned());
     }
@@ -31,7 +41,7 @@ pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {
         return Err("inconsistent stored object type name".to_owned());
     }
     let Some(raw_links) = stored_object.get("links") else {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     };
     if subject.ancestors.iter().any(|ancestor| {
         ancestor.pointer("/objectType/links").is_some()
@@ -39,36 +49,10 @@ pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {
     }) {
         return Err("local linked records cannot also declare inherited links".to_owned());
     }
-    let [stored_raw] = raw_links
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or("malformed stored links")?
-    else {
-        return Err("linked row proofs require exactly one local link".to_owned());
-    };
-    limited(stored_raw, &["id", "target", "cardinality", "acyclic"])?;
-    let parsed: StoredLink =
-        serde_json::from_value(stored_raw.clone()).map_err(|why| why.to_string())?;
-    let name = stored_raw
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or("missing stored link id")?;
-    let target = stored_raw
-        .get("target")
-        .and_then(Value::as_str)
-        .ok_or("missing stored link target")?;
-    if name.is_empty()
-        || target.is_empty()
-        || target == subject.name
-        || parsed.id.as_str() != name
-        || parsed.target.as_str() != target
-        || parsed.cardinality != REQUIRED_TO_ONE
-        || parsed.acyclic
-        || parsed.description.is_some()
-        || parsed.inverse.is_some()
-        || !parsed.properties.is_empty()
-    {
-        return Err("linked row proofs require one mandatory non-self many-to-one link".to_owned());
+
+    let stored_links = raw_links.as_array().ok_or("malformed stored links")?;
+    if !(1..=16).contains(&stored_links.len()) {
+        return Err("expected 1 to 16 local mandatory links".to_owned());
     }
     let typed_object = at(at(subject.payload, EXT), "/object")
         .as_object()
@@ -79,9 +63,50 @@ pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {
     {
         return Err("inconsistent typed object name".to_owned());
     }
-    check_no_property_collision(stored_object, typed_object, name)?;
-    check_typed_link(typed_object, name, target)?;
-    Ok(Some(Link { name, target }))
+    if typed_object
+        .get("links")
+        .and_then(Value::as_object)
+        .map(Map::len)
+        != Some(stored_links.len())
+    {
+        return Err("link declarations differ in size".into());
+    }
+    let mut links = BTreeMap::new();
+    for stored_raw in stored_links {
+        limited(stored_raw, &["id", "target", "cardinality", "acyclic"])?;
+        let parsed: StoredLink =
+            serde_json::from_value(stored_raw.clone()).map_err(|why| why.to_string())?;
+        let name = stored_raw
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("missing stored link id")?;
+        let target = stored_raw
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or("missing stored link target")?;
+        if name.is_empty()
+            || target.is_empty()
+            || target == subject.name
+            || parsed.id.as_str() != name
+            || parsed.target.as_str() != target
+            || parsed.cardinality != REQUIRED_TO_ONE
+            || parsed.acyclic
+            || parsed.description.is_some()
+            || parsed.inverse.is_some()
+            || !parsed.properties.is_empty()
+        {
+            return Err(
+                "linked row proofs require one mandatory non-self many-to-one link".to_owned(),
+            );
+        }
+        check_no_property_collision(stored_object, typed_object, name)?;
+        check_typed_link(typed_object, name, target)?;
+
+        if links.insert(name, Link { name, target }).is_some() {
+            return Err("duplicate stored link name".into());
+        }
+    }
+    Ok(links)
 }
 
 fn check_no_property_collision(
@@ -112,9 +137,6 @@ fn check_typed_link(typed_object: &Map<String, Value>, name: &str, target: &str)
         .get("links")
         .and_then(Value::as_object)
         .ok_or("missing typed links")?;
-    if typed_links.len() != 1 {
-        return Err("linked row proofs allow no other declared links".to_owned());
-    }
     let typed_raw = typed_links
         .get(name)
         .ok_or("typed link name differs from stored link")?;

@@ -5,7 +5,6 @@ mod refusals;
 #[cfg(test)]
 mod tests;
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::TurnFuel;
@@ -165,7 +164,7 @@ struct Predicate<'a> {
 struct Context<'a> {
     fields: &'a Shape,
     shapes: &'a Shapes<'a>,
-    dependent: OnceCell<Result<links::Target<'a>>>,
+    references: Result<links::References<'a>>,
     subject: &'a Subject<'a>,
     bindings: [u8; 32],
     pins: &'a ArtifactSetRef,
@@ -190,7 +189,7 @@ impl<'a> Context<'a> {
             shapes,
             subject,
             bindings: induction::binding(subject)?,
-            dependent: OnceCell::new(),
+            references: links::References::new(subject),
             pins,
         })
     }
@@ -207,11 +206,12 @@ impl<'a> Context<'a> {
                 {
                     return Err(why);
                 }
-                let parent = self
-                    .dependent
-                    .get_or_init(|| links::Target::resolve(self.subject, self.shapes, fuel))
-                    .as_ref()
-                    .map_err(Clone::clone)?;
+                let parent = self.references.as_ref().map_err(Clone::clone)?.select(
+                    raw,
+                    self.subject,
+                    self.shapes,
+                    fuel,
+                )?;
                 let target = law_program(
                     self.subject,
                     law,
@@ -293,7 +293,12 @@ impl<'a> Context<'a> {
         let action = at(site.extension, "/action");
         let targets = aliases::Targets::load(self.subject.name, site, action)?;
         let linked_alias = match predicate.linked {
-            Some(target) => target.alias(self.subject.name, &targets, action)?,
+            Some(target) => target.alias(
+                self.subject.name,
+                &targets,
+                action,
+                self.references.as_ref().map_err(Clone::clone)?,
+            )?,
             None => None,
         };
         let inputs = proposal_inputs(action)?;

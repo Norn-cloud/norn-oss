@@ -1,3 +1,5 @@
+mod multiple;
+
 use norn_core::TurnFuel;
 use norn_ir::ObjectTypeDef;
 use norn_ir::v2::core::Literal;

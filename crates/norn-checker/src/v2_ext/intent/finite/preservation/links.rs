@@ -1,4 +1,9 @@
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+
+use crate::v2_ext::{decode, each_op};
 use norn_ir::SliceKey;
+use norn_ir::v2::core::{Op, RulePayloadV3};
 use serde_json::Value;
 
 use super::super::{dependency, linked, stored_fields};
@@ -7,6 +12,57 @@ use super::{
     Subject, TurnFuel, aliases::Targets, at, induction,
 };
 use super::{Group, peer_shapes, proposal_inputs};
+
+struct Reference<'a> {
+    link: linked::Link<'a>,
+    target: OnceCell<Result<Target<'a>>>,
+}
+
+pub(super) struct References<'a>(BTreeMap<&'a str, Reference<'a>>);
+
+impl<'a> References<'a> {
+    pub(super) fn new(subject: &Subject<'a>) -> Result<Self> {
+        Ok(Self(
+            linked::declarations(subject)?
+                .into_iter()
+                .map(|(key, link)| {
+                    (
+                        key,
+                        Reference {
+                            link,
+                            target: OnceCell::new(),
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    pub(super) fn select(
+        &self,
+        raw: &Value,
+        source: &Subject<'a>,
+        shapes: &Shapes<'a>,
+        fuel: &mut TurnFuel,
+    ) -> Result<&Target<'a>> {
+        let rule: RulePayloadV3 = decode(raw)?;
+        let mut selected = None;
+        each_op(&rule.program, &mut |op| {
+            if let Op::Read { path } = op
+                && let [link] = path.hops.as_slice()
+                && selected.is_none()
+            {
+                selected = self.0.get(link.as_str());
+            }
+        });
+        let field = selected.ok_or("no direct declared reference")?;
+        field
+            .target
+            .get_or_init(|| Target::resolve(source, shapes, field.link, fuel))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
 
 pub(super) struct Target<'a> {
     link: linked::Link<'a>,
@@ -67,12 +123,12 @@ fn public_fields(declaration: &super::Declaration<'_>) -> Result<Shape> {
 }
 
 impl<'a> Target<'a> {
-    pub(super) fn resolve(
+    fn resolve(
         source: &Subject<'a>,
         shapes: &Shapes<'a>,
+        link: linked::Link<'a>,
         fuel: &mut TurnFuel,
     ) -> Result<Self> {
-        let link = linked::inspect(source)?.ok_or("no required reference")?;
         let declaration = shapes
             .get(link.target)
             .ok_or("missing closed target declaration")?;
@@ -156,22 +212,29 @@ impl<'a> Target<'a> {
         name: &str,
         targets: &'t Targets,
         action: &Value,
+        references: &References<'_>,
     ) -> Result<Option<&'t str>> {
         if action.get("acceptReceipt").is_some() {
             return Err("receipt writes are outside linked preservation".into());
         }
-        let primary = single(name, targets)?;
-        let mut links = action
-            .get("linkWrites")
-            .map(|list| list.as_array().ok_or("invalid link writes"))
-            .transpose()?
-            .into_iter()
-            .flatten()
-            .filter(|edge| at(edge, "/alias").as_str() == Some(primary.name.as_str()));
-        let peer = if primary.mode == BindingMode::Produce {
-            let edge = links
-                .next()
-                .ok_or("missing explicit reference on constructor")?;
+        let [group] = targets.groups.as_slice() else {
+            return Err("linked preservation requires a single written row binding".into());
+        };
+        let [primary] = group.as_slice() else {
+            return Err("cannot identify an aliased link update".into());
+        };
+        if targets.bindings.iter().any(|b| {
+            b.object_type.as_str() == name && b.name != primary.name && b.mode != BindingMode::Pin
+        }) {
+            return Err("other bindings of the same type must be read-only pins".into());
+        }
+        let mut writes = BTreeMap::new();
+        for edge in super::array(at(action, "/linkWrites")) {
+            if at(edge, "/alias").as_str() != Some(primary.name.as_str()) {
+                continue;
+            }
+            let key = at(edge, "/link").as_str().ok_or("missing link name")?;
+            let reference = references.0.get(key).ok_or("undeclared reference")?;
             let alias = at(edge, "/targetBinding")
                 .as_str()
                 .ok_or("expected a direct reference binding")?;
@@ -180,26 +243,37 @@ impl<'a> Target<'a> {
                 .iter()
                 .find(|b| b.name == alias)
                 .ok_or("missing reference binding")?;
-            linked::check_edge(edge, name, self.link, primary, binding)?;
-            Some(binding.name.as_str())
+            linked::check_edge(edge, name, reference.link, primary, binding)?;
+            if binding.mode != BindingMode::Pin
+                || targets.peers.get(alias).map(String::as_str) != Some(reference.link.target)
+                || writes.insert(key, binding.name.as_str()).is_some()
+            {
+                return Err("expected distinct links to declared pins".into());
+            }
+        }
+        let peer = if primary.mode == BindingMode::Produce {
+            if writes.len() != references.0.len() {
+                return Err("each mandatory reference needs a constructor binding".into());
+            }
+            Some(*writes.get(self.link.name).ok_or("missing required link")?)
         } else {
-            let mut matching = targets.slice.iter().filter_map(|s| match &s.key {
-                SliceKey::Link { from, link }
-                    if *from == primary.name && link == self.link.name =>
-                {
-                    Some(s.name.as_str())
-                }
-                _ => None,
-            });
+            if writes.contains_key(self.link.name) {
+                return Err("a required link cannot be replaced".into());
+            }
+            let mut matching = targets
+                .slice
+                .iter()
+                .filter(|s| {
+                    matches!(&s.key, SliceKey::Link { from, link }
+                    if *from == primary.name && link == self.link.name)
+                })
+                .map(|s| s.name.as_str());
             let alias = matching.next();
             if matching.next().is_some() {
                 return Err("ambiguous linked reference on edit".into());
             }
             alias
         };
-        if links.next().is_some() {
-            return Err("a required link cannot be replaced".into());
-        }
         if let Some(alias) = peer
             && (alias.is_empty()
                 || !targets
