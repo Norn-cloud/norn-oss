@@ -1,0 +1,10 @@
+{
+  "format": "norn-project/1",
+  "name": "studio-rebuild",
+  "sources": ["src"],
+  "foundation": true,
+  "strictAnchoring": true,
+  "scope": { "orgId": "org_purchasing", "environmentId": "dev" },
+  "dev": { "port": 4174, "actor": "local:developer" },
+  "cell": ".norn/cell.sqlite"
+}
