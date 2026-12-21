@@ -1,3 +1,4 @@
+mod alignment;
 pub(super) mod coupled;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,41 @@ pub(super) const MAX_ROWS: usize = 64;
 const SEED_ROWS: usize = 32;
 const MAX_SAMPLES: usize = 32;
 
-type Writer<'a> = (&'a str, &'a Action, Vec<Row>);
+type Writer<'a> = (&'a str, &'a Action, Samples);
+
+struct Samples {
+    rows: Vec<Row>,
+    alignment: alignment::Alignment,
+}
+
+impl Samples {
+    fn new(action: &Action, hints: &[Cell], fuel: &mut TurnFuel) -> Analysis<Self> {
+        Ok(Self {
+            rows: sample_inputs(action, hints)?,
+            alignment: alignment::Alignment::collect(action, fuel)?,
+        })
+    }
+
+    fn attempt<T>(
+        &self,
+        input: &Row,
+        local: Option<&Row>,
+        peer: Option<&Row>,
+        trials: &mut usize,
+        mut propose: impl FnMut(&Row) -> Analysis<Option<T>>,
+    ) -> Analysis<Option<T>> {
+        *trials = trials.saturating_add(1);
+        let result = propose(input)?;
+        if result.is_none()
+            && *trials < MAX_TRIALS
+            && let Some(candidate) = self.alignment.aligned(input, local, peer)
+        {
+            *trials = trials.saturating_add(1);
+            return propose(&candidate);
+        }
+        Ok(result)
+    }
+}
 
 struct Search<'a> {
     laws: &'a BTreeMap<String, Program>,
@@ -67,21 +102,26 @@ impl<'a> Search<'a> {
         fuel: &mut TurnFuel,
     ) -> Analysis<bool> {
         let empty = Row::new();
-        let max_in = writers.iter().map(|(_, _, v)| v.len()).max().unwrap_or(0);
+        let max_in = writers
+            .iter()
+            .map(|(_, _, samples)| samples.rows.len())
+            .max()
+            .unwrap_or(0);
         for idx in 0..max_in {
             for (id, action, inputs) in writers {
                 if cap < MAX_ROWS && self.reached.len() >= cap && self.witnessed.contains(*id) {
                     continue;
                 }
-                let Some(input) = inputs.get(idx) else {
+                let Some(input) = inputs.rows.get(idx) else {
                     continue;
                 };
                 if self.trials >= MAX_TRIALS {
                     return Ok(false);
                 }
-                self.trials = self.trials.saturating_add(1);
-                let Some(after) = action
-                    .propose(before, input, peer, fuel)
+                let Some(after) = inputs
+                    .attempt(input, Some(before), peer, &mut self.trials, |candidate| {
+                        action.propose(before, candidate, peer, fuel)
+                    })
                     .map_err(|why| why.writer(id))?
                 else {
                     continue;
@@ -387,7 +427,7 @@ pub(super) fn establish(
     let hints = literals(laws, actions)?;
     let (mut producers, mut pins) = (Vec::new(), Vec::new());
     for (id, action) in actions {
-        let inputs = sample_inputs(action, &hints).map_err(|why| why.writer(id))?;
+        let inputs = Samples::new(action, &hints, fuel).map_err(|why| why.writer(id))?;
         match action.binding.mode {
             BindingMode::Produce => producers.push((id.as_str(), action, inputs)),
             BindingMode::Pin => pins.push((id.as_str(), action, inputs)),

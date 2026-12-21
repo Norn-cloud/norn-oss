@@ -90,6 +90,7 @@ struct WriterEvidence<'a> {
     laws: BTreeMap<&'a str, Value>,
     storage: Vec<Value>,
     retained: BTreeSet<usize>,
+    partial: BTreeSet<usize>,
 }
 
 fn prove_writer<'a>(
@@ -105,6 +106,26 @@ fn prove_writer<'a>(
         .chain_update(name.as_bytes())
         .finalize()
         .into();
+    let mut remaining = super::MAX_RULES;
+    let alternatives = action
+        .refusals
+        .iter()
+        .map(|guard| guard.split_refusal(&mut remaining, fuel))
+        .collect::<Result<Vec<_>>>()?;
+    let guards: Vec<_> = action
+        .refusals
+        .iter()
+        .zip(&alternatives)
+        .enumerate()
+        .flat_map(|(index, (guard, parts))| {
+            let terms = if parts.is_empty() {
+                std::slice::from_ref(guard)
+            } else {
+                parts.as_slice()
+            };
+            terms.iter().map(move |term| (index, term))
+        })
+        .collect();
     let mut evidence = WriterEvidence::default();
     for part in parts {
         let fields = &part.fields;
@@ -113,10 +134,25 @@ fn prove_writer<'a>(
             continue;
         }
         let laws = part.laws.values().copied();
-        let projection = projection::Projection::new(fields, action, laws.clone())?;
-        evidence
-            .retained
-            .extend(projection.refusals.iter().map(|(index, _)| *index));
+        let projection =
+            projection::Projection::new(fields, action, laws.clone(), guards.iter().copied())?;
+        for &(index, _) in &projection.refusals {
+            evidence.retained.insert(index);
+        }
+        for (index, parts) in alternatives
+            .iter()
+            .enumerate()
+            .filter(|(_, parts)| !parts.is_empty())
+        {
+            let used = projection
+                .refusals
+                .iter()
+                .filter(|(i, _)| *i == index)
+                .count();
+            if used > 0 && used < parts.len() {
+                evidence.partial.insert(index);
+            }
+        }
         if part.laws.is_empty() {
             fuel.charge(u64::from(super::condition::MAX_BINDINGS))
                 .map_err(|_err| FUEL_ERROR)?;
@@ -186,6 +222,7 @@ fn certificates(
         actions,
     } = prepared;
     let row = projection::model(shape, laws, actions)?;
+    let mut omitted_guards = BTreeMap::new();
     let mut weakened = BTreeMap::new();
     let mut evidence = BTreeMap::new();
     let parts = projection::components(&row, laws, actions)?;
@@ -199,11 +236,14 @@ fn certificates(
             .copied()
             .ne(laws.keys().map(String::as_str))
         {
-            return Err(format!("{name}: incomplete law coverage").into());
+            return Err(format!("{name}: incomplete law coverage"));
         }
         let omitted = action.refusals.len().saturating_sub(proof.retained.len());
         if omitted != 0 {
-            weakened.insert(name, omitted);
+            omitted_guards.insert(name, omitted);
+        }
+        if !proof.partial.is_empty() {
+            weakened.insert(name, proof.partial.len());
         }
         if !proof.storage.is_empty() {
             storage.insert(name, proof.storage);
@@ -213,9 +253,15 @@ fn certificates(
     let mut report = json!({
         "method":"affine-induction",
         "checkedFields":row.keys().collect::<Vec<_>>(),
-        "omittedRefusals":weakened,
+        "omittedRefusals":omitted_guards,
         "writerCertificates":evidence
     });
+    if !weakened.is_empty() {
+        report
+            .as_object_mut()
+            .ok_or("missing evidence record")?
+            .insert("weakenedRefusals".to_owned(), json!(weakened));
+    }
     if !storage.is_empty() {
         report
             .as_object_mut()

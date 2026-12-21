@@ -17,7 +17,7 @@ struct Side<'a> {
 struct Writer<'a> {
     name: &'a str,
     sides: [Option<Side<'a>>; 2],
-    inputs: Vec<Row>,
+    inputs: super::Samples,
 }
 
 impl Writer<'_> {
@@ -83,6 +83,7 @@ impl Writer<'_> {
 fn writers<'a>(
     records: [&'a Prepared; 2],
     types: [Option<&'a EffectiveObjectType>; 2],
+    fuel: &mut TurnFuel,
 ) -> Analysis<Vec<Writer<'a>>> {
     let mut hints = Vec::new();
     let mut ids = BTreeSet::new();
@@ -113,7 +114,7 @@ fn writers<'a>(
             return Err(format!("{name}: incompatible paired action inputs").into());
         }
         let action = child.or(parent).ok_or("missing paired writer")?;
-        let inputs = super::sample_inputs(action, &hints).map_err(|why| why.writer(name))?;
+        let inputs = super::Samples::new(action, &hints, fuel).map_err(|why| why.writer(name))?;
         let sides = [
             child.map(|action| Side {
                 action,
@@ -144,7 +145,7 @@ pub(in super::super) fn establish(
     if fuel.remaining() == 0 {
         return Err(FUEL_ERROR.into());
     }
-    let writers = writers([source, target], types)?;
+    let writers = writers([source, target], types, fuel)?;
     let mut missing: BTreeSet<_> = writers.iter().map(|w| w.name).collect();
     let mut states: Vec<State> = vec![State::default()];
     let mut frontier = VecDeque::from([(0usize, 0usize)]);
@@ -158,16 +159,28 @@ pub(in super::super) fn establish(
             {
                 continue;
             }
-            let Some(input) = writer.inputs.get(sample) else {
+            let Some(input) = writer.inputs.rows.get(sample) else {
                 continue;
             };
             if trials == MAX_TRIALS {
                 return Err("trial limit for coupled writer reachability".into());
             }
-            trials = trials.saturating_add(1);
-            more |= writer.inputs.len() > sample.saturating_add(1);
+            more |= writer.inputs.rows.len() > sample.saturating_add(1);
+            let [child, parent] = before;
+            let (local, peer) = if matches!(&writer.sides, [Some(_), _]) {
+                (child, parent)
+            } else {
+                (parent, child)
+            };
             let Some(after) = writer
-                .transition(before, input, fuel)
+                .inputs
+                .attempt(
+                    input,
+                    local.as_ref(),
+                    peer.as_ref(),
+                    &mut trials,
+                    |candidate| writer.transition(before, candidate, fuel),
+                )
                 .map_err(|why| why.writer(writer.name))?
             else {
                 continue;

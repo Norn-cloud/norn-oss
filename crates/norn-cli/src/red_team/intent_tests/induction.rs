@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::{Result, check, context, fixture_envelopes};
 
+mod aligned;
 mod components;
 mod context;
 mod coupled;
@@ -9,6 +10,7 @@ mod funding;
 mod guard_inputs;
 mod inherited;
 mod many;
+mod mixed_guards;
 mod optional;
 mod paired_reads;
 mod shared_target;

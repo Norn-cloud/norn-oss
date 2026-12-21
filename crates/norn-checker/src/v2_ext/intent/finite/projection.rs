@@ -257,6 +257,7 @@ impl<'a> Projection<'a> {
         row: &Shape,
         action: &'a Action,
         laws: impl IntoIterator<Item = &'b Program>,
+        guards: impl IntoIterator<Item = (usize, &'a Program)>,
     ) -> Result<Self> {
         let creates = action.binding.mode == BindingMode::Produce;
         let mut writes = BTreeMap::new();
@@ -284,7 +285,7 @@ impl<'a> Projection<'a> {
             });
         }
         let mut candidates = Vec::new();
-        for (index, guard) in action.refusals.iter().enumerate() {
+        for (index, guard) in guards {
             if !guard.read_fields().all(|key| row.contains_key(key)) {
                 continue;
             }

@@ -8,6 +8,12 @@ pub(super) fn money_matches(field: &Value, ty: &CoreType, fields: &Shape) -> boo
     if !matches!(ty, CoreType::Decimal(_))
         || limited(field, &["id", "type", "constraints"]).is_err()
         || !matches_stored(field, ty, true)
+        || field
+            .pointer("/type/additivity")
+            .is_none_or(|value| limited(value, &["kind"]).is_err())
+        || field
+            .pointer("/type/currencySource")
+            .is_none_or(|value| limited(value, &["property", "links"]).is_err())
     {
         return false;
     }
@@ -287,7 +293,7 @@ mod tests {
                 &json!({ "links": [], "property": "currency" }),
             );
             field["type"]["additivity"] = additivity;
-            assert!(!money_matches(&field, &ty, &fields));
+            assert!(!money_matches(&field, &ty, &fields), "{field}");
         }
 
         for additivity in ["additive", "semi_additive", "non_additive"] {

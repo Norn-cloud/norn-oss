@@ -1,3 +1,4 @@
+pub(super) mod disjunction;
 #[cfg(test)]
 mod peer_tests;
 mod read_types;

@@ -270,7 +270,12 @@ impl<'a> Context<'a> {
             lifecycle: None,
             sampled_day: None,
         };
-        let projected = projection::Projection::new(&row, &proposal, [target])?;
+        let projected = projection::Projection::new(
+            &row,
+            &proposal,
+            [target],
+            proposal.refusals.iter().enumerate(),
+        )?;
         projection::check_size(&projected.inputs)?;
         let core = proposal_condition(&row, target, &projected)?;
         let mut proof = induction::certify(law, core, self.bindings, projected.scale, STEPS, fuel)?;
