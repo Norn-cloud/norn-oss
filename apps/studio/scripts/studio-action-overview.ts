@@ -5,6 +5,8 @@ import { formatExpression } from "../exact/expression.ts"
 import type { actionSpec } from "./studio-actions.ts"
 import { transitionsFor } from "./studio-laws.ts"
 import { names } from "./studio-form.ts"
+import { behaviorText } from "../exact/behavior-locale.ts"
+import { defaultDuty } from "./studio-ontology.ts"
 
 type Action = ReturnType<typeof actionSpec>
 export function declarationName(decl: DraftDeclaration) {
@@ -48,7 +50,13 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
   )?.spec
   const grants = policy?.grants ?? []
   const actionId = d.namespace + "." + id
-  const label = (role: string) => project.duties.find((d) => d.id === role)?.label || names(role)
+  const label = (role: string) => {
+    const title = project.duties.find((d) => d.id === role)?.label || names(role)
+    const preset = project.objects.some((object) =>
+      ["editor", "reviewer"].some((key) => title === names(key) && role === defaultDuty(object.source, key)),
+    )
+    return arabic && preset ? behaviorText(title, "ar") : title
+  }
   const catalog = securityCatalogs(project).find((c) => c.namespace === d.namespace)
   const members = catalog ? domainMembers(project, catalog) : (d.readerRoles ?? [])
   const roles = [

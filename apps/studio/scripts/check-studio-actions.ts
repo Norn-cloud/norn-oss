@@ -60,6 +60,7 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   assert.equal(checked.stamp, before.stamp)
   assert.equal(checked.fields.find((f) => f.key === "condition")?.value, "(inspection.score < 60)")
   assert.equal(checked.actionOverview?.label, "Review inspection")
+  assert.match(checked.actionOverview?.arabic ?? "", /محرّر/)
   assert.match(
     checked.actionOverview?.english ?? "",
     /Available to Editor\..*Inspection in open.*creates Finding.*inspection score is below 60/,
