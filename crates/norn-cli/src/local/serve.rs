@@ -24,6 +24,8 @@ use super::serve_live::LiveCaller;
 use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_init_systemd};
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
+mod drive;
+
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
 pub(super) const CELL_DB: &str = "cell.db";
 pub(super) const BACKUPS_DIR: &str = "backups";
@@ -40,6 +42,10 @@ pub(crate) struct ServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ServeAction {
+    #[command(
+        about = "Run a loopback approval workflow for one Microsoft 365 file with delegated Entra access"
+    )]
+    Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
     #[doc = " Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API."]
@@ -225,6 +231,10 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         return match action {
             ServeAction::InitSystemd(init) => execute_init_systemd(init),
             ServeAction::Backup(backup) => execute_backup(backup),
+            ServeAction::Drive(args) => match drive::run(args) {
+                Ok(()) => CommandOutput::ok(String::new()),
+                Err(message) => CommandOutput::usage_or_io_error(&message),
+            },
         };
     }
     run_serve(&args.run)
@@ -383,6 +393,14 @@ mod signals {
     use super::ServeState;
 
     pub(super) fn spawn_handler(state: Arc<ServeState>) -> Result<(), String> {
+        let reload = Arc::clone(&state);
+        on_signal(move || reload.reload(), move || state.begin_shutdown())
+    }
+
+    pub(super) fn on_signal(
+        reload: impl Fn() + Send + 'static,
+        shutdown: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
         let mut set = SigSet::empty();
         for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
             set.add(signal);
@@ -393,9 +411,9 @@ mod signals {
             .name("norn-serve-signals".to_owned())
             .spawn(move || {
                 while set.wait() == Ok(Signal::SIGHUP) {
-                    state.reload();
+                    reload();
                 }
-                state.begin_shutdown();
+                shutdown();
             })
             .map_err(|err| format!("failed to start signal thread: {err}"))?;
         Ok(())
