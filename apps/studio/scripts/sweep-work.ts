@@ -12,7 +12,7 @@ import { enterBuilder, enterWork } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
-export async function workRoutes(browser:Browser) {
+export async function workRoutes(browser:Browser,errors:string[]) {
   const routes:Screen[] = []
   for (const role of ["collector","reviewer","builder"]) {
     const builder = role === "builder"
@@ -22,7 +22,7 @@ export async function workRoutes(browser:Browser) {
     try {
       await enter(probe)
       const origin = new URL(probe.url()).origin
-      const profile = await (await probe.request.get(origin + "/api/me")).json()
+      const profile = await (await probe.request.get(origin + "/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
       const menu = builder ? studioNavigation((await (await probe.request.get(origin + "/api/studio?app=&section=&item=",{
         headers:{"x-norn-session":profile.sessionPin},
       })).json()).tools) : workNavigation(workSession(profile,adapters).pages.map(({id,title,accent}:{id:string,title:string,accent:string}) =>
@@ -40,6 +40,8 @@ export async function workRoutes(browser:Browser) {
             const rail = page.locator('[data-testid^="rail-"]:visible').first()
             const active = (await rail.getAttribute("data-testid"))!.slice(5)
             if (inbox) return visible(page,"space-"+active+"-inbox")
+            const section = visible(page,"studio-section-"+item.id)
+            if (builder && await section.isVisible()) return section
             const toggle = rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
             if (await toggle.isVisible()) await toggle.click()
             const target = visible(page,"page-"+active+"-"+item.id)
@@ -47,6 +49,7 @@ export async function workRoutes(browser:Browser) {
               const pin = visible(page,"pin-"+active+"-"+item.owner)
               if (menu.pins.find(p=>p.id===item.owner)?.home === item.id) return pin
               await pin.click()
+              if (builder) return section
             }
             return target
           },
@@ -62,7 +65,7 @@ export async function workRoutes(browser:Browser) {
       }
     } catch (error) {
       console.error(role, "discovery failed",error, (await probe.locator("body").innerText()).slice(0,480))
-      process.exitCode = 1
+      errors.push(role + " route discovery failed: " + error)
     } finally { await probe.close() }
   }
   return routes
