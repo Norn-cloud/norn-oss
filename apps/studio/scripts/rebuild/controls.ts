@@ -24,7 +24,7 @@ export type ValueType = {
 export type Construct = {
   security?:PolicyControls; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
-  domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
+  domain?:{version:string;scope:string;timezone:string;accessId?:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
 }
 export type Attempt = {construct:Construct; saved:boolean; gap:string; file:string}
