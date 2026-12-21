@@ -8,7 +8,7 @@ import { adapters } from "../exact/operations.ts"
 import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { studioNavigation, workNavigation } from "../exact/workspace-navigation.ts"
-import { enterBuilder, enterWork, leaveSample } from "./sweep-journeys.ts"
+import { enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
@@ -32,16 +32,15 @@ export async function workRoutes(browser:Browser,errors:string[]) {
         routes.push({
           role,route:(builder ? "designer/" : "work/")+item.id,state:"default",enter,
           async prepare(page) {
+            if (!builder) return queueTarget(page,item.id)
             if (page.viewportSize()!.width < 820) {
               await visible(page,"switch-spaces").click()
-              if (inbox) return page.getByRole("button",{name:"My work",exact:true}).filter({visible:true}).first()
               return visible(page,"shortcut-"+item.id)
             }
             const rail = page.locator('[data-testid^="rail-"]:visible').first()
             const active = (await rail.getAttribute("data-testid"))!.slice(5)
-            if (inbox) return visible(page,"space-"+active+"-inbox")
             const section = visible(page,"studio-section-"+item.id)
-            if (builder && await section.isVisible()) return section
+            if (await section.isVisible()) return section
             const toggle = rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
             if (await toggle.isVisible()) await toggle.click()
             const target = visible(page,"page-"+active+"-"+item.id)
@@ -49,7 +48,7 @@ export async function workRoutes(browser:Browser,errors:string[]) {
               const pin = visible(page,"pin-"+active+"-"+item.owner)
               if (menu.pins.find(p=>p.id===item.owner)?.home === item.id) return pin
               await pin.click()
-              if (builder) return section
+              return section
             }
             return target
           },
@@ -58,7 +57,7 @@ export async function workRoutes(browser:Browser,errors:string[]) {
             if (mobile) await visible(page,"mobile-"+item.id).and(page.locator('[aria-current="page"]')).waitFor()
             else if (builder) await visible(page,"studio-section-"+item.id).or(visible(page,"page-studio-"+item.id))
               .and(page.locator('[aria-current="page"]')).first().waitFor()
-            else await visible(page,inbox ? "rail-inbox" : "work-refresh").waitFor()
+            if (!builder) await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
         })
