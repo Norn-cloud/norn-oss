@@ -1057,12 +1057,12 @@ fn marking_reads_reject_fact_identity_and_scope_mismatches() {
     }
 }
 
-fn evolved_contact(region: &str) -> Model {
+fn evolved_contact(region: &str, phone: Json) -> Model {
     model(&[object(
         CONTACT_TYPE,
         &[
             text("email", &[CONTACT]),
-            text("phone", &[]),
+            phone,
             json!({"id":"region","type":{"kind":"text"},"default":region}),
             json!({"id":"counter","type":{"kind":"integer"},"default":"-7"}),
             json!({"id":"active","type":{"kind":"boolean"},"default":true}),
@@ -1077,7 +1077,8 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("cell.sqlite");
     let original = contact_model("email", &[CONTACT]);
-    let first = evolved_contact("d'Azur");
+    let phone = json!({"id":"phone","type":{"kind":"text"},"constraints":{"nullable":true}});
+    let first = evolved_contact("d'Azur", phone.clone());
     let mut store = open(&path, &original);
     store.bind("scope", SCOPE).expect("scope");
     store
@@ -1093,6 +1094,26 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
         2,
         vec![put(CONTACT_TYPE, "contact", &[("email", "a@b")])],
     );
+    let required = evolved_contact("d'Azur", text("phone", &[]));
+    let input = model_install_input("marking-schema-required", 3, &required, &[]);
+    let before = dump(&store);
+    let refused = |error: CellError| {
+        assert!(
+            matches!(error, CellError::DefinitionMigrationRefused(reason)
+            if reason.contains("marking.Contact.phone"))
+        );
+    };
+    refused(
+        store
+            .check_definitions_in_scope(&required, &input, Some(1), SCOPE)
+            .expect_err("missing required phone during plan"),
+    );
+    refused(
+        store
+            .install_definitions(required, input, Some(1), SCOPE)
+            .expect_err("missing required phone during install"),
+    );
+    assert_eq!(dump(&store), before);
     store
         .install_definitions(
             first.clone(),
@@ -1101,7 +1122,7 @@ fn current_markings_bind_evolved_schema_to_the_committed_values() {
             SCOPE,
         )
         .expect("install additive model");
-    let later = evolved_contact("new default");
+    let later = evolved_contact("new default", phone);
     store
         .install_definitions(
             later.clone(),
