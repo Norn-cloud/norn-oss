@@ -23,7 +23,7 @@ for (const kind of Object.keys(controls) as Kind[]) {
     expect(row.created).toBeLessThanOrEqual(row.saved)
     if (["object","field","numbering","key","link","marking"].includes(kind)) {
       expect(row.saved).toBe(targets.length)
-      expect(row.created).toBeGreaterThan(0)
+      expect(row.created).toBe(targets.length)
     }
     const failures=report.gaps.filter(([reason])=>reason.startsWith(kind+" · "))
     expect(failures.some(([reason])=>reason.includes("unmapped control"))).toBe(false)
@@ -41,9 +41,9 @@ for (const kind of Object.keys(controls) as Kind[]) {
 
 test("recovery, strict admission and replay expose missing workflow declarations",()=>{
   expect(report).toMatchObject({published:true,restarted:true,restored:true,control:[{passed:true}],admitted:true,equal:false,unattempted:0,
-    first:{kind:"field",control:"omit decimal rounding"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
+    first:{kind:"action",control:"add action"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
   expect(report.summary.object!.created).toBe(report.summary.object!.total)
-  expect(report.summary.field!.created).toBeGreaterThan(0)
+  expect(report.summary.field!.created).toBe(report.summary.field!.total)
 })
 
 test("replay may not load a separate definition set",()=>{

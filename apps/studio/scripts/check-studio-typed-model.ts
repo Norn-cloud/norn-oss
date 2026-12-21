@@ -58,7 +58,13 @@ export async function checkStudioTypedModel(withUnits=false) {
     await run(metadata+"/type/inner/member/1","save",{kind:"date"})
     await field(parcel,"currency","currency")
     const amount=await field(parcel,"amount","decimal")
-    await run(amount+"/type","save",{scale:"2",lo:"0",hi:"10000",rounding:"half_even",additivity:"additive",currencyProperty:"currency"})
+    const rounding=async()=>(await author.get("ontology",amount+"/type","")).fields.find(f=>f.key==="rounding")?.value
+    assert.equal(await rounding(),"")
+    await run(amount+"/type","save",{scale:"2",lo:"0",hi:"10000",rounding:"refuse",additivity:"additive",currencyProperty:"currency"})
+    assert.equal(await rounding(),"refuse")
+    await run(amount+"/type","save",{rounding:""})
+    await run(amount+"/type","save",{hi:"20000"})
+    assert.equal(await rounding(),"")
     await field(parcel,"created_at","instant")
     await field(parcel,"duration","duration")
     await field(parcel,"fragile","bool")
@@ -100,6 +106,11 @@ export async function checkStudioTypedModel(withUnits=false) {
       assert(row)
       const release=JSON.parse(row.content)
       const project=readBlueprint(release.blueprint)
+      const price=project.domains?.find(domain=>domain.namespace==="inventory")?.objects
+        .find(item=>item.name==="Parcel")?.fields.find(item=>item.name==="amount")?.type
+      assert(price?.kind==="decimal")
+      assert(!Object.hasOwn(price,"rounding"))
+      assert.deepEqual(price.currencySource,{property:"currency"})
       const compiled=compileProject(join(import.meta.dir,"../exact"),{id:"company",environmentId:"dev"},project,[])
       assert.equal(compiled.receipt,release.receipt)
       assert(project.objects.some(object=>object.source==="company_leave"))

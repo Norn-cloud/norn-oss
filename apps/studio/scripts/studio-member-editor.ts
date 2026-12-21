@@ -92,28 +92,27 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     )
     const series = owner.namingSeries
     f.field("prefix", "Prefix", series?.prefix ?? "")
-    f.field("pad", "Number width", String(series?.pad ?? 4))
+    f.field("pad", "Number width", String(series?.pad ?? ""))
     f.select(
       "reset",
       "Reset period",
-      ["none", "yearly", "monthly"].map((value) => ({ id: value, label: value })),
-      series?.reset ?? "none",
+      [{ id: "", label: "Not set" }, ...["none", "yearly", "monthly"].map((value) => ({ id: value, label: value }))],
+      series?.reset ?? "",
     )
-    f.field("property", "Number field", series?.property ?? "number", [], "A new name creates a text field automatically.")
+    f.field("property", "Number field", series?.property ?? "", [], "A new name creates a text field automatically.")
     f.action(series ? "save" : "create", series ? "Save series" : "Add numbering series", (values) => {
-      const pad = Number(fieldValue(values, "pad")),
+      const pad = values.pad ? Number(values.pad) : undefined,
+        reset = fieldValue(values, "reset") as "" | "none" | "yearly" | "monthly",
         prefix = text(fieldValue(values, "prefix")),
         property = fieldValue(values, "property")
       if (
-        !validKey(property) ||
+        (property && !validKey(property)) ||
         new TextEncoder().encode(prefix).length > 32 ||
         /[{}]/.test(prefix) ||
-        !Number.isInteger(pad) ||
-        pad < 1 ||
-        pad > 18
+        (pad !== undefined && (!Number.isInteger(pad) || pad < 1 || pad > 18))
       )
         throw Error("Use a literal prefix up to 32 bytes and a number width from 1 to 18.")
-      owner.namingSeries = { prefix, pad, reset: fieldValue(values, "reset") as "none" | "yearly" | "monthly", property }
+      owner.namingSeries = { prefix, ...(pad !== undefined ? {pad} : {}), ...(reset ? {reset} : {}), ...(property ? {property} : {}) }
       return { item: base + "/series/0" }
     })
     if (series)
@@ -196,10 +195,11 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "cascade",
       "Delete child rows with owner",
       [
+        { id: "", label: "Not set" },
         { id: "yes", label: "Yes" },
         { id: "no", label: "No" },
       ],
-      current?.cascade === false ? "no" : "yes",
+      current?.cascade === undefined ? "" : current.cascade ? "yes" : "no",
     )
     f.action(current ? "save" : "create", current ? "Save collection" : "Add collection", (values) => {
       const name = text(fieldValue(values, "name")),
@@ -216,7 +216,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         ...(max === undefined ? {} : { max }),
         ...(text(fieldValue(values, "rowId")) ? { rowId: text(fieldValue(values, "rowId")) } : {}),
         ...(text(fieldValue(values, "order")) ? { order: text(fieldValue(values, "order")) } : {}),
-        cascade: fieldValue(values, "cascade") === "yes",
+        ...(values.cascade ? {cascade: values.cascade === "yes"} : {}),
       }
       if (current) owner.ownedRows[index] = value
       else owner.ownedRows.push(value)

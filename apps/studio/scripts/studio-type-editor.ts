@@ -3,6 +3,7 @@ import type { Form } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
+const unset = { id: "", label: "Not set" }
 const kinds = [
   "text",
   "int",
@@ -23,7 +24,7 @@ const scalar = (kind: string): DraftType => {
   if (kind === "int") return { kind, lo: 0, hi: 100 }
   if (kind === "enum") return { kind, values: ["draft"] }
   if (kind === "decimal")
-    return { kind, scale: 2, lo: "0", hi: "100", rounding: "refuse" }
+    return { kind, scale: 2, lo: "0", hi: "100" }
   if (kind === "option") return { kind, inner: { kind: "text", maxBytes: 120 } }
   if (kind === "named") return { kind, name: "core.value", inner: { kind: "text", maxBytes: 120 } }
   if (kind === "list") return { kind, maxLen: 20, inner: { kind: "text", maxBytes: 120 } }
@@ -126,9 +127,9 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     f.field("marking", "Information marking", field.marking ?? "")
     f.select("collaborative", "Collaborative editing", choices(["no", "yes"]), field.collaborative ? "yes" : "no")
     if (field.collaborative) {
-      f.select("driver", "Collaboration driver", choices(["loro", "yrs"]), field.collaborative.driver ?? "loro")
+      f.select("driver", "Collaboration driver", [unset, ...choices(["loro", "yrs"])], field.collaborative.driver ?? "")
       f.field("checkpointAction", "Checkpoint action", field.collaborative.checkpointAction ?? "")
-      f.select("presence", "Show presence", choices(["no", "yes"]), field.collaborative.presence ? "yes" : "no")
+      f.select("presence", "Show presence", [unset, ...choices(["no", "yes"])], field.collaborative.presence === undefined ? "" : field.collaborative.presence ? "yes" : "no")
     }
     f.action("save", "Save field", (v) => {
       if (owner && "unique" in owner && field.name !== v.name) {
@@ -157,9 +158,9 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       field.collaborative =
         v.collaborative === "yes"
           ? {
-              driver: v.driver as "loro" | "yrs",
-              checkpointAction: v.checkpointAction || undefined,
-              presence: v.presence === "yes",
+              ...(v.driver ? {driver: v.driver as "loro" | "yrs"} : {}),
+              ...(v.checkpointAction ? {checkpointAction: v.checkpointAction} : {}),
+              ...(v.presence ? {presence: v.presence === "yes"} : {}),
             }
           : undefined
       return { item: base + "/field/" + index, message: "Field saved." }
@@ -254,13 +255,13 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
     f.select(
       "rounding",
       "Rounding",
-      choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"]),
-      value.rounding ?? "refuse",
+      [unset, ...choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"])],
+      value.rounding ?? "",
     )
     f.select(
       "additivity",
       "Additivity",
-      [{id:"",label:"Default"},...choices(["additive", "semi_additive", "non_additive"])],
+      [unset, ...choices(["additive", "semi_additive", "non_additive"])],
       value.additivity?.kind ?? "",
     )
     f.select("unitSystem", "Unit system", [{id:"",label:"None"},...choices(["ucum","qudt"])], value.unit?.system ?? "")
@@ -334,28 +335,29 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
           .map((x) => x.trim())
           .filter(Boolean),
       }
-    else if (next.kind === "decimal")
+    else if (next.kind === "decimal") {
+      const links = (v.currencyLinks ?? "").split(",").map(key => key.trim()).filter(Boolean)
+      if (links.length && !v.currencyProperty) throw Error("Choose a currency property for this link path.")
+      if (Boolean(v.unitSystem) !== Boolean(v.unitCode)) throw Error("Provide both a unit system and a unit code.")
+      const retainEmpty = value.kind === "decimal" && value.currencySource?.links?.length === 0
       next = {
         ...next,
         scale: int(v.scale ?? "2", "scale"),
         lo: parseDecimal(v.lo ?? "0", "minimum"),
         hi: parseDecimal(v.hi ?? "100", "maximum"),
-        rounding: v.rounding as typeof next.rounding,
+        ...(v.rounding ? { rounding: v.rounding as NonNullable<typeof next.rounding> } : {}),
         ...(v.additivity ? {additivity: {kind:v.additivity as "additive" | "semi_additive" | "non_additive"}} : {}),
         ...(v.unitSystem ? { unit: { system: v.unitSystem as "ucum" | "qudt", code: v.unitCode ?? "" } } : {}),
         ...(v.currencyProperty
           ? {
               currencySource: {
                 property: v.currencyProperty,
-                links: (v.currencyLinks ?? "")
-                  .split(",")
-                  .map((x) => x.trim())
-                  .filter(Boolean),
+                ...(links.length || retainEmpty ? {links} : {}),
               },
             }
           : {}),
       }
-    else if (next.kind === "named")
+    } else if (next.kind === "named")
       next = { ...next, name: v.typeName ?? next.name, inner: value.kind === "named" ? value.inner : next.inner }
     else if (next.kind === "list")
       next = {
