@@ -118,6 +118,8 @@ function stacks(points: ChartInput["points"]) {
 export function chartData(input: ChartInput): ChartData {
   if (!kinds.includes(input.kind)) throw TypeError("Unknown chart kind " + input.kind)
   checkFormat(input.format)
+  if (input.format.style === "currency" && input.format.digits === undefined && input.points.every(p => p.values.every(v => v === null || Number.isInteger(v))))
+    input = { ...input, format: { ...input.format, digits: 0 } }
   const ids = new Set<string>()
   const series = input.series.map((s, i) => {
     if (!s.id || ids.has(s.id)) throw TypeError("Chart series need unique ids")

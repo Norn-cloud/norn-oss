@@ -114,15 +114,8 @@ component Chart
     active = -1
   view
     column height=height min-width=0 box-sizing="border-box" gap="space.md" padding="space.lg" border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
-      row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
+      row gap="space.md" align-items="center" min-width=0
         text title font="type.strong" role="heading" aria-level=3 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
-        row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
-          for s, i in chart.series key=s.id
-            row gap="space.sm" align-items="center" min-width=0
-              view width="space.md" height="space.md" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(s.tone) aria-hidden=true
-              text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-          if chart.unit != ""
-            text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
         button press=flip display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted" aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
           :hover
             background-color="surface.subtle" color="ink.primary"
@@ -133,6 +126,13 @@ component Chart
           @media (max-width: 819px)
             width="segment.compact" height="segment.compact"
           image (table ? glyph("chart") : glyph("list")) class=IconControl aria-hidden=true
+      row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+        for s, i in chart.series key=s.id
+          row gap="space.sm" align-items="center" min-width=0
+            view width="space.md" height="space.md" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(s.tone) aria-hidden=true
+            text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if chart.unit != ""
+          text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
       row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
         if ready and !table
           for p in chart.points.slice(shown, shown + 1) key=p.id
@@ -142,7 +142,9 @@ component Chart
                 view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(v.tone) aria-hidden=true
                 text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
             if p.total != ""
-              text p.total font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${t("Total")} ${p.total}`
+              row gap="space.xs" align-items="baseline" min-width=0
+                text t("Total") font="type.meta" color="ink.muted" white-space="nowrap"
+                text p.total font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
       if table and ready
         scroll flex=1 min-height=0 min-width=0 overflow-x="auto" testId=`${tid}-table`
           table width="100%" border-spacing=0
