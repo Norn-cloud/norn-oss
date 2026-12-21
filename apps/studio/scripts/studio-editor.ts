@@ -6,7 +6,7 @@ import { designFor, rolesOf, type Editor, type Person } from "./studio-project.t
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
-import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
+import { entry, fieldValue, form, choice, quantity, type Context, type Form, names } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
 import { modelFields, modelWorkflow } from "./studio-model.ts"
 import { groups } from "./studio-groups.ts"
@@ -31,7 +31,7 @@ import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
 import { securityDisclosure, securityMarkings, securityPolicies, securitySeparation } from "./studio-security.ts"
 import { securityImpact } from "./security-impact.ts"
-import { readSecurity } from "../exact/security-model.ts"
+import { isOverlay, readSecurity } from "../exact/security-model.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -187,7 +187,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const active = store.active()
   const designs=resolveApps(project)
   const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
-  const app = selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
+  const governed=(project.domains ?? []).filter(domain=>!isOverlay(project,domain) && domain.objects.length)
+  const selectedDomain=governed.find(domain=>"domain/"+domain.namespace===selection.app)
+  const app = selectedDomain ? undefined : selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
     designs.find(a => a.id === selection.app) ?? designs[0]
   const records = app?.kind === "records"
   const stale = draft.base !== active.revision
@@ -228,13 +230,21 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("source","Definitions")
     if (!selectedObject) tool("test","Test as")
   }
+  if (selectedDomain) {
+    const security=readSecurity(project)
+    const count=(items:readonly {namespace:string}[])=>items.filter(item=>item.namespace===selectedDomain.namespace).length
+    tool("security","Roles and policies",count(security.policies))
+    tool("separation","Separation of duties",count(security.separations))
+    tool("markings","Markings",count(security.markings))
+    tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
+  }
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
+  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedDomain ? "security" : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
   const panel: StudioPanel = {
-    stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
+    stamp,saved,stale,tools,section,app:selectedDomain ? selection.app : app?.id ?? "",item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
     state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
-    apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
+    apps:[...project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),...governed.map(domain => entry("domain/"+domain.namespace,names(domain.namespace),"Model","indigo"))],title:"",caption:"",group:"",rows:[],
     heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:test.person,
     graphs:[],layouts:[],terms:[],vocabulary:app?.vocabulary ?? [],matrices:[],
   }
@@ -244,6 +254,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (selectedDomain && (section === "security" || section === "separation" || section === "markings"))
+    ({security:securityPolicies,separation:securitySeparation,markings:securityMarkings})[section](f,{...ctx,namespace:selectedDomain.namespace})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions,
       security:securityPolicies,separation:securitySeparation,markings:securityMarkings,disclosure:securityDisclosure}

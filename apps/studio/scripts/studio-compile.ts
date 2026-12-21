@@ -14,7 +14,7 @@ import { applyTemplateRules, templateCondition } from "./studio-template-limits.
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
-import { securityLowering } from "./security-source.ts"
+import { securityLowering, typedSecurity } from "./security-source.ts"
 import { isOverlay, workAccess } from "../exact/security-model.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
@@ -136,7 +136,8 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
     const typed = (project.domains ?? []).filter(domain => !isOverlay(project,domain))
-    if (typed.length) module("domains","domain0",domainProgram(typed))
+    const governed = typedSecurity(project,typed)
+    if (typed.length) module("domains","domain0",domainProgram(governed.domains) + governed.statements)
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records,securityLowering(project)))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))

@@ -7,16 +7,19 @@ import {
 import { checkBlueprint } from "./studio-project.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
 import { choice, entry, fieldValue, keyFor, quantity, type Active, type Form, type Values } from "./studio-form.ts"
+import type { AppDesign } from "../exact/blueprint.ts"
+
+type Scope = Omit<Active, "app"> & { app?: AppDesign; namespace?: string }
 
 const yesNo = [choice("no", "No"), choice("yes", "Yes")]
 const dutyLabel = (project: Blueprint, id: string) => project.duties.find(duty => duty.id === id)?.label ?? id
 
-function catalogFor(ctx: Active): SecurityCatalog | undefined {
-  if (ctx.app.kind !== "records") return undefined
-  return securityCatalogs(ctx.project).find(item => item.namespace === ctx.app.source)
+function catalogFor(ctx: Scope): SecurityCatalog | undefined {
+  const namespace = ctx.namespace ?? (ctx.app?.kind === "records" ? ctx.app.source : undefined)
+  return namespace === undefined ? undefined : securityCatalogs(ctx.project).find(item => item.namespace === namespace)
 }
 
-function guard(f: Form, ctx: Active) {
+function guard(f: Form, ctx: Scope) {
   const catalog = catalogFor(ctx)
   if (!catalog) {
     f.heading("Governed by its pack", "This object’s access comes from its installed pack policy. Open Duties to bind it to company roles.")
@@ -25,7 +28,7 @@ function guard(f: Form, ctx: Active) {
   return catalog
 }
 
-function change(ctx: Active, namespace: string, mutate: (declarations: DraftDeclaration[]) => void) {
+function change(ctx: Scope, namespace: string, mutate: (declarations: DraftDeclaration[]) => void) {
   if (!ctx.editor.assign) throw Error("Access management permission required.")
   const before = JSON.stringify(ctx.project.domains ?? [])
   const duties = ctx.project.duties.slice()
@@ -81,7 +84,7 @@ export function securityMatrix(project: Blueprint, catalog: SecurityCatalog, sel
     scope: catalog.label + " · " + catalog.namespace, count: quantity(rows.length, "role"), selected, empty: rows.length === 0, actions: columns, rows }
 }
 
-export function securityPolicies(f: Form, ctx: Active) {
+export function securityPolicies(f: Form, ctx: Scope) {
   const catalog = guard(f, ctx)
   if (!catalog) return
   const { project, editor } = ctx
@@ -237,7 +240,7 @@ export function securityPolicies(f: Form, ctx: Active) {
 
 const ruleLabels = { makerChecker: "Maker-checker", independentActor: "Independent actor", priorApproval: "Prior approval", emergencyStop: "Emergency stop" } as const
 
-export function securitySeparation(f: Form, ctx: Active) {
+export function securitySeparation(f: Form, ctx: Scope) {
   const catalog = guard(f, ctx)
   if (!catalog) return
   const { project, editor } = ctx
@@ -286,7 +289,7 @@ export function securitySeparation(f: Form, ctx: Active) {
   }, "danger")
 }
 
-export function securityMarkings(f: Form, ctx: Active) {
+export function securityMarkings(f: Form, ctx: Scope) {
   const catalog = guard(f, ctx)
   if (!catalog) return
   const { project, editor } = ctx
@@ -343,10 +346,14 @@ export function securityMarkings(f: Form, ctx: Active) {
   }, "danger")
 }
 
-export function securityDisclosure(f: Form, ctx: Active) {
+export function securityDisclosure(f: Form, ctx: Scope) {
   const catalog = guard(f, ctx)
   if (!catalog) return
   const { project, app } = ctx
+  if (!catalog.generated || app?.kind !== "records") {
+    f.heading("Preview after the model has actions", "The disclosure preview creates a sample record, so it runs on record apps today.")
+    return
+  }
   f.list("Disclosure preview", "Run the draft in an isolated cell and read a sample record as one role. Every result comes from the engine.", "Preview", [entry("@", "Read as a role")], "@")
   f.heading("Read as a role", "Studio creates the sample record, reads it as the role and asks to reveal each marked field.")
   f.select("role", "Role", project.duties.map(duty => choice(duty.id, duty.label)))
