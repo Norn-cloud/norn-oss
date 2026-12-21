@@ -1378,6 +1378,16 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
             "not a text or enum property",
         ),
         ("reads: Expense", "reads: Mandate", "reads names"),
+        (
+            "manager: [close, file]",
+            "manager: [close, file, approve]",
+            "grants of floor.desk permits it on every record",
+        ),
+        (
+            "roles: [\"owner\"],",
+            "roles: [\"owner\", \"manager\"],",
+            "roles of floor.desk permits it on every record",
+        ),
     ] {
         let mutant = source.replacen(old, new, 1);
         assert_ne!(mutant, source, "{old}");

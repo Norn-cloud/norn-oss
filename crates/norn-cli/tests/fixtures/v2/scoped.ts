@@ -81,7 +81,7 @@ export const close = Norn.action(floor, {
 export const desk = Norn.access(floor, {
   id: "desk",
   roles: ["owner"],
-  grants: { manager: [close] },
+  grants: { manager: [close, file] },
   abac: {
     rules: [
       {

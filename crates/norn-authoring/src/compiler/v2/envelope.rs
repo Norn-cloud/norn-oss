@@ -768,6 +768,20 @@ impl<'a> Module<'a> {
             &timer_targets,
             &mut read_roles,
         );
+        for rule in self
+            .access
+            .values()
+            .copied()
+            .flat_map(|policy| &policy.abac)
+            .flat_map(|abac| &abac.rules)
+            .filter(|rule| rule.reads)
+        {
+            if let Some(readers) = read_roles.get_mut(rule.resource_type.0.as_str()) {
+                for role in &rule.roles {
+                    readers.remove(role.as_str());
+                }
+            }
+        }
         push_read_rules(
             &mut rules,
             &component_objects,

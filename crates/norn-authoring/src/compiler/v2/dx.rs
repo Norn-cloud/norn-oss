@@ -76,6 +76,8 @@ pub(super) struct LocalNames {
     pub(super) settings: BTreeMap<String, SettingConst>,
     pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
     pub(super) global_actions: BTreeSet<String>,
+    pub(super) action_access: BTreeMap<String, String>,
+    pub(super) access: Vec<super::model::AccessDecl>,
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
 }
 
@@ -188,6 +190,10 @@ pub(super) fn lower(
             if decl.global {
                 registry.locals.global_actions.insert(id.clone());
             }
+            registry
+                .locals
+                .action_access
+                .insert(id.clone(), decl.access.clone());
             Declared {
                 kind: DefinitionKind::Action,
                 id,

@@ -9,7 +9,7 @@ use tsrs_core::P;
 
 use super::dx::{Registry, names, object_ref};
 use super::dx_policy::action_ref;
-use super::model::{AbacDecl, AbacRuleDecl, MakerCheckerDecl, PrincipalMatch};
+use super::model::{AbacDecl, AbacRuleDecl, AccessDecl, MakerCheckerDecl, PrincipalMatch};
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
@@ -41,6 +41,42 @@ pub(super) fn abac(
         ));
     }
     Ok(decl)
+}
+
+pub(super) fn conflict(registry: &Registry, declared: &AccessDecl) -> Option<String> {
+    let policies = || registry.locals.access.iter().chain([declared]);
+    for scoped in policies() {
+        let rules = scoped.abac.iter().flat_map(|abac| &abac.rules);
+        for (index, rule) in rules.enumerate() {
+            if !rule.reads && rule.principal.is_empty() {
+                continue;
+            }
+            for (action, role) in rule
+                .actions
+                .iter()
+                .flat_map(|action| rule.roles.iter().map(move |role| (action, role)))
+            {
+                for other in policies() {
+                    let blanket = other.roles.contains(role)
+                        && registry.locals.action_access.get(action) == Some(&other.policy_id)
+                        && !registry.locals.global_actions.contains(action);
+                    let granted = other
+                        .grants
+                        .get(role)
+                        .is_some_and(|actions| actions.contains(action));
+                    if blanket || granted {
+                        return Some(format!(
+                            "abac rule {index} of {} scopes {action} for role {role:?}, and {} of {} permits it on every record",
+                            scoped.policy_id,
+                            if blanket { "roles" } else { "grants" },
+                            other.policy_id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn maker_checker(
@@ -121,6 +157,15 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
     let reads = record.get("reads");
     if let Some(item) = reads {
         let object_type = object_ref(scope, registry, item)?;
+        if registry
+            .object(&object_type.0)
+            .is_some_and(|object| object.extends.is_some())
+        {
+            return Err(access_error(
+                item,
+                "reads names an object type that extends no other",
+            ));
+        }
         if resource_type
             .as_ref()
             .is_some_and(|seen| *seen != object_type)

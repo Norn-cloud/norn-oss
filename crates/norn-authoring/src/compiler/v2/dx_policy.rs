@@ -79,11 +79,15 @@ pub(super) fn ledger_decl(
 
 pub(super) fn access_decl(
     scope: &Scope,
-    registry: &Registry,
+    registry: &mut Registry,
     domain: &DomainDecl,
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let decl = access(scope, registry, domain, spec)?;
+    if let Some(conflict) = super::dx_abac::conflict(registry, &decl) {
+        return Err(CompileError::new("NORN-V2-ACCESS", conflict, spec));
+    }
+    registry.locals.access.push(decl.clone());
     Ok(declared(
         DefinitionKind::Access,
         decl.policy_id.clone(),
