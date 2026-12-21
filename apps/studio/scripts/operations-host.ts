@@ -394,7 +394,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            memberModel:true,
+            ...(managed ? {} : {memberModel:true}),
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
