@@ -1,6 +1,6 @@
 use glyph, IconMicro, IconSmall, Dot, QuietAction from "./controls.contract"
 use vizColor, TableRow from "./registry.contract"
-use shortHash from "./review.contract"
+use shortHash from "./action.contract"
 
 shape RecordValue
   id: string
