@@ -277,8 +277,8 @@ export function checkModel(app: AppDesign | CompanyObject): void {
   if ("id" in app && (typeof app.id !== "string" || !/^[a-z][a-z0-9-]{0,23}$/.test(app.id)))
     fail("app.id", "use a lowercase app id with hyphens, up to 24 characters")
   const modelValue: RecordModel = app.model
-  if (modelValue.fields.length < 1 || modelValue.fields.length > 16)
-    fail("model.fields", "add between 1 and 16 fields")
+  if (modelValue.fields.length < 1)
+    fail("model.fields", "add at least one field")
   const fields = modelValue.fields.map((field, index) => appField(field, `model.fields[${index}]`))
   const fieldKeys = new Set<string>()
   for (const field of fields) {
