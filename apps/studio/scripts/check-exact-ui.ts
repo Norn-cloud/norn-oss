@@ -10,7 +10,7 @@ const sweep = process.argv[2] === "--sweep"
 if (sweep && process.argv[3] === "--help") {
   console.log(`Run from apps/studio with Chromium and FFmpeg installed by playwright-core.
 Studio requires EXACT_CHECKOUT, EXACT_PREVIEW_HOME and norn on PATH.
-Run bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
+Run EXACT_SWEEP_BINDINGS=1 bun run pack:preview and bash scripts/exact-studio.sh sweep-work, then bun scripts/check-exact-ui.ts --sweep.
 For a different app run bun scripts/check-exact-ui.ts --sweep ./config.ts on its browser host.
 Default-export a SweepConfig from scripts/sweep.ts with url, boot (argv), contracts (directory),
 routes(browser) returning role, route, state, prepare(page) returning a click target, and ready(page).
@@ -18,7 +18,8 @@ Use enter(page) for role setup, configure(page,locale,theme) for app preferences
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
 The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
 Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
-Set budget and findingsBudget to paths relative to the project root.
+Set budget and findingsBudget to paths relative to the project root. Use chromeBudget for a separate chrome baseline.
+Mark bound text with data-sweep-text="data" or data-user-data and identifiers with data-identifier.
 Use --sweep --write to lower the findings budget after a complete capture. New or increased keys fail. Compare observed.json before accepting an initial baseline.`)
   process.exit(0)
 }

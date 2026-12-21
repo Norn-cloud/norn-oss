@@ -5,23 +5,29 @@ import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { memberEditor } from "./studio-member-editor.ts"
 import { typeEditor } from "./studio-type-editor.ts"
-import { packSetup, studioPacks } from "./studio-packs.ts"
+import { zoneOptions } from "./studio-zones.ts"
+import { packSetup, studioPackChoices, studioPacks } from "./studio-packs.ts"
 
 const list=(text:string)=>text.split(",").map(value=>value.trim()).filter(Boolean)
 const go=(item:string)=>({item,readOnly:true,message:""})
 const scopes=["org","tenant","environment","workspace","business_unit"] as const
 
-const zoneNames = [...new Set(["UTC",...Intl.supportedValuesOf("timeZone")])]
 const nsFor=(name:string,fallback:string)=>{
   const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")
   return id ? /^[a-z]/.test(id) ? id : "domain_"+id : fallback
 }
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
+function distinguish(choices:ReturnType<typeof choice>[]) {
+  const counts=new Map<string,number>()
+  for (const {label} of choices) counts.set(label,(counts.get(label) ?? 0)+1)
+  return choices.map(item=>counts.get(item.label)===1 ? item : choice(item.id,item.label+" · "+item.id))
+}
+
 function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const {project}=ctx
   const domains=project.domains ?? []
-  const packs=studioPacks(ctx.dir).map(pack=>choice(pack.id,pack.first.title))
+  const packs=studioPackChoices(ctx.dir)
   for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
     if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
   const roles=project.duties.filter(duty=>memberId.test(duty.id)).map(duty=>choice(duty.id,duty.label))
@@ -38,8 +44,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   f.field("version","Version",domain?.version ?? "1.0.0",[],"Identifies this version when you publish.")
   f.chips("scope","Keep records separate by",scopes.map(id=>choice(id,scopeLabels[id])),domain?.scope ?? ["org","environment"],
     "Each selected boundary separates records that would otherwise be shared.")
-  const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
-  f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
+  f.select("timezone","Time zone",zoneOptions(domain?.timezone),domain?.timezone ?? "",
     "Sets the local time used for dates and schedules.")
   const policies=domain ? domain.declarations.flatMap(d=>{
     const id=domain.namespace+"."+d.id
@@ -47,10 +52,10 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
     return [choice(id,typeof d.spec.label==="string" ? d.spec.label : id)]
   }) : []
   const pending=domain?.access && !policies.some(p=>p.id===domain.access)
-  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],pending ? "__new__" : domain?.access ?? "",
+  f.select("access","Access policy",[choice("","Not set"),...distinguish(policies),choice("__new__","Name a new policy")],pending ? "__new__" : domain?.access ?? "",
     "Actions use this policy. Choose one before publishing.")
   f.field("accessId","New policy name",pending ? domainPolicyName(domain.namespace,domain.access) : "",[],"Use a local name without dots, such as stock_access.")
-  f.chips("readerRoles","Members",roles,domain?.readerRoles ?? [],
+  f.chips("readerRoles","Members",distinguish(roles),domain?.readerRoles ?? [],
     "These roles can read every record and run every action in this domain.")
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
@@ -80,6 +85,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
     if (values.timezone) next.timezone=values.timezone
     else delete next.timezone
     const requires=list(values.requires ?? "")
+    if (values.pack) studioPacks(ctx.dir)
     if (values.pack && requires.includes(values.pack)) throw Error("A pack cannot depend on itself.")
     if (values.pack) next.pack={id:values.pack,...(requires.length ? {requires} : {}),...(values.revision?{revision:values.revision}:{})}
     else if (values.requires || values.revision) throw Error("Choose the pack before adding a version or dependencies.")

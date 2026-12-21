@@ -122,8 +122,8 @@ export function domainProgram(domains:DraftDomain[]) {
     const domain="domain"+index
     result.push("export const "+domain+" = Norn.domain("+literal({namespace,version,scope,access,timezone})+")")
     if (readerRoles?.length) {
-      const id=domainPolicyName(namespace,access)
-      if (!id) throw Error(namespace+" · Choose a policy from this domain.")
+      const id=access.slice(namespace.length+1)
+      if (!access.startsWith(namespace+".") || id.includes(".")) throw Error(namespace+" · Choose a policy from this domain.")
       result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id,roles:readerRoles})+")")
     }
     for (const object of d.objects) {

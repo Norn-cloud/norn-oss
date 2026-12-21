@@ -23,6 +23,7 @@ export type SweepConfig = {
   journeys?:Record<string,Journey>
   budget?:string
   findingsBudget?:string
+  chromeBudget?:string
   leave?:(page:Page)=>Promise<void>
   breakpoints?:number[]
   configure?:(page:Page,locale:string,theme:string)=>Promise<void>
@@ -36,7 +37,8 @@ export type Result = {
   video?:string
   key:string
   screenshot:string
-  findings:ReturnType<typeof detectGeometry>
+  findings:ReturnType<typeof detectGeometry>["findings"]
+  chrome?:ReturnType<typeof detectGeometry>["chrome"]
   error?:string
   samples?:Timing[]
   ms?:Timing
@@ -151,7 +153,7 @@ async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result
     await ready(page)
     row.ms = await finish.evaluate(fn => fn())
   } finally { await finish.dispose() }
-  if (pass === 1) row.findings = await page.evaluate(detectGeometry)
+  if (pass === 1) Object.assign(row,await page.evaluate(detectGeometry))
 }
 
 async function tabs(page:Page,parent:Result,out:string,rows:Result[],pass:number) {
@@ -268,7 +270,7 @@ export async function runSweep(config:SweepConfig) {
     const timing = checkBudget(config.budget,out,rows)
     timings = timing.timings
     const write = process.argv.includes("--write") && complete && !timing.errors.some(error => error.startsWith("Missing "))
-    errors.push(...checkFindings(config.findingsBudget,out,rows,write),...timing.errors)
+    errors.push(...checkFindings(config.findingsBudget,out,rows,write,config.chromeBudget),...timing.errors)
   } catch (error) {
     errors.push(String(error))
     throw error
