@@ -45,10 +45,21 @@ export function domainImpact(live:Blueprint,draft:Blueprint) {
     if (!isDeepStrictEqual(object,after.objects.get(id)) ||
         !isDeepStrictEqual(before.values.get("domain "+ns),after.values.get("domain "+ns))) affected.push(id)
   }
+  const dependents=new Map<string,string[]>()
   for (const [id,object] of before.objects) {
-    if (affected.includes(id)) continue
-    if (object.links.some(link=>affected.includes(link.target)) || object.ownedRows.some(row=>affected.includes(row.of)) ||
-        (object.extends && affected.includes(object.extends))) affected.push(id)
+    const targets=[...object.links.map(link=>link.target),...object.ownedRows.map(row=>row.of)]
+    if (object.extends) targets.push(object.extends)
+    for (const target of targets) {
+      const entries=dependents.get(target) ?? []
+      entries.push(id)
+      dependents.set(target,entries)
+    }
+  }
+  const visited=new Set(affected)
+  for (const type of affected) for (const id of dependents.get(type) ?? []) {
+    if (visited.has(id)) continue
+    visited.add(id)
+    affected.push(id)
   }
   return {changes,removals,affected}
 }
