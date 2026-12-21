@@ -714,7 +714,7 @@ component AppInbox
     inspecting(inbox.id, id)
   view
     column padding="12px 9px" gap=2 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-      button class=QuietAction press=visit(inbox.id, "") aria-label=(t("Open queue") + " · " + inbox.title) padding="5px 9px"
+      button class=QuietAction press=visit(inbox.id, "") aria-label=(t("Open queue") == "Open queue" ? "Open " + inbox.title + " queue" : t("Open queue") + " " + inbox.title) padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
         text inbox.title color="ink.primary" font="type.strong" overflow-wrap="anywhere"
