@@ -3,6 +3,11 @@ on:
   push:
     branches: [product/harness]
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Record the public Studio rebuild trial
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -59,6 +64,17 @@ jobs:
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
+      - name: Record the public rebuild
+        if: ${{ !cancelled() && inputs.rebuild }}
+        working-directory: apps/studio
+        run: bun scripts/rebuild/browser.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && inputs.rebuild }}
+        with:
+          name: studio-rebuild
+          path: apps/studio/dist/rebuild
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
