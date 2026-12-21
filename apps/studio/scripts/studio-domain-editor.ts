@@ -1,4 +1,5 @@
 import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exact/studio-schema.ts"
+import { memberId } from "../exact/security-model.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { memberEditor } from "./studio-member-editor.ts"
@@ -22,8 +23,8 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const packs=studioPacks(ctx.dir).map(pack=>choice(pack.id,pack.first.title))
   for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
     if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
-  const roles=[...new Set([...project.duties.map(d=>d.id),...domains.flatMap(d=>d.readerRoles ?? [])])]
-  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose who can read them.")
+  const roles=project.duties.filter(duty=>memberId.test(duty.id)).map(duty=>choice(duty.id,duty.label))
+  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose the domain’s members.")
   f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
   const used=new Set([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)])
   let index=1
@@ -47,8 +48,8 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],domain?.access ?? "",
     "Actions use this policy. Choose one before publishing.")
   f.field("accessId","New policy name","",[],"This name identifies the policy within this domain.")
-  f.chips("readerRoles","Who can read",roles.map(id=>choice(id,project.duties.find(d=>d.id===id)?.label ?? id)),domain?.readerRoles ?? [],
-    "Only the roles you choose here are added as readers.",true)
+  f.chips("readerRoles","Members",roles,domain?.readerRoles ?? [],
+    "These roles can read every record and run every action in this domain.")
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
   f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
