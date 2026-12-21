@@ -1,0 +1,69 @@
+import { journeys } from "./sweep-journeys.ts"
+import { previewStates } from "./sweep-states.ts"
+import { workRoutes } from "./sweep-work.ts"
+import { workspaceNavigation } from "../exact/navigation.ts"
+import { present } from "../exact/screens.ts"
+import { shellDefinition } from "./shell-admission.ts"
+import type { SweepConfig, Screen } from "./sweep.ts"
+
+export function studio(url:string): SweepConfig {
+  return {
+    url,
+    journeys,
+    budget:"sweep-budget.json",
+    breakpoints:[819,820,1019,1020],
+    async configure(page,locale,theme) {
+      const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
+      await main.waitFor()
+      const expected = locale === "ar" ? "rtl" : "ltr"
+      const appearance = () => main.evaluate(el => [getComputedStyle(el).direction,getComputedStyle(el).colorScheme])
+      const [dir,color] = await appearance()
+      if (dir !== expected || color !== theme) {
+        const mobile = page.viewportSize()!.width < 820
+        if (mobile) await page.getByTestId("switch-spaces").click()
+        await page.locator(mobile ? '[data-testid="compact-settings"]:visible' : '[data-testid^="preferences-"]:visible').click()
+        await page.getByTestId("theme-"+theme).click()
+        await page.getByTestId("language-"+locale).click()
+        await page.keyboard.press("Escape")
+        if (await page.getByTestId("close-spaces").isVisible()) await page.getByTestId("close-spaces").click()
+        const actual = await appearance()
+        if (actual[0] !== expected || actual[1] !== theme) throw Error("Unexpected presentation: "+actual.join(" "))
+      }
+    },
+    async routes(browser) {
+      const {spaces} = shellDefinition()
+      const drafts = present(await (await fetch(url + "__norn/screens")).json()).map(item => item.page)
+      const preview = spaces.flatMap(space => {
+        const menu = workspaceNavigation(spaces,space.id,true,{})
+        const pages = menu.pages.flatMap(item => item.owner === "dashboards" && drafts.length ? drafts : [item])
+        return pages.map((item): Screen => ({
+          role:"preview", route:space.id + "/" + item.id, state:"default",
+          async prepare(page) {
+            const mobile = page.viewportSize()!.width < 820
+            const visible = (id:string) => page.getByTestId(id).filter({visible:true})
+            if (mobile) {
+              await visible("switch-spaces").click()
+              const tab = visible("tab-" + space.id)
+              if (await tab.getAttribute("aria-selected") !== "true") {
+                await tab.click()
+                await visible("switch-spaces").click()
+              }
+              return visible("shortcut-" + item.id)
+            }
+            const rail = page.locator('[data-testid^="rail-"]:visible').first()
+            const active = (await rail.getAttribute("data-testid"))!.slice(5)
+            if (active !== space.id) await visible("space-" + active + "-" + space.id).click()
+            const target = visible("page-" + space.id + "-" + item.id)
+            if (!await target.isVisible()) return visible("pin-" + space.id + "-" + item.owner)
+            return target
+          },
+          async ready(page) {
+            const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
+            await page.getByTestId(id).and(page.locator('[aria-current="page"]:visible')).waitFor()
+          },
+        }))
+      })
+      return [...preview,...previewStates(url),...await workRoutes(browser)]
+    },
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "total": {"px":3297,"styles":72},
+  "files": {
+    "app.contract": {"px":1120,"styles":13},
+    "app.test.contract": {"px":0,"styles":0},
+    "controls.contract": {"px":42,"styles":0},
+    "decision.contract": {"px":47,"styles":0},
+    "designer.contract": {"px":243,"styles":0},
+    "directory.contract": {"px":26,"styles":0},
+    "flow.contract": {"px":103,"styles":1},
+    "intent.contract": {"px":136,"styles":3},
+    "layout.contract": {"px":83,"styles":0},
+    "object-governance.contract": {"px":82,"styles":5},
+    "permissions.contract": {"px":126,"styles":1},
+    "pipeline-showcase.contract": {"px":60,"styles":3},
+    "provenance-weave.contract": {"px":91,"styles":7},
+    "registry.contract": {"px":340,"styles":15},
+    "review.contract": {"px":219,"styles":5},
+    "views.contract": {"px":110,"styles":4},
+    "work.contract": {"px":469,"styles":15}
+  }
+}
