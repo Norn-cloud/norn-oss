@@ -474,6 +474,20 @@ const messages = {
   "Workspace access was denied. Choose another workspace.": "تم رفض الوصول إلى مساحة العمل. اختر مساحة عمل أخرى.",
   "Your workspace changed. Choose a workspace again.": "تغيّرت مساحة عملك. اختر مساحة عمل مرة أخرى.",
   "The workspace is unavailable. Choose another workspace.": "مساحة العمل غير متاحة. اختر مساحة عمل أخرى.",
+  "Show chart": "عرض المخطط",
+  "Show table": "عرض الجدول",
+  "Total": "الإجمالي",
+  "Point": "النقطة",
+  "Loading": "جارٍ التحميل",
+  "No data yet": "لا توجد بيانات بعد",
+  "Bulk actions": "إجراءات جماعية",
+  "selected": "محدد",
+  "Clear selection": "إلغاء التحديد",
+  "Select all rows": "تحديد كل الصفوف",
+  "Select row": "تحديد الصف",
+  "sorted ascending": "مرتب تصاعديًا",
+  "sorted descending": "مرتب تنازليًا",
+  "Show more": "عرض المزيد",
 }
 
 const dir = process.argv[2]

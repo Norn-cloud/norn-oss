@@ -9,6 +9,7 @@ use ReviewAlert, ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./
 use ObjectGovernance, ObjectGovernanceData from "./object-governance.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
 use PipelineShowcase from "./pipeline-showcase.contract"
+use Chart, ChartData from "./chart.contract"
 
 font "Manrope" = "assets/manrope.woff2"
 font "Geist" = "assets/geist.woff2"
@@ -32,15 +33,6 @@ shape Viewport
   height: number
   prefersReducedMotion: bool
   prefersColorScheme: string
-
-shape Bar
-  received: string
-  due: string
-  id: string
-  label: string
-  amount: string
-  height: number
-  share: number
 
 shape Order
   reported: string
@@ -92,7 +84,7 @@ shape Book
   title: string
   previewRows: number
   scopes: Options
-  bars: Bar[]
+  chart: ChartData
   id: string
   spaces: Choice[]
   share: number
@@ -1354,46 +1346,13 @@ component DashboardContent
                 button class=PillAction press=pick("@route.outstanding")
                   text "Review outstanding orders"
               else if block.kind == "chart"
-                OrderChart(bars=book.bars, inspect=inspect, limit=book.previewRows)
+                Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], height=320, inspect=inspect, tid="orders-chart")
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
                     text `${book.share}% received · ${book.range}` font="type.meta" color="ink.muted" testId="collection-share" flex=1 direction="ltr"
                     OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout")
               else if block.kind == "orders"
                 OrderRows(limit=book.previewRows, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
-
-component OrderChart
-  props
-    bars: Bar[]
-    limit: number
-    inspect: action
-  state offset = 0
-  derive start = offset < bars.length ? offset : 0
-  action pageTo(i: number)
-    offset = i
-  view
-    column gap=8 padding=4 border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width=1 border-color="line.border" border-style="solid"
-      row padding="6px 12px 2px" gap=8 align-items="center" flex-wrap="wrap"
-        text t("Orders by date") font="type.strong" flex=1
-        view width=7 height=7 border-radius=4 background-color="viz.indigo"
-        text t("Received") color="ink.muted" font="type.meta"
-        view width=7 height=7 border-radius=4 background-color="viz.remainder"
-        text t("Outstanding") color="ink.muted" font="type.meta"
-        if bars.length > limit
-          button class=Tool press=pageTo(start - limit) disabled=(start == 0) aria-label="Previous orders"
-            image "symbol:back" font-size=14 aria-hidden=true
-          button class=Tool press=pageTo(start + limit) disabled=(start + limit >= bars.length) aria-label="Next orders"
-            image "symbol:forward-chevron" font-size=14 aria-hidden=true
-      row background-color="surface.island" border-radius="radius.well" padding="14px 8px" align-items="flex-end" overflow-x="auto" border-width=1 border-style="solid" border-color="line.well"
-        for bar in bars.slice(start, start + limit) key=bar.id
-          button press=inspect(bar.id) testId=`day-${bar.id}` aria-label=`${bar.label}, ${bar.amount}, ${t("Received")} ${bar.received}, ${t("Outstanding")} ${bar.due}` display="flex" flex-direction="column" gap=8 align-items="center" flex=1 min-width=112 background-color="surface.island" padding=0 border-width=0 cursor="pointer"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            column width="55%" max-width=72 height=bar.height gap=(bar.share > 0 and bar.share < 100 ? 1 : 0) border-radius="8px 8px 0 0" overflow="hidden"
-              view flex-grow=(100 - bar.share) flex-basis=0 background-color="viz.remainder"
-              view flex-grow=bar.share flex-basis=0 background-color="viz.indigo"
-            text bar.label color="ink.muted" font="type.meta"
-            text bar.amount direction="ltr" color="ink.primary" font="type.meta" overflow-wrap="anywhere"
 
 component OrderRows
   props

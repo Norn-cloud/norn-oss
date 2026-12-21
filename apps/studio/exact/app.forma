@@ -144,3 +144,4 @@ icons
   icon.sidebar = icon(svg "lucide-panel-left.svg")
   icon.sun = icon(svg "lucide-sun.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
+  icon.up = icon.send

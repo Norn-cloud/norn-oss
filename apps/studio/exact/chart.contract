@@ -1,0 +1,194 @@
+use IconControl, glyph from "./controls.contract"
+
+shape ChartSeries
+  id: string
+  label: string
+  tone: string
+
+shape ChartValue
+  id: string
+  series: string
+  tone: string
+  value: number
+  base: number
+  shown: string
+  present: bool
+  top: bool
+
+shape ChartPoint
+  id: string
+  label: string
+  total: string
+  values: ChartValue[]
+
+shape ChartTick
+  value: number
+  label: string
+
+shape ChartData
+  kind: string
+  state: string
+  unit: string
+  summary: string
+  low: number
+  high: number
+  gutter: number
+  labelWidth: number
+  series: ChartSeries[]
+  points: ChartPoint[]
+  ticks: ChartTick[]
+
+shape ChartPage
+  dir: string
+  lang: string
+
+fn chartInk(tone: string): string = tone == "indigo" ? "viz.indigo" : tone == "emerald" ? "viz.emerald" : tone == "amber" ? "viz.amber" : tone == "violet" ? "viz.violet" : tone == "sky" ? "viz.sky" : tone == "rose" ? "viz.rose" : tone == "gold" ? "viz.gold" : tone == "remainder" ? "viz.remainder" : "viz.neutral"
+fn chartCaption(captions: string[], index: number, fallback: string): string = match first(captions.slice(index, index + 1)) { case some(caption) => caption, case none => fallback }
+
+style ChartToggle
+  display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer"
+  width=32 height=32 padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted"
+  :hover
+    background-color="surface.subtle" color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 819px)
+    width=44 height=44
+
+style ChartLabel
+  font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap"
+
+style ChartCell
+  font="type.meta" padding="6px 8px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap"
+
+component Chart
+  props
+    chart: ChartData
+    title: string
+    captions: string[]
+    height: number
+    inspect: action
+    tid: string
+  resource page = exactPage() as shape ChartPage
+  state width = 0
+  state plot = 0
+  state active = -1
+  state focused = false
+  state table = false
+  derive rtl = page.dir == "rtl"
+  derive count = chart.points.length
+  derive ready = chart.state == "ready" and count > 0
+  derive span = max(1, plot - 9)
+  derive band = count > 0 ? width / count : 0
+  derive every = width <= 0 or count == 0 ? 1 : max(1, ceil(count * chart.labelWidth / width))
+  derive shown = active >= 0 and active < count ? active : count - 1
+  action fit(w: number, h: number)
+    width = w
+    plot = h
+  action move(e: PointerEvent)
+    if ready and width > 0
+      active = min(count - 1, max(0, floor((rtl ? width - e.offsetX : e.offsetX) / band)))
+  action release(e: PointerEvent)
+    if ready and width > 0
+      match first(chart.points.slice(min(count - 1, max(0, floor((rtl ? width - e.offsetX : e.offsetX) / band))), count))
+        case some(point)
+          inspect(point.id)
+        case none
+          active = -1
+  action hovered(on: bool)
+    if !on and !focused
+      active = -1
+  action enter
+    focused = true
+    if ready and active < 0
+      active = count - 1
+  action leave
+    focused = false
+    active = -1
+  action press(k: string)
+    if ready
+      if k == (rtl ? "ArrowLeft" : "ArrowRight")
+        active = min(count - 1, active + 1)
+      else if k == (rtl ? "ArrowRight" : "ArrowLeft")
+        active = active <= 0 ? 0 : active - 1
+      else if k == "Home"
+        active = 0
+      else if k == "End"
+        active = count - 1
+      else if k == "Escape"
+        active = -1
+      else if (k == "Enter" or k == " ") and active >= 0
+        match first(chart.points.slice(active, active + 1))
+          case some(point)
+            inspect(point.id)
+          case none
+            active = -1
+  action flip
+    table = !table
+    active = -1
+  view
+    column height=height min-width=0 box-sizing="border-box" gap=8 padding="12px 14px" border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.border" testId=tid
+      row gap=8 align-items="center" flex-wrap="wrap" min-width=0
+        text title font="type.strong" role="heading" aria-level=3 flex="1 1 140px" min-width=0 overflow-wrap="anywhere"
+        row gap=12 align-items="center" flex-wrap="wrap" min-width=0
+          for s, i in chart.series key=s.id
+            row gap=6 align-items="center" min-width=0
+              view width=8 height=8 flex-shrink=0 border-radius=4 background-color=chartInk(s.tone) aria-hidden=true
+              text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if chart.unit != ""
+            text chart.unit class=ChartLabel direction="ltr" testId=`${tid}-unit`
+        button class=ChartToggle press=flip aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
+          image (table ? glyph("chart") : glyph("list")) class=IconControl aria-hidden=true
+      row gap=10 align-items="center" flex-wrap="wrap" min-height=20 min-width=0 aria-live="polite" testId=`${tid}-readout`
+        if ready and !table
+          for p in chart.points.slice(shown, shown + 1) key=p.id
+            text p.label font="type.meta" font-weight=600 color="ink.primary" overflow-wrap="anywhere"
+            for v, i in p.values key=v.id
+              row gap=5 align-items="center" min-width=0
+                view width=6 height=6 flex-shrink=0 border-radius=3 background-color=chartInk(v.tone) aria-hidden=true
+                text v.shown class=ChartLabel color="ink.primary" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
+            if p.total != ""
+              text p.total class=ChartLabel direction="ltr" aria-label=`${t("Total")} ${p.total}`
+      if table and ready
+        scroll flex=1 min-height=0 min-width=0 overflow-x="auto" testId=`${tid}-table`
+          table width="100%" border-spacing=0
+            caption text-align="start" padding="0 8px 6px"
+              text chart.summary font="type.meta" color="ink.muted"
+            thead
+              tr
+                th class=ChartCell text-align="start" scope="col"
+                  text t("Point") color="ink.muted"
+                for s, i in chart.series key=s.id
+                  th class=ChartCell text-align="end" scope="col"
+                    text chartCaption(captions, i, s.label) color="ink.muted"
+            tbody
+              for p in chart.points key=p.id
+                tr
+                  th class=ChartCell text-align="start" scope="row"
+                    text p.label color="ink.primary" font-weight=500
+                  for v, i in p.values key=v.id
+                    td class=ChartCell text-align="end"
+                      text v.shown color=(v.present ? "ink.primary" : "ink.muted") direction="ltr"
+      else
+        row flex=1 min-height=0 min-width=0 gap=8
+          column width=chart.gutter flex-shrink=0 position="relative" aria-hidden=true
+            for tick in chart.ticks key=tick.value
+              text tick.label class=ChartLabel position="absolute" inset-inline-end=0 top=(plot <= 0 ? 0 : 8 + (chart.high - tick.value) / (chart.high - chart.low) * span - 8) direction="ltr"
+          column flex=1 min-width=0 gap=6
+            view flex=1 min-height=40 position="relative" resize=fit
+              if ready and active >= 0 and active < count
+                view position="absolute" top=0 bottom=0 inset-inline-start=(active * band) width=band border-radius=4 background-color="viz.track" aria-hidden=true
+              canvas surface=chartGrid(chart, rtl) position="absolute" inset=0 width="100%" height="100%" color="line.hairline" aria-hidden=true
+              if ready
+                for s, i in chart.series key=s.id
+                  canvas surface=chartSeries(chart, i, active, rtl) position="absolute" inset=0 width="100%" height="100%" color=chartInk(s.tone) aria-hidden=true
+              view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=chart.summary aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius=4 pointermove=move pointerup=release hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+                :focus-visible
+                  outline="2px solid rail.focus" outline-offset=2
+                if chart.state == "loading"
+                  text t("Loading") font="type.meta" color="ink.muted" role="status"
+                else if !ready
+                  text t("No data yet") font="type.row" color="ink.muted" role="status" text-align="center" padding="0 12px"
+            row height=18 min-width=0 aria-hidden=true
+              for p, i in chart.points key=p.id
+                text (i % every == 0 ? p.label : "") class=ChartLabel flex=1 min-width=0 text-align="center" overflow="hidden" text-overflow="ellipsis"
