@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { Database } from "bun:sqlite"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { studioFixture, login } from "./check-studio-authoring.ts"
+import { studioFixture, login, confirmWidening } from "./check-studio-authoring.ts"
 import { compileProject } from "./studio-compile.ts"
 import { readBlueprint } from "./studio-ontology.ts"
 
@@ -99,7 +99,7 @@ export async function checkStudioTypedModel(withUnits=false) {
     const review=await author.get("releases","@")
     assert(review.releaseGroups?.some(group=>group.label==="Model changes" && group.rows.some(row=>row.label.includes("reference + batch"))))
     await assert.rejects(author.submit(review,"publish",{},"wrong"),/review/i)
-    await author.submit(review,"publish")
+    await author.submit(review,"publish",confirmWidening(review))
     const db=new Database(join(home,"cells/company/studio.sqlite"),{readonly:true})
     try {
       const row=db.query<{content:string},[]>("SELECT content FROM release WHERE active=1 AND revision=1").get()

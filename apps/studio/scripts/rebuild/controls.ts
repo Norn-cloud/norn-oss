@@ -39,8 +39,9 @@ export async function publish(ui:Controls, app:string) {
     const panel=await ui.view(app,"releases","@")
     assert.equal(panel.section,"releases")
     if (command==="publish") assert.match(panel.review,/^[a-f0-9]{64}$/)
-    assert(available(panel,command,{}))
-    const result=await ui.submit(panel,command,{})
+    const changes=command==="publish" && panel.fields.some(field=>field.key==="widening") ? {widening:"confirm"} : {}
+    assert(available(panel,command,changes))
+    const result=await ui.submit(panel,command,changes)
     assert(result.ok,result.message)
   }
 }
