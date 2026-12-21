@@ -458,11 +458,11 @@ where
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, catalog, &bound)?;
-    let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
+    let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
+    let mut record = record(call, trigger_row, &delta)?;
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
     }
-    let trigger_row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
     record.effective_input =
         bind::resolved_series_input(&call.input, &allocations, &trigger_row.name);
     let trigger_generated = allocations
@@ -889,21 +889,6 @@ where
         )?;
         let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);
         super::append_command_events(&mut events, &staged.effects, &action_call);
-        let commit_model = CommitModel::new(catalog);
-        for claim in &delta.consume {
-            let canonical = commit_model
-                .try_canonical_claim(claim)
-                .ok_or_else(|| invalid("claim.type"))?;
-            let key = claim_key(&canonical);
-            let expected = host.load(&key).map_err(super::host_failure)?.version;
-            fact_writes.push(FactWrite {
-                key,
-                expected,
-                mutation: FactMutation::Put {
-                    values: record.to_values(),
-                },
-            });
-        }
         let after = View {
             pending,
             links: &link_writes,
@@ -953,7 +938,33 @@ where
                 return Err(error);
             }
         };
+    if decl.writes.iter().zip(writes).any(|(write, rule)| {
+        write.binding == trigger_row.name
+            && write.property.as_str() == "status"
+            && rule.reads.is_empty()
+    }) && let Some(status) = fact_writes.iter().find_map(|write| match &write.mutation {
+        FactMutation::Put { values } if write.key == trigger_row.key => {
+            bind::state(Some(values), "status")
+        }
+        _ => None,
+    }) {
+        record.to = status;
+    }
     let commit_model = CommitModel::new(catalog);
+    for claim in &delta.consume {
+        let canonical = commit_model
+            .try_canonical_claim(claim)
+            .ok_or_else(|| invalid("claim.type"))?;
+        let key = claim_key(&canonical);
+        let expected = host.load(&key).map_err(super::host_failure)?.version;
+        fact_writes.push(FactWrite {
+            key,
+            expected,
+            mutation: FactMutation::Put {
+                values: record.to_values(),
+            },
+        });
+    }
     let written_keys: BTreeSet<CanonicalKey> = fact_writes
         .iter()
         .map(|write| commit_model.canonical_key(&write.key))

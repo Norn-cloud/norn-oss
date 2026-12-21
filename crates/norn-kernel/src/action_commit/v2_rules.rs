@@ -539,21 +539,6 @@ pub(super) struct Rule {
     pub(super) declassify: BTreeSet<String>,
 }
 
-pub(super) fn evaluate_pure(rule: &Rule, inputs: &BTreeMap<String, Value>) -> Option<Value> {
-    let admitted = rule.facts.admitted();
-    let params = admitted
-        .program()
-        .params
-        .iter()
-        .map(|param| inputs.get(&param.name).cloned())
-        .collect::<Option<Vec<_>>>()?;
-    let validated = ValidatedInputs::new(admitted, params, BTreeMap::new()).ok()?;
-    match eval(admitted, &validated).ok()?.exit {
-        EvalExit::Value(value) => Some(value),
-        EvalExit::Trap(_) | EvalExit::OutOfFuel => None,
-    }
-}
-
 pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, Refused<X>> {
     let program = &payload.program;
     let mut reads = BTreeMap::new();

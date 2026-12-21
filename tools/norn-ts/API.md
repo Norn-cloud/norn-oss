@@ -102,7 +102,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`SemVer`](src/v2/define.ts#L9) | TypeAlias | `` `${number}.${number}.${number}` `` |
 | [`SeparationOfDutiesSpec`](src/v2/define.ts#L451) | TypeAlias | — |
 | [`SettingDef`](src/v2/define.ts#L418) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
-| [`SettingValue`](src/v2/define.ts#L427) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`SettingValue`](src/v2/define.ts#L427) | TypeAlias | — |
 | [`SliceEntry`](src/v2/builders.ts#L171) | TypeAlias | — |
 | [`SubmitActionCmd`](src/v2/hooks.ts#L157) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
 | [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |
@@ -224,7 +224,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`SemVer`](src/v2/define.ts#L9) | TypeAlias | `` `${number}.${number}.${number}` `` |
 | [`SeparationOfDutiesSpec`](src/v2/define.ts#L451) | TypeAlias | — |
 | [`SettingDef`](src/v2/define.ts#L418) | Interface | Required fields: `kind`, `key`, `type`, `value`, `effectiveFrom`, `effectiveTo`. |
-| [`SettingValue`](src/v2/define.ts#L427) | TypeAlias | `` V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string `` |
+| [`SettingValue`](src/v2/define.ts#L427) | TypeAlias | — |
 | [`SliceEntry`](src/v2/builders.ts#L171) | TypeAlias | — |
 | [`SubmitActionCmd`](src/v2/hooks.ts#L157) | Interface | Required fields: `_tag`, `actionId`, `input`, `proof`. |
 | [`SubmitResult`](src/v2/hooks.ts#L104) | TypeAlias | — |

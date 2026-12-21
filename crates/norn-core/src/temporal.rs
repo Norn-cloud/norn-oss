@@ -268,9 +268,7 @@ fn parse_rfc3339_utc(value: &str) -> Result<JiffDateTime, TemporalError> {
 const NANOS_PER_SEC: i128 = 1_000_000_000;
 const SECS_PER_DAY: i128 = 86_400;
 
-pub const INSTANT_MIN_NANOS: i128 = -62_135_596_800_000_000_000;
-
-pub const INSTANT_MAX_NANOS: i128 = 253_402_300_799_999_999_999;
+pub use norn_ir::temporal::{INSTANT_MAX_NANOS, INSTANT_MIN_NANOS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DstPolicy {

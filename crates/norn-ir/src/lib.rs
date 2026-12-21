@@ -60,6 +60,7 @@ pub mod rule;
 pub mod runtime;
 pub mod setting;
 pub mod technical_view;
+pub mod temporal;
 pub mod v2;
 
 pub use access::{

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 #[path = "../../../verification/kernel-v2/drivers/approval.rs"]
 mod approval_trace;
+mod setting_status;
 
 const ORDER: &str = "commerce.SalesOrder";
 const PREPARED_INTENT_DOMAIN: &[u8] = b"norn.action.prepared-intent.v2\0";

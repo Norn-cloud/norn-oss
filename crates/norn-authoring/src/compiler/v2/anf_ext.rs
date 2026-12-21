@@ -127,7 +127,6 @@ impl<'a> Core<'a> {
             .scope
             .symbol(node)
             .and_then(|name| self.env.settings.get(name))
-            .filter(|value| value.value.is_some())
             .ok_or_else(invalid)?;
         self.bind(
             setting.ty.clone(),

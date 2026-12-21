@@ -421,6 +421,12 @@ impl Definitions {
         if let Some(clause) = action.def.unsupported_wasm_clause() {
             return Some(clause);
         }
+        if action
+            .rules()
+            .any(|rule| !rule.facts.admitted().settings().is_empty())
+        {
+            return Some("readSetting");
+        }
         if action.rules().any(|rule| {
             rule.facts
                 .admitted()
@@ -589,7 +595,7 @@ impl Definitions {
                 .read_paths()
                 .iter()
                 .all(|path| path.hops.is_empty() && path.alias == alias);
-        if !valid_reads {
+        if !valid_reads || !facts.admitted().settings().is_empty() {
             self.unsupported_law_types.insert(owner);
             return;
         }

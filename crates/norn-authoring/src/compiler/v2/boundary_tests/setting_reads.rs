@@ -64,3 +64,53 @@ fn action_only_reads_module_settings_and_cannot_capture_a_local() {
         assert_err_at(&[(PATH, &source)], "NORN-V2-SETTING", PATH, name);
     }
 }
+
+#[test]
+fn scalar_setting_reads_do_not_need_a_core_literal() -> Result<(), String> {
+    for (kind, value) in [
+        ("currency", "USD"),
+        ("instant", "2026-03-01T04:05:06Z"),
+        ("duration", "PT1H30M"),
+    ] {
+        let source = r#"import { E, Norn, T } from "@norn/authoring/v2"
+export const ops = Norn.domain({ namespace: "ops", version: "1.0.0", scope: ["org"], access: "ops.operator" })
+export const limit = Norn.setting(ops, {
+  key: "limit", type: T.KIND(), value: "VALUE", effectiveFrom: "2026-01-01", effectiveTo: "2027-01-01T00:00:00Z",
+})
+export const Ticket = Norn.object(ops, { name: "Ticket", implements: ["ops.WorkItem"], properties: { cap: T.KIND() } })
+export const issue = Norn.action(ops, {
+  id: "issue", produces: { ticket: Ticket },
+  decide: (ctx) => ({ write: { ticket: { cap: E.readSetting(limit) } } }),
+})
+export const operator = Norn.access(ops, { id: "operator", roles: ["operator"] })
+"#.replace("KIND",kind).replace("VALUE",value);
+        let output = expect_ok(&[(PATH, &source)], &Options::default());
+        let program = output
+            .core_programs
+            .get("ops.issue.write.ticket.cap")
+            .ok_or("missing cap rule")?;
+        assert!(program.body.lets.iter().any(|binding| matches!(
+            &binding.op, Op::ReadSetting { key, as_of: None } if key == "ops.limit"
+        )));
+        let malformed = source.replace(value, "invalid");
+        assert_err_at(&[(PATH, &malformed)], "NORN-V2-SETTING", PATH, kind);
+        let direct = source.replace("E.readSetting(limit)", "limit");
+        assert_err_at(&[(PATH, &direct)], "NORN-V2-SETTING", PATH, kind);
+    }
+    Ok(())
+}
+
+#[test]
+fn setting_windows_must_cover_valid_calendar_days() {
+    for invalid in [
+        "0000-01-01",
+        "2026-02-29",
+        "2026-12-01T24:00:00Z",
+        "2026-12-01T00:60:00Z",
+        "2026-12-01T00:00:60Z",
+        "2026-12-01T00:01:00Z\", effectiveTo: \"2026-12-01T23:59:59Z",
+    ] {
+        let input = NUMERIC.replace("2026-12-01", invalid);
+        assert_err_at(&[(PATH, &input)], "NORN-V2-SETTING", PATH, invalid);
+    }
+}

@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
 use crate::{Date, Dec, Value};
-use norn_ir::RuntimeValue;
-use norn_ir::calendar::days_from_civil;
+pub use norn_ir::temporal::{parse_duration_nanos, parse_instant_nanos};
 use norn_ir::v2::ty::CoreType;
+use norn_ir::{RuntimeValue, SettingRoot, SettingValue};
 
-const NANOS_PER_SEC: i128 = 1_000_000_000;
-const SECS_PER_DAY: i128 = 86_400;
+const NANOS_PER_DAY: i128 = 86_400_000_000_000;
 
 #[must_use]
 pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
@@ -88,6 +87,62 @@ pub fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     }
 }
 
+fn utc_date(text: &str) -> Option<Date> {
+    if let Some(date) = Date::parse(text) {
+        return Some(date);
+    }
+    let days = i64::try_from(parse_instant_nanos(text)?.div_euclid(NANOS_PER_DAY)).ok()?;
+    let (year, month, day) = norn_ir::calendar::civil_from_days(days)?;
+    Date::new(
+        u16::try_from(year).ok()?,
+        u8::try_from(month).ok()?,
+        u8::try_from(day).ok()?,
+    )
+}
+
+pub fn setting_window(root: &SettingRoot) -> Result<(Date, Option<Date>), &'static str> {
+    let from = utc_date(&root.effective_from).ok_or("payload.effectiveFrom")?;
+    let to = root
+        .effective_to
+        .as_deref()
+        .map(|text| utc_date(text).ok_or("payload.effectiveTo"))
+        .transpose()?;
+    if to.is_some_and(|end| end <= from) {
+        return Err("payload.effectiveTo");
+    }
+    Ok((from, to))
+}
+
+#[must_use]
+pub fn setting_value(ty: &CoreType, value: &SettingValue) -> Option<Value> {
+    let raw = match (ty, value) {
+        (CoreType::Option { inner }, _) => {
+            return setting_value(inner, value).map(|v| Value::Some(Box::new(v)));
+        }
+        (
+            CoreType::Text { .. }
+            | CoreType::Enum { .. }
+            | CoreType::Currency
+            | CoreType::Date
+            | CoreType::Instant
+            | CoreType::Duration,
+            SettingValue::Text(text),
+        ) => RuntimeValue::String(text.clone()),
+        (CoreType::Bool, SettingValue::Boolean(flag)) => RuntimeValue::Bool(*flag),
+        (CoreType::Record { .. } | CoreType::List { .. }, SettingValue::Json(json)) => {
+            RuntimeValue::from_ir(json).ok()?
+        }
+        (CoreType::Int(_), SettingValue::Number(literal)) => {
+            return literal.as_str().parse().ok().map(Value::Int);
+        }
+        (CoreType::Decimal(_) | CoreType::Quantity(_), SettingValue::Number(literal)) => {
+            RuntimeValue::String(literal.as_str().to_owned())
+        }
+        _ => return None,
+    };
+    core(ty, &raw)
+}
+
 #[must_use]
 pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     if number.scale() == scale {
@@ -104,116 +159,170 @@ pub fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     Dec::new(number.mantissa().checked_div(factor)?, scale)
 }
 
-#[must_use]
-pub fn parse_instant_nanos(text: &str) -> Option<i128> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20 || !matches!(bytes.get(10), Some(b'T' | b't')) {
-        return None;
-    }
-    let date = Date::parse(text.get(..10)?)?;
-    let days = days_from_civil(
-        i64::from(date.year()),
-        u32::from(date.month()),
-        u32::from(date.day()),
-    )?;
-    if bytes.get(13) != Some(&b':') || bytes.get(16) != Some(&b':') {
-        return None;
-    }
-    let hour = digits(text.get(11..13)?)?;
-    let minute = digits(text.get(14..16)?)?;
-    let second = digits(text.get(17..19)?)?;
-    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
-        return None;
-    }
-    let rest = text.get(19..)?;
-    let (frac_nanos, tz) = if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if digits_len == 0 || digits_len > 9 {
-            return None;
-        }
-        let frac: i128 = after_dot.get(..digits_len)?.parse().ok()?;
-        let scale = 10_i128.checked_pow(u32::try_from(9_usize.checked_sub(digits_len)?).ok()?)?;
-        (frac.checked_mul(scale)?, after_dot.get(digits_len..)?)
-    } else {
-        (0_i128, rest)
-    };
-    let offset_secs: i128 = if tz == "Z" || tz == "z" {
-        0
-    } else if tz.len() == 6 && tz.as_bytes().get(3) == Some(&b':') {
-        let sign: i128 = if tz.starts_with('+') {
-            1
-        } else if tz.starts_with('-') {
-            -1
-        } else {
-            return None;
-        };
-        let oh = digits(tz.get(1..3)?)?;
-        let om = digits(tz.get(4..6)?)?;
-        if !(0..24).contains(&oh) || !(0..60).contains(&om) {
-            return None;
-        }
-        sign.checked_mul(oh.checked_mul(3600)?.checked_add(om.checked_mul(60)?)?)?
-    } else {
-        return None;
-    };
-    let utc_secs = i128::from(days)
-        .checked_mul(SECS_PER_DAY)?
-        .checked_add(hour.checked_mul(3600)?)?
-        .checked_add(minute.checked_mul(60)?)?
-        .checked_add(second)?
-        .checked_sub(offset_secs)?;
-    utc_secs.checked_mul(NANOS_PER_SEC)?.checked_add(frac_nanos)
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
 
-#[must_use]
-pub fn parse_duration_nanos(text: &str) -> Option<i128> {
-    if let Ok(raw) = text.parse::<i128>() {
-        return Some(raw);
-    }
-    let (sign, body) = if let Some(rest) = text.strip_prefix('-') {
-        (-1_i128, rest)
-    } else if let Some(rest) = text.strip_prefix('+') {
-        (1_i128, rest)
-    } else {
-        (1_i128, text)
-    };
-    let mut rest = body.strip_prefix("PT")?;
-    if rest.is_empty() {
-        return None;
-    }
-    let mut total: i128 = 0;
-    if let Some((hours, after)) = rest.split_once('H') {
-        let h = digits(hours)?;
-        total = total.checked_add(h.checked_mul(3600)?.checked_mul(NANOS_PER_SEC)?)?;
-        rest = after;
-    }
-    if let Some((mins, after)) = rest.split_once('M') {
-        let m = digits(mins)?;
-        total = total.checked_add(m.checked_mul(60)?.checked_mul(NANOS_PER_SEC)?)?;
-        rest = after;
-    }
-    if !rest.is_empty() {
-        let secs = rest.strip_suffix('S')?;
-        let (whole, frac_nanos) = if let Some((w, f)) = secs.split_once('.') {
-            if f.is_empty() || f.len() > 9 || !f.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let frac: i128 = f.parse().ok()?;
-            let scale = 10_i128.checked_pow(u32::try_from(9_usize.checked_sub(f.len())?).ok()?)?;
-            (digits(w)?, frac.checked_mul(scale)?)
-        } else {
-            (digits(secs)?, 0)
-        };
-        total = total
-            .checked_add(whole.checked_mul(NANOS_PER_SEC)?)?
-            .checked_add(frac_nanos)?;
-    }
-    sign.checked_mul(total)
-}
+    use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+    use norn_ir::{DecimalLiteral, JsonValue, SettingValue};
 
-fn digits(text: &str) -> Option<i128> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    use super::{parse_duration_nanos, parse_instant_nanos, setting_value};
+    use crate::{Date, Dec, INSTANT_MAX_NANOS, INSTANT_MIN_NANOS, Value};
+
+    #[test]
+    fn setting_value_converts_supported_scalars_and_preserves_number_and_json_rules() {
+        let int_ty = CoreType::Int(IntRange { lo: 1, hi: 100 });
+        assert_eq!(
+            setting_value(
+                &int_ty,
+                &SettingValue::Number(DecimalLiteral("50".to_owned()))
+            ),
+            Some(Value::Int(50))
+        );
+        assert_eq!(
+            setting_value(
+                &int_ty,
+                &SettingValue::Number(DecimalLiteral("50.0".to_owned()))
+            ),
+            None
+        );
+        assert_eq!(
+            setting_value(&int_ty, &SettingValue::Text("50".to_owned())),
+            None
+        );
+        assert_eq!(
+            setting_value(&int_ty, &SettingValue::Json(JsonValue::Number(50.0))),
+            None
+        );
+
+        assert_eq!(
+            setting_value(
+                &CoreType::Option {
+                    inner: Box::new(int_ty)
+                },
+                &SettingValue::Number(DecimalLiteral("50".to_owned()))
+            ),
+            Some(Value::Some(Box::new(Value::Int(50))))
+        );
+        assert_eq!(
+            setting_value(
+                &CoreType::List {
+                    elem: Box::new(CoreType::Bool),
+                    max_len: 1
+                },
+                &SettingValue::Json(JsonValue::Array(vec![JsonValue::Bool(true)]))
+            ),
+            Some(Value::List(vec![Value::Bool(true)]))
+        );
+        let dec_ty = CoreType::Decimal(Box::new(DecimalTy {
+            scale: 2,
+            lo: DecimalLiteral("0".to_owned()),
+            hi: DecimalLiteral("1000.00".to_owned()),
+            rounding: None,
+        }));
+        assert_eq!(
+            setting_value(
+                &dec_ty,
+                &SettingValue::Number(DecimalLiteral("50.00".to_owned()))
+            ),
+            Dec::new(5000, 2).map(Value::Dec)
+        );
+        assert_eq!(
+            setting_value(
+                &dec_ty,
+                &SettingValue::Number(DecimalLiteral("50.001".to_owned()))
+            ),
+            None
+        );
+
+        assert_eq!(
+            setting_value(&CoreType::Bool, &SettingValue::Boolean(true)),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            setting_value(&CoreType::Bool, &SettingValue::Json(JsonValue::Bool(true))),
+            None
+        );
+
+        assert_eq!(
+            setting_value(&CoreType::Currency, &SettingValue::Text("USD".to_owned())),
+            Some(Value::Text("USD".to_owned()))
+        );
+        assert_eq!(
+            setting_value(&CoreType::Currency, &SettingValue::Text("ZZZ".to_owned())),
+            None
+        );
+
+        let enum_ty = CoreType::Enum {
+            values: BTreeSet::from(["draft".to_owned(), "approved".to_owned()]),
+        };
+        assert_eq!(
+            setting_value(&enum_ty, &SettingValue::Text("approved".to_owned())),
+            Some(Value::Text("approved".to_owned()))
+        );
+        assert_eq!(
+            setting_value(&enum_ty, &SettingValue::Text("other".to_owned())),
+            None
+        );
     }
-    text.parse().ok()
+
+    #[test]
+    fn setting_value_rejects_malformed_and_out_of_range_times() {
+        assert_eq!(
+            setting_value(
+                &CoreType::Date,
+                &SettingValue::Text("2026-06-15".to_owned())
+            ),
+            Date::new(2026, 6, 15).map(Value::Date)
+        );
+        assert_eq!(
+            setting_value(
+                &CoreType::Date,
+                &SettingValue::Text("2026-02-29".to_owned())
+            ),
+            None
+        );
+
+        assert_eq!(
+            parse_instant_nanos("0001-01-01T00:00:00Z"),
+            Some(INSTANT_MIN_NANOS)
+        );
+        assert_eq!(
+            parse_instant_nanos("9999-12-31T23:59:59.999999999Z"),
+            Some(INSTANT_MAX_NANOS)
+        );
+        for bad_instant in [
+            "not-an-instant",
+            "2026-06-15",
+            "2026-06-15T12:30:00",
+            "2026-06-15T25:00:00Z",
+            "2026-06-15T12:30:00-00:00",
+            "0001-01-01T00:00:00+05:00",
+            "9999-12-31T23:59:59-05:00",
+        ] {
+            assert_eq!(
+                setting_value(
+                    &CoreType::Instant,
+                    &SettingValue::Text(bad_instant.to_owned())
+                ),
+                None,
+                "{bad_instant}"
+            );
+        }
+
+        assert_eq!(
+            setting_value(&CoreType::Duration, &SettingValue::Text("PT30M".to_owned())),
+            parse_duration_nanos("PT30M").map(Value::Duration)
+        );
+        for bad_duration in ["not-a-duration", "PT", "P1D", "PT1.1234567890S", "PT-5S"] {
+            assert_eq!(
+                setting_value(
+                    &CoreType::Duration,
+                    &SettingValue::Text(bad_duration.to_owned())
+                ),
+                None,
+                "{bad_duration}"
+            );
+        }
+    }
 }

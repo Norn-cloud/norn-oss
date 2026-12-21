@@ -1075,3 +1075,6 @@ fn wasm_refusal_message_propagates_plain_copy_protects_visibility_and_fails_clos
     }
     Ok(())
 }
+
+#[path = "support/effective_settings.rs"]
+mod effective_settings;

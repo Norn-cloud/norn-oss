@@ -180,10 +180,7 @@ impl<'a> Core<'a> {
             let value = setting.value.clone().ok_or_else(|| {
                 CompileError::new(
                     "NORN-V2-SETTING",
-                    format!(
-                        "setting {} is not a value a lambda computes with",
-                        setting.key
-                    ),
+                    format!("setting {} needs E.readSetting in an action", setting.key),
                     unwrapped,
                 )
             })?;

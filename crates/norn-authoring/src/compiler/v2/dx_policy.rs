@@ -118,10 +118,10 @@ fn setting(
     let effective_to = match record.get("effectiveTo") {
         Some(node) => {
             let to = instant(scope, node)?;
-            if to <= effective_from {
+            if to.get(..10) <= effective_from.get(..10) {
                 return Err(CompileError::new(
                     "NORN-V2-SETTING",
-                    "effectiveTo must come after effectiveFrom",
+                    "effectiveTo must be on a later day than effectiveFrom",
                     node,
                 ));
             }
@@ -209,7 +209,7 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
         }
         CoreType::Date => {
             let text = scope.string(node)?;
-            is_iso_date(text)
+            (is_iso_date(text) && !text.starts_with("0000"))
                 .then(|| Value::String(text.to_owned()))
                 .ok_or_else(out_of_type)
         }
@@ -219,9 +219,17 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
                 .then(|| Value::String(text.to_owned()))
                 .ok_or_else(out_of_type)
         }
-        CoreType::Instant | CoreType::Duration => scope
-            .string(node)
-            .map(|text| Value::String(text.to_owned())),
+        CoreType::Instant | CoreType::Duration => {
+            let text = scope.string(node)?;
+            let nanos = if matches!(ty, CoreType::Instant) {
+                norn_ir::temporal::parse_instant_nanos(text)
+            } else {
+                norn_ir::temporal::parse_duration_nanos(text)
+            };
+            nanos
+                .map(|_| Value::String(text.to_owned()))
+                .ok_or_else(out_of_type)
+        }
         CoreType::Quantity(_)
         | CoreType::Option { .. }
         | CoreType::List { .. }
@@ -236,17 +244,18 @@ fn setting_value(scope: &Scope, ty: &CoreType, node: P<Node>) -> Result<Value, C
 
 fn instant(scope: &Scope, node: P<Node>) -> Result<String, CompileError> {
     let text = scope.string(node)?;
-    if is_iso_date(text) {
+    let day = |text: &str| is_iso_date(text) && !text.starts_with("0000");
+    if day(text) {
         return Ok(format!("{text}T00:00:00Z"));
     }
     let utc = text.split_once('T').is_some_and(|(date, time)| {
         let clock = time.strip_suffix('Z').unwrap_or_default();
         let parts: Vec<&str> = clock.split(':').collect();
-        is_iso_date(date)
+        day(date)
             && parts.len() == 3
-            && parts
-                .iter()
-                .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()))
+            && parts.iter().zip(["23", "59", "59"]).all(|(&part, limit)| {
+                part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()) && part <= limit
+            })
     });
     if utc {
         Ok(text.to_owned())

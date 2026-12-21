@@ -43,7 +43,7 @@ impl Mode {
             }
             let name = format!("{PREFIX}{key}");
             if extended.insert(name.clone(), ty.clone()).is_some()
-                || rule.params.insert(name.clone(), ty.clone()).is_some()
+                || rule.params.insert(name, ty.clone()).is_some()
             {
                 return Err("setting overlaps a named input".into());
             }

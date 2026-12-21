@@ -33,9 +33,7 @@ use super::super::v2_commit::V2Stop;
 use super::super::v2_labels::{
     ClearanceStage, HostSnapshot, LabelRefusal, check_link_edge_visible, instantiate, occurrences,
 };
-use super::rules::{
-    ActionDecl, LinkLog, Rule, V2Policy, View, admit, evaluate_pure, liveness_path,
-};
+use super::rules::{ActionDecl, LinkLog, Rule, V2Policy, View, admit, liveness_path};
 use super::values::{decode, runtime};
 use super::{Bound, FUEL_BUDGET, Refused, invalid, stopped, unwired};
 
@@ -341,33 +339,10 @@ pub(super) fn resolved_series_input(
 
 pub(super) fn record<X>(
     call: &ActionCall<'_>,
-    bound: &[Bound],
-    trigger: usize,
-    decl: &ActionDecl,
-    writes: &[Rule],
-    inputs: &BTreeMap<String, Value>,
+    row: &Bound,
     delta: &ClaimDelta,
 ) -> Result<ActionCallRecord, Refused<X>> {
-    let row = bound.get(trigger).ok_or_else(|| invalid("$ids"))?;
-    let status = |values: Option<&JsonObject>| match values.and_then(|v| v.get("status")) {
-        Some(RuntimeValue::String(text)) => text.clone(),
-        Some(_) | None => String::new(),
-    };
-    let from = status(row.state.values.as_ref());
-    let to = decl
-        .writes
-        .iter()
-        .zip(writes)
-        .find(|(write, rule)| {
-            write.binding == row.name
-                && write.property.as_str() == "status"
-                && rule.reads.is_empty()
-        })
-        .and_then(|(_, rule)| match evaluate_pure(rule, inputs) {
-            Some(Value::Text(text)) => Some(text),
-            Some(_) | None => None,
-        })
-        .unwrap_or_else(|| from.clone());
+    let from = state(row.state.values.as_ref(), "status").unwrap_or_default();
     let claim_binding = if *delta == ClaimDelta::default() {
         ClaimBinding::Unclaimed
     } else {
@@ -385,8 +360,8 @@ pub(super) fn record<X>(
         actor: call.actor.clone(),
         turn: call.turn.id.clone(),
         transition: call.action.action_id.clone(),
-        from,
-        to,
+        from: from.clone(),
+        to: from,
         row_operations: Vec::new(),
         trace: call.trace.clone(),
         principal_inputs: None,

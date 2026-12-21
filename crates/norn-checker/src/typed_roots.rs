@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
 
+use norn_core::Abs;
+use norn_core::persisted::{setting_value, setting_window};
+use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, ArtifactPayload, Diagnostic, DiagnosticRemediation,
     DiagnosticSeverity, EntityRoot, LabelCatalogRoot, OpaquePayload, PolicyRoot, SettingRoot,
@@ -158,6 +161,81 @@ fn check_entity_typed_root(
     }
 }
 
+fn check_setting_typed_root(
+    payload: &ArtifactPayload,
+    diagnostics: &mut Vec<Diagnostic>,
+    artifact_id: Option<&str>,
+) {
+    let Some(root) = decode_typed!(
+        SettingRoot,
+        payload,
+        "setting.validation.invalid_payload",
+        diagnostics,
+        artifact_id
+    ) else {
+        return;
+    };
+    let Some(raw_type) = root
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get(crate::v2_ext::EXTENSION_KEY))
+        .and_then(norn_ir::JsonValue::as_object)
+        .and_then(|extension| extension.get("type"))
+    else {
+        return;
+    };
+    if let Err(path) = setting_window(&root) {
+        diagnostics.push(invalid_diagnostic(
+            "setting.validation.invalid_payload",
+            "a typed setting needs valid boundaries covering at least one UTC calendar day",
+            path,
+            artifact_id,
+        ));
+        return;
+    }
+    let ty: CoreType = match raw_type.decode() {
+        Ok(ty) => ty,
+        Err(error) => {
+            diagnostics.push(invalid_diagnostic(
+                "setting.validation.invalid_payload",
+                error,
+                "payload.extensions.norn.v2/1.0.0.type",
+                artifact_id,
+            ));
+            return;
+        }
+    };
+    let bounds = match Abs::of(&ty) {
+        Ok(bounds) => bounds,
+        Err(error) => {
+            diagnostics.push(invalid_diagnostic(
+                "setting.validation.invalid_payload",
+                error,
+                "payload.extensions.norn.v2/1.0.0.type",
+                artifact_id,
+            ));
+            return;
+        }
+    };
+    let Some(value) = setting_value(&ty, &root.value) else {
+        diagnostics.push(invalid_diagnostic(
+            "setting.validation.invalid_payload",
+            "setting value does not match declared v2 type",
+            "payload.value",
+            artifact_id,
+        ));
+        return;
+    };
+    if !bounds.contains(&value) {
+        diagnostics.push(invalid_diagnostic(
+            "setting.validation.invalid_payload",
+            "setting value is outside declared v2 type bounds",
+            "payload.value",
+            artifact_id,
+        ));
+    }
+}
+
 pub(crate) fn check_typed_root(
     payload: &ArtifactPayload,
     diagnostics: &mut Vec<Diagnostic>,
@@ -179,7 +257,7 @@ pub(crate) fn check_typed_root(
             crate::ontology::check_root(payload, artifact_id, diagnostics);
         }
         ArtifactPayload::Setting(_) => {
-            check_decode!(SettingRoot, "setting.validation.invalid_payload");
+            check_setting_typed_root(payload, diagnostics, artifact_id);
         }
         ArtifactPayload::Labels(_) => {
             check_decode!(LabelCatalogRoot, "labels.validation.invalid_payload");
@@ -297,3 +375,6 @@ pub fn decode_artifact_json_owned(
         )]
     })
 }
+
+#[cfg(test)]
+mod tests;

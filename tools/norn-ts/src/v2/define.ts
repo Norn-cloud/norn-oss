@@ -419,12 +419,12 @@ export interface SettingDef<Key extends string = string, V = unknown> extends Ex
   readonly kind: "setting"
   readonly key: Key
   readonly type: TypeSpec<V>
-  readonly value: SettingValue<V>
+  readonly value: NoInfer<SettingValue<V>>
   readonly effectiveFrom: string
   readonly effectiveTo: string | null
 }
 
-export type SettingValue<V> = V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string
+export type SettingValue<V> = V extends Currency<infer C> ? C : V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string
 
 /** Required fields: `kind`, `id`, `on`, `quantity`, `unit`, `negative`. */
 export interface LedgerDef<Id extends string = string, D = unknown> {
