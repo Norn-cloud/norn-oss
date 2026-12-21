@@ -13,6 +13,7 @@ const messages = {
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
   "Guard": "شرط الرفض",
+  "List refusals in the published contract. Guards still run in their own order.": "رتّب حالات الرفض في العقد المنشور. يبقى ترتيب تنفيذ الشروط كما هو.",
   "Refusal": "الرفض",
   "Write": "إسناد",
   "Input": "مدخل",

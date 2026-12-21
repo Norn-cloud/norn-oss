@@ -8,7 +8,12 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
     builder.run("ontology", item, command, values, "")
   const edit = (item: string, values: Record<string, string>, command = "save") =>
     builder.run("declarations", "quality/" + item, command, values, "")
-  await model("+", "save", { namespace: "quality", access: "__new__", accessId: "reader", readerRoles: "company_register_editor" })
+  await model("+", "save", {
+    namespace: "quality",
+    access: "__new__",
+    accessId: "reader",
+    readerRoles: "company_register_editor",
+  })
   for (const [name, field] of [
     ["Inspection", "score"],
     ["Finding", "observed"],
@@ -62,6 +67,12 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   assert.deepEqual(
     checked.starters?.filter((r) => r.tag === "section").map((r) => r.detail),
     ["0", "2", "1", "1", "0", "0", "0", "0", "0"],
+  )
+  await edit("action/review", { "refusalOrder/0": "low_score", "refusalOrder/1": "wrong_stage" })
+  const updated = await builder.get("declarations", "quality/action/review", "")
+  assert.deepEqual(
+    updated.fields.filter((f) => f.key.startsWith("refusalOrder/")).map((f) => f.value),
+    ["low_score", "wrong_stage"],
   )
   const machine = await builder.get("declarations", "quality/lifecycle/inspection_flow", "")
   assert.equal(machine.graphs[0]?.nodes.filter((n) => n.kind === "state").length, 3)
