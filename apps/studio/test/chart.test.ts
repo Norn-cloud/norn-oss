@@ -177,7 +177,7 @@ test("bars stay inside the plot for every kind and direction", () => {
 
 function recorder(ops: string[]) {
   const ctx: Record<string, unknown> = { fillStyle: "", strokeStyle: "", lineWidth: 1, lineJoin: "miter", lineCap: "butt", globalAlpha: 1 }
-  for (const name of ["clearRect", "beginPath", "moveTo", "lineTo", "closePath", "arc", "roundRect", "fill", "stroke"])
+  for (const name of ["clearRect", "beginPath", "moveTo", "lineTo", "closePath", "arc", "roundRect", "setLineDash", "fill", "stroke"])
     ctx[name] = (...args: number[]) => { ops.push(name); if (args.some(a => typeof a === "number" && !Number.isFinite(a))) throw Error("non-finite " + name) }
   return ctx as unknown as Parameters<typeof drawChart>[2]
 }
@@ -201,3 +201,31 @@ test("surfaces draw marks in the canvas's own colour and dim the others while on
   drawChart("chartSeries", [c, 0, -1, false], recorder(none), { width: 0, height: 200 })
   expect(none).toEqual(["clearRect"])
 })
+
+test("a formatter owns every value text, so charts read like the table beside them", () => {
+  const money = (n: number) => "$" + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  const c = chartData({ ...orders, formatter: money, points: [{ id: "a", label: "1 Dec", values: [12900, 34800] }] })
+  expect(c.unit).toBe("")
+  expect(c.points[0]!.values.map(v => v.shown)).toEqual(["$12,900", "$34,800"])
+  expect(c.points[0]!.total).toBe("$47,700")
+  expect(c.ticks.map(t => t.label)).toEqual(c.ticks.map(t => money(t.value)))
+  expect(c.summary).toContain("scale $0 to $")
+})
+
+test("hollow series stay distinct without colour: tinted fill, solid outline, dashed line", () => {
+  const c = chartData({ ...orders, series: [orders.series[0]!, { ...orders.series[1]!, hollow: true }] })
+  expect(c.series.map(s => s.hollow)).toEqual([false, true])
+  expect(c.points[0]!.values.map(v => v.hollow)).toEqual([false, true])
+  const solid: string[] = [], hollow: string[] = []
+  drawChart("chartSeries", [c, 0, -1, false], recorder(solid), { width: 300, height: 200 })
+  drawChart("chartSeries", [c, 1, -1, false], recorder(hollow), { width: 300, height: 200 })
+  expect(solid.filter(o => o === "stroke")).toHaveLength(0)
+  expect(hollow.filter(o => o === "stroke")).toHaveLength(3)
+  const dashes: number[][] = []
+  const ctx = recorder([]) as unknown as Record<string, unknown>
+  ctx.setLineDash = (d: number[]) => dashes.push(d)
+  const line = chartData({ ...orders, kind: "line", series: c.series })
+  drawChart("chartSeries", [line, 1, -1, false], ctx as unknown as Parameters<typeof drawChart>[2], { width: 300, height: 200 })
+  expect(dashes.every(d => d.length === 2)).toBe(true)
+})
+

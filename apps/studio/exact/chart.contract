@@ -4,6 +4,7 @@ shape ChartSeries
   id: string
   label: string
   tone: string
+  hollow: bool
 
 shape ChartValue
   id: string
@@ -14,6 +15,7 @@ shape ChartValue
   shown: string
   present: bool
   top: bool
+  hollow: bool
 
 shape ChartPoint
   id: string
@@ -129,7 +131,7 @@ component Chart
       row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
         for s, i in chart.series key=s.id
           row gap="space.sm" align-items="center" min-width=0
-            view width="space.md" height="space.md" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(s.tone) aria-hidden=true
+            ChartSwatch(tone=s.tone, hollow=s.hollow)
             text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if chart.unit != ""
           text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
@@ -139,7 +141,7 @@ component Chart
             text p.label font="type.meta" font-weight=600 color="ink.primary" overflow-wrap="anywhere"
             for v, i in p.values key=v.id
               row gap="space.xs" align-items="center" min-width=0
-                view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(v.tone) aria-hidden=true
+                ChartSwatch(tone=v.tone, hollow=v.hollow)
                 text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
             if p.total != ""
               row gap="space.xs" align-items="baseline" min-width=0
@@ -188,3 +190,12 @@ component Chart
             row height="size.line" min-width=0 aria-hidden=true
               for p, i in chart.points key=p.id
                 text (i % every == 0 ? p.label : "") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" flex=1 min-width=0 text-align="center" overflow="hidden" text-overflow="ellipsis"
+
+component ChartSwatch
+  props
+    tone: string
+    hollow: bool
+  view
+    view position="relative" width="space.md" height="space.md" flex-shrink=0 box-sizing="border-box" overflow="hidden" border-radius="radius.pill" border-style="solid" border-width="size.stroke" border-color=chartInk(tone) background-color=(hollow ? "transparent" : chartInk(tone)) aria-hidden=true
+      if hollow
+        view position="absolute" inset=0 background-color=chartInk(tone) opacity=0.18

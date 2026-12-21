@@ -1,0 +1,203 @@
+use Workspace, Well, TableRow, MetricTile from "./registry.contract"
+
+shape ShellLanguage
+  lang: string
+  dir: string
+
+keyframes shellPulse
+  from opacity=0
+  to opacity=0.6
+
+style NoticeCard
+  min-width=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"
+  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
+
+style PageCanvas
+  width="100%" max-width="70rem" margin-inline="auto" box-sizing="border-box"
+  gap=20 padding="34px 48px"
+  @media (min-width: 820px) and (max-width: 1019px)
+    padding="24px 24px 28px"
+  @media (max-width: 819px)
+    padding="max(12px, var(--exact-safe-area-inset-top)) 16px 32px" gap=16
+
+component Skeleton
+  props
+    still: bool
+    tid: string
+  slot
+  view
+    column position="relative" overflow="hidden" min-width=0 role="status" aria-label=t("Loading…") testId=tid
+      children
+      if !still
+        view position="absolute" inset=0 pointer-events="none" background-color="surface.island" opacity=0 animation="shellPulse 0.9s ease-in-out infinite alternate" aria-hidden=true
+
+component SkeletonLine
+  props
+    size: string
+    width: string
+  view
+    row align-items="center" font=(size == "stat" ? "type.stat" : size == "figure" ? "type.figure" : size == "strong" ? "type.strong" : size == "meta" ? "type.meta" : "type.row") width=width max-width="100%" flex-shrink=0 aria-hidden=true
+      text "\u00a0" width=0 overflow="hidden"
+      view flex=1 height="0.72em" border-radius="radius.row" background-color="viz.track"
+
+component SkeletonBlock
+  props
+    kind: string
+    width: string
+  view
+    view width=(kind == "avatar" ? "segment.desktop" : width) height=(kind == "bar" ? "segment.inset" : "segment.desktop") max-width="100%" flex-shrink=0 border-radius=(kind == "field" ? "radius.search" : "radius.pill") background-color="viz.track" aria-hidden=true
+
+component SkeletonHeader
+  props
+    action: bool
+  view
+    row align-items="center" gap=12 min-width=0
+      column flex=1 min-width=0 gap=6
+        SkeletonLine(size="stat", width="34%")
+        SkeletonLine(size="meta", width="22%")
+      if action
+        SkeletonBlock(kind="button", width="8.5rem")
+
+component SkeletonRows
+  props
+    count: number
+    lead: bool
+  view
+    column min-width=0
+      for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].slice(0, count) key=line
+        row class=TableRow
+          if lead
+            SkeletonBlock(kind="avatar", width="")
+          column flex=1 min-width=0
+            SkeletonLine(size="strong", width=(line % 3 == 0 ? "38%" : line % 3 == 1 ? "52%" : "44%"))
+            SkeletonLine(size="meta", width=(line % 2 == 0 ? "26%" : "31%"))
+          SkeletonLine(size="row", width="12%")
+
+component SkeletonTiles
+  props
+    count: number
+  view
+    row gap=12 flex-wrap="wrap" min-width=0
+      for tile in [1, 2, 3, 4, 5, 6].slice(0, count) key=tile
+        column class=MetricTile
+          SkeletonLine(size="meta", width="46%")
+          SkeletonLine(size="figure", width="62%")
+          SkeletonBlock(kind="bar", width="100%")
+
+component SkeletonTable
+  props
+    rows: number
+    columns: number
+  view
+    column min-width=0
+      for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].slice(0, rows) key=line
+        row class=TableRow
+          for cell in [1, 2, 3, 4, 5, 6].slice(0, columns) key=cell
+            row flex=(cell == 1 ? 2 : 1) min-width=0
+              SkeletonLine(size="row", width=(cell == 1 ? "72%" : (line + cell) % 2 == 0 ? "54%" : "66%"))
+
+component SkeletonChart
+  props
+    height: string
+  view
+    row align-items="flex-end" gap=12 height=height min-width=0 aria-hidden=true
+      for bar in [58, 74, 46, 88, 64, 80, 52] key=bar
+        view flex=1 min-width=0 height=`${bar}%` border-radius="radius.row" background-color="viz.track"
+
+component SkeletonPage
+  props
+    kind: string
+    still: bool
+    tid: string
+  view
+    Skeleton(still=still, tid=tid)
+      column gap=20 min-width=0
+        SkeletonHeader(action=(kind == "overview"))
+        if kind == "overview"
+          SkeletonTiles(count=4)
+          SkeletonChart(height="9rem")
+          SkeletonTable(rows=5, columns=4)
+        else if kind == "table"
+          SkeletonTable(rows=8, columns=5)
+        else if kind == "detail"
+          SkeletonTiles(count=3)
+          SkeletonRows(count=5, lead=false)
+        else
+          SkeletonRows(count=8, lead=(kind == "list"))
+
+component PageHeader
+  props
+    title: string
+    subtitle: string
+    ltr: bool
+    level: number
+    tid: string
+  slot
+  resource locale = exactPage() as shape ShellLanguage
+  view
+    row align-items="center" gap=12 min-width=0 testId=`${tid}-header`
+      @media (max-width: 599px)
+        flex-direction="column" align-items="stretch" gap=10
+      column flex=1 min-width=0 gap=6
+        text title role="heading" aria-level=level font="type.stat" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") overflow-wrap="anywhere" testId=tid
+        if subtitle != ""
+          text subtitle font="type.meta" color="ink.muted" direction=(ltr ? "ltr" : "inherit") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=subtitle testId=`${tid}-subtitle`
+      row align-items="center" gap=8 flex-shrink=0 flex-wrap="wrap"
+        children
+
+component PageNotice
+  props
+    title: string
+    detail: string
+    urgent: bool
+    tid: string
+  slot
+  view
+    column class=Well gap=12 padding=20 align-items="flex-start"
+      column gap=5
+        if urgent
+          text title role="alert" font="type.strong" overflow-wrap="anywhere" testId=tid
+        else
+          text title role="status" font="type.strong" overflow-wrap="anywhere" testId=tid
+        if detail != ""
+          text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      row gap=8 flex-wrap="wrap" align-items="center"
+        children
+
+component ShellState
+  props
+    title: string
+    detail: string
+    urgent: bool
+    tid: string
+  slot
+  view
+    scroll flex=1 min-height=0 background-color="surface.ground"
+      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+        column class=NoticeCard width=440 max-width="100%" gap=16 padding=28 box-sizing="border-box" flex-shrink=0
+          @media (max-width: 499px)
+            padding=18
+          image "assets/norn.png" height=28 width=28 aria-hidden=true
+          column gap=6
+            if urgent
+              text title role="alert" font="type.stat" overflow-wrap="anywhere" testId=tid
+            else
+              text title role="status" font="type.stat" overflow-wrap="anywhere" testId=tid
+            if detail != ""
+              text detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          row gap=8 flex-wrap="wrap" align-items="center"
+            children
+
+component ShellBoot
+  props
+    still: bool
+    compact: bool
+    narrow: bool
+    tint: string
+  view
+    row flex=1 min-height=0 min-width=0 background-color=tint testId="shell-boot"
+      if !compact
+        view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
+      scroll class=Workspace flex=1 min-width=0 min-height=0
+        column class=PageCanvas
+          SkeletonPage(kind="page", still=still, tid="shell-loading")
