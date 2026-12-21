@@ -96,9 +96,14 @@ export async function runSweep(config:SweepConfig) {
   const rows:Result[] = []
   try {
     const fixture = await browser.newPage()
-    await testGeometry(fixture)
+    try {
+      await testGeometry(fixture)
+      console.log("Geometry fixtures passed")
+    } catch (error) {
+      console.error(error)
+      process.exitCode = 1
+    }
     await fixture.close()
-    console.log("Geometry fixtures passed")
     const screens = await config.routes()
     assert(screens.length && new Set(screens.map(s => JSON.stringify([s.role,s.route,s.state]))).size === screens.length)
     for (const viewport of [{width:1440,height:950},{width:390,height:844}]) {

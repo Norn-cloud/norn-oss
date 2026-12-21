@@ -118,7 +118,7 @@ export function detectGeometry(): Finding[] {
 
 export async function testGeometry(page:Page) {
   const cases = [
-    ["horizontal-scroll",'<div style="width:120vw"></div>'],
+    ["horizontal-scroll",'<div style="width:120vw;height:20px">Wide</div>'],
     ["outside-viewport",'<button style="position:fixed;top:110vh">Save</button>'],
     ["outside-viewport",'<div style="position:absolute;left:-120px">Lost</div>'],
     ["clipped-control",'<div style="overflow:hidden;width:40px"><input style="width:100px"></div>'],
