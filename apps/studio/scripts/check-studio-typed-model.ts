@@ -137,7 +137,13 @@ export async function checkStudioTypedModel(withUnits=false) {
     assert(leave)
     await run(leave.id,"create",{"person/editor":"alex"})
     const members=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="readerRoles")!
-    assert(members.options.some(option=>option.id==="company_leave_editor"))
+    const editor=members.options.find(option=>option.id==="company_leave_editor")!
+    assert(editor)
+    await author.run("security","+role","create-role",{label:editor.label,key:"second_editor"},"domain/inventory")
+    const repeated=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="readerRoles")!.options
+    for (const id of ["company_leave_editor","second_editor"])
+      assert.equal(repeated.find(option=>option.id===id)?.label,editor.label+" · "+id)
+    await author.run("security","role:second_editor","delete-role",{},"domain/inventory")
     await assert.rejects(run("inventory","save",{readerRoles:"company_leave_editor,undeclared"}),/undeclared, which is not a declared role/)
     await run("inventory","save",{readerRoles:"company_leave_editor"})
     await author.run("security","+policy","create-policy",{label:"Stock access",key:"stock_access",reader:"company_leave_editor"},"domain/inventory")

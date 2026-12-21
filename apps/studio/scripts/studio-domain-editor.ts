@@ -18,6 +18,12 @@ const nsFor=(name:string,fallback:string)=>{
 }
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
+function distinguish(choices:ReturnType<typeof choice>[]) {
+  const counts=new Map<string,number>()
+  for (const {label} of choices) counts.set(label,(counts.get(label) ?? 0)+1)
+  return choices.map(item=>counts.get(item.label)===1 ? item : choice(item.id,item.label+" · "+item.id))
+}
+
 function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const {project}=ctx
   const domains=project.domains ?? []
@@ -47,10 +53,10 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
     return [choice(id,typeof d.spec.label==="string" ? d.spec.label : id)]
   }) : []
   const pending=domain?.access && !policies.some(p=>p.id===domain.access)
-  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],pending ? "__new__" : domain?.access ?? "",
+  f.select("access","Access policy",[choice("","Not set"),...distinguish(policies),choice("__new__","Name a new policy")],pending ? "__new__" : domain?.access ?? "",
     "Actions use this policy. Choose one before publishing.")
   f.field("accessId","New policy name",pending ? domainPolicyName(domain.namespace,domain.access) : "",[],"Use a local name without dots, such as stock_access.")
-  f.chips("readerRoles","Members",roles,domain?.readerRoles ?? [],
+  f.chips("readerRoles","Members",distinguish(roles),domain?.readerRoles ?? [],
     "These roles can read every record and run every action in this domain.")
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
