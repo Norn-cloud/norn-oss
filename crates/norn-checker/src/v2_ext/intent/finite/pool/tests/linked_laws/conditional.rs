@@ -53,8 +53,17 @@ fn check_fields(
         let pin = e.get("pinnedRecord").ok_or("missing pinnedRecord")?;
         assert_eq!(pin.get("objectType"), Some(&json!(PEER)));
         assert_eq!(pin.get("link"), Some(&json!(LINK)));
-        let digest = pin.get("bindingDigest").and_then(Value::as_str);
-        assert!(digest.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+        let digest = pin
+            .get("bindingDigest")
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .ok_or("missing or untagged binding digest")?;
+        assert_eq!(digest.len(), 64);
+        assert!(
+            digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
         let certs = e.get("writerCertificates").and_then(Value::as_object);
         assert!(certs.is_some_and(|m| m.contains_key("demo.create_order")));
     } else {

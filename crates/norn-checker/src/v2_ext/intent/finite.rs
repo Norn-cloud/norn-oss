@@ -401,18 +401,17 @@ fn declared_fields(
         .ok_or("missing row properties")?;
     let mut shape = Shape::new();
     let mut named = BTreeSet::new();
+    let mut marked = BTreeSet::new();
     for (name, prop) in fields {
         if !project && prop.get("named").is_some() {
             limited(prop, &["type", "named"])?;
             named.insert(name.as_str());
             continue;
         }
-        let allowed: &[&str] = if project {
-            &["type"]
-        } else {
-            &["type", "markings"]
-        };
-        if let Err(reason) = limited(prop, allowed) {
+        if project && prop.get("markings").is_some() {
+            marked.insert(name.as_str());
+        }
+        if let Err(reason) = limited(prop, &["type", "markings"]) {
             if project {
                 continue;
             }
@@ -443,7 +442,10 @@ fn declared_fields(
         if !fields.contains_key(key) {
             return Err(format!("unknown stored property {key}"));
         }
-        let allowed: &[&str] = if project || named.contains(key) {
+        if project && field.get("markings").is_some() {
+            marked.insert(key);
+        }
+        let allowed: &[&str] = if named.contains(key) {
             &["id", "type", "constraints"]
         } else {
             &["id", "type", "constraints", "markings"]
@@ -456,7 +458,7 @@ fn declared_fields(
         if plain.is_err()
             || !shape
                 .get(key)
-                .is_some_and(|ty| matches_stored(field, ty, project))
+                .is_some_and(|ty| matches_stored(field, ty, project && !marked.contains(key)))
         {
             if project {
                 shape.remove(key);
@@ -471,6 +473,20 @@ fn declared_fields(
     }
     if let Some(effective) = effective {
         named::enrich(subject, effective, &mut shape);
+    }
+    if project {
+        if let Some(entity) = effective {
+            marked.extend(
+                entity
+                    .properties
+                    .iter()
+                    .filter(|p| !p.markings.is_empty())
+                    .map(|p| p.id.as_str()),
+            );
+        }
+        if !marked.is_empty() {
+            blind::Columns::retain_amounts(subject, &mut shape, effective, &marked);
+        }
     }
     for (key, field) in annotated {
         if !shape.get(key).is_some_and(|ty| {

@@ -13,6 +13,8 @@ use super::{
 #[cfg(test)]
 mod metadata;
 #[cfg(test)]
+mod projected;
+#[cfg(test)]
 mod samples;
 #[cfg(test)]
 mod tests;
@@ -150,6 +152,44 @@ impl Columns {
             }
         }
         Ok(Self { names })
+    }
+
+    pub(super) fn retain_amounts(
+        subject: &Subject<'_>,
+        shape: &mut Shape,
+        effective: Option<&EffectiveObjectType>,
+        marked: &BTreeSet<&str>,
+    ) {
+        let eligible = effective.and_then(|entity| {
+            let object = at(at(subject.payload, EXT), "/object");
+            if object.get("markings").is_some()
+                || at(subject.payload, "/objectType").get("markings").is_some()
+            {
+                return None;
+            }
+            Self::load(subject, shape, Some(entity))
+                .ok()
+                .map(|columns| (columns, entity))
+        });
+        shape.retain(|name, ty| {
+            if !marked.contains(name.as_str()) {
+                return true;
+            }
+            let Some((columns, entity)) = &eligible else {
+                return false;
+            };
+            matches!(ty, CoreType::Decimal(_))
+                && columns.names.contains(name)
+                && super::named::unique_effective_property(entity, name).is_some_and(|p| {
+                    matches!(
+                        p.property_kind,
+                        crate::entity_instance::PropertyKind::Stored { default: None }
+                    ) && !p.protected()
+                        && p.origin().is_none()
+                        && !p.immutable_after_create()
+                        && crate::entity_artifacts::named::compatible(p, ty)
+                })
+        });
     }
 
     pub(super) fn active(&self) -> bool {

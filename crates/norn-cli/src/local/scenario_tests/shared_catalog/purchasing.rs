@@ -1,3 +1,5 @@
+mod extensions;
+
 use std::error::Error;
 
 use serde_json::{Value, json};

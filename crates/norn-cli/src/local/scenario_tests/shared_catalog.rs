@@ -1,3 +1,4 @@
+mod cash_variance;
 mod catalog_proof;
 mod classification;
 mod customization;

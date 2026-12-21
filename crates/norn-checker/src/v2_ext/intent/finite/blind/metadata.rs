@@ -8,16 +8,16 @@ use serde_json::{Value, json};
 use super::{Columns, EffectiveObjectType as Eff, Shape, Subject, at};
 use crate::entity_model::{EntityContext, EntityModel, effective_object_types};
 
-type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const VAULT: &str = "demo.Vault";
-const PII: &[&str] = &["demo.pii"];
+pub(super) const VAULT: &str = "demo.Vault";
+pub(super) const PII: &[&str] = &["demo.pii"];
 
-fn text(max_bytes: u32) -> CoreType {
+pub(super) fn text(max_bytes: u32) -> CoreType {
     CoreType::Text { max_bytes }
 }
 
-fn dec(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
+pub(super) fn dec(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
     CoreType::Decimal(Box::new(DecimalTy {
         scale,
         lo: DecimalLiteral(lo.into()),
@@ -26,7 +26,7 @@ fn dec(scale: u8, lo: &str, hi: &str, rounding: Option<Rounding>) -> CoreType {
     }))
 }
 
-fn doc(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value {
+pub(super) fn doc(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value {
     let mut ot = json!({ "name": name });
     let mut ob = json!({ "name": name });
     ot["properties"] = stored;
@@ -41,8 +41,9 @@ fn doc(name: &str, extends: Option<&str>, stored: Value, typed: Value) -> Value 
     })
 }
 
-fn plain_doc(name: &str, extends: Option<&str>, stored: Value) -> Value {
-    let mut ot = json!({ "name": name, "properties": stored });
+pub(super) fn plain_doc(name: &str, extends: Option<&str>, stored: Value) -> Value {
+    let mut ot = json!({ "name": name });
+    ot["properties"] = stored;
     if let Some(p) = extends {
         ot["extends"] = json!(p);
     }
@@ -83,7 +84,7 @@ fn marked_doc(id: &str, kind: &Value, ty: &CoreType) -> Value {
     )
 }
 
-fn resolve(objects: &[&Value], cat: &[Value]) -> TestResult<Eff> {
+pub(super) fn resolve(objects: &[&Value], cat: &[Value]) -> TestResult<Eff> {
     let raw = objects
         .iter()
         .map(|o| at(o, "/objectType").clone())
@@ -109,8 +110,8 @@ fn resolve(objects: &[&Value], cat: &[Value]) -> TestResult<Eff> {
         .ok_or_else(|| "missing effective object type".into())
 }
 
-fn load(body: &Value, anc: &[&Value], shape: &Shape, eff: Option<&Eff>) -> super::Result<Columns> {
-    let subject = Subject {
+pub(super) fn subject<'a>(body: &'a Value, anc: &[&'a Value]) -> Subject<'a> {
+    Subject {
         name: at(body, "/objectType/name").as_str().unwrap_or(VAULT),
         artifact: "demo.artifact",
         payload: body,
@@ -121,8 +122,11 @@ fn load(body: &Value, anc: &[&Value], shape: &Shape, eff: Option<&Eff>) -> super
         writers: BTreeMap::new(),
         reads: BTreeSet::new(),
         boundaries: BTreeSet::new(),
-    };
-    Columns::load(&subject, shape, eff)
+    }
+}
+
+fn load(body: &Value, anc: &[&Value], shape: &Shape, eff: Option<&Eff>) -> super::Result<Columns> {
+    Columns::load(&subject(body, anc), shape, eff)
 }
 
 fn reject_one(body: &Value, id: &str, ty: CoreType) -> TestResult {

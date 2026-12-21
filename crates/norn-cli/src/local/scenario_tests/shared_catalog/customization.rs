@@ -60,10 +60,22 @@ export const editor = "#
 }
 
 pub(super) fn check_report(source: &str) -> Result<Value> {
+    check_modules(&[("catalog.ts", source)])
+}
+
+pub(super) fn check_modules(files: &[(&str, &str)]) -> Result<Value> {
     let ws = TempWorkspace::new("catalog-evidence")?;
+    let source = if let [(name, text)] = files {
+        ws.write(name, text)?
+    } else {
+        for &(name, text) in files {
+            ws.write(name, text)?;
+        }
+        ws.path().to_path_buf()
+    };
     let mut args = CheckArgs::default();
     args.output.format = crate::check_render::CheckFormat::Json;
-    args.source_input.source = Some(ws.write("catalog.ts", source)?);
+    args.source_input.source = Some(source);
     args.artifact_input.foundation.foundation = true;
     args.scope.org = Some("org_demo".into());
     args.scope.env = Some("dev".into());

@@ -44,6 +44,7 @@ fn proposal_inputs(action: &Value) -> Result<Shape> {
 fn peer_shapes<'a>(
     targets: &'a aliases::Targets,
     shapes: &'a Shapes<'_>,
+    include_amounts: bool,
 ) -> BTreeMap<&'a str, &'a Shape> {
     targets
         .peers
@@ -51,7 +52,7 @@ fn peer_shapes<'a>(
         .filter_map(|(alias, ty)| {
             shapes
                 .get(ty.as_str())
-                .map(|decl| (alias.as_str(), &decl.fields))
+                .map(|decl| (alias.as_str(), decl.shape(include_amounts)))
         })
         .collect()
 }
@@ -115,7 +116,17 @@ impl Group<'_> {
 pub(in super::super) struct Declaration<'a> {
     subject: &'a Subject<'a>,
     fields: Shape,
+    with_amounts: Option<Shape>,
     effective: Option<&'a super::EffectiveObjectType>,
+}
+
+impl Declaration<'_> {
+    fn shape(&self, include_amounts: bool) -> &Shape {
+        if include_amounts && let Some(shape) = &self.with_amounts {
+            return shape;
+        }
+        &self.fields
+    }
 }
 
 pub(in super::super) type Shapes<'a> = BTreeMap<&'a str, Declaration<'a>>;
@@ -130,12 +141,22 @@ pub(in super::super) fn shapes<'a>(
             let object = at(at(subject.payload, EXT), "/object");
             let stored = at(subject.payload, "/objectType");
             let effective = named.get(subject.name).copied();
-            let fields = declared_fields(subject, object, stored, true, effective).ok()?;
+            let mut fields = declared_fields(subject, object, stored, true, effective).ok()?;
+            let mut with_amounts = None;
+            if let Some(entity) = effective {
+                for p in &entity.properties {
+                    if !p.markings.is_empty() && fields.contains_key(p.id.as_str()) {
+                        with_amounts.get_or_insert_with(|| fields.clone());
+                        fields.remove(p.id.as_str());
+                    }
+                }
+            }
             Some((
                 subject.name,
                 Declaration {
                     subject,
                     fields,
+                    with_amounts,
                     effective,
                 },
             ))
@@ -147,12 +168,13 @@ struct Predicate<'a> {
     law: &'a str,
     target: &'a Program,
     keys: BTreeSet<&'a str>,
+    include_amounts: bool,
     linked: Option<&'a links::Target<'a>>,
     binding: [u8; 32],
 }
 
 struct Context<'a> {
-    fields: &'a Shape,
+    declaration: &'a Declaration<'a>,
     shapes: &'a Shapes<'a>,
     references: Result<links::References<'a>>,
     subject: &'a Subject<'a>,
@@ -170,12 +192,11 @@ impl<'a> Context<'a> {
         if !subject.writers.values().any(|w| w.creates) {
             return Err("no constructor".into());
         }
-        let fields = shapes
+        let declaration = shapes
             .get(subject.name)
-            .map(|decl| &decl.fields)
             .ok_or("inconsistent row declaration")?;
         Ok(Self {
-            fields,
+            declaration,
             shapes,
             subject,
             bindings: induction::binding(subject)?,
@@ -187,34 +208,35 @@ impl<'a> Context<'a> {
     fn prove(&self, law: &str, raw: &Value, fuel: &mut TurnFuel) -> Result<Value> {
         fuel.charge(u64::from(super::condition::MAX_BINDINGS))
             .map_err(|_err| FUEL_ERROR)?;
-        let (target, linked) = match law_program(self.subject, law, raw, self.fields, None) {
-            Ok(direct) => (direct, None),
-            Err(why) => {
-                if self.subject.inherited.contains_key(law)
-                    || !array(at(at(self.subject.payload, EXT), "/laws")).contains(raw)
-                    || at(self.subject.payload, "/objectType/links").is_null()
-                {
-                    return Err(why);
+        let (target, linked) =
+            match law_program(self.subject, law, raw, self.declaration.shape(true), None) {
+                Ok(direct) => (direct, None),
+                Err(why) => {
+                    if self.subject.inherited.contains_key(law)
+                        || !array(at(at(self.subject.payload, EXT), "/laws")).contains(raw)
+                        || at(self.subject.payload, "/objectType/links").is_null()
+                    {
+                        return Err(why);
+                    }
+                    let parent = self.references.as_ref().map_err(Clone::clone)?.select(
+                        raw,
+                        self.subject,
+                        self.shapes,
+                        fuel,
+                    )?;
+                    let target = law_program(
+                        self.subject,
+                        law,
+                        raw,
+                        &self.declaration.fields,
+                        Some(parent.law_target()),
+                    )?;
+                    if target.peer_reads().next().is_none() {
+                        return Err(why);
+                    }
+                    (target, Some(parent))
                 }
-                let parent = self.references.as_ref().map_err(Clone::clone)?.select(
-                    raw,
-                    self.subject,
-                    self.shapes,
-                    fuel,
-                )?;
-                let target = law_program(
-                    self.subject,
-                    law,
-                    raw,
-                    self.fields,
-                    Some(parent.law_target()),
-                )?;
-                if target.peer_reads().next().is_none() {
-                    return Err(why);
-                }
-                (target, Some(parent))
-            }
-        };
+            };
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
         if keys.is_empty() {
@@ -223,6 +245,10 @@ impl<'a> Context<'a> {
         let predicate = Predicate {
             law,
             target: &target,
+            include_amounts: linked.is_none()
+                && keys
+                    .iter()
+                    .any(|k| !self.declaration.fields.contains_key(*k)),
             keys,
             linked,
             binding: linked.map_or(self.bindings, |p| p.bind(self.bindings)),
@@ -292,7 +318,7 @@ impl<'a> Context<'a> {
             None => links::Selection::Retained(None),
         };
         let inputs = proposal_inputs(action)?;
-        let peers = peer_shapes(&targets, self.shapes);
+        let peers = peer_shapes(&targets, self.shapes, predicate.include_amounts);
         let mut proofs = Vec::new();
         for members in &targets.groups {
             if !proofs.is_empty() {
@@ -325,7 +351,8 @@ impl<'a> Context<'a> {
             .ok_or("missing proposal binding")?
             .clone();
         let target = predicate.target;
-        let writes = group.assignments(self.fields, &predicate.keys)?;
+        let fields = self.declaration.shape(predicate.include_amounts);
+        let writes = group.assignments(fields, &predicate.keys)?;
         let mut row = Shape::new();
         for key in target
             .read_fields()
@@ -333,10 +360,7 @@ impl<'a> Context<'a> {
         {
             row.insert(
                 key.to_owned(),
-                self.fields
-                    .get(key)
-                    .ok_or("unknown pre-state field")?
-                    .clone(),
+                fields.get(key).ok_or("unknown pre-state field")?.clone(),
             );
         }
         projection::check_size(&row)?;
