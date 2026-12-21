@@ -12,7 +12,8 @@ import { actionSpec, lookup } from "./studio-actions.ts"
 const text = Schema.NonEmptyString
 const actor = Schema.Struct({ userId: text, roles: Schema.Array(text) })
 const failure = Schema.Struct({ refusalCode: text })
-const object = { type: text, id: text, actor }
+const scope = { org: Schema.optional(text), env: Schema.optional(text) }
+const object = { type: text, id: text, actor, ...scope }
 const step = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("advance_clock"),
@@ -20,6 +21,7 @@ const step = Schema.Union([
   }),
   Schema.Struct({
     op: Schema.Literal("action"),
+    ...scope,
     actor,
     actionId: text,
     idempotencyKey: text,
@@ -32,7 +34,10 @@ const step = Schema.Union([
   Schema.Struct({
     op: Schema.Literal("get_object"),
     ...object,
-    expect: Schema.Union([failure, Schema.Struct({ ok: Schema.Literal(true), fields: Schema.JsonObject })]),
+    expect: Schema.Union([
+      failure,
+      Schema.Struct({ ok: Schema.optional(Schema.Literal(true)), fields: Schema.JsonObject }),
+    ]),
   }),
   Schema.Struct({
     op: Schema.Literal("reveal"),
@@ -48,8 +53,30 @@ const step = Schema.Union([
     expectMarkings: Schema.optional(Schema.Array(text)),
   }),
 ])
-export function scenarioSteps(decl: DraftDeclaration) {
-  return decodeStrict(Schema.Struct({ steps: Schema.Array(step) }), decl.spec).steps
+const spec = Schema.Struct({ label: Schema.optional(text), ...scope, steps: Schema.Array(step) })
+export function scenarioFile(decl: DraftDeclaration) {
+  const { label, ...data } = decodeStrict(spec, decl.spec)
+  return { name: label ?? decl.id, ...data }
+}
+export const scenarioSteps = (decl: DraftDeclaration) => scenarioFile(decl).steps
+export function scopedScenario<T extends { org?: string | undefined; env?: string | undefined; steps: readonly object[] }>(
+  scenario: T,
+  org: string,
+  env: string,
+) {
+  return {
+    ...scenario,
+    org,
+    env,
+    steps: scenario.steps.map((step) => {
+      const location = step as { org?: string; env?: string }
+      return {
+        ...step,
+        ...(location.org && location.org === scenario.org ? { org } : {}),
+        ...(location.env && location.env === scenario.env ? { env } : {}),
+      }
+    }),
+  }
 }
 export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclaration) {
   const steps = scenarioSteps(decl)
@@ -63,7 +90,7 @@ export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclarat
     const file = join(dir, "admitted.json")
     writeFileSync(file, artifacts, { mode: 0o600 })
     const path = join(dir, "trial.scenario.json")
-    writeFileSync(path, JSON.stringify({ name: decl.id, org, env, steps }), { mode: 0o600 })
+    writeFileSync(path, JSON.stringify(scopedScenario(scenarioFile(decl), org, env)), { mode: 0o600 })
     const result = Bun.spawnSync(
       [
         nativeCli(),
@@ -124,14 +151,35 @@ function sample(type: DraftType, value: string): Schema.Json {
 }
 const show = (value: unknown) => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""))
 export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain, current?: DraftDeclaration) {
-  if (!current) {
-    f.heading("New scenario", d.namespace)
-    return saveDeclaration(f, d, current, (v) => ({ kind: "scenario", id: fieldValue(v, "id"), spec: { steps: [] } }))
+  if (!current || f.panel.item.split("/")[3] === "settings") {
+    f.heading(current ? "Scenario settings" : "New scenario", d.namespace)
+    const previous = current && scenarioFile(current)
+    f.field("label", "Display name", previous?.name)
+    f.field("org", "Sample organization", previous?.org, [], "Leave blank to use this workspace.")
+    f.field("env", "Sample environment", previous?.env)
+    return saveDeclaration(f, d, current, (v) => ({
+      kind: "scenario",
+      id: current?.id ?? fieldValue(v, "id"),
+      spec: decodeStrict(Schema.JsonObject, {
+        steps: previous?.steps ?? [],
+        ...(v.label ? { label: v.label } : {}),
+        ...(v.org ? { org: v.org } : {}),
+        ...(v.env ? { env: v.env } : {}),
+      }),
+    }))
   }
   const base = declarationItem(d, current)
-  const steps = scenarioSteps(current)
+  const scenario = scenarioFile(current)
+  const steps = scenario.steps
   const [, , , index, kind, target] = f.panel.item.split("/")
+  if (index === "export") {
+    f.heading("Export scenario", scenario.name)
+    f.field("exportText", "Scenario file", JSON.stringify(scenario, null, 2), [], "", true)
+    return
+  }
   f.panel.rows.push(
+    entry(base + "/settings", "Scenario settings", scenario.name, "Scenario"),
+    entry(base + "/export", "Export scenario", scenario.name, "Scenario"),
     ...steps.map((s, i) =>
       entry(
         base + "/" + i,
@@ -147,7 +195,7 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
     entry(base + "/+/advance_clock", "Advance clock"),
   )
   if (!index) {
-    f.heading(current.id, "Test the saved draft in a separate workspace. Use invented sample data.")
+    f.heading(scenario.name, "Test the saved draft in a separate workspace. Use invented sample data.")
     f.action("run", "Run scenario", () => ({
       readOnly: true,
       lines: runDraftScenario(compile(), current),
@@ -188,8 +236,12 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
       [],
       "Leave blank to expect success.",
     )
+    f.field("org", "Organization override", prior?.org)
+    f.field("env", "Environment override", prior?.env, [], "Leave blank to use the scenario scope.")
     const common = (v: Values) => ({
       op,
+      ...(v.org ? { org: v.org } : {}),
+      ...(v.env ? { env: v.env } : {}),
       actor: {
         userId: v.user,
         roles: v
@@ -206,12 +258,28 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
       f.select(
         "replay",
         "Receipt",
-        [choice("new", "New"), choice("replay", "Replay")],
-        previous && "replayed" in previous.expect && previous.expect.replayed ? "replay" : "new",
+        [choice("new", "New"), choice("replay", "Replay"), choice("either", "Any receipt")],
+        previous && "assertReceipt" in previous.expect
+          ? previous.expect.replayed === undefined
+            ? "either"
+            : previous.expect.replayed
+              ? "replay"
+              : "new"
+          : "new",
       )
       for (const b of action.bindings) f.field("id_" + b.name, b.name + " · ID", previous?.input.ids[b.name])
-      for (const p of action.inputs)
-        f.field("in_" + p.name, p.name, show(previous?.input.input[p.name]), [], p.type.kind)
+      for (const p of action.inputs) {
+        let type = p.type
+        while (type.kind === "named" || type.kind === "option") type = type.inner
+        f.field(
+          "in_" + p.name,
+          p.name,
+          show(previous?.input.input[p.name]),
+          [],
+          p.type.kind,
+          ["text", "record", "list"].includes(type.kind),
+        )
+      }
       prepare = (v) => ({
         ...common(v),
         actionId: d.namespace + "." + name,
@@ -220,7 +288,10 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
           ids: Object.fromEntries(action.bindings.map((b) => [b.name, v["id_" + b.name]])),
           input: Object.fromEntries(action.inputs.map((p) => [p.name, sample(p.type, v["in_" + p.name]!)])),
         },
-        expect: expected(v, { assertReceipt: true, replayed: v.replay === "replay" }),
+        expect: expected(v, {
+          assertReceipt: true,
+          ...(v.replay === "either" ? {} : { replayed: v.replay === "replay" }),
+        }),
       })
     } else {
       const o = d.objects.find((x) => x.name === name)
@@ -238,7 +309,7 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
         prepare = (v) => ({
           ...read(v),
           expect: expected(v, {
-            ok: true,
+            ...(prior?.op === "get_object" && "ok" in prior.expect && prior.expect.ok ? { ok: true } : {}),
             fields: Object.fromEntries(
               properties
                 .filter((p) => v["expect_" + p.name])
@@ -279,7 +350,7 @@ export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain
     }
   }
   const save = () => {
-    current.spec = decodeStrict(Schema.JsonObject, { steps })
+    current.spec = decodeStrict(Schema.JsonObject, { ...current.spec, steps })
     return { item: base }
   }
   f.action("save", "Save step", (v) => {

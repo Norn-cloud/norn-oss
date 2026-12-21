@@ -27,6 +27,7 @@ type Target = {
   access?: { policyId: string; roles?: string[] }
   object?: {
     name: string
+    implements?: string[]
     lifecycle?: { initial: string; states: string[] }
     properties: Record<string, { type: ValueType }>
   }
@@ -100,6 +101,13 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
       const { name, lifecycle } = t.object
       const ns = name.slice(0, name.lastIndexOf("."))
       const owner = short(name)
+      const observation = find("observation", name)
+      if (
+        observation &&
+        t.object.implements?.includes("source.Synced") &&
+        find("object", name)?.anchors?.includes("source.Synced")
+      )
+        observation.via = { kind: "object", key: name }
       if (lifecycle) {
         add(find("lifecycle", name), ns + "/lifecycle/+/" + owner, {
           id: "flow_" + owner.toLowerCase(),
@@ -146,7 +154,7 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
       })
     for (const command of a.commands ?? []) {
       const { fields, ...values } = command
-      add(action, base + "/commands/+", {
+      add(find("connector", command.connector), base + "/commands/+", {
         ...values,
         fields: Object.entries(fields ?? {})
           .map(([k, v]) => k + "=" + v)
