@@ -7,7 +7,8 @@ import { workSession } from "../exact/work-session.ts"
 import { adapters } from "../exact/operations.ts"
 import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
-import { studioNavigation, workNavigation } from "../exact/workspace-navigation.ts"
+import { builderMenu, currentSection, sectionTarget } from "./sweep-builder.ts"
+import { workNavigation } from "../exact/workspace-navigation.ts"
 import { enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
@@ -23,41 +24,18 @@ export async function workRoutes(browser:Browser,errors:string[]) {
       await enter(probe)
       const origin = new URL(probe.url()).origin
       const profile = await (await probe.request.get(origin + "/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
-      const menu = builder ? studioNavigation((await (await probe.request.get(origin + "/api/studio?app=&section=&item=",{
-        headers:{"x-norn-session":profile.sessionPin},
-      })).json()).tools) : workNavigation(workSession(profile,adapters).pages.map(({id,title,accent}:{id:string,title:string,accent:string}) =>
+      const menu = builder ? await builderMenu(probe) : workNavigation(workSession(profile,adapters).pages.map(({id,title,accent}:{id:string,title:string,accent:string}) =>
         ({id,title,accent,space:"Finance",icon:"list"})),false).workspaces[0]!
       for (const item of menu.pages) {
         const inbox = item.id === "@inbox"
         routes.push({
           role,route:(builder ? "designer/" : "work/")+item.id,state:"default",enter,
           async prepare(page) {
-            if (!builder) return queueTarget(page,item.id)
-            if (page.viewportSize()!.width < 820) {
-              await visible(page,"switch-spaces").click()
-              return visible(page,"shortcut-"+item.id)
-            }
-            const rail = page.locator('[data-testid^="rail-"]:visible').first()
-            const active = (await rail.getAttribute("data-testid"))!.slice(5)
-            const section = visible(page,"studio-section-"+item.id)
-            if (await section.isVisible()) return section
-            const toggle = rail.locator('[aria-keyshortcuts="Mod+B"][aria-expanded=false]')
-            if (await toggle.isVisible()) await toggle.click()
-            const target = visible(page,"page-"+active+"-"+item.id)
-            if (!await target.isVisible()) {
-              const pin = visible(page,"pin-"+active+"-"+item.owner)
-              if (menu.pins.find(p=>p.id===item.owner)?.home === item.id) return pin
-              await pin.click()
-              return section
-            }
-            return target
+            return builder ? sectionTarget(page,item.id,menu) : queueTarget(page,item.id)
           },
           async ready(page) {
-            const mobile = page.viewportSize()!.width < 820
-            if (mobile) await visible(page,"mobile-"+item.id).and(page.locator('[aria-current="page"]')).waitFor()
-            else if (builder) await visible(page,"studio-section-"+item.id).or(visible(page,"page-studio-"+item.id))
-              .and(page.locator('[aria-current="page"]')).first().waitFor()
-            if (!builder) await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
+            if (builder) await currentSection(page,item.id).waitFor()
+            else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
         })

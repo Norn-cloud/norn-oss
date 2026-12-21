@@ -1,3 +1,4 @@
+import { openStudioSection } from "./sweep-builder.ts"
 import type { Page } from "playwright-core"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Screen } from "./sweep.ts"
@@ -35,15 +36,7 @@ async function seed(page: Page) {
 }
 
 export async function openDeclarations(page: Page) {
-  if (page.viewportSize()!.width < 820) {
-    await visible(page, "switch-spaces").click()
-    await visible(page, "shortcut-declarations").click()
-  } else {
-    const section = visible(page, "studio-section-declarations")
-    if (!(await section.isVisible())) await visible(page, "pin-studio-flows").click()
-    await section.or(visible(page, "studio-action-admit")).first().waitFor()
-    if (await section.isVisible()) await section.click()
-  }
+  await openStudioSection(page,"declarations")
 }
 
 export const actionScreen: Screen = {
