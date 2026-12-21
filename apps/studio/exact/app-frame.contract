@@ -7,10 +7,6 @@ shape Viewport
   prefersReducedMotion: bool
   prefersColorScheme: string
 
-style NoticeCard
-  min-width=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"
-  border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.island"
-
 style Line
   align-items="center" gap=12 padding="10px 0" flex-wrap="wrap"
   border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"

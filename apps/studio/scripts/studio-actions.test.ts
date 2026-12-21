@@ -69,9 +69,18 @@ describe("action declarations", () => {
     for (const guardOrder of ["before", "after"]) {
       const draft: DraftDomain = {
         ...domain,
+        access: "sample.access",
         readerRoles: ["observer"],
         declarations: [
           approve,
+          {
+            ...declaration("separation", "independent", {
+              rule: "independentActor",
+              binding: "request",
+              actorFields: ["initial_reviewer", "witness"],
+            }),
+            owner: "sample.approve",
+          },
           ...["wrong_stage", "too_large"].map((code) =>
             declaration("refusal", code, { status: "precondition", message: "", payload: [] }),
           ),
@@ -83,6 +92,13 @@ describe("action declarations", () => {
             }),
             owner: "Request",
           },
+          declaration("policy", "other", {
+            label: "Other policy",
+            readers: [],
+            grants: [{ role: "observer", action: "sample.approve" }],
+            reveal: [],
+            declassify: [],
+          }),
           declaration("policy", "access", {
             label: "Reviews",
             readers: ["observer"],
@@ -99,6 +115,12 @@ describe("action declarations", () => {
       const source = actionSource(draft, approve)
       const refusals = [...source.matchAll(/Norn[.]refuseIf.*?domain0_refusal_([a-z_]+)/g)].map((m) => m[1])
       expect(refusals).toEqual(guardOrder === "before" ? ["wrong_stage", "too_large"] : ["too_large", "wrong_stage"])
+      const ordered = actionSource(draft, {
+        ...approve,
+        spec: { ...approve.spec, refusalOrder: ["too_large", "wrong_stage"] },
+      })
+      expect(ordered).toContain("refusal: [domain0_refusal_too_large, domain0_refusal_wrong_stage]")
+      expect([...ordered.matchAll(/Norn[.]refuseIf.*?domain0_refusal_([a-z_]+)/g)].map((m) => m[1])).toEqual(refusals)
       const project = {
         domains: [draft],
         duties: [{ id: "inspector", label: "Quality reviewer" }],
@@ -108,7 +130,8 @@ describe("action declarations", () => {
       }
       const summary = actionSummary(project, draft, actionSpec(approve), approve.id, false)
       expect(summary).toContain("Available to Observer, Quality reviewer.")
-      expect(summary).toContain("someone other than the person recorded in opened_by")
+      expect(summary).toContain("a different person from Opened by")
+      expect(summary).toContain("Initial reviewer, Witness on Request")
     }
   })
   test("lowers refusal with stable code and supported status", () => {

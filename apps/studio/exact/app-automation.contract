@@ -2,8 +2,9 @@ use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir f
 use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use PipelineShowcase from "./pipeline-showcase.contract"
-use Viewport, Line, Title, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
-use PageNotice, LoadingRows from "./app-state.contract"
+use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
+use ActionReceipt, ActionRefusal from "./action.contract"
 use Dataset, SheetEditor from "./app-data.contract"
 
 shape AutomationStep
@@ -55,6 +56,20 @@ shape RunRead
   pin: string
   run: AutomationRun
 
+fn launchStatus(code: string): string = code == "client.invalid_run_id" ? "invalid" : code == "client.workspace" ? "offline" : code == "HTTP 401" ? "expired" : code == "HTTP 403" ? "denied" : "refused"
+
+component FlowList
+  slot
+  view
+    column width=300 min-width=0 max-width="100%" box-sizing="border-box" gap=4 padding=12 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+      children
+
+component FlowPanel
+  slot
+  view
+    column flex="1 1 320px" min-width=0 box-sizing="border-box" gap=16 padding=20 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
+      children
+
 component MappingPipeline
   props
     datasets: Dataset[]
@@ -79,19 +94,19 @@ component MappingPipeline
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.file font="type.strong" class=RecordLabel direction="ltr"
-                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" text-align="start"
+                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" class=RecordLabel
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text "Map fields" font="type.strong" class=RecordLabel
-                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" text-align="start"
+                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" class=RecordLabel
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.target font="type.strong" class=RecordLabel
-                text "Destination" font="type.meta" color="ink.faint" text-align="start"
+                text "Destination" font="type.meta" color="ink.faint" class=RecordLabel
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
           text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
@@ -116,6 +131,8 @@ style PipelineStage
     background-color="surface.subtle"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 599px)
+    flex-direction="column" align-items="stretch" gap=6 padding="9px 8px"
 
 component Automation
   props
@@ -179,24 +196,24 @@ component Automation
     runId = value
   action changeStartRunId(value: string)
     startRunId = value
+  action dismissRun
+    submittedId = ""
+  action restartSession
+    reload()
   action loadRun(pin: string)
     if pin == expected and runId != "" and !pending(opened)
       openedOnce = true
       send opened = readAutomationRun(runId, pin)
   view
     column gap=20 min-width=0 testId="automation"
-      row gap=12 align-items="center" flex-wrap="wrap"
-        column flex="1 1 240px" gap=6 min-width=0
-          row align-items="center" gap=10 flex-wrap="wrap"
-            Title(label="Automations", level=1, grow=false, tid="automation-title")
-            if expected == ""
-              SampleChip()
-          text (expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs") font="type.row" color="ink.muted"
+      PageHeader(title="Automations", subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs"), ltr=false, level=1, tid="automation-title")
+        if expected == ""
+          SampleChip()
         row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
           if expected == ""
             SectionTab(label="Workflow DAG", active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label="Mapping pipelines", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label="Forks & simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+            SectionTab(label="Mappings", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
+            SectionTab(label="Simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
           else
             SectionTab(label="Installed flows", active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
             SectionTab(label="Workflow DAG", active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
@@ -207,8 +224,21 @@ component Automation
       else if expected != "" and section == "Lab"
         PipelineShowcase(initialPipeline="")
       else
-        if pending(catalog)
-          LoadingRows(still=viewport.prefersReducedMotion)
+        if !current(catalog) and !failed(catalog)
+          Skeleton(still=viewport.prefersReducedMotion, tid="automation-loading")
+            row gap=12 flex-wrap="wrap" align-items="stretch" min-width=0
+              FlowList()
+                SkeletonLine(size="meta", width="40%")
+                for line in [1, 2, 3, 4, 5] key=line
+                  column gap=3 padding="9px 10px"
+                    SkeletonLine(size="strong", width=(line % 2 == 0 ? "58%" : "72%"))
+                    SkeletonLine(size="meta", width="46%")
+              FlowPanel()
+                SkeletonHeader(action=true)
+                SkeletonBlock(kind="field", width="100%")
+                SkeletonLine(size="meta", width="82%")
+                SkeletonLine(size="strong", width="36%")
+                SkeletonRows(count=4, lead=false)
         else if failed(catalog) or !current(catalog)
           ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-error", actionTid="automation-retry")
         else
@@ -231,7 +261,7 @@ component Automation
                     text t("Refresh")
               else
                 row gap=12 min-height=0 flex=1 flex-wrap="wrap" align-items="stretch"
-                  column width=300 min-width=0 max-width="100%" box-sizing="border-box" gap=4 padding=12 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                  FlowList()
                     text "Installed flows" font="type.meta" color="ink.faint" padding="2px 8px 6px"
                     scroll max-height=430
                       for flow in c.flows key=flow.id
@@ -240,7 +270,7 @@ component Automation
                             outline="2px solid rail.focus" outline-offset=-2
                           text flow.title font="type.strong"
                           text `${flow.id} · ${flow.version}` font="type.meta" color="ink.muted" direction="ltr"
-                  column flex="1 1 320px" min-width=0 box-sizing="border-box" gap=16 padding=20 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
+                  FlowPanel()
                     match first(c.flows.filter(flow => flow.id == activeFlow))
                       case none
                         view display="none"
@@ -274,17 +304,17 @@ component Automation
                     column gap=8 min-width=0 width="100%" testId="run-result"
                       text `${submittedFlow} · ${submittedId}` direction="ltr" font="type.mono" overflow-wrap="anywhere"
                       if failed(launched) or (!confirmed and !refused)
-                        ReviewAlert(title=t("Start could not be confirmed"), message=t("Check this run ID before trying again."), code="", actionLabel=t("Open run"), act=openSubmitted, tid="run-uncertain", actionTid="open-submitted-run")
+                        ActionRefusal(status="unknown", reason=t("Check this run ID before trying again."), code="", busy=pending(opened), again=openSubmitted, tid="run-uncertain")
                       else
                         match launched
                           case some(started)
                             if !started.sent
-                              ReviewAlert(title=t("Start request was not sent"), message=started.message, code=started.code, actionLabel="", act=openSubmitted, tid="run-not-sent", actionTid="")
+                              ActionRefusal(status=launchStatus(started.code), reason=started.message, code=started.code, busy=pending(launched), again=start(submittedFlow, submittedId, submittedPin), tid="run-not-sent")
                             else if refused
-                              ReviewAlert(title=t("Run refused by the cell"), message=started.message, code=started.code, actionLabel="", act=openSubmitted, tid="run-refused", actionTid="")
+                              ActionRefusal(status=launchStatus(started.code), reason=started.message, code=started.code, busy=false, again=restartSession, tid="run-refused")
                             else
                               for run in started.runs key=run.id
-                                text t("Run started") font="type.strong" role="status"
+                                ActionReceipt(status="confirmed", message=t("Run started"), who="", at="", version=`Commit ${run.createdCommit}`, receipt="", receiptTid="run-receipt", linkLabel=t("Open run"), open=openSubmitted, dismiss=dismissRun, tid="run-started")
                                 text `${run.flow} · ${run.id} · Commit ${run.createdCommit}` direction="ltr" font="type.mono" testId="run-id"
                                 for step in run.steps key=step.id
                                   row gap=12 align-items="center" class=Line

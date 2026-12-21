@@ -44,6 +44,7 @@ const command = Schema.Struct({
 })
 const action = Schema.Struct({
   label: Schema.optional(text),
+  refusalOrder: Schema.optional(Schema.Array(key)),
   commands: Schema.Array(command),
   bindings: Schema.Array(
     Schema.Struct({ name: key, mode: Schema.Literals(["pin", "produce", "consume"]), object: text }),
@@ -90,6 +91,9 @@ function parameterType(type: DraftType): DraftType {
 }
 function typeMap(items: { name: string; type: DraftType }[]) {
   return "{ " + items.map((i) => q(i.name) + ": " + typeSource(i.type)).join(", ") + " }"
+}
+function orderedRefusals(used: Set<string>, order: readonly string[] = []) {
+  return [...new Set([...order.filter((code) => used.has(code)), ...used])]
 }
 function unique(names: string[]) {
   if (new Set(names).size !== names.length) throw Error("Use a different name for each field or binding.")
@@ -173,7 +177,7 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     if (Object.keys(payload).length !== r.payload.length || r.payload.some((p) => !Object.hasOwn(payload, p.name)))
       throw Error("Supply every payload field for " + code)
     const args = Object.entries(payload).map(([k, v]) => q(k) + ": " + emit(v, scope))
-    refusals.add(name)
+    refusals.add(code)
     guards.push("Norn.refuseIf(" + condition + ", " + name + (args.length ? ", { " + args.join(", ") + " }" : "") + ")")
   }
   const later: Array<() => void> = []
@@ -204,7 +208,8 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
       " }",
   ]
   if (guards.length) {
-    fields.push("refusal: [" + [...refusals].join(", ") + "]")
+    const declared = orderedRefusals(refusals, s.refusalOrder)
+    fields.push("refusal: [" + declared.map((code) => symbol(d, "refusal", code)).join(", ") + "]")
     decision.push("refuse: [" + guards.join(", ") + "]")
   }
   if (s.ownedRows.length) {
@@ -289,7 +294,7 @@ const groups = {
   commands: ["Connector command", "Connector commands"],
 } as const
 
-function rowDescription(d: DraftDomain, row: Action[keyof Action][number]): [string, string] {
+function rowDescription(d: DraftDomain, row: Action[keyof typeof groups][number]): [string, string] {
   if ("connector" in row) return [row.doctype, row.connector + " · " + row.operation]
   if ("object" in row) return [names(row.name), row.mode + " · " + row.object]
   if ("name" in row) return [names(row.name), row.type.kind]
@@ -345,7 +350,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     current && kind === "refusal"
       ? decodeStrict(refusal, current.spec)
       : { status: "precondition", message: "", payload: [] }
-  const group = part && Object.hasOwn(groups, part) ? (part as keyof Action) : undefined
+  const group = part && Object.hasOwn(groups, part) ? (part as keyof typeof groups) : undefined
   const items = group ? s[group] : r.payload
   const position = index === "+" ? items.length : Number(index)
   function parameterRow(parameters: Action["inputs"]) {
@@ -436,7 +441,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
     arabic: actionSummary(project, d, s, id, true),
   }
   for (const [k, [label, plural]] of Object.entries(groups)) {
-    const rows = s[k as keyof Action]
+    const rows = s[k as keyof typeof groups]
     f.panel.rows.push(
       entry(base + "/" + k + "/+", plural, String(rows.length), "section"),
       ...rows.map((row, i) => entry(base + "/" + k + "/" + i, ...rowDescription(d, row), label)),
@@ -444,10 +449,39 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, project: Bluep
   }
   if (!group) {
     f.field("label", "Display name", current.spec.label as string | undefined)
+    const before: string[] = []
+    const after: string[] = []
+    for (const binding of s.bindings) {
+      if (binding.mode === "produce") continue
+      const transition = transitionsFor(d, binding.object, id)?.transition
+      if (transition) {
+        const list = transition.guardOrder === "before" ? before : after
+        list.push(transition.refusal)
+      }
+    }
+    const used = new Set([...before, ...s.guards.map((g) => g.refusal), ...after])
+    const codes = orderedRefusals(used, s.refusalOrder)
+    if (codes.length > 1) {
+      const options = codes.map((code) => choice(code, refusalName(d, code) + " · " + code))
+      for (const [i, code] of codes.entries())
+        f.select(
+          "refusalOrder/" + i,
+          "Refusal " + (i + 1),
+          options,
+          code,
+          i === 0 ? "List refusals in the published contract. Guards still run in their own order." : "",
+        )
+    }
     return saveDeclaration(f, d, current, (v) => {
       const spec = { ...current.spec }
       if (v.label?.trim()) spec.label = v.label.trim()
       else delete spec.label
+      if (codes.length > 1) {
+        const order = codes.map((_, i) => fieldValue(v, "refusalOrder/" + i))
+        if (new Set(order).size !== codes.length || order.some((code) => !used.has(code)))
+          throw Error("List each refusal once.")
+        spec.refusalOrder = order
+      } else delete spec.refusalOrder
       return { ...current, spec }
     })
   }
