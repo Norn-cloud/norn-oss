@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
+import { createHash } from "node:crypto"
 import { nativeCli } from "./native-cli.ts"
 
 export const modes = ["render", "act", "author"] as const
@@ -9,7 +10,7 @@ export type SurfaceBinding = { id: string; name: string; effect: string; surface
 export type Renderer = { binding: string; families: readonly string[]; kinds: readonly string[] }
 export type Surfaces = { bindings: readonly SurfaceBinding[]; renderers: readonly Renderer[] }
 export type Receipt = { action: string; surface: string; outcome: string; receipt: string; run: string; at: string }
-export type CoverageConfig = { model: string; schemas: string | undefined; surfaces: string; sources: string[]; baseline: string; act: string | undefined; base: string[] }
+export type CoverageConfig = { model: string; openapi: string; schemas: string | undefined; surfaces: string; sources: string[]; baseline: string; act: string | undefined; base: string[] }
 export type Facts = {
   cap: Map<string, string>
   need: [string, Mode][]
@@ -22,7 +23,9 @@ export type Facts = {
   renders: [string, string][]
   receipt: Receipt[]
   waived: Map<Mode, Set<string>>
+  producer: Producer
 }
+export type Producer = { cli: { version: unknown; api: string }; model: string }
 export type Diagnostic = { rule: string; mode?: Mode; subject: string; detail?: string }
 export type How = "derived" | "declared" | "receipt"
 
@@ -60,8 +63,17 @@ function schemaCaps(doc: Json, prefix: string, add: (id: string, family: string)
 
 function cli(args: string[], cwd: string) {
   const result = Bun.spawnSync([nativeCli(), ...args], { cwd, timeout: 60000, stdout: "pipe", stderr: "pipe" })
-  if (result.exitCode !== 0) throw Error("norn " + args[0] + " failed: " + result.stderr.toString().trim().split("\n").at(-1))
-  return JSON.parse(result.stdout.toString()) as unknown
+  if (result.exitCode !== 0) throw Error("norn " + args.join(" ") + " failed with " + nativeCli() + ": " +
+    (result.stderr.toString().trim() || result.stdout.toString().trim()).split("\n").slice(-3).join(" "))
+  return result.stdout.toString()
+}
+
+const digest = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex")
+
+export function modelDigest(facts: Pick<Facts, "cap" | "part">) {
+  const caps = [...facts.cap].filter(([, f]) => f.startsWith("model.")).sort(([a], [b]) => a.localeCompare(b))
+  const parts = [...facts.part].sort((a, b) => a.join(" ").localeCompare(b.join(" ")))
+  return digest(JSON.stringify({ caps, parts }))
 }
 
 export function engineFacts(api: unknown, schemas: string | undefined, add: (id: string, family: string) => void) {
@@ -154,6 +166,9 @@ const empty = () => new Map<Mode, Set<string>>(modes.map(mode => [mode, new Set<
 export function readBaseline(raw: string, source: string) {
   const doc: unknown = JSON.parse(raw)
   if (!record(doc) || doc.format !== "norn-ui-coverage-baseline/1") throw Error("Invalid coverage baseline " + source)
+  const pin = doc.producer
+  const producer: Producer | undefined = record(pin) && record(pin.cli) && text(pin.cli.api) && text(pin.model)
+    ? { cli: { version: pin.cli.version, api: pin.cli.api }, model: pin.model } : undefined
   const waived = empty()
   for (const mode of modes) {
     const groups = doc[mode]
@@ -166,11 +181,11 @@ export function readBaseline(raw: string, source: string) {
       }
     }
   }
-  return waived
+  return { waived, producer }
 }
 
 export function writeBaseline(facts: Facts, waived: Map<Mode, Set<string>>) {
-  const doc: Record<string, unknown> = { format: "norn-ui-coverage-baseline/1" }
+  const doc: Record<string, unknown> = { format: "norn-ui-coverage-baseline/1", producer: facts.producer }
   for (const mode of modes) {
     const groups: Record<string, string[]> = {}
     for (const id of [...waived.get(mode)!].sort()) (groups[facts.cap.get(id) ?? "unknown"] ??= []).push(id)
@@ -273,12 +288,16 @@ function git(args: string[], cwd: string) {
 
 export function baseWaivers(path: string, refs: string[]) {
   const cwd = dirname(path)
-  const ref = refs.find(r => git(["rev-parse", "--verify", "--quiet", r + "^{commit}"], cwd) !== undefined)
-  if (!ref) throw Error("No coverage base resolves: " + refs.join(", "))
-  const base = git(["merge-base", "HEAD", ref], cwd)?.trim()
-  if (!base) throw Error("No merge base with " + ref)
-  const raw = git(["show", base + ":./" + relative(cwd, path)], cwd)
-  return { ref, base, waived: raw === undefined ? undefined : readBaseline(raw, ref + ":" + relative(cwd, path)) }
+  const candidates = refs.filter(r => git(["rev-parse", "--verify", "--quiet", r + "^{commit}"], cwd) !== undefined).map(ref => {
+    const base = git(["merge-base", "HEAD", ref], cwd)?.trim()
+    if (!base) throw Error("No merge base with " + ref)
+    const raw = git(["show", base + ":./" + relative(cwd, path)], cwd)
+    const recorded = raw === undefined ? undefined : readBaseline(raw, ref + ":" + relative(cwd, path))
+    return { ref, base, waived: recorded?.producer ? recorded.waived : undefined, unpinned: !!recorded && !recorded.producer }
+  })
+  const chosen = candidates.find(c => c.waived !== undefined) ?? candidates.find(c => c.unpinned) ?? candidates[0]
+  if (!chosen) throw Error("No coverage base resolves: " + refs.join(", "))
+  return chosen
 }
 
 async function loadSurfaces(path: string): Promise<Surfaces> {
@@ -294,13 +313,13 @@ async function loadSurfaces(path: string): Promise<Surfaces> {
 
 export function readConfig(path: string): CoverageConfig {
   const raw: unknown = JSON.parse(readFileSync(path, "utf8"))
-  if (!record(raw) || raw.format !== "norn-ui-coverage/1" || !text(raw.model) || !text(raw.surfaces) || !text(raw.baseline) ||
+  if (!record(raw) || raw.format !== "norn-ui-coverage/1" || !text(raw.model) || !text(raw.openapi) || !text(raw.surfaces) || !text(raw.baseline) ||
       !Array.isArray(raw.sources) || !raw.sources.length || !raw.sources.every(text) ||
       (raw.schemas !== undefined && !text(raw.schemas)) || (raw.act !== undefined && !text(raw.act)) ||
       (raw.base !== undefined && !(Array.isArray(raw.base) && raw.base.every(text))))
     throw Error("Invalid coverage config " + path)
   const at = (p: string) => resolve(dirname(path), p)
-  return { model: at(raw.model), schemas: raw.schemas === undefined ? undefined : at(raw.schemas as string), surfaces: at(raw.surfaces),
+  return { model: at(raw.model), openapi: at(raw.openapi), schemas: raw.schemas === undefined ? undefined : at(raw.schemas as string), surfaces: at(raw.surfaces),
     sources: (raw.sources as string[]).map(at), baseline: at(raw.baseline), act: raw.act === undefined ? undefined : at(raw.act as string),
     base: (raw.base as string[] | undefined) ?? ["origin/main"] }
 }
@@ -316,7 +335,7 @@ function uiSources(paths: string[]) {
 
 export function collect(config: CoverageConfig, surfaces: Surfaces, waived: Map<Mode, Set<string>>): Facts {
   const facts: Facts = { cap: new Map(), need: [], valueKind: new Map(), part: [], binding: new Map(), live: new Set(),
-    covers: [], renderer: [], renders: [], receipt: [], waived }
+    covers: [], renderer: [], renders: [], receipt: [], waived, producer: { cli: { version: null, api: "" }, model: "" } }
   const add = (id: string, family: string) => {
     const known = facts.cap.get(id)
     if (known !== undefined && known !== family) throw Error("Capability " + id + " in two families")
@@ -327,8 +346,10 @@ export function collect(config: CoverageConfig, surfaces: Surfaces, waived: Map<
     if (family.startsWith("ir.")) facts.need.push([id, "author"])
     if (family === valueFamily) facts.valueKind.set(id, id.slice(id.indexOf("=") + 1))
   }
-  engineFacts(cli(["openapi"], config.model), config.schemas, add)
-  modelFacts(cli(["compile", "."], config.model), add, (owner, item, k) => facts.part.push([owner, item, k]))
+  engineFacts(JSON.parse(readFileSync(config.openapi, "utf8")), config.schemas, add)
+  modelFacts(JSON.parse(cli(["compile", "."], config.model)), add, (owner, item, k) => facts.part.push([owner, item, k]))
+  facts.producer = { cli: { version: JSON.parse(cli(["version", "--json"], config.model)), api: digest(cli(["openapi"], config.model)) },
+    model: modelDigest(facts) }
   const source = uiSources(config.sources)
   for (const binding of surfaces.bindings) {
     if (!text(binding.id) || !text(binding.name) || facts.binding.has(binding.id) || !Array.isArray(binding.surfaces) || !Array.isArray(binding.covers))
@@ -354,8 +375,16 @@ export function checkCoverage(config: CoverageConfig, surfaces: Surfaces, option
   const refs = options.base ? [options.base] : process.env.NORN_COVERAGE_BASE ? [process.env.NORN_COVERAGE_BASE] : config.base
   const present = existsSync(config.baseline)
   if (!present && !options.create && !options.write) throw Error("Missing coverage baseline " + config.baseline + "; run coverage-admission.ts once to generate it")
-  const facts = collect(config, surfaces, present ? readBaseline(readFileSync(config.baseline, "utf8"), config.baseline) : empty())
+  const recorded = present ? readBaseline(readFileSync(config.baseline, "utf8"), config.baseline) : undefined
+  const facts = collect(config, surfaces, recorded?.waived ?? empty())
   const written = !!options.write || !present
+  if (recorded && !recorded.producer && !written) throw Error(relative(process.cwd(), config.baseline) + " has no producer pin; regenerate it with --write.")
+  const pinned = !!recorded?.producer && recorded.producer.cli.api === facts.producer.cli.api &&
+    JSON.stringify(recorded.producer.cli.version) === JSON.stringify(facts.producer.cli.version)
+  if (recorded?.producer && !written && recorded.producer.model !== facts.producer.model) throw Error(pinned
+    ? "The installed model changed since " + relative(process.cwd(), config.baseline) + " was written; rerun coverage-admission.ts --write and commit the baseline."
+    : "The norn CLI on PATH (api " + facts.producer.cli.api.slice(0, 19) + ") is not the one that produced " + relative(process.cwd(), config.baseline) +
+      " (api " + recorded.producer!.cli.api.slice(0, 19) + ") and compiles different model facts. Use the pinned CLI, or regenerate with --write using a CLI built from this commit.")
   if (written) {
     const gaps = empty()
     for (const d of coverage({ ...facts, waived: empty() }).diagnostics) if (d.rule === "ui.coverage.missing" && d.mode) gaps.get(d.mode)!.add(d.subject)
@@ -367,7 +396,7 @@ export function checkCoverage(config: CoverageConfig, surfaces: Surfaces, option
   if (base.waived) for (const mode of modes) for (const id of facts.waived.get(mode)!) if (!base.waived.get(mode)!.has(id))
     diagnostics.push({ rule: "ui.coverage.missing", mode, subject: id, detail: "waiver added since " + base.ref })
   const failures = diagnostics.filter(d => failing.has(d.rule))
-  return { facts, how, diagnostics, failures, written, base, summary: summary(facts, how, diagnostics) }
+  return { facts, how, diagnostics, failures, written, base, pinned: written || pinned, summary: summary(facts, how, diagnostics) }
 }
 
 export async function admitCoverage(configPath: string, options: { write?: boolean; create?: boolean; base?: string | undefined } = {}) {
@@ -387,7 +416,8 @@ if (import.meta.main) {
   console.log(result.summary)
   if (args.includes("--declared")) console.log(declaredCovers(result).join("\n"))
   if (result.written) console.log("Wrote " + relative(process.cwd(), readConfig(config).baseline))
-  console.log("Baseline compared with " + result.base.ref + " @ " + result.base.base.slice(0, 12) + (result.base.waived ? "" : " (no baseline there yet)"))
+  if (!result.pinned) console.log("The norn CLI differs from the baseline's pinned CLI but compiles identical model facts.")
+  console.log("Baseline compared with " + result.base.ref + " @ " + result.base.base.slice(0, 12) + (result.base.waived ? "" : result.base.unpinned ? " (baseline there predates the producer pin)" : " (no baseline there yet)"))
   for (const d of result.failures.slice(0, 40)) console.error(d.rule + (d.mode ? " [" + d.mode + "] " : " ") + d.subject + (d.detail ? " (" + d.detail + ")" : ""))
   if (result.failures.length > 40) console.error("… " + (result.failures.length - 40) + " more")
   if (result.failures.length) {
