@@ -1,12 +1,12 @@
 import type { AccessCell, AccessMatrix } from "../exact/access-matrix.ts"
 import type { Blueprint, DraftDeclaration } from "../exact/studio-schema.ts"
 import {
-  abilities, abilitySummary, checkSecurity, conditionSummary, maskSummary, markingGap, policySummary, pruneSecurityDomain,
+  abilities, abilitySummary, checkSecurity, nativeMarkings, conditionSummary, maskSummary, markingGap, policySummary, pruneSecurityDomain,
   readSecurity, securityCatalogs, securityDomain, separationSummary, type MarkingSpec, type PolicySpec, type SecurityCatalog, type SeparationSpec,
 } from "../exact/security-model.ts"
 import { checkBlueprint } from "./studio-project.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
-import { choice, entry, fieldValue, keyFor, quantity, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, keyFor, names, quantity, type Active, type Form, type Values } from "./studio-form.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 
 type Scope = Omit<Active, "app"> & { app?: AppDesign; namespace?: string }
@@ -102,6 +102,17 @@ export function securityPolicies(f: Form, ctx: Scope) {
     f.heading("Who can do what", "Plain-language summary of every authored rule on " + catalog.label + ".")
     const lines = abilities(project).filter(ability => ability.namespace === catalog.namespace && ability.source !== "generated").map(ability => abilitySummary(ability, project))
     f.note(...(lines.length ? [...new Set(lines)] : ["Only the generated record policy applies. Add a policy to grant more."]))
+    const domain = catalog.generated ? undefined : (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
+    const access = domain?.access.startsWith(catalog.namespace + ".") ? domain.access.slice(catalog.namespace.length + 1) : ""
+    if (access && !policies.some(policy => policy.id === access)) {
+      f.note("Actions on " + catalog.label + " run under the policy " + domain!.access + ", which is not declared yet. Publishing is refused until it exists.")
+      if (editor.assign) f.action("add-access-policy", "Add policy " + access, () => {
+        change(ctx, catalog.namespace, declarations => {
+          declarations.push({ kind: "policy", id: access, spec: spec<PolicySpec>({ label: names(access), readers: [], grants: [], reveal: [], declassify: [] }) })
+        })
+        return { item: "policy:" + access, message: "Policy added. Grant actions and reveals, then review the release." }
+      })
+    }
     return
   }
   if (item === "+role") {
@@ -109,7 +120,7 @@ export function securityPolicies(f: Form, ctx: Scope) {
     f.field("label", "Role name")
     f.field("key", "Stable key", "", [], "Optional. Lowercase letters, digits and underscores.")
     f.action("create-role", "Add role", values => {
-      const id = "duty_" + key(values, "label")
+      const id = key(values, "label")
       if (project.duties.some(duty => duty.id === id)) throw Error("Choose a unique role key.")
       change(ctx, catalog.namespace, () => { project.duties.push({ id, label: named(values) }) })
       return { item: "role:" + id, message: "Role added. Grant it actions in a policy and assign it to people." }
@@ -154,10 +165,10 @@ export function securityPolicies(f: Form, ctx: Scope) {
     f.heading("New policy", "Name the policy, then choose who can read, act and see marked fields.")
     f.field("label", "Policy name")
     f.field("key", "Stable key", "", [], "Optional. Lowercase letters, digits and underscores.")
-    f.select("reader", "First reader", roles.map(duty => choice(duty.id, duty.label)))
+    f.select("reader", "First reader", [choice("", "None"), ...roles.map(duty => choice(duty.id, duty.label))], "")
     f.action("create-policy", "Add policy", values => {
       const id = key(values, "label")
-      const policy: PolicySpec = { label: named(values), readers: [fieldValue(values, "reader")], grants: [], reveal: [], declassify: [] }
+      const policy: PolicySpec = { label: named(values), readers: fieldValue(values, "reader") ? [fieldValue(values, "reader")] : [], grants: [], reveal: [], declassify: [] }
       change(ctx, catalog.namespace, declarations => {
         if (declarations.some(entry => entry.kind === "policy" && entry.id === id)) throw Error("Choose a unique policy key.")
         declarations.push({ kind: "policy", id, spec: spec(policy) })
@@ -169,7 +180,9 @@ export function securityPolicies(f: Form, ctx: Scope) {
   const policy = policies.find(entry => "policy:" + entry.id === item)
   if (!policy) return
   const current = policy.spec
-  const markings = security.markings.filter(entry => entry.namespace === catalog.namespace)
+  const declared = security.markings.filter(entry => entry.namespace === catalog.namespace)
+  const markings = [...declared.map(entry => ({ id: entry.id, label: entry.spec.label })),
+    ...nativeMarkings(project, catalog.namespace).filter(entry => !declared.some(item => item.id === entry.id))]
   f.heading(current.label, "Policy · " + catalog.namespace + ".policy_" + policy.id)
   f.note(...policySummary(policy, project))
   if (!editor.assign) return f.note("Access management permission required.")
@@ -180,9 +193,9 @@ export function securityPolicies(f: Form, ctx: Scope) {
       f.field("act:" + duty.id + ":" + action.id, action.label + " · " + duty.label,
         current.grants.some(grant => grant.role === duty.id && grant.action === action.id && !grant.when?.length) ? "yes" : "no", yesNo, action.id)
     for (const marking of markings) {
-      f.field("reveal:" + duty.id + ":" + marking.id, "See " + marking.spec.label + " · " + duty.label,
+      f.field("reveal:" + duty.id + ":" + marking.id, "See " + marking.label + " · " + duty.label,
         current.reveal.some(grant => grant.role === duty.id && grant.marking === marking.id) ? "yes" : "no", yesNo, "Reveal the masked value on request")
-      f.field("share:" + duty.id + ":" + marking.id, "Share " + marking.spec.label + " · " + duty.label,
+      f.field("share:" + duty.id + ":" + marking.id, "Share " + marking.label + " · " + duty.label,
         current.declassify.some(grant => grant.role === duty.id && grant.marking === marking.id) ? "yes" : "no", yesNo, "Declassify it into outcomes others can read")
     }
   }
@@ -257,14 +270,17 @@ export function securitySeparation(f: Form, ctx: Scope) {
     f.select("rule", "Rule", Object.entries(ruleLabels).map(([id, label]) => choice(id, label)))
     f.select("field", "Person field", fields, fields.some(field => field.id === "created_by") ? "created_by" : fields[0]?.id, "Maker-checker and independent actor compare the acting person with this field.")
     f.select("second", "Second person field", [choice("", "None"), ...fields], "", "Independent actor only.")
+    for (let position = 3; position <= 8; position++)
+      f.select("actor" + position, "Person field " + position, [choice("", "None"), ...fields], "", "Independent actor only. Leave None to stop the list.")
     f.select("approval", "Earlier approval", catalog.actions.map(action => choice(action.id, action.label)), undefined, "Prior approval only.")
     if (!editor.assign) return f.note("Access management permission required.")
     f.action("save", "Add rule", values => {
       const action = fieldValue(values, "action")
       const rule = fieldValue(values, "rule") as SeparationSpec["rule"]
-      const second = fieldValue(values, "second")
+      const actors = [fieldValue(values, "field"), fieldValue(values, "second"), ...[3, 4, 5, 6, 7, 8].map(position => fieldValue(values, "actor" + position))].filter(Boolean)
+      if (new Set(actors).size !== actors.length) throw Error("Choose each person field once.")
       const value: SeparationSpec = rule === "makerChecker" ? { rule, requesterField: fieldValue(values, "field") }
-        : rule === "independentActor" ? { rule, actorFields: [fieldValue(values, "field"), ...(second && second !== fieldValue(values, "field") ? [second] : [])] }
+        : rule === "independentActor" ? { rule, actorFields: actors }
         : rule === "priorApproval" ? { rule, approvalActions: [fieldValue(values, "approval")] } : { rule }
       if (!(rule in ruleLabels)) throw Error("Choose a separation rule.")
       const id = keyFor(rule.replace(/[A-Z]/g, letter => "_" + letter.toLowerCase()) + "_" + action.split(".").at(-1)).slice(0, 40)

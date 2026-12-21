@@ -62,7 +62,7 @@ export async function securityProof(users: { alex: Session; sam: Session; kim: S
   await alex.run("model", "+", "save", { label: "Account", kind: "text" }, app)
   await alex.run("people", "+", "save", { user: "sam", duty: namespace + "_editor" }, app)
   await alex.run("people", "+", "save", { user: "kim", duty: namespace + "_reviewer" }, app)
-  await alex.run("security", "+role", "create-role", { label: "Auditor", key: "auditor" }, app)
+  await alex.run("security", "+role", "create-role", { label: "Auditor", key: "duty_auditor" }, app)
   await alex.run("markings", "+", "save", { label: "Account number", key: "account_number", "field:Record:account": "yes" }, app)
   await alex.run("security", "+policy", "create-policy", { label: "Audit", key: "audit", reader: "duty_auditor" }, app)
   await alex.run("security", "policy:audit", "save", {
